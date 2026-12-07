@@ -216,6 +216,15 @@ impl Property {
         canonical_prop(&self.name_text())
     }
 
+    /// True iff an `=` or `:` token is present. Distinguishes a truly bare
+    /// property (`admin`) from a broken one with no value (`title=`), both of
+    /// which report `PropValue::Bare` from `value()`.
+    pub fn has_assign(&self) -> bool {
+        self.0
+            .children_with_tokens()
+            .any(|e| matches!(e.kind(), SyntaxKind::EQ | SyntaxKind::COLON))
+    }
+
     pub fn value(&self) -> PropValue {
         match expr_child(&self.0) {
             None => PropValue::Bare,

@@ -72,6 +72,27 @@ fn partial_trees_do_not_panic() {
 }
 
 #[test]
+fn bare_vs_broken_value() {
+    let props = |src: &str| {
+        let (root, _) = Root::parse(src);
+        let Some(Entry::Item(i)) = root.entries().next() else {
+            panic!()
+        };
+        i.props()
+    };
+    let p = &props("item(admin)")[0];
+    assert!(matches!(p.value(), PropValue::Bare) && !p.has_assign());
+    let p = &props("item(title=)")[0];
+    assert!(matches!(p.value(), PropValue::Bare) && p.has_assign());
+    let p = &props("item(title= ] )")[0];
+    assert!(matches!(p.value(), PropValue::Bare) && p.has_assign());
+    let p = &props("item(title:'x')")[0];
+    assert!(matches!(p.value(), PropValue::Expr(_)) && p.has_assign());
+}
+
+/// The parser currently places ERROR nodes beside (not inside) an entry, so
+/// `expr_child`'s ERROR exclusion is defensive; this pins both facts.
+#[test]
 fn error_nodes_are_not_values() {
     for src in ["a.b = )", "$x = )", "@a = )", "item(title=)"] {
         let (root, errs) = Root::parse(src);
