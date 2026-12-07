@@ -77,10 +77,12 @@ fn next_token(s: &str) -> (SyntaxKind, usize) {
             0 => (ERROR_TOKEN, c_len),
             n => (COLOR, 1 + n),
         },
-        '\\' if matches!(next, Some('u' | 'U' | 'x')) => match run(&rest[1..], |c| c.is_ascii_hexdigit()) {
-            0 => (ERROR_TOKEN, c_len),
-            n => (GLYPH, 2 + n),
-        },
+        '\\' if matches!(next, Some('u' | 'U' | 'x')) => {
+            match run(&rest[1..], |c| c.is_ascii_hexdigit()) {
+                0 => (ERROR_TOKEN, c_len),
+                n => (GLYPH, 2 + n),
+            }
+        }
         c if is_ident_start(c) => (IDENT, run(s, |c| c.is_ascii_alphanumeric() || c == '_')),
         _ => punct(c, next, c_len),
     }
