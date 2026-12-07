@@ -61,4 +61,13 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plan 1 is written and awaiting review. No code yet.
+Plan 1 is in progress, using subagent-driven execution, and **paused on 2026-12-07**.
+- **Done:** Tasks 1–5 are reviewed and complete. They give the lexer, the parser, and all 21
+  fixtures round-tripping with zero errors.
+- **Task 6:** the typed AST views. They are implemented, including fix round 2 (`02713db`), but the
+  re-review of round 2 is still pending.
+- **Remaining:** Tasks 7–9 (property edits, entry edits, project loading), then the final
+  whole-branch review.
+- **Known must-look:** a stack overflow on input nested about 10,000 levels deep. It is flagged for
+  the final review.
+- **Ledger:** `.superpowers/sdd/2026-12-07-plan-1-syntax-and-model/progress.md` (git-ignored).
