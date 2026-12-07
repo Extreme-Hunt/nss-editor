@@ -1,6 +1,5 @@
 ---
 source: crates/nss-syntax/tests/parse.rs
-assertion_line: 25
 expression: "tree(\"item(mode=\\\"single\\\" title='t'){ cmd='a' args='x', cmd='b' }\")"
 ---
 ROOT@0..58

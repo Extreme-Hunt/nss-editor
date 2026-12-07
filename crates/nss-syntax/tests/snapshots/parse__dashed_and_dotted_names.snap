@@ -1,6 +1,5 @@
 ---
 source: crates/nss-syntax/tests/parse.rs
-assertion_line: 37
 expression: "tree(r\"item(title='x' cmd-line='/C a' image.sel=\\uE001)\")"
 ---
 ROOT@0..48

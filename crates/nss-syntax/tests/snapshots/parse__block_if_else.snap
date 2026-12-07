@@ -1,0 +1,53 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"item(args { if(a){ x=1 } else { x=2 } })\")"
+---
+ROOT@0..40
+  ITEM@0..40
+    IDENT@0..4 "item"
+    PROP_LIST@4..40
+      L_PAREN@4..5 "("
+      PROPERTY@5..39
+        PROP_NAME@5..9
+          IDENT@5..9 "args"
+        WHITESPACE@9..10 " "
+        BLOCK_EXPR@10..39
+          L_BRACE@10..11 "{"
+          WHITESPACE@11..12 " "
+          CALL_EXPR@12..17
+            NAME_REF@12..14
+              IDENT@12..14 "if"
+            ARG_LIST@14..17
+              L_PAREN@14..15 "("
+              NAME_REF@15..16
+                IDENT@15..16 "a"
+              R_PAREN@16..17 ")"
+          BLOCK_EXPR@17..24
+            L_BRACE@17..18 "{"
+            WHITESPACE@18..19 " "
+            ASSIGN_EXPR@19..22
+              NAME_REF@19..20
+                IDENT@19..20 "x"
+              EQ@20..21 "="
+              LITERAL@21..22
+                NUMBER@21..22 "1"
+            WHITESPACE@22..23 " "
+            R_BRACE@23..24 "}"
+          WHITESPACE@24..25 " "
+          ELSE_CLAUSE@25..37
+            IDENT@25..29 "else"
+            WHITESPACE@29..30 " "
+            BLOCK_EXPR@30..37
+              L_BRACE@30..31 "{"
+              WHITESPACE@31..32 " "
+              ASSIGN_EXPR@32..35
+                NAME_REF@32..33
+                  IDENT@32..33 "x"
+                EQ@33..34 "="
+                LITERAL@34..35
+                  NUMBER@34..35 "2"
+              WHITESPACE@35..36 " "
+              R_BRACE@36..37 "}"
+          WHITESPACE@37..38 " "
+          R_BRACE@38..39 "}"
+      R_PAREN@39..40 ")"

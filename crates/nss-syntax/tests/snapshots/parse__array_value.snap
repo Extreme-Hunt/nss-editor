@@ -1,0 +1,22 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: tree(&src)
+---
+ROOT@0..25
+  ITEM@0..25
+    IDENT@0..4 "item"
+    PROP_LIST@4..25
+      L_PAREN@4..5 "("
+      PROPERTY@5..24
+        PROP_NAME@5..10
+          IDENT@5..10 "image"
+        EQ@10..11 "="
+        ARRAY_EXPR@11..24
+          L_BRACK@11..12 "["
+          LITERAL@12..18
+            GLYPH@12..18 "\\uE194"
+          COMMA@18..19 ","
+          LITERAL@19..23
+            COLOR@19..23 "#f00"
+          R_BRACK@23..24 "]"
+      R_PAREN@24..25 ")"

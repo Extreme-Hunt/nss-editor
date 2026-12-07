@@ -1,6 +1,5 @@
 ---
 source: crates/nss-syntax/tests/parse.rs
-assertion_line: 20
 expression: "tree(\"menu(title='m'){ item(title='a') sep(sep=both) }\")"
 ---
 ROOT@0..48

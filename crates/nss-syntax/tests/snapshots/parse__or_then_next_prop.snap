@@ -1,0 +1,41 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"item(vis=key.shift() or key.lbutton() pos=0)\")"
+---
+ROOT@0..44
+  ITEM@0..44
+    IDENT@0..4 "item"
+    PROP_LIST@4..44
+      L_PAREN@4..5 "("
+      PROPERTY@5..37
+        PROP_NAME@5..8
+          IDENT@5..8 "vis"
+        EQ@8..9 "="
+        BIN_EXPR@9..37
+          CALL_EXPR@9..20
+            NAME_REF@9..18
+              IDENT@9..12 "key"
+              DOT@12..13 "."
+              IDENT@13..18 "shift"
+            ARG_LIST@18..20
+              L_PAREN@18..19 "("
+              R_PAREN@19..20 ")"
+          WHITESPACE@20..21 " "
+          IDENT@21..23 "or"
+          WHITESPACE@23..24 " "
+          CALL_EXPR@24..37
+            NAME_REF@24..35
+              IDENT@24..27 "key"
+              DOT@27..28 "."
+              IDENT@28..35 "lbutton"
+            ARG_LIST@35..37
+              L_PAREN@35..36 "("
+              R_PAREN@36..37 ")"
+      WHITESPACE@37..38 " "
+      PROPERTY@38..43
+        PROP_NAME@38..41
+          IDENT@38..41 "pos"
+        EQ@41..42 "="
+        LITERAL@42..43
+          NUMBER@42..43 "0"
+      R_PAREN@43..44 ")"

@@ -177,14 +177,12 @@ impl<'t> Parser<'t> {
         self.builder.finish_node();
     }
 
-    #[allow(dead_code)] // used by the expression parser (Task 3)
     /// A position to later wrap with `start_node_at`. Pending trivia is flushed first.
     pub(crate) fn checkpoint(&mut self) -> Checkpoint {
         self.eat_trivia();
         self.builder.checkpoint()
     }
 
-    #[allow(dead_code)] // used by the expression parser (Task 3)
     pub(crate) fn start_node_at(&mut self, cp: Checkpoint, kind: SyntaxKind) {
         self.builder.start_node_at(cp, kind.into());
     }

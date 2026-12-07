@@ -1,6 +1,5 @@
 ---
 source: crates/nss-syntax/tests/parse.rs
-assertion_line: 10
 expression: "tree(\"item(title='x' admin image cmd='a')\")"
 ---
 ROOT@0..35

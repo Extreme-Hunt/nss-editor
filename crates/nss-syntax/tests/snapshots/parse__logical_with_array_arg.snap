@@ -1,0 +1,50 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(r#\"item(where=str.equals(this.name, [\"a\",\"b\"]) || this.id==id.x)\"#)"
+---
+ROOT@0..61
+  ITEM@0..61
+    IDENT@0..4 "item"
+    PROP_LIST@4..61
+      L_PAREN@4..5 "("
+      PROPERTY@5..60
+        PROP_NAME@5..10
+          IDENT@5..10 "where"
+        EQ@10..11 "="
+        BIN_EXPR@11..60
+          CALL_EXPR@11..43
+            NAME_REF@11..21
+              IDENT@11..14 "str"
+              DOT@14..15 "."
+              IDENT@15..21 "equals"
+            ARG_LIST@21..43
+              L_PAREN@21..22 "("
+              NAME_REF@22..31
+                IDENT@22..26 "this"
+                DOT@26..27 "."
+                IDENT@27..31 "name"
+              COMMA@31..32 ","
+              WHITESPACE@32..33 " "
+              ARRAY_EXPR@33..42
+                L_BRACK@33..34 "["
+                LITERAL@34..37
+                  DQ_STRING@34..37 "\"a\""
+                COMMA@37..38 ","
+                LITERAL@38..41
+                  DQ_STRING@38..41 "\"b\""
+                R_BRACK@41..42 "]"
+              R_PAREN@42..43 ")"
+          WHITESPACE@43..44 " "
+          PIPE2@44..46 "||"
+          WHITESPACE@46..47 " "
+          BIN_EXPR@47..60
+            NAME_REF@47..54
+              IDENT@47..51 "this"
+              DOT@51..52 "."
+              IDENT@52..54 "id"
+            EQ2@54..56 "=="
+            NAME_REF@56..60
+              IDENT@56..58 "id"
+              DOT@58..59 "."
+              IDENT@59..60 "x"
+      R_PAREN@60..61 ")"

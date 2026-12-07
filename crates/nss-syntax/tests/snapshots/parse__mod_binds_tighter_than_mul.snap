@@ -1,0 +1,24 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"item(x=a*b%c)\")"
+---
+ROOT@0..13
+  ITEM@0..13
+    IDENT@0..4 "item"
+    PROP_LIST@4..13
+      L_PAREN@4..5 "("
+      PROPERTY@5..12
+        PROP_NAME@5..6
+          IDENT@5..6 "x"
+        EQ@6..7 "="
+        BIN_EXPR@7..12
+          NAME_REF@7..8
+            IDENT@7..8 "a"
+          STAR@8..9 "*"
+          BIN_EXPR@9..12
+            NAME_REF@9..10
+              IDENT@9..10 "b"
+            PERCENT@10..11 "%"
+            NAME_REF@11..12
+              IDENT@11..12 "c"
+      R_PAREN@12..13 ")"

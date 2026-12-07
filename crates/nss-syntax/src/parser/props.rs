@@ -33,13 +33,6 @@ pub(crate) fn item_body(p: &mut Parser) {
     p.finish_node();
 }
 
-/// A `{ … }` property value (parsed as properties until the full block parser lands).
-fn block_value(p: &mut Parser) {
-    p.start_node(BLOCK_EXPR);
-    braced_props(p);
-    p.finish_node();
-}
-
 fn braced_props(p: &mut Parser) {
     p.bump();
     loop {
@@ -68,10 +61,13 @@ fn property(p: &mut Parser) {
     if matches!(p.current(), Some(EQ | COLON)) {
         p.bump();
         if p.at(L_BRACE) {
-            block_value(p);
+            expr::block_expr(p);
         } else {
             expr::expr(p);
         }
+    } else if p.at(L_BRACE) {
+        // `args { stmts }`: a block directly after the name.
+        expr::block_expr(p);
     }
     p.finish_node();
 }

@@ -1,6 +1,5 @@
 ---
 source: crates/nss-syntax/tests/parse.rs
-assertion_line: 32
 expression: "tree(r#\"modify(find=\"pin*\" pos=\"top\" menu=\"Pin/Unpin\")\"#)"
 ---
 ROOT@0..46

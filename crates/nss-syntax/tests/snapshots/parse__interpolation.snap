@@ -1,0 +1,28 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"item(where=@(this.count == 0))\")"
+---
+ROOT@0..30
+  ITEM@0..30
+    IDENT@0..4 "item"
+    PROP_LIST@4..30
+      L_PAREN@4..5 "("
+      PROPERTY@5..29
+        PROP_NAME@5..10
+          IDENT@5..10 "where"
+        EQ@10..11 "="
+        INTERP_EXPR@11..29
+          AT@11..12 "@"
+          L_PAREN@12..13 "("
+          BIN_EXPR@13..28
+            NAME_REF@13..23
+              IDENT@13..17 "this"
+              DOT@17..18 "."
+              IDENT@18..23 "count"
+            WHITESPACE@23..24 " "
+            EQ2@24..26 "=="
+            WHITESPACE@26..27 " "
+            LITERAL@27..28
+              NUMBER@27..28 "0"
+          R_PAREN@28..29 ")"
+      R_PAREN@29..30 ")"

@@ -1,0 +1,26 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"item(pos=indexof('Open with VSCodium', 1))\")"
+---
+ROOT@0..42
+  ITEM@0..42
+    IDENT@0..4 "item"
+    PROP_LIST@4..42
+      L_PAREN@4..5 "("
+      PROPERTY@5..41
+        PROP_NAME@5..8
+          IDENT@5..8 "pos"
+        EQ@8..9 "="
+        CALL_EXPR@9..41
+          NAME_REF@9..16
+            IDENT@9..16 "indexof"
+          ARG_LIST@16..41
+            L_PAREN@16..17 "("
+            LITERAL@17..37
+              SQ_STRING@17..37 "'Open with VSCodium'"
+            COMMA@37..38 ","
+            WHITESPACE@38..39 " "
+            LITERAL@39..40
+              NUMBER@39..40 "1"
+            R_PAREN@40..41 ")"
+      R_PAREN@41..42 ")"

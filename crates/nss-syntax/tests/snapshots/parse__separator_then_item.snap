@@ -1,6 +1,5 @@
 ---
 source: crates/nss-syntax/tests/parse.rs
-assertion_line: 15
 expression: "tree(\"separator\\nitem(title='y')\")"
 ---
 ROOT@0..25
