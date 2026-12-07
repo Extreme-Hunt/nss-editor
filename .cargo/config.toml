@@ -1,0 +1,4 @@
+# The x86_64-w64-mingw32-gcc on PATH is llvm-mingw (no libgcc/libgcc_eh);
+# link with the CRT objects and libs bundled in the Rust GNU toolchain instead.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-self-contained=yes"]
