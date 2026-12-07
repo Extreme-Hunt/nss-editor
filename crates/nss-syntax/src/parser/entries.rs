@@ -1,6 +1,6 @@
 //! Top-level and menu-body entries.
 
-use super::{Parser, props};
+use super::{Parser, expr, props};
 use crate::SyntaxKind::{self, *};
 
 /// The entry node kind introduced by the current token, if it is an entry head.
@@ -41,11 +41,133 @@ pub(crate) fn entries(p: &mut Parser, in_body: bool) {
         }
         if let Some(kind) = entry_head(p) {
             entry(p, kind);
+        } else if p.at(DOLLAR) && p.nth(1) == Some(IDENT) {
+            var_decl(p);
+        } else if p.at_ident("import") {
+            import(p);
+        } else if !in_body && p.at(AT) && at_image_decl(p) {
+            image_decl(p);
+        } else if !in_body && p.at(IDENT) {
+            key_entry(p);
         } else {
             error_run(p);
         }
         debug_assert!(p.position() > before, "entries made no progress");
     }
+}
+
+/// `$name = expr`, assuming the current token is `$` followed by an `IDENT`.
+fn var_decl(p: &mut Parser) {
+    p.start_node(VAR_DECL);
+    p.bump();
+    p.bump();
+    value_after_eq(p);
+    p.finish_node();
+}
+
+/// `= expr`, or an error when the `=` is missing.
+fn value_after_eq(p: &mut Parser) {
+    if p.at(EQ) {
+        p.bump();
+        expr::expr(p);
+    } else {
+        p.error("expected `=`");
+    }
+}
+
+/// True when `@` is followed by a name and then `,` or `=`.
+fn at_image_decl(p: &Parser) -> bool {
+    matches!(p.nth(1), Some(IDENT | DQ_STRING)) && matches!(p.nth(2), Some(COMMA | EQ))
+}
+
+/// `@name[, name]* = expr`, assuming `at_image_decl`.
+fn image_decl(p: &mut Parser) {
+    p.start_node(IMAGE_DECL);
+    p.bump();
+    p.start_node(IMAGE_NAMES);
+    p.bump();
+    while p.at(COMMA) {
+        p.bump();
+        if matches!(p.current(), Some(IDENT | DQ_STRING)) {
+            p.bump();
+        } else {
+            p.error("expected an image name");
+            break;
+        }
+    }
+    p.finish_node();
+    value_after_eq(p);
+    p.finish_node();
+}
+
+/// `import [lang|loc] expr`, assuming the current token is `import`.
+fn import(p: &mut Parser) {
+    p.start_node(IMPORT);
+    p.bump();
+    if (p.at_ident("lang") || p.at_ident("loc")) && !matches!(p.nth(1), None | Some(DOT | L_PAREN))
+    {
+        p.bump();
+    }
+    expr::expr(p);
+    p.finish_node();
+}
+
+/// KEY_PATH: `IDENT ((DOT|MINUS) IDENT)*` with every piece adjacent.
+fn key_path(p: &mut Parser) {
+    p.start_node(KEY_PATH);
+    p.bump();
+    while p.at_joined_ident(&[DOT, MINUS]) {
+        p.bump();
+        p.bump();
+    }
+    p.finish_node();
+}
+
+/// A key path followed by a block (`SECTION`) or by `=`/`:` and a value (`ASSIGN`),
+/// assuming the current token is an `IDENT`.
+fn key_entry(p: &mut Parser) {
+    let cp = p.checkpoint();
+    key_path(p);
+    match p.current() {
+        Some(L_BRACE) => {
+            p.start_node_at(cp, SECTION);
+            block(p);
+        }
+        Some(EQ | COLON) => {
+            p.start_node_at(cp, ASSIGN);
+            p.bump();
+            expr::expr(p);
+        }
+        _ => {
+            p.error("expected `{`, `=` or `:` after the name");
+            p.start_node_at(cp, ERROR);
+        }
+    }
+    p.finish_node();
+}
+
+/// `{` (ASSIGN | SECTION | IMPORT)* `}`, assuming the current token is `{`.
+fn block(p: &mut Parser) {
+    p.start_node(BLOCK);
+    p.bump();
+    loop {
+        let before = p.position();
+        match p.current() {
+            Some(R_BRACE) => {
+                p.bump();
+                break;
+            }
+            None => {
+                p.error("expected `}`");
+                break;
+            }
+            Some(IDENT) if p.at_ident("import") => import(p),
+            Some(IDENT) => key_entry(p),
+            Some(_) => p.error_bump("expected a setting or section"),
+        }
+        debug_assert!(p.position() > before, "block made no progress");
+    }
+    p.finish_node();
 }
 
 /// Wraps unexpected tokens in one `ERROR` node up to the next entry start, `}` or EOF.

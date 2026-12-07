@@ -302,3 +302,174 @@ fn trivia_placement() {
         );
     }
 }
+
+#[test]
+fn settings_section() {
+    insta::assert_snapshot!(tree(
+        "settings{ priority=1 exclude.where = !process.is_explorer tip.enabled=true }"
+    ));
+}
+
+#[test]
+fn theme_nested_sections() {
+    insta::assert_snapshot!(tree(
+        "theme{ background{ color=#24273a effect=2 } item{ text{ normal-disabled = #a5adcb } } }"
+    ));
+}
+
+#[test]
+fn theme_dotted_assign() {
+    insta::assert_snapshot!(tree(r#"theme.name = "modern""#));
+}
+
+#[test]
+fn var_decl() {
+    insta::assert_snapshot!(tree("$color3 = @if(theme.islight,image.color3,'none')"));
+}
+
+#[test]
+fn image_decl_multiple_names() {
+    insta::assert_snapshot!(tree("@move_to, move_here='<svg/>'"));
+}
+
+#[test]
+fn image_decl_quoted_name() {
+    insta::assert_snapshot!(tree(r#"@"Copy as path" = icon.copy"#));
+}
+
+#[test]
+fn import_with_trailing_comment() {
+    insta::assert_snapshot!(tree("import 'imports/theme.nss' // trailing"));
+}
+
+#[test]
+fn import_inside_section() {
+    insta::assert_snapshot!(tree("theme{ import 'x.nss' }"));
+}
+
+#[test]
+fn import_lang() {
+    insta::assert_snapshot!(tree("import lang 'en.nss'"));
+}
+
+#[test]
+fn menu_with_var_decl() {
+    insta::assert_snapshot!(tree(
+        "menu(title='t'){ $atrr = io.attributes(sel.path) item(title='h' checked=io.attribute.hidden(atrr)) }"
+    ));
+}
+
+fn kinds(src: &str) -> Vec<nss_syntax::SyntaxKind> {
+    let p = parse(src);
+    assert!(p.errors().is_empty(), "{:?}", p.errors());
+    p.syntax().children().map(|n| n.kind()).collect()
+}
+
+fn child_kinds(n: &nss_syntax::SyntaxNode) -> Vec<nss_syntax::SyntaxKind> {
+    n.children_with_tokens()
+        .map(|e| e.kind())
+        .filter(|k| !k.is_trivia())
+        .collect()
+}
+
+#[test]
+fn node_shapes() {
+    assert_eq!(
+        kinds("settings{} theme.x=1 static{}"),
+        [SECTION, ASSIGN, SECTION]
+    );
+    let p = parse("settings{ a-b = 1 c{ } import 'x' }");
+    let sec = p.syntax().first_child().unwrap();
+    assert_eq!(child_kinds(&sec), [KEY_PATH, BLOCK]);
+    let block = sec.last_child().unwrap();
+    let inner: Vec<_> = block.children().map(|n| n.kind()).collect();
+    assert_eq!(inner, [ASSIGN, SECTION, IMPORT]);
+    let assign = block.first_child().unwrap();
+    assert_eq!(child_kinds(&assign), [KEY_PATH, EQ, LITERAL]);
+    assert_eq!(assign.first_child().unwrap().text().to_string(), "a-b");
+
+    let p = parse("a: 1");
+    assert_eq!(
+        child_kinds(&p.syntax().first_child().unwrap()),
+        [KEY_PATH, COLON, LITERAL]
+    );
+
+    let p = parse("$x = 1");
+    assert_eq!(
+        child_kinds(&p.syntax().first_child().unwrap()),
+        [DOLLAR, IDENT, EQ, LITERAL]
+    );
+
+    let p = parse("@a, \"b c\" = 'x'");
+    let decl = p.syntax().first_child().unwrap();
+    assert_eq!(child_kinds(&decl), [AT, IMAGE_NAMES, EQ, LITERAL]);
+    assert_eq!(
+        child_kinds(&decl.first_child().unwrap()),
+        [IDENT, COMMA, DQ_STRING]
+    );
+
+    let p = parse("import lang 'a'");
+    assert_eq!(
+        child_kinds(&p.syntax().first_child().unwrap()),
+        [IDENT, IDENT, LITERAL]
+    );
+    let p = parse("IMPORT 'a'");
+    assert_eq!(
+        child_kinds(&p.syntax().first_child().unwrap()),
+        [IDENT, LITERAL]
+    );
+}
+
+#[test]
+fn menu_body_allows_var_and_import() {
+    let p = parse("menu(title='t'){ $a = 1 import 'x' item }");
+    assert!(p.errors().is_empty(), "{:?}", p.errors());
+    let body = p.syntax().first_child().unwrap().last_child().unwrap();
+    let ks: Vec<_> = body.children().map(|n| n.kind()).collect();
+    assert_eq!(ks, [VAR_DECL, IMPORT, ITEM]);
+}
+
+#[test]
+fn unterminated_block_comment_keeps_everything() {
+    let src = "item(title='a')\n/*\nmenu(title='b'){ item(title='c') }\n";
+    let p = parse(src);
+    assert_eq!(p.syntax().to_string(), src);
+    let e = p
+        .errors()
+        .iter()
+        .find(|e| e.message.contains("unterminated block comment"))
+        .unwrap();
+    assert_eq!(usize::from(e.range.start()), 16);
+    assert_eq!(usize::from(e.range.end()), src.len());
+    assert_eq!(
+        p.syntax().children().filter(|n| n.kind() == ITEM).count(),
+        1
+    );
+}
+
+#[test]
+fn unterminated_string_reports_error() {
+    let src = "item(title='abc cmd='x')\nitem(title='ok')";
+    let p = parse(src);
+    assert_eq!(p.syntax().to_string(), src);
+    assert!(!p.errors().is_empty());
+    let p = parse("item(title='abc");
+    assert!(
+        p.errors()
+            .iter()
+            .any(|e| e.message.contains("unterminated string"))
+    );
+}
+
+#[test]
+fn stray_tokens_become_error_and_parsing_resumes() {
+    let p = parse("item(title='a') ))) item(title='b')");
+    assert_eq!(
+        p.syntax().children().filter(|n| n.kind() == ITEM).count(),
+        2
+    );
+    assert_eq!(
+        p.syntax().children().filter(|n| n.kind() == ERROR).count(),
+        1
+    );
+}

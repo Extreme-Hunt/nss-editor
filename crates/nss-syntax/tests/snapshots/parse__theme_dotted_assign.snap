@@ -1,0 +1,15 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(r#\"theme.name = \"modern\"\"#)"
+---
+ROOT@0..21
+  ASSIGN@0..21
+    KEY_PATH@0..10
+      IDENT@0..5 "theme"
+      DOT@5..6 "."
+      IDENT@6..10 "name"
+    WHITESPACE@10..11 " "
+    EQ@11..12 "="
+    WHITESPACE@12..13 " "
+    LITERAL@13..21
+      DQ_STRING@13..21 "\"modern\""

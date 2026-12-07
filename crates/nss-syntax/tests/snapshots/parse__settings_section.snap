@@ -1,0 +1,43 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"settings{ priority=1 exclude.where = !process.is_explorer tip.enabled=true }\")"
+---
+ROOT@0..76
+  SECTION@0..76
+    KEY_PATH@0..8
+      IDENT@0..8 "settings"
+    BLOCK@8..76
+      L_BRACE@8..9 "{"
+      WHITESPACE@9..10 " "
+      ASSIGN@10..20
+        KEY_PATH@10..18
+          IDENT@10..18 "priority"
+        EQ@18..19 "="
+        LITERAL@19..20
+          NUMBER@19..20 "1"
+      WHITESPACE@20..21 " "
+      ASSIGN@21..57
+        KEY_PATH@21..34
+          IDENT@21..28 "exclude"
+          DOT@28..29 "."
+          IDENT@29..34 "where"
+        WHITESPACE@34..35 " "
+        EQ@35..36 "="
+        WHITESPACE@36..37 " "
+        PREFIX_EXPR@37..57
+          BANG@37..38 "!"
+          NAME_REF@38..57
+            IDENT@38..45 "process"
+            DOT@45..46 "."
+            IDENT@46..57 "is_explorer"
+      WHITESPACE@57..58 " "
+      ASSIGN@58..74
+        KEY_PATH@58..69
+          IDENT@58..61 "tip"
+          DOT@61..62 "."
+          IDENT@62..69 "enabled"
+        EQ@69..70 "="
+        NAME_REF@70..74
+          IDENT@70..74 "true"
+      WHITESPACE@74..75 " "
+      R_BRACE@75..76 "}"

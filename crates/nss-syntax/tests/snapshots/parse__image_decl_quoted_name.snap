@@ -1,0 +1,16 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(r#\"@\"Copy as path\" = icon.copy\"#)"
+---
+ROOT@0..27
+  IMAGE_DECL@0..27
+    AT@0..1 "@"
+    IMAGE_NAMES@1..15
+      DQ_STRING@1..15 "\"Copy as path\""
+    WHITESPACE@15..16 " "
+    EQ@16..17 "="
+    WHITESPACE@17..18 " "
+    NAME_REF@18..27
+      IDENT@18..22 "icon"
+      DOT@22..23 "."
+      IDENT@23..27 "copy"

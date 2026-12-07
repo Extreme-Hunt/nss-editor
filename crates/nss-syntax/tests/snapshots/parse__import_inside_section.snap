@@ -1,0 +1,18 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"theme{ import 'x.nss' }\")"
+---
+ROOT@0..23
+  SECTION@0..23
+    KEY_PATH@0..5
+      IDENT@0..5 "theme"
+    BLOCK@5..23
+      L_BRACE@5..6 "{"
+      WHITESPACE@6..7 " "
+      IMPORT@7..21
+        IDENT@7..13 "import"
+        WHITESPACE@13..14 " "
+        LITERAL@14..21
+          SQ_STRING@14..21 "'x.nss'"
+      WHITESPACE@21..22 " "
+      R_BRACE@22..23 "}"

@@ -1,0 +1,61 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"theme{ background{ color=#24273a effect=2 } item{ text{ normal-disabled = #a5adcb } } }\")"
+---
+ROOT@0..87
+  SECTION@0..87
+    KEY_PATH@0..5
+      IDENT@0..5 "theme"
+    BLOCK@5..87
+      L_BRACE@5..6 "{"
+      WHITESPACE@6..7 " "
+      SECTION@7..43
+        KEY_PATH@7..17
+          IDENT@7..17 "background"
+        BLOCK@17..43
+          L_BRACE@17..18 "{"
+          WHITESPACE@18..19 " "
+          ASSIGN@19..32
+            KEY_PATH@19..24
+              IDENT@19..24 "color"
+            EQ@24..25 "="
+            LITERAL@25..32
+              COLOR@25..32 "#24273a"
+          WHITESPACE@32..33 " "
+          ASSIGN@33..41
+            KEY_PATH@33..39
+              IDENT@33..39 "effect"
+            EQ@39..40 "="
+            LITERAL@40..41
+              NUMBER@40..41 "2"
+          WHITESPACE@41..42 " "
+          R_BRACE@42..43 "}"
+      WHITESPACE@43..44 " "
+      SECTION@44..85
+        KEY_PATH@44..48
+          IDENT@44..48 "item"
+        BLOCK@48..85
+          L_BRACE@48..49 "{"
+          WHITESPACE@49..50 " "
+          SECTION@50..83
+            KEY_PATH@50..54
+              IDENT@50..54 "text"
+            BLOCK@54..83
+              L_BRACE@54..55 "{"
+              WHITESPACE@55..56 " "
+              ASSIGN@56..81
+                KEY_PATH@56..71
+                  IDENT@56..62 "normal"
+                  MINUS@62..63 "-"
+                  IDENT@63..71 "disabled"
+                WHITESPACE@71..72 " "
+                EQ@72..73 "="
+                WHITESPACE@73..74 " "
+                LITERAL@74..81
+                  COLOR@74..81 "#a5adcb"
+              WHITESPACE@81..82 " "
+              R_BRACE@82..83 "}"
+          WHITESPACE@83..84 " "
+          R_BRACE@84..85 "}"
+      WHITESPACE@85..86 " "
+      R_BRACE@86..87 "}"

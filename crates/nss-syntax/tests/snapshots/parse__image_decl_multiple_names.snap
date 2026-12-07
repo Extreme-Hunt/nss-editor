@@ -1,0 +1,15 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"@move_to, move_here='<svg/>'\")"
+---
+ROOT@0..28
+  IMAGE_DECL@0..28
+    AT@0..1 "@"
+    IMAGE_NAMES@1..19
+      IDENT@1..8 "move_to"
+      COMMA@8..9 ","
+      WHITESPACE@9..10 " "
+      IDENT@10..19 "move_here"
+    EQ@19..20 "="
+    LITERAL@20..28
+      SQ_STRING@20..28 "'<svg/>'"

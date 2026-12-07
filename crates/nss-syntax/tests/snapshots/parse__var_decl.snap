@@ -1,0 +1,30 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"$color3 = @if(theme.islight,image.color3,'none')\")"
+---
+ROOT@0..48
+  VAR_DECL@0..48
+    DOLLAR@0..1 "$"
+    IDENT@1..7 "color3"
+    WHITESPACE@7..8 " "
+    EQ@8..9 "="
+    WHITESPACE@9..10 " "
+    CALL_EXPR@10..48
+      NAME_REF@10..13
+        AT@10..11 "@"
+        IDENT@11..13 "if"
+      ARG_LIST@13..48
+        L_PAREN@13..14 "("
+        NAME_REF@14..27
+          IDENT@14..19 "theme"
+          DOT@19..20 "."
+          IDENT@20..27 "islight"
+        COMMA@27..28 ","
+        NAME_REF@28..40
+          IDENT@28..33 "image"
+          DOT@33..34 "."
+          IDENT@34..40 "color3"
+        COMMA@40..41 ","
+        LITERAL@41..47
+          SQ_STRING@41..47 "'none'"
+        R_PAREN@47..48 ")"

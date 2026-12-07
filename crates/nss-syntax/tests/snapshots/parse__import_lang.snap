@@ -1,0 +1,12 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"import lang 'en.nss'\")"
+---
+ROOT@0..20
+  IMPORT@0..20
+    IDENT@0..6 "import"
+    WHITESPACE@6..7 " "
+    IDENT@7..11 "lang"
+    WHITESPACE@11..12 " "
+    LITERAL@12..20
+      SQ_STRING@12..20 "'en.nss'"

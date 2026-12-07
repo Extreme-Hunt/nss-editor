@@ -1,0 +1,12 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+expression: "tree(\"import 'imports/theme.nss' // trailing\")"
+---
+ROOT@0..38
+  IMPORT@0..26
+    IDENT@0..6 "import"
+    WHITESPACE@6..7 " "
+    LITERAL@7..26
+      SQ_STRING@7..26 "'imports/theme.nss'"
+  WHITESPACE@26..27 " "
+  LINE_COMMENT@27..38 "// trailing"

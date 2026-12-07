@@ -46,6 +46,27 @@ pub fn parse(text: &str) -> Parse {
     p.finish()
 }
 
+/// The error message for a comment or string token that is missing its closer.
+fn unterminated(kind: SyntaxKind, text: &str) -> Option<&'static str> {
+    match kind {
+        SyntaxKind::BLOCK_COMMENT if text.len() < 4 || !text.ends_with("*/") => {
+            Some("unterminated block comment")
+        }
+        SyntaxKind::SQ_STRING | SyntaxKind::BT_STRING => {
+            let quote = text.chars().next()?;
+            (text.len() < 2 || !text.ends_with(quote)).then_some("unterminated string")
+        }
+        SyntaxKind::DQ_STRING => {
+            // A closing quote preceded by an odd number of backslashes is escaped.
+            let body = text.strip_suffix('"').unwrap_or(text);
+            let escapes = body.len() - body.trim_end_matches('\\').len();
+            (text.len() < 2 || !text.ends_with('"') || escapes % 2 == 1)
+                .then_some("unterminated string")
+        }
+        _ => None,
+    }
+}
+
 pub(crate) struct Parser<'t> {
     text: &'t str,
     kinds: Vec<SyntaxKind>,
@@ -94,6 +115,16 @@ impl<'t> Parser<'t> {
 
     fn emit(&mut self, i: usize) {
         let s = &self.text[self.starts[i]..self.starts[i + 1]];
+        if let Some(message) = unterminated(self.kinds[i], s) {
+            let range = TextRange::new(
+                TextSize::try_from(self.starts[i]).expect("offset fits u32"),
+                TextSize::try_from(self.starts[i + 1]).expect("offset fits u32"),
+            );
+            self.errors.push(SyntaxError {
+                message: message.to_string(),
+                range,
+            });
+        }
         self.builder.token(self.kinds[i].into(), s);
     }
 
