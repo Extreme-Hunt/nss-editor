@@ -1,6 +1,6 @@
 # NSS Editor — design
 
-Date: 2026-12-07 · Status: draft for approval
+Date: 2026-12-07 · Status: draft for approval (rev 2: symlink-based Apply)
 
 A Rust desktop app for visually editing Nilesoft Shell (`.nss`) context-menu configurations.
 Language reference used throughout: [`docs/reference/nss-language.md`](../../reference/nss-language.md).
@@ -16,7 +16,10 @@ everything the `.nss` language can express. Hand-written files must survive: com
 blocks, formatting and expressions are kept exactly when saving.
 
 Work happens in a **project** (a folder anywhere), not in Program Files. A project can be exported, and
-can be **applied** — made the live Shell configuration — which needs admin rights.
+can be **applied**: made the live Shell configuration. The user's install already works this way.
+`shell.nss`, `imports\`, `themes\` and `scripts\` in the install folder are symlinks into his dotfiles
+git repo (`~\.Dotfiles\dotfiles\Nilesoft Shell\`). Applying a project means pointing those links
+at it.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -29,8 +32,9 @@ can be **applied** — made the live Shell configuration — which needs admin r
    jumps to its source.
 4. Forms covering every entry type, property, `settings` key and `theme` key in the reference, with an
    expression escape hatch on every field.
-5. Projects: create, import from the current install, open, save, export (folder or zip), apply to the
-   install (with backup and restore).
+5. Projects: create, open (including the dotfiles folder the install already links to), save,
+   export (folder or zip), and apply by switching the install's symlinks to the project. Switching
+   back to the previous targets takes one click.
 
 **Non-goals**
 - Pixel-perfect reproduction of Shell's rendering. Close enough to judge layout, icons and colors.
@@ -44,7 +48,10 @@ can be **applied** — made the live Shell configuration — which needs admin r
 - Losing or reformatting anything the user wrote by hand — comments, spacing, commented-out menus.
 - Silently dropping a construct the forms don't understand. Anything unknown stays in the file and is
   editable as raw text.
-- Writing to Program Files without an explicit Apply, or applying without a restorable backup.
+- Touching the install folder without an explicit Apply, or applying without a way back (the
+  previous link targets, or a backup of replaced real files).
+- Breaking the dotfiles setup. Never replace a symlink with a real file, and never copy project files
+  through a link into another project.
 - Making hand-editing worse: the files must remain normal `.nss` files that Shell and a text editor
   read exactly as before.
 
@@ -55,7 +62,10 @@ can be **applied** — made the live Shell configuration — which needs admin r
   docs disagree.
 - Shell only reads config from its install folder (or the registry `config` value) and does **not**
   reload on file change; reload needs Ctrl+right-click or an Explorer restart.
-- The install folder is under Program Files: writing requires elevation.
+- The install folder is under Program Files, so creating or changing links there requires
+  elevation. Editing the files behind the links does not, because they live in a user folder.
+- In the user's install the config entries are **symlinks** into a git working tree. Project files
+  will also change outside the editor (VS Code, `git pull`, `git checkout`).
 - Real configs (the user's) hard-code paths like `C:\Program Files\Nilesoft Shell\scripts\git.bat` and
   use `@app.dir`; these refer to the install location, not the project folder, and must keep working
   after Apply.
@@ -99,8 +109,17 @@ Cargo workspace, layered so the hard logic is testable without a GUI:
   `themes/`, `scripts/` and other files it references.
 - Editor-only data lives in `<project>/.nss-editor/` (saved scenarios, UI state) and is never applied.
 - The app keeps a recent-projects list in `%APPDATA%\nss-editor\`.
-- **New project:** from a minimal template, or **Import from install** (copies all `.nss` files and
-  `scripts/` from the install folder; binaries such as `shell.dll`/`shell.exe` are not copied).
+- **New project:** start from a minimal template, or **copy another project** (for example, duplicate
+  the active one to experiment with).
+- **Open active project:** reads the install's links and opens the folder they point to (for the user,
+  the dotfiles folder). If the install holds real files instead, it offers to turn them into a
+  project (see §9).
+- The title bar shows whether the open project is the **active** one, meaning the install links point
+  at it.
+- **External changes:** files are watched.
+  - A file with no unsaved edits reloads silently. Its undo history keeps the pre-reload text as a
+    step.
+  - A file with unsaved edits shows a prompt: reload, keep mine, or view the diff.
 - Imports are resolved relative to the importing file, including imports inside blocks (partials)
   and `import lang`. Missing imports show as diagnostics.
 - **Hard-coded install paths** (`C:\Program Files\Nilesoft Shell\…`) and `@app.dir` are left as-is;
@@ -251,29 +270,43 @@ Cargo workspace, layered so the hard logic is testable without a GUI:
 - Duplicate `image` (an error in Shell).
 - Diagnostics are warnings; nothing blocks saving. Apply warns if there are errors.
 
-## 9. Export, Apply, Restore
+## 9. Export, Apply (symlinks), Switch back
 
-- **Save** writes only the project folder.
+Apply works by **pointing the install's symlinks at the project**. Files are never copied into the
+install.
+
+- **Save** writes only the project folder. If the open project is the active one, saving is all
+  Shell needs to pick up the change on its next reload. The toolbar offers **Reload Shell** (see
+  below).
 - **Export:** copy the project (minus `.nss-editor/`) to a folder or a `.zip`.
-- **Apply…** opens a dialog:
-  1. A summary of what will change in the install folder: files added, changed (with a text diff
-     view), and present in the install but not in the project. That last group is kept by default,
-     with a checkbox to delete them.
-  2. Diagnostics summary.
+- **Managed install entries:** `shell.nss`, `imports\`, `themes\`, `scripts\`, plus any other
+  top-level file or folder the project contains (except `.nss-editor/`). Shell's binaries, `LICENSE`,
+  `readme.txt` and `shell.log` are never touched.
+- **Apply…** is offered only when the project isn't already active. It opens a dialog:
+  1. A table of the managed entries, showing each one's current state (link → target, real file, or
+     missing) and its new target. Entries the install has but the project lacks are listed too. Their
+     links are left alone by default, with a checkbox to remove the link (never the target).
+  2. A diagnostics summary, with a warning if there are errors.
   3. On confirm:
-     - Back up the install's current `.nss` files and `scripts/` to
-       `%LOCALAPPDATA%\nss-editor\backups\<timestamp>\`.
-     - Stage the project files in a temp folder.
-     - Relaunch the editor exe elevated (`ShellExecute` verb `runas`) with
-       `--apply <staging> <install>`. That instance copies the files and exits; it does nothing else.
-  4. Reload options after copying:
-     - (a) "I'll Ctrl+right-click myself" (default, no disruption);
-     - (b) restart Explorer via `shell.exe -restart`.
-  5. Afterwards the editor reads `shell.log` and shows any new errors Shell reported.
-- **Restore backup…** lists backups and applies one through the same elevated path.
+     - The editor writes a relink plan and relaunches itself elevated (`ShellExecute` verb `runas`)
+       with `--relink <plan.json>`.
+     - That instance only creates or replaces symlinks per the plan, then exits.
+     - The previous targets are recorded in `%LOCALAPPDATA%\nss-editor\link-history.json`.
+- **Real files in the install** (a plain install that was never linked): Apply first moves them to
+  `%LOCALAPPDATA%\nss-editor\backups\<timestamp>\`, offering to open that folder as a new project,
+  and then links. Real files are never overwritten in place.
+- Links are file and directory **symbolic links**, the same kind the install uses today (not
+  junctions). They are created by the elevated instance, so Developer Mode isn't needed.
+- **Switch back…** lists earlier link sets from the history and re-applies one the same way.
+- **Reload Shell** (after Save or Apply) offers two choices:
+  - (a) "I'll Ctrl+right-click myself" (the default, no disruption);
+  - (b) restart Explorer via `shell.exe -restart`.
+  Afterwards the editor reads `shell.log` and shows any new errors Shell reported.
 - The install folder is found from the registry key Shell registers (CLSID `InprocServer32` path of
   `shell.dll`), falling back to `C:\Program Files\Nilesoft Shell`, and can be set manually.
-- The registry `config` path override is respected if present: Apply writes where Shell actually reads.
+- If the registry `config` path override is present, the editor shows it and treats the folder of
+  that `shell.nss` as the active project. Apply warns that links in the install folder won't take
+  effect while the override is set.
 
 ## 10. Testing
 - **Round-trip:** every file in the user's install (`shell.nss`, 8 imports, 3 themes) and the upstream
@@ -300,12 +333,13 @@ Cargo workspace, layered so the hard logic is testable without a GUI:
   3. Evaluator and preview.
   4. Inspector forms.
   5. Theme/settings/image editors.
-  6. Projects, export, apply.
+  6. Projects, export, apply via symlinks.
 
 ## 12. Decisions made by Claude (not yet confirmed by the user)
 - Text is the single source of truth; forms edit text (rather than a separate data model).
 - Read-only system queries in previews hit the real system; side-effecting ones are never run.
-- Apply keeps install files that aren't in the project unless explicitly ticked for deletion.
+- Apply leaves install links the project doesn't provide untouched, unless ticked for removal.
+- External file changes: reload silently when the file has no unsaved edits; prompt when it does.
 - Default reload after Apply is "user Ctrl+right-clicks", with Explorer restart as an option.
 - Editor metadata lives in `.nss-editor/` inside the project.
 - Hard-coded install paths in configs are left untouched.
