@@ -87,9 +87,56 @@ fn interpolation_call_may_contain_quotes() {
     assert_eq!(k[0].1, &s[..s.len() - 2]);
     assert_eq!(k[1], (IDENT, "x".into()));
 }
+fn first_string_len(s: &str) -> usize {
+    let k = kinds(s);
+    assert_eq!(k[0].0, SQ_STRING, "{s}");
+    k[0].1.len()
+}
 #[test]
-fn unbalanced_interpolation_is_plain_text() {
-    assert_eq!(kinds("'@if(a' x")[0], (SQ_STRING, "'@if(a'".into()));
+fn interpolation_chained_call() {
+    let s = "'@str.trim(x).replace('a','b')' x";
+    assert_eq!(first_string_len(s), s.len() - 2);
+}
+#[test]
+fn interpolation_double_at_is_literal() {
+    let s = "'@@(it's)') item(title='b')";
+    assert_eq!(first_string_len(s), "'@@(it'".len());
+}
+#[test]
+fn interpolation_brace_block() {
+    let s = "'@{ x = f('a') }' x";
+    assert_eq!(first_string_len(s), s.len() - 2);
+}
+#[test]
+fn interpolation_dq_string() {
+    let s = "'@\"it's\"' x";
+    assert_eq!(first_string_len(s), s.len() - 2);
+}
+#[test]
+fn interpolation_index_then_call() {
+    let s = "'@a[i].f('q')' x";
+    assert_eq!(first_string_len(s), s.len() - 2);
+}
+#[test]
+fn interpolation_nested_dq_escape() {
+    let s = "'@f(\"a\\\"b\")' x";
+    assert_eq!(first_string_len(s), s.len() - 2);
+}
+#[test]
+fn unbalanced_interpolation_consumes_to_eof() {
+    let s = "'@(a b' cmd=x\nitem(title='w')";
+    assert_eq!(first_string_len(s), s.len());
+}
+#[test]
+fn many_unbalanced_interpolations_lex_in_linear_time() {
+    let s = format!("'{}", "@(".repeat(20_000));
+    let t = std::time::Instant::now();
+    let _ = lex(&s);
+    assert!(t.elapsed().as_secs_f64() < 2.0);
+    let s = "'@x(' ".repeat(20_000);
+    let t = std::time::Instant::now();
+    let _ = lex(&s);
+    assert!(t.elapsed().as_secs_f64() < 2.0);
 }
 #[test]
 fn token_lengths_cover_input() {

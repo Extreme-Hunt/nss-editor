@@ -481,6 +481,14 @@ fn image_decl_alias_may_be_a_quoted_string() {
 }
 
 #[test]
+fn unbalanced_interpolation_is_an_error_not_silent() {
+    let src = "item(title='@if(a' cmd='b')\nitem(title='z' cmd=')')\nitem(title='w')";
+    let p = parse(src);
+    assert!(!p.errors().is_empty());
+    assert_eq!(p.syntax().to_string(), src);
+}
+
+#[test]
 fn stray_tokens_become_error_and_parsing_resumes() {
     let p = parse("item(title='a') ))) item(title='b')");
     assert_eq!(

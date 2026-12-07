@@ -88,9 +88,9 @@ fn next_token(s: &str) -> (SyntaxKind, usize) {
     }
 }
 
-/// Length of a string delimited by `quote` with no escapes; runs to EOF if unterminated.
-/// An `@name(...)` / `@(...)` interpolation may itself contain quotes (`'#fff'`), so
-/// balanced parentheses after an `@` are skipped as a unit.
+/// Length of a `'...'` / backtick string (no escapes) starting at `s`; runs to EOF if
+/// unterminated. Like Shell's lexer, each `@` starts an interpolation that is scanned as a
+/// unit, so it may contain the quote character (`'@if(a,'b')'`).
 fn quoted(s: &str, quote: char) -> usize {
     let mut i = 1;
     while let Some(c) = s[i..].chars().next() {
@@ -98,61 +98,88 @@ fn quoted(s: &str, quote: char) -> usize {
             return i + 1;
         }
         i += match c {
-            '@' => interpolation_len(&s[i..]).unwrap_or(1),
+            '@' => interpolation_len(&s[i..]),
             _ => c.len_utf8(),
         };
     }
     s.len()
 }
 
-/// Length of an interpolation at the start of `s` (which begins with `@`) that has a
-/// parenthesised part, e.g. `@(a)` or `@if(x,'y')`; `None` when there is none or it is unbalanced.
-fn interpolation_len(s: &str) -> Option<usize> {
+/// Length of the interpolation at the start of `s` (which begins with `@`), following Shell's
+/// dispatch: `@@` is a literal `@`; `@"..."` is a string; `@(...)` and `@{...}` are balanced
+/// groups; `@name` may continue with `[...]`, `(...)` and `.name` pieces. A group that never
+/// closes consumes the rest of `s`, like an unterminated quote. Linear: every scan either
+/// consumes what it looked at or reaches the end.
+fn interpolation_len(s: &str) -> usize {
     let after = &s[1..];
-    let name = if after.starts_with('(') {
-        0
-    } else {
-        let mut len = 0;
-        loop {
-            let seg = run(&after[len..], |c| c.is_ascii_alphanumeric() || c == '_');
-            if seg == 0 {
-                break;
-            }
-            len += seg;
-            if after[len..].starts_with('.') {
-                len += 1;
-            } else {
-                break;
-            }
-        }
-        len
+    let Some(c) = after.chars().next() else {
+        return 1;
     };
-    if !after[name..].starts_with('(') {
-        return None;
-    }
-    let mut depth = 0usize;
-    let mut chars = after[name..].char_indices();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(1 + name + i + 1);
+    match c {
+        '@' => 2,
+        '"' => 1 + dq_string(after),
+        '(' | '{' => 1 + group_len(after),
+        c if is_ident_start(c) => {
+            let word = |s: &str| run(s, |c| c.is_ascii_alphanumeric() || c == '_');
+            let mut len = word(after);
+            loop {
+                let rest = &after[len..];
+                if rest.starts_with(['(', '[']) {
+                    len += group_len(rest);
+                } else if let Some(name) = rest
+                    .strip_prefix('.')
+                    .filter(|n| n.starts_with(is_ident_start))
+                {
+                    len += 1 + word(name);
+                } else {
+                    break;
                 }
             }
-            '\'' | '`' | '"' => {
-                // Nested string: skip to its closing quote.
-                for (_, d) in chars.by_ref() {
-                    if d == c {
-                        break;
-                    }
-                }
-            }
-            _ => {}
+            1 + len
         }
+        _ => 1,
     }
-    None
+}
+
+/// Length of the balanced group starting at the opening bracket of `s`, skipping nested
+/// strings; the whole of `s` if it never closes.
+fn group_len(s: &str) -> usize {
+    let open = s.chars().next().expect("group_len on empty input");
+    let close = match open {
+        '(' => ')',
+        '[' => ']',
+        _ => '}',
+    };
+    let mut depth = 0usize;
+    let mut i = 0;
+    while let Some(c) = s[i..].chars().next() {
+        let mut step = c.len_utf8();
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return i + step;
+            }
+        } else if matches!(c, '"' | '\'' | '`') {
+            // A string glued to the end of an operand (`a'`, `)'`) cannot be a valid nested
+            // string: the group is malformed, so it runs to EOF like an unterminated quote.
+            let glued = s[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_ascii_alphanumeric() || matches!(p, '_' | ')' | ']' | '}'));
+            if glued {
+                return s.len();
+            }
+            step = if c == '"' {
+                dq_string(&s[i..])
+            } else {
+                quoted(&s[i..], c)
+            };
+        }
+        i += step;
+    }
+    s.len()
 }
 
 /// Length of a double-quoted string: backslash escapes the next char, and an
