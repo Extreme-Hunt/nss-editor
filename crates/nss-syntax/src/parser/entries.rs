@@ -26,8 +26,11 @@ fn entry_head(p: &Parser) -> Option<SyntaxKind> {
 }
 
 /// True when the current token can begin an entry (including forms parsed later).
-fn at_entry_start(p: &Parser) -> bool {
-    entry_head(p).is_some() || matches!(p.current(), Some(DOLLAR | AT)) || p.at_ident("import")
+fn at_entry_start(p: &Parser, in_body: bool) -> bool {
+    entry_head(p).is_some()
+        || matches!(p.current(), Some(DOLLAR | AT))
+        || p.at_ident("import")
+        || (!in_body && p.at(IDENT) && matches!(p.nth(1), Some(L_BRACE | EQ | COLON | DOT)))
 }
 
 /// Parses entries until end of input, or until `}` when `in_body`.
@@ -50,7 +53,7 @@ pub(crate) fn entries(p: &mut Parser, in_body: bool) {
         } else if !in_body && p.at(IDENT) {
             key_entry(p);
         } else {
-            error_run(p);
+            error_run(p, in_body);
         }
         debug_assert!(p.position() > before, "entries made no progress");
     }
@@ -171,11 +174,11 @@ fn block(p: &mut Parser) {
 }
 
 /// Wraps unexpected tokens in one `ERROR` node up to the next entry start, `}` or EOF.
-fn error_run(p: &mut Parser) {
+fn error_run(p: &mut Parser, in_body: bool) {
     p.error("expected an entry");
     p.start_node(ERROR);
     p.bump();
-    while p.current().is_some_and(|k| k != R_BRACE) && !at_entry_start(p) {
+    while p.current().is_some_and(|k| k != R_BRACE) && !at_entry_start(p, in_body) {
         p.bump();
     }
     p.finish_node();

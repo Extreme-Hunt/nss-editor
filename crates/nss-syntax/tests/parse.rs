@@ -462,6 +462,15 @@ fn unterminated_string_reports_error() {
 }
 
 #[test]
+fn recovery_resyncs_at_section_head() {
+    let src = ") settings{ a=1 } item(title='b')";
+    let p = parse(src);
+    assert_eq!(p.syntax().to_string(), src);
+    let count = |k| p.syntax().children().filter(|n| n.kind() == k).count();
+    assert_eq!((count(ERROR), count(SECTION), count(ITEM)), (1, 1, 1));
+}
+
+#[test]
 fn stray_tokens_become_error_and_parsing_resumes() {
     let p = parse("item(title='a') ))) item(title='b')");
     assert_eq!(
