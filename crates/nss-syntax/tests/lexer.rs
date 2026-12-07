@@ -80,6 +80,18 @@ fn bom_is_whitespace() {
     assert_eq!(lex("\u{FEFF}x")[0].kind, WHITESPACE);
 }
 #[test]
+fn interpolation_call_may_contain_quotes() {
+    let s = "'<path fill=\"@if(theme.islight,'#fff','#000')\"/>' x";
+    let k = kinds(s);
+    assert_eq!(k[0].0, SQ_STRING);
+    assert_eq!(k[0].1, &s[..s.len() - 2]);
+    assert_eq!(k[1], (IDENT, "x".into()));
+}
+#[test]
+fn unbalanced_interpolation_is_plain_text() {
+    assert_eq!(kinds("'@if(a' x")[0], (SQ_STRING, "'@if(a'".into()));
+}
+#[test]
 fn token_lengths_cover_input() {
     let s = "menu(title='é' ∆) { $x = [1,#f00] }";
     let total: u32 = lex(s).iter().map(|t| u32::from(t.len)).sum();

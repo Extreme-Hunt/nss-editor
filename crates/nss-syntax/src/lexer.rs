@@ -89,8 +89,70 @@ fn next_token(s: &str) -> (SyntaxKind, usize) {
 }
 
 /// Length of a string delimited by `quote` with no escapes; runs to EOF if unterminated.
+/// An `@name(...)` / `@(...)` interpolation may itself contain quotes (`'#fff'`), so
+/// balanced parentheses after an `@` are skipped as a unit.
 fn quoted(s: &str, quote: char) -> usize {
-    s[1..].find(quote).map_or(s.len(), |i| i + 2)
+    let mut i = 1;
+    while let Some(c) = s[i..].chars().next() {
+        if c == quote {
+            return i + 1;
+        }
+        i += match c {
+            '@' => interpolation_len(&s[i..]).unwrap_or(1),
+            _ => c.len_utf8(),
+        };
+    }
+    s.len()
+}
+
+/// Length of an interpolation at the start of `s` (which begins with `@`) that has a
+/// parenthesised part, e.g. `@(a)` or `@if(x,'y')`; `None` when there is none or it is unbalanced.
+fn interpolation_len(s: &str) -> Option<usize> {
+    let after = &s[1..];
+    let name = if after.starts_with('(') {
+        0
+    } else {
+        let mut len = 0;
+        loop {
+            let seg = run(&after[len..], |c| c.is_ascii_alphanumeric() || c == '_');
+            if seg == 0 {
+                break;
+            }
+            len += seg;
+            if after[len..].starts_with('.') {
+                len += 1;
+            } else {
+                break;
+            }
+        }
+        len
+    };
+    if !after[name..].starts_with('(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut chars = after[name..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(1 + name + i + 1);
+                }
+            }
+            '\'' | '`' | '"' => {
+                // Nested string: skip to its closing quote.
+                for (_, d) in chars.by_ref() {
+                    if d == c {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Length of a double-quoted string: backslash escapes the next char, and an

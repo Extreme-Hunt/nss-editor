@@ -80,7 +80,7 @@ fn value_after_eq(p: &mut Parser) {
 
 /// True when `@` is followed by a name and then `,` or `=`.
 fn at_image_decl(p: &Parser) -> bool {
-    matches!(p.nth(1), Some(IDENT | DQ_STRING)) && matches!(p.nth(2), Some(COMMA | EQ))
+    matches!(p.nth(1), Some(IDENT | DQ_STRING | SQ_STRING)) && matches!(p.nth(2), Some(COMMA | EQ))
 }
 
 /// `@name[, name]* = expr`, assuming `at_image_decl`.
@@ -91,7 +91,7 @@ fn image_decl(p: &mut Parser) {
     p.bump();
     while p.at(COMMA) {
         p.bump();
-        if matches!(p.current(), Some(IDENT | DQ_STRING)) {
+        if matches!(p.current(), Some(IDENT | DQ_STRING | SQ_STRING)) {
             p.bump();
         } else {
             p.error("expected an image name");

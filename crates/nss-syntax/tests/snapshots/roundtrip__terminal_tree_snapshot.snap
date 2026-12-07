@@ -1,0 +1,402 @@
+---
+source: crates/nss-syntax/tests/roundtrip.rs
+expression: "parse(&fixture(\"user/imports/terminal.nss\")).debug_tree()"
+---
+ROOT@0..1246
+  MENU@0..1245
+    IDENT@0..4 "menu"
+    PROP_LIST@4..129
+      L_PAREN@4..5 "("
+      PROPERTY@5..13
+        PROP_NAME@5..9
+          IDENT@5..9 "type"
+        EQ@9..10 "="
+        LITERAL@10..13
+          SQ_STRING@10..13 "'*'"
+      WHITESPACE@13..14 " "
+      PROPERTY@14..64
+        PROP_NAME@14..19
+          IDENT@14..19 "where"
+        EQ@19..20 "="
+        PAREN_EXPR@20..64
+          L_PAREN@20..21 "("
+          BIN_EXPR@21..63
+            BIN_EXPR@21..48
+              NAME_REF@21..30
+                IDENT@21..24 "sel"
+                DOT@24..25 "."
+                IDENT@25..30 "count"
+              WHITESPACE@30..31 " "
+              IDENT@31..33 "or"
+              WHITESPACE@33..34 " "
+              NAME_REF@34..48
+                IDENT@34..37 "wnd"
+                DOT@37..38 "."
+                IDENT@38..48 "is_taskbar"
+            WHITESPACE@48..49 " "
+            IDENT@49..51 "or"
+            WHITESPACE@51..52 " "
+            NAME_REF@52..63
+              IDENT@52..55 "wnd"
+              DOT@55..56 "."
+              IDENT@56..63 "is_edit"
+          R_PAREN@63..64 ")"
+      WHITESPACE@64..65 " "
+      PROPERTY@65..85
+        PROP_NAME@65..70
+          IDENT@65..70 "title"
+        EQ@70..71 "="
+        NAME_REF@71..85
+          IDENT@71..76 "title"
+          DOT@76..77 "."
+          IDENT@77..85 "terminal"
+      WHITESPACE@85..86 " "
+      PROPERTY@86..97
+        PROP_NAME@86..89
+          IDENT@86..89 "sep"
+        EQ@89..90 "="
+        NAME_REF@90..97
+          IDENT@90..93 "sep"
+          DOT@93..94 "."
+          IDENT@94..97 "top"
+      WHITESPACE@97..98 " "
+      PROPERTY@98..128
+        PROP_NAME@98..103
+          IDENT@98..103 "image"
+        EQ@103..104 "="
+        NAME_REF@104..128
+          IDENT@104..108 "icon"
+          DOT@108..109 "."
+          IDENT@109..128 "run_with_powershell"
+      R_PAREN@128..129 ")"
+    WHITESPACE@129..130 " "
+    MENU_BODY@130..1245
+      L_BRACE@130..131 "{"
+      WHITESPACE@131..133 "\n\t"
+      VAR_DECL@133..235
+        DOLLAR@133..134 "$"
+        IDENT@134..147 "tip_run_admin"
+        EQ@147..148 "="
+        ARRAY_EXPR@148..235
+          L_BRACK@148..149 "["
+          BIN_EXPR@149..216
+            BIN_EXPR@149..194
+              LITERAL@149..181
+                DQ_STRING@149..181 "\"\\xE1A7 Press SHIFT k ..."
+              WHITESPACE@181..182 " "
+              PLUS@182..183 "+"
+              WHITESPACE@183..184 " "
+              NAME_REF@184..194
+                IDENT@184..188 "this"
+                DOT@188..189 "."
+                IDENT@189..194 "title"
+            WHITESPACE@194..195 " "
+            PLUS@195..196 "+"
+            WHITESPACE@196..197 " "
+            LITERAL@197..216
+              DQ_STRING@197..216 "\" as administrator\""
+          COMMA@216..217 ","
+          WHITESPACE@217..218 " "
+          NAME_REF@218..229
+            IDENT@218..221 "tip"
+            DOT@221..222 "."
+            IDENT@222..229 "warning"
+          COMMA@229..230 ","
+          WHITESPACE@230..231 " "
+          LITERAL@231..234
+            NUMBER@231..234 "1.0"
+          R_BRACK@234..235 "]"
+      WHITESPACE@235..237 "\n\t"
+      VAR_DECL@237..276
+        DOLLAR@237..238 "$"
+        IDENT@238..247 "has_admin"
+        EQ@247..248 "="
+        BIN_EXPR@248..276
+          CALL_EXPR@248..259
+            NAME_REF@248..257
+              IDENT@248..251 "key"
+              DOT@251..252 "."
+              IDENT@252..257 "shift"
+            ARG_LIST@257..259
+              L_PAREN@257..258 "("
+              R_PAREN@258..259 ")"
+          WHITESPACE@259..260 " "
+          IDENT@260..262 "or"
+          WHITESPACE@262..263 " "
+          CALL_EXPR@263..276
+            NAME_REF@263..274
+              IDENT@263..266 "key"
+              DOT@266..267 "."
+              IDENT@267..274 "rbutton"
+            ARG_LIST@274..276
+              L_PAREN@274..275 "("
+              R_PAREN@275..276 ")"
+      WHITESPACE@276..279 "\n\n\t"
+      LINE_COMMENT@279..302 "// Command Prompt entry"
+      WHITESPACE@302..304 "\n\t"
+      ITEM@304..436
+        IDENT@304..308 "item"
+        PROP_LIST@308..436
+          L_PAREN@308..309 "("
+          PROPERTY@309..335
+            PROP_NAME@309..314
+              IDENT@309..314 "title"
+            EQ@314..315 "="
+            NAME_REF@315..335
+              IDENT@315..320 "title"
+              DOT@320..321 "."
+              IDENT@321..335 "command_prompt"
+          WHITESPACE@335..336 " "
+          PROPERTY@336..353
+            PROP_NAME@336..339
+              IDENT@336..339 "tip"
+            EQ@339..340 "="
+            NAME_REF@340..353
+              IDENT@340..353 "tip_run_admin"
+          WHITESPACE@353..354 " "
+          PROPERTY@354..369
+            PROP_NAME@354..359
+              IDENT@354..359 "admin"
+            EQ@359..360 "="
+            NAME_REF@360..369
+              IDENT@360..369 "has_admin"
+          WHITESPACE@369..370 " "
+          PROPERTY@370..375
+            PROP_NAME@370..375
+              IDENT@370..375 "image"
+          WHITESPACE@375..376 " "
+          PROPERTY@376..435
+            PROP_NAME@376..386
+              IDENT@376..379 "cmd"
+              MINUS@379..380 "-"
+              IDENT@380..386 "prompt"
+            EQ@386..387 "="
+            LITERAL@387..435
+              BT_STRING@387..435 "`/K TITLE Command Pro ..."
+          R_PAREN@435..436 ")"
+      WHITESPACE@436..439 "\n\n\t"
+      LINE_COMMENT@439..466 "// Windows PowerShell ..."
+      WHITESPACE@466..468 "\n\t"
+      ITEM@468..621
+        IDENT@468..472 "item"
+        PROP_LIST@472..621
+          L_PAREN@472..473 "("
+          PROPERTY@473..503
+            PROP_NAME@473..478
+              IDENT@473..478 "title"
+            EQ@478..479 "="
+            NAME_REF@479..503
+              IDENT@479..484 "title"
+              DOT@484..485 "."
+              IDENT@485..503 "windows_powershell"
+          WHITESPACE@503..504 " "
+          PROPERTY@504..519
+            PROP_NAME@504..509
+              IDENT@504..509 "admin"
+            EQ@509..510 "="
+            NAME_REF@510..519
+              IDENT@510..519 "has_admin"
+          WHITESPACE@519..520 " "
+          PROPERTY@520..537
+            PROP_NAME@520..523
+              IDENT@520..523 "tip"
+            EQ@523..524 "="
+            NAME_REF@524..537
+              IDENT@524..537 "tip_run_admin"
+          WHITESPACE@537..538 " "
+          PROPERTY@538..543
+            PROP_NAME@538..543
+              IDENT@538..543 "image"
+          WHITESPACE@543..544 " "
+          PROPERTY@544..564
+            PROP_NAME@544..547
+              IDENT@544..547 "cmd"
+            EQ@547..548 "="
+            LITERAL@548..564
+              SQ_STRING@548..564 "'powershell.exe'"
+          WHITESPACE@564..565 " "
+          PROPERTY@565..620
+            PROP_NAME@565..569
+              IDENT@565..569 "args"
+            EQ@569..570 "="
+            LITERAL@570..620
+              SQ_STRING@570..620 "'-noexit -command Set ..."
+          R_PAREN@620..621 ")"
+      WHITESPACE@621..624 "\n\n\t"
+      LINE_COMMENT@624..642 "// Powershell Core"
+      WHITESPACE@642..644 "\n\t"
+      ITEM@644..784
+        IDENT@644..648 "item"
+        PROP_LIST@648..784
+          L_PAREN@648..649 "("
+          PROPERTY@649..672
+            PROP_NAME@649..654
+              IDENT@649..654 "title"
+            EQ@654..655 "="
+            LITERAL@655..672
+              DQ_STRING@655..672 "\"Powershell Core\""
+          WHITESPACE@672..673 " "
+          PROPERTY@673..688
+            PROP_NAME@673..678
+              IDENT@673..678 "admin"
+            EQ@678..679 "="
+            NAME_REF@679..688
+              IDENT@679..688 "has_admin"
+          WHITESPACE@688..689 " "
+          PROPERTY@689..706
+            PROP_NAME@689..692
+              IDENT@689..692 "tip"
+            EQ@692..693 "="
+            NAME_REF@693..706
+              IDENT@693..706 "tip_run_admin"
+          WHITESPACE@706..707 " "
+          PROPERTY@707..712
+            PROP_NAME@707..712
+              IDENT@707..712 "image"
+          WHITESPACE@712..713 " "
+          PROPERTY@713..727
+            PROP_NAME@713..716
+              IDENT@713..716 "cmd"
+            EQ@716..717 "="
+            LITERAL@717..727
+              SQ_STRING@717..727 "'pwsh.exe'"
+          WHITESPACE@727..728 " "
+          PROPERTY@728..783
+            PROP_NAME@728..732
+              IDENT@728..732 "args"
+            EQ@732..733 "="
+            LITERAL@733..783
+              SQ_STRING@733..783 "'-noexit -command Set ..."
+          R_PAREN@783..784 ")"
+      WHITESPACE@784..787 "\n\n\t"
+      LINE_COMMENT@787..812 "// Windows Terminal e ..."
+      WHITESPACE@812..814 "\n\t"
+      ITEM@814..1019
+        IDENT@814..818 "item"
+        PROP_LIST@818..1019
+          L_PAREN@818..819 "("
+          PROPERTY@819..858
+            PROP_NAME@819..824
+              IDENT@819..824 "where"
+            EQ@824..825 "="
+            CALL_EXPR@825..858
+              NAME_REF@825..839
+                IDENT@825..832 "package"
+                DOT@832..833 "."
+                IDENT@833..839 "exists"
+              ARG_LIST@839..858
+                L_PAREN@839..840 "("
+                LITERAL@840..857
+                  DQ_STRING@840..857 "\"WindowsTerminal\""
+                R_PAREN@857..858 ")"
+          WHITESPACE@858..859 " "
+          PROPERTY@859..887
+            PROP_NAME@859..864
+              IDENT@859..864 "title"
+            EQ@864..865 "="
+            NAME_REF@865..887
+              IDENT@865..870 "title"
+              DOT@870..871 "."
+              IDENT@871..887 "Windows_Terminal"
+          WHITESPACE@887..888 " "
+          PROPERTY@888..905
+            PROP_NAME@888..891
+              IDENT@888..891 "tip"
+            EQ@891..892 "="
+            NAME_REF@892..905
+              IDENT@892..905 "tip_run_admin"
+          WHITESPACE@905..906 " "
+          PROPERTY@906..921
+            PROP_NAME@906..911
+              IDENT@906..911 "admin"
+            EQ@911..912 "="
+            NAME_REF@912..921
+              IDENT@912..921 "has_admin"
+          WHITESPACE@921..922 " "
+          PROPERTY@922..982
+            PROP_NAME@922..927
+              IDENT@922..927 "image"
+            EQ@927..928 "="
+            LITERAL@928..982
+              SQ_STRING@928..982 "'@package.path(\"Windo ..."
+          WHITESPACE@982..983 " "
+          PROPERTY@983..995
+            PROP_NAME@983..986
+              IDENT@983..986 "cmd"
+            EQ@986..987 "="
+            LITERAL@987..995
+              DQ_STRING@987..995 "\"wt.exe\""
+          WHITESPACE@995..996 " "
+          PROPERTY@996..1018
+            PROP_NAME@996..999
+              IDENT@996..999 "arg"
+            EQ@999..1000 "="
+            LITERAL@1000..1018
+              BT_STRING@1000..1018 "`-d \"@sel.path\\.\"`"
+          R_PAREN@1018..1019 ")"
+      WHITESPACE@1019..1022 "\n\n\t"
+      LINE_COMMENT@1022..1033 "// Git Bash"
+      WHITESPACE@1033..1038 "\n    "
+      ITEM@1038..1142
+        IDENT@1038..1042 "item"
+        PROP_LIST@1042..1142
+          L_PAREN@1042..1043 "("
+          PROPERTY@1043..1059
+            PROP_NAME@1043..1048
+              IDENT@1043..1048 "title"
+            EQ@1048..1049 "="
+            LITERAL@1049..1059
+              SQ_STRING@1049..1059 "'Git Bash'"
+          WHITESPACE@1059..1060 " "
+          PROPERTY@1060..1101
+            PROP_NAME@1060..1065
+              IDENT@1060..1065 "image"
+            EQ@1065..1066 "="
+            LITERAL@1066..1101
+              SQ_STRING@1066..1101 "'C:\\Program Files\\Git ..."
+          WHITESPACE@1101..1102 " "
+          PROPERTY@1102..1141
+            PROP_NAME@1102..1105
+              IDENT@1102..1105 "cmd"
+            EQ@1105..1106 "="
+            LITERAL@1106..1141
+              SQ_STRING@1106..1141 "'C:\\Program Files\\Git ..."
+          R_PAREN@1141..1142 ")"
+      WHITESPACE@1142..1145 "\n\n\t"
+      LINE_COMMENT@1145..1151 "// WSL"
+      WHITESPACE@1151..1153 "\n\t"
+      ITEM@1153..1243
+        IDENT@1153..1157 "item"
+        PROP_LIST@1157..1243
+          L_PAREN@1157..1158 "("
+          PROPERTY@1158..1174
+            PROP_NAME@1158..1163
+              IDENT@1158..1163 "title"
+            EQ@1163..1164 "="
+            LITERAL@1164..1174
+              DQ_STRING@1164..1174 "\"Open Wsl\""
+          WHITESPACE@1174..1175 " "
+          PROPERTY@1175..1199
+            PROP_NAME@1175..1180
+              IDENT@1175..1180 "image"
+            EQ@1180..1181 "="
+            LITERAL@1181..1199
+              SQ_STRING@1181..1199 "'@sys.bin\\wsl.exe'"
+          WHITESPACE@1199..1200 " "
+          PROPERTY@1200..1212
+            PROP_NAME@1200..1203
+              IDENT@1200..1203 "cmd"
+            EQ@1203..1204 "="
+            LITERAL@1204..1212
+              DQ_STRING@1204..1212 "\"wt.exe\""
+          WHITESPACE@1212..1213 " "
+          PROPERTY@1213..1242
+            PROP_NAME@1213..1216
+              IDENT@1213..1216 "arg"
+            EQ@1216..1217 "="
+            LITERAL@1217..1242
+              SQ_STRING@1217..1242 "'-d \"@sel.path\\.\" --  ..."
+          R_PAREN@1242..1243 ")"
+      WHITESPACE@1243..1244 "\n"
+      R_BRACE@1244..1245 "}"
+  WHITESPACE@1245..1246 "\n"

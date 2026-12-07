@@ -471,6 +471,16 @@ fn recovery_resyncs_at_section_head() {
 }
 
 #[test]
+fn image_decl_alias_may_be_a_quoted_string() {
+    let src = "@select_all, 'Выбрать все' = 'x'";
+    assert_eq!(count(src, ERROR), 0);
+    assert_eq!(
+        first(src, IMAGE_NAMES).to_string(),
+        "select_all, 'Выбрать все'"
+    );
+}
+
+#[test]
 fn stray_tokens_become_error_and_parsing_resumes() {
     let p = parse("item(title='a') ))) item(title='b')");
     assert_eq!(
