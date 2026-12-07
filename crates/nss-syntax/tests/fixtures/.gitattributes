@@ -1,0 +1,2 @@
+# Fixtures must stay byte-identical (BOMs, line endings) for round-trip tests.
+* -text
