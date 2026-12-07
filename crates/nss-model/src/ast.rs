@@ -97,12 +97,16 @@ fn child_of_kind(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
     node.children().find(|c| c.kind() == kind)
 }
 
-/// Last child node that is an expression (anything after the key / name).
+/// First child node that is an expression (anything other than the key / name
+/// structure). ERROR nodes are not values; they stay reachable via `syntax()`.
 fn expr_child(node: &SyntaxNode) -> Option<SyntaxNode> {
     node.children().find(|c| {
         !matches!(
             c.kind(),
-            SyntaxKind::KEY_PATH | SyntaxKind::IMAGE_NAMES | SyntaxKind::PROP_NAME
+            SyntaxKind::KEY_PATH
+                | SyntaxKind::IMAGE_NAMES
+                | SyntaxKind::PROP_NAME
+                | SyntaxKind::ERROR
         )
     })
 }
@@ -291,7 +295,14 @@ impl VarDecl {
 
 fn unquote(tok: &SyntaxToken) -> String {
     let t = tok.text();
-    let inner = t.get(1..t.len().saturating_sub(1)).unwrap_or("");
+    let quote = t.chars().next().unwrap_or('"');
+    let body = &t[quote.len_utf8().min(t.len())..];
+    // An unterminated literal has no closing quote to drop.
+    let inner = if t.len() > 1 {
+        body.strip_suffix(quote).unwrap_or(body)
+    } else {
+        body
+    };
     if tok.kind() == SyntaxKind::DQ_STRING {
         unescape_dq(inner)
     } else {
