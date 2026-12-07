@@ -1,0 +1,31 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+assertion_line: 32
+expression: "tree(r#\"modify(find=\"pin*\" pos=\"top\" menu=\"Pin/Unpin\")\"#)"
+---
+ROOT@0..46
+  MODIFY@0..46
+    IDENT@0..6 "modify"
+    PROP_LIST@6..46
+      L_PAREN@6..7 "("
+      PROPERTY@7..18
+        PROP_NAME@7..11
+          IDENT@7..11 "find"
+        EQ@11..12 "="
+        LITERAL@12..18
+          DQ_STRING@12..18 "\"pin*\""
+      WHITESPACE@18..19 " "
+      PROPERTY@19..28
+        PROP_NAME@19..22
+          IDENT@19..22 "pos"
+        EQ@22..23 "="
+        LITERAL@23..28
+          DQ_STRING@23..28 "\"top\""
+      WHITESPACE@28..29 " "
+      PROPERTY@29..45
+        PROP_NAME@29..33
+          IDENT@29..33 "menu"
+        EQ@33..34 "="
+        LITERAL@34..45
+          DQ_STRING@34..45 "\"Pin/Unpin\""
+      R_PAREN@45..46 ")"

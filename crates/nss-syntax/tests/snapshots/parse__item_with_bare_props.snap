@@ -1,0 +1,32 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+assertion_line: 10
+expression: "tree(\"item(title='x' admin image cmd='a')\")"
+---
+ROOT@0..35
+  ITEM@0..35
+    IDENT@0..4 "item"
+    PROP_LIST@4..35
+      L_PAREN@4..5 "("
+      PROPERTY@5..14
+        PROP_NAME@5..10
+          IDENT@5..10 "title"
+        EQ@10..11 "="
+        LITERAL@11..14
+          SQ_STRING@11..14 "'x'"
+      WHITESPACE@14..15 " "
+      PROPERTY@15..20
+        PROP_NAME@15..20
+          IDENT@15..20 "admin"
+      WHITESPACE@20..21 " "
+      PROPERTY@21..26
+        PROP_NAME@21..26
+          IDENT@21..26 "image"
+      WHITESPACE@26..27 " "
+      PROPERTY@27..34
+        PROP_NAME@27..30
+          IDENT@27..30 "cmd"
+        EQ@30..31 "="
+        LITERAL@31..34
+          SQ_STRING@31..34 "'a'"
+      R_PAREN@34..35 ")"

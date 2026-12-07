@@ -2,5 +2,7 @@
 
 mod kind;
 pub mod lexer;
+mod parser;
 
 pub use kind::{NssLang, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
+pub use parser::{Parse, SyntaxError, parse};

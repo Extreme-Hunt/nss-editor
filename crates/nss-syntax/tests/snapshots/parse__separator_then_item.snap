@@ -1,0 +1,20 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+assertion_line: 15
+expression: "tree(\"separator\\nitem(title='y')\")"
+---
+ROOT@0..25
+  SEPARATOR@0..9
+    IDENT@0..9 "separator"
+  WHITESPACE@9..10 "\n"
+  ITEM@10..25
+    IDENT@10..14 "item"
+    PROP_LIST@14..25
+      L_PAREN@14..15 "("
+      PROPERTY@15..24
+        PROP_NAME@15..20
+          IDENT@15..20 "title"
+        EQ@20..21 "="
+        LITERAL@21..24
+          SQ_STRING@21..24 "'y'"
+      R_PAREN@24..25 ")"

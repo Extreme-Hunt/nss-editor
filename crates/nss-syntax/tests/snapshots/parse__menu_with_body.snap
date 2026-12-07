@@ -1,0 +1,45 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+assertion_line: 20
+expression: "tree(\"menu(title='m'){ item(title='a') sep(sep=both) }\")"
+---
+ROOT@0..48
+  MENU@0..48
+    IDENT@0..4 "menu"
+    PROP_LIST@4..15
+      L_PAREN@4..5 "("
+      PROPERTY@5..14
+        PROP_NAME@5..10
+          IDENT@5..10 "title"
+        EQ@10..11 "="
+        LITERAL@11..14
+          SQ_STRING@11..14 "'m'"
+      R_PAREN@14..15 ")"
+    MENU_BODY@15..48
+      L_BRACE@15..16 "{"
+      WHITESPACE@16..17 " "
+      ITEM@17..32
+        IDENT@17..21 "item"
+        PROP_LIST@21..32
+          L_PAREN@21..22 "("
+          PROPERTY@22..31
+            PROP_NAME@22..27
+              IDENT@22..27 "title"
+            EQ@27..28 "="
+            LITERAL@28..31
+              SQ_STRING@28..31 "'a'"
+          R_PAREN@31..32 ")"
+      WHITESPACE@32..33 " "
+      SEPARATOR@33..46
+        IDENT@33..36 "sep"
+        PROP_LIST@36..46
+          L_PAREN@36..37 "("
+          PROPERTY@37..45
+            PROP_NAME@37..40
+              IDENT@37..40 "sep"
+            EQ@40..41 "="
+            NAME_REF@41..45
+              IDENT@41..45 "both"
+          R_PAREN@45..46 ")"
+      WHITESPACE@46..47 " "
+      R_BRACE@47..48 "}"

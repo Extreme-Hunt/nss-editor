@@ -1,0 +1,50 @@
+---
+source: crates/nss-syntax/tests/parse.rs
+assertion_line: 25
+expression: "tree(\"item(mode=\\\"single\\\" title='t'){ cmd='a' args='x', cmd='b' }\")"
+---
+ROOT@0..58
+  ITEM@0..58
+    IDENT@0..4 "item"
+    PROP_LIST@4..29
+      L_PAREN@4..5 "("
+      PROPERTY@5..18
+        PROP_NAME@5..9
+          IDENT@5..9 "mode"
+        EQ@9..10 "="
+        LITERAL@10..18
+          DQ_STRING@10..18 "\"single\""
+      WHITESPACE@18..19 " "
+      PROPERTY@19..28
+        PROP_NAME@19..24
+          IDENT@19..24 "title"
+        EQ@24..25 "="
+        LITERAL@25..28
+          SQ_STRING@25..28 "'t'"
+      R_PAREN@28..29 ")"
+    ITEM_BODY@29..58
+      L_BRACE@29..30 "{"
+      WHITESPACE@30..31 " "
+      PROPERTY@31..38
+        PROP_NAME@31..34
+          IDENT@31..34 "cmd"
+        EQ@34..35 "="
+        LITERAL@35..38
+          SQ_STRING@35..38 "'a'"
+      WHITESPACE@38..39 " "
+      PROPERTY@39..47
+        PROP_NAME@39..43
+          IDENT@39..43 "args"
+        EQ@43..44 "="
+        LITERAL@44..47
+          SQ_STRING@44..47 "'x'"
+      COMMA@47..48 ","
+      WHITESPACE@48..49 " "
+      PROPERTY@49..56
+        PROP_NAME@49..52
+          IDENT@49..52 "cmd"
+        EQ@52..53 "="
+        LITERAL@53..56
+          SQ_STRING@53..56 "'b'"
+      WHITESPACE@56..57 " "
+      R_BRACE@57..58 "}"

@@ -7,5 +7,5 @@ edition.workspace = true
 rowan = "0.16"
 
 [dev-dependencies]
-insta = "1"
+insta = { version = "1", default-features = false }
 proptest = "1"
