@@ -109,6 +109,152 @@ fn block_if_else() {
 fn space_before_paren_is_not_call() {
     let p = parse("item(image (title='x'))");
     assert!(p.syntax().descendants().all(|n| n.kind() != CALL_EXPR));
+    assert!(!p.errors().is_empty(), "stray `(` must be reported");
+    let image = p
+        .syntax()
+        .descendants()
+        .find(|n| n.kind() == PROPERTY)
+        .expect("property");
+    assert_eq!(image.to_string(), "image");
+    assert!(image.children().all(|c| c.kind() == PROP_NAME));
+}
+
+fn first(src: &str, kind: nss_syntax::SyntaxKind) -> nss_syntax::SyntaxNode {
+    parse(src)
+        .syntax()
+        .descendants()
+        .find(|n| n.kind() == kind)
+        .unwrap_or_else(|| panic!("no {kind:?} in {src:?}"))
+}
+
+fn count(src: &str, kind: nss_syntax::SyntaxKind) -> usize {
+    parse(src)
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == kind)
+        .count()
+}
+
+fn kid_texts(n: &nss_syntax::SyntaxNode) -> Vec<String> {
+    n.children().map(|c| c.to_string()).collect()
+}
+
+fn kid_kinds(n: &nss_syntax::SyntaxNode) -> Vec<nss_syntax::SyntaxKind> {
+    n.children().map(|c| c.kind()).collect()
+}
+
+#[test]
+fn assignment_is_right_associative() {
+    let n = first("item(args{ a = b = 1 })", ASSIGN_EXPR);
+    assert_eq!(kid_texts(&n), vec!["a", "b = 1"]);
+    assert_eq!(kid_kinds(&n), vec![NAME_REF, ASSIGN_EXPR]);
+}
+
+#[test]
+fn compound_assignment() {
+    assert_eq!(
+        first("item(args{ a += 1 })", ASSIGN_EXPR).to_string(),
+        "a += 1"
+    );
+    assert_eq!(
+        first("item(args{ a -= 1 })", ASSIGN_EXPR).to_string(),
+        "a -= 1"
+    );
+}
+
+#[test]
+fn prefix_operators() {
+    for (src, text) in [
+        ("item(x=!a)", "!a"),
+        ("item(x=-a)", "-a"),
+        ("item(x=~a)", "~a"),
+        ("item(x=not a)", "not a"),
+        ("item(x=NOT a)", "NOT a"),
+    ] {
+        let n = first(src, PREFIX_EXPR);
+        assert_eq!(n.to_string(), text);
+        assert_eq!(kid_kinds(&n), vec![NAME_REF]);
+    }
+}
+
+#[test]
+fn index_postfix() {
+    let n = first("item(x=a[1])", INDEX_EXPR);
+    assert_eq!(kid_texts(&n), vec!["a", "1"]);
+}
+
+#[test]
+fn member_after_call_and_color() {
+    let n = first("item(x=foo().bar)", MEMBER_EXPR);
+    assert_eq!(n.to_string(), "foo().bar");
+    assert_eq!(kid_kinds(&n), vec![CALL_EXPR]);
+
+    let call = first("item(x=#f00.light(2))", CALL_EXPR);
+    assert_eq!(call.to_string(), "#f00.light(2)");
+    assert_eq!(kid_kinds(&call), vec![MEMBER_EXPR, ARG_LIST]);
+    let member = first("item(x=#f00.light(2))", MEMBER_EXPR);
+    assert_eq!(kid_texts(&member), vec!["#f00"]);
+}
+
+#[test]
+fn leading_dot_number() {
+    let p = parse("item(x=.5)");
+    assert!(p.errors().is_empty());
+    assert_eq!(first("item(x=.5)", LITERAL).to_string(), ".5");
+}
+
+#[test]
+fn sigil_names() {
+    let names: Vec<_> = parse("item(x=$name y=@name)")
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == NAME_REF)
+        .map(|n| n.to_string())
+        .collect();
+    assert_eq!(names, vec!["$name", "@name"]);
+}
+
+#[test]
+fn else_if_chain() {
+    let src = "item(args{ if(a){x=1} else if(b){x=2} else {x=3} })";
+    assert_eq!(count(src, ELSE_CLAUSE), 2);
+    assert!(parse(src).errors().is_empty());
+}
+
+#[test]
+fn ternary_is_right_associative() {
+    let n = first("item(x=a ? b : c ? d : e)", TERNARY_EXPR);
+    assert_eq!(kid_kinds(&n), vec![NAME_REF, NAME_REF, TERNARY_EXPR]);
+    assert_eq!(kid_texts(&n)[2], "c ? d : e");
+}
+
+#[test]
+fn property_value_ends_at_eq() {
+    let p = parse("item(title='a' image=b x=c)");
+    assert!(p.errors().is_empty());
+    assert_eq!(
+        p.syntax()
+            .descendants()
+            .filter(|n| n.kind() == PROPERTY)
+            .count(),
+        3
+    );
+    assert!(p.syntax().descendants().all(|n| n.kind() != ASSIGN_EXPR));
+}
+
+#[test]
+fn assignment_allowed_only_in_statement_contexts() {
+    for src in [
+        "item(x=(a = 1))",
+        "item(x=@(a = 1))",
+        "item(args{ a = 1 })",
+        "item(x=f(a = 1))",
+    ] {
+        assert_eq!(count(src, ASSIGN_EXPR), 1, "{src}");
+        assert!(parse(src).errors().is_empty(), "{src}");
+    }
+    // Array elements are property-value context: no assignment.
+    assert_eq!(count("item(x=[a = 1])", ASSIGN_EXPR), 0);
 }
 
 #[test]
