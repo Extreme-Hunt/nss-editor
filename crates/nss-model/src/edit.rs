@@ -28,18 +28,71 @@ impl TextEdit {
     }
 }
 
-/// Apply non-overlapping edits, last position first so offsets stay valid.
-pub fn apply_edits(text: &str, edits: &[TextEdit]) -> String {
-    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
-    sorted.sort_by_key(|e| std::cmp::Reverse(e.range.start()));
-    let mut out = text.to_string();
-    for e in sorted {
-        out.replace_range(
-            usize::from(e.range.start())..usize::from(e.range.end()),
-            &e.insert,
-        );
+/// Why an edit could not be planned or applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    /// Two edits overlap.
+    Overlap,
+    /// A range is past the text or not on a char boundary.
+    OutOfRange,
+    /// The container cannot hold this kind of entry.
+    NotAllowedHere {
+        entry: &'static str,
+        container: &'static str,
+    },
+    /// The entry source is not exactly one entry.
+    InvalidSource,
+    /// `move_entry` across trees; use `move_entry_between`.
+    DifferentFiles,
+    /// `move_entry_between` within one tree; use `move_entry`.
+    SameFile,
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EditError::Overlap => write!(f, "edits overlap"),
+            EditError::OutOfRange => write!(f, "edit range is outside the text"),
+            EditError::NotAllowedHere { entry, container } => {
+                write!(f, "a {entry} cannot go in a {container}")
+            }
+            EditError::InvalidSource => write!(f, "the source is not exactly one entry"),
+            EditError::DifferentFiles => {
+                write!(f, "the entry and the target are in different files")
+            }
+            EditError::SameFile => write!(f, "the entry and the target are in the same file"),
+        }
     }
-    out
+}
+
+impl std::error::Error for EditError {}
+
+/// Apply non-overlapping edits. Edits are validated first (in range, on char
+/// boundaries, no overlap); pure inserts at one offset keep the given order.
+pub fn apply_edits(text: &str, edits: &[TextEdit]) -> Result<String, EditError> {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    // Stable: equal keys (inserts at one offset) keep the caller's order.
+    sorted.sort_by_key(|e| (e.range.start(), e.range.end()));
+    let mut prev_end = 0;
+    for e in &sorted {
+        let (s, end) = (usize::from(e.range.start()), usize::from(e.range.end()));
+        if end > text.len() || !text.is_char_boundary(s) || !text.is_char_boundary(end) {
+            return Err(EditError::OutOfRange);
+        }
+        if s < prev_end {
+            return Err(EditError::Overlap);
+        }
+        prev_end = end;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    for e in sorted {
+        out.push_str(&text[pos..usize::from(e.range.start())]);
+        out.push_str(&e.insert);
+        pos = usize::from(e.range.end());
+    }
+    out.push_str(&text[pos..]);
+    Ok(out)
 }
 
 /// The value to write for a property.

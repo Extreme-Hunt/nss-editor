@@ -18,7 +18,7 @@ fn raw(s: &str) -> NewValue {
 #[test]
 fn replace_value_keeps_everything_else() {
     let src = "// c\nitem(title='a'  image=\\uE115 /* keep */ cmd='x') // tail\n";
-    let out = apply_edits(src, &set_property(&first_item(src), "title", raw("'b'")));
+    let out = apply_edits(src, &set_property(&first_item(src), "title", raw("'b'"))).unwrap();
     assert_eq!(
         out,
         "// c\nitem(title='b'  image=\\uE115 /* keep */ cmd='x') // tail\n"
@@ -29,7 +29,7 @@ fn replace_value_keeps_everything_else() {
 fn alias_name_preserved() {
     let src = "item(text='a')";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "title", raw("'b'"))),
+        apply_edits(src, &set_property(&first_item(src), "title", raw("'b'"))).unwrap(),
         "item(text='b')"
     );
 }
@@ -40,13 +40,15 @@ fn bare_to_valued_and_back() {
     let s1 = apply_edits(
         src,
         &set_property(&first_item(src), "admin", raw("key.shift()")),
-    );
+    )
+    .unwrap();
     assert_eq!(s1, "item(title='a' admin=key.shift())");
     assert_eq!(
         apply_edits(
             &s1,
             &set_property(&first_item(&s1), "admin", NewValue::Bare)
-        ),
+        )
+        .unwrap(),
         src
     );
 }
@@ -58,7 +60,7 @@ fn broken_value_gets_single_assign() {
         ("item(title= )", "title", "item(title='b' )"),
         ("item(title='a' tip=)", "tip", "item(title='a' tip='b')"),
     ] {
-        let out = apply_edits(src, &set_property(&first_item(src), name, raw("'b'")));
+        let out = apply_edits(src, &set_property(&first_item(src), name, raw("'b'"))).unwrap();
         assert_eq!(out, want);
     }
 }
@@ -67,7 +69,7 @@ fn broken_value_gets_single_assign() {
 fn add_to_single_line() {
     let src = "item(title='a')";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "tip", raw("'t'"))),
+        apply_edits(src, &set_property(&first_item(src), "tip", raw("'t'"))).unwrap(),
         "item(title='a' tip='t')"
     );
 }
@@ -79,7 +81,8 @@ fn add_to_multiline_matches_indent() {
         apply_edits(
             src,
             &set_property(&first_item(src), "admin", NewValue::Bare)
-        ),
+        )
+        .unwrap(),
         "item(title='a'\n\t\tcmd='x'\n\t\tadmin)"
     );
 }
@@ -88,7 +91,7 @@ fn add_to_multiline_matches_indent() {
 fn add_to_empty_and_bare_separator() {
     let src = "item()";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "title", raw("'a'"))),
+        apply_edits(src, &set_property(&first_item(src), "title", raw("'a'"))).unwrap(),
         "item(title='a')"
     );
     let src = "separator\nitem(title='a')";
@@ -97,7 +100,7 @@ fn add_to_empty_and_bare_separator() {
         panic!()
     };
     assert_eq!(
-        apply_edits(src, &set_property(&s, "vis", raw("1"))),
+        apply_edits(src, &set_property(&s, "vis", raw("1"))).unwrap(),
         "separator(vis=1)\nitem(title='a')"
     );
 }
@@ -106,12 +109,12 @@ fn add_to_empty_and_bare_separator() {
 fn remove_own_line_and_inline() {
     let src = "item(title='a'\n\tcmd='x'\n\tadmin)";
     assert_eq!(
-        apply_edits(src, &remove_property(&first_item(src), "cmd")),
+        apply_edits(src, &remove_property(&first_item(src), "cmd")).unwrap(),
         "item(title='a'\n\tadmin)"
     );
     let src2 = "item(title='a' admin cmd='x')";
     assert_eq!(
-        apply_edits(src2, &remove_property(&first_item(src2), "admin")),
+        apply_edits(src2, &remove_property(&first_item(src2), "admin")).unwrap(),
         "item(title='a' cmd='x')"
     );
 }
@@ -120,16 +123,16 @@ fn remove_own_line_and_inline() {
 fn remove_first_and_last_and_only() {
     let src = "item(title='a' admin)";
     assert_eq!(
-        apply_edits(src, &remove_property(&first_item(src), "title")),
+        apply_edits(src, &remove_property(&first_item(src), "title")).unwrap(),
         "item(admin)"
     );
     assert_eq!(
-        apply_edits(src, &remove_property(&first_item(src), "admin")),
+        apply_edits(src, &remove_property(&first_item(src), "admin")).unwrap(),
         "item(title='a')"
     );
     let src = "item(title='a')";
     assert_eq!(
-        apply_edits(src, &remove_property(&first_item(src), "text")),
+        apply_edits(src, &remove_property(&first_item(src), "text")).unwrap(),
         "item"
     );
     assert!(remove_property(&first_item(src), "tip").is_empty());
@@ -139,7 +142,7 @@ fn remove_first_and_last_and_only() {
 fn remove_duplicates() {
     let src = "item(title='a' title='b' tip='t')";
     assert_eq!(
-        apply_edits(src, &remove_property(&first_item(src), "title")),
+        apply_edits(src, &remove_property(&first_item(src), "title")).unwrap(),
         "item(tip='t')"
     );
 }
@@ -148,15 +151,15 @@ fn remove_duplicates() {
 fn multibyte_before_edit_point() {
     let src = "item(title='héllo ✓' tip='a')";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "tip", raw("'b'"))),
+        apply_edits(src, &set_property(&first_item(src), "tip", raw("'b'"))).unwrap(),
         "item(title='héllo ✓' tip='b')"
     );
     assert_eq!(
-        apply_edits(src, &remove_property(&first_item(src), "tip")),
+        apply_edits(src, &remove_property(&first_item(src), "tip")).unwrap(),
         "item(title='héllo ✓')"
     );
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "cmd", raw("'c'"))),
+        apply_edits(src, &set_property(&first_item(src), "cmd", raw("'c'"))).unwrap(),
         "item(title='héllo ✓' tip='a' cmd='c')"
     );
 }
@@ -235,12 +238,13 @@ fn crlf_append_and_remove() {
         apply_edits(
             src,
             &set_property(&first_item(src), "admin", NewValue::Bare)
-        ),
+        )
+        .unwrap(),
         "item(title='a'\r\n\tcmd='x'\r\n\tadmin)"
     );
     let src = "item(title='a'\r\n\tcmd='x'\r\n\tadmin)";
     assert_eq!(
-        apply_edits(src, &remove_property(&first_item(src), "cmd")),
+        apply_edits(src, &remove_property(&first_item(src), "cmd")).unwrap(),
         "item(title='a'\r\n\tadmin)"
     );
 }

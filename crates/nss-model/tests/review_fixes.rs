@@ -28,7 +28,7 @@ fn menu_container(src: &str) -> Container {
 fn set_block_valued_property_without_equals() {
     let src = "item(title='a' args{ x = 1 })";
     let edits = set_property(&first_item(src), "args", NewValue::Raw("'z'".into()));
-    let out = apply_edits(src, &edits);
+    let out = apply_edits(src, &edits).unwrap();
     assert_eq!(out, "item(title='a' args='z')");
     assert!(Root::parse(&out).1.is_empty());
 }
@@ -36,14 +36,14 @@ fn set_block_valued_property_without_equals() {
 #[test]
 fn bare_removes_block_value_of_property() {
     let src = "item(title='a' args{ x = 1 })";
-    let out = apply_edits(src, &set_property(&first_item(src), "args", NewValue::Bare));
+    let out = apply_edits(src, &set_property(&first_item(src), "args", NewValue::Bare)).unwrap();
     assert_eq!(out, "item(title='a' args)");
 }
 
 #[test]
 fn append_property_goes_after_trailing_comment() {
     let src = "item(\n\ttitle='a'\n\tcmd='b' // run\n)";
-    let out = apply_edits(src, &set_property(&first_item(src), "vis", NewValue::Bare));
+    let out = apply_edits(src, &set_property(&first_item(src), "vis", NewValue::Bare)).unwrap();
     assert_eq!(out, "item(\n\ttitle='a'\n\tcmd='b' // run\n\tvis\n)");
 }
 
@@ -53,13 +53,14 @@ fn insert_trims_one_trailing_newline() {
     let want = "menu(title='m'){\n\titem(title='a')\n\titem(title='b')\n}\n";
     for tail in ["\n", "\r\n"] {
         let entry = format!("item(title='b'){tail}");
-        let out = apply_edits(src, &insert_entry(&menu_container(src), 1, &entry));
+        let out =
+            apply_edits(src, &insert_entry(&menu_container(src), 1, &entry).unwrap()).unwrap();
         assert_eq!(out, want, "tail {tail:?}");
     }
 }
 
 #[test]
-fn move_across_files_returns_no_edits() {
+fn move_across_files_is_an_error() {
     let a = "menu(title='m'){\n\titem(title='a')\n}\n";
     let b = "menu(title='n'){\n\titem(title='b')\n}\n";
     let (root_a, _) = Root::parse(a);
@@ -68,7 +69,16 @@ fn move_across_files_returns_no_edits() {
     };
     let item = menu_a.body().remove(0);
     // Applying either plan would mix one tree's offsets with the other file's text.
-    assert!(move_entry(&item, &menu_container(b), 0).is_empty());
-    assert!(move_entry(&item, &menu_container(b), 1).is_empty());
-    assert!(move_entry(&item, &Container::Root(Root::parse(b).0), 0).is_empty());
+    assert_eq!(
+        move_entry(&item, &menu_container(b), 0),
+        Err(EditError::DifferentFiles)
+    );
+    assert_eq!(
+        move_entry(&item, &menu_container(b), 1),
+        Err(EditError::DifferentFiles)
+    );
+    assert_eq!(
+        move_entry(&item, &Container::Root(Root::parse(b).0), 0),
+        Err(EditError::DifferentFiles)
+    );
 }

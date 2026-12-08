@@ -131,7 +131,7 @@ fn edits_never_panic_and_preserve_content() {
                 let es = entries_of(c);
                 for idx in sample(es.len() + 1, per_container) {
                     let ins = "item(title='zz' cmd='q')";
-                    let out = apply_edits(&src, &insert_entry(c, idx, ins));
+                    let out = apply_edits(&src, &insert_entry(c, idx, ins).unwrap()).unwrap();
                     let mut want = base_sig.clone();
                     want.extend(signature(ins));
                     want.sort_unstable();
@@ -139,20 +139,19 @@ fn edits_never_panic_and_preserve_content() {
                 }
                 let picked = sample(es.len(), per_container);
                 for (ei, e) in es.iter().enumerate().filter(|(i, _)| picked.contains(i)) {
-                    let out = apply_edits(&src, &delete_entry(e));
+                    let out = apply_edits(&src, &delete_entry(e)).unwrap();
                     report(format!("delete c{ci} e{ei}"), &out, None);
                     for (ti, t) in cs
                         .iter()
                         .enumerate()
                         .filter(|(ti, _)| targets.contains(ti) || *ti == ci)
                     {
-                        let into_menu = matches!(t, Container::Menu(_));
-                        if into_menu && matches!(e, Entry::Section(_) | Entry::Assign(_)) {
+                        if !allowed_in(e.kind_name(), t) {
                             continue;
                         }
                         let n = entries_of(t).len();
                         for idx in [0, n / 2, n] {
-                            let out = apply_edits(&src, &move_entry(e, t, idx));
+                            let out = apply_edits(&src, &move_entry(e, t, idx).unwrap()).unwrap();
                             report(
                                 format!("move c{ci} e{ei} -> c{ti} @{idx}"),
                                 &out,
@@ -167,7 +166,7 @@ fn edits_never_panic_and_preserve_content() {
                             ("image", NewValue::Raw("\\uE0AA".into())),
                             ("cmd", NewValue::Raw("'x'".into())),
                         ] {
-                            let out = apply_edits(&src, &set(name, v));
+                            let out = apply_edits(&src, &set(name, v)).unwrap();
                             report(format!("set {name} c{ci} e{ei}"), &out, None);
                         }
                     }
@@ -178,7 +177,7 @@ fn edits_never_panic_and_preserve_content() {
                         _ => None,
                     };
                     if let Some(removal) = removal {
-                        let out = apply_edits(&src, &removal);
+                        let out = apply_edits(&src, &removal).unwrap();
                         report(format!("remove c{ci} e{ei}"), &out, None);
                     }
                 }

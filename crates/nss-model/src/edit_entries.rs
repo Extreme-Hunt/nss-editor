@@ -5,7 +5,7 @@
 //! into one replacement, so `apply_edits` ordering never matters.
 
 use crate::ast::{AstNode, Entry, Menu, Root};
-use crate::edit::TextEdit;
+use crate::edit::{EditError, TextEdit};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::{TextRange, TextSize};
 
@@ -24,12 +24,33 @@ impl Container {
         }
     }
 
+    fn kind_name(&self) -> &'static str {
+        match self {
+            Container::Root(_) => "root",
+            Container::Menu(_) => "menu",
+        }
+    }
+
     fn entries(&self) -> Vec<Entry> {
         match self {
             Container::Root(r) => r.entries().collect(),
             Container::Menu(m) => m.body(),
         }
     }
+}
+
+/// Whether `container` may hold an entry of `entry_kind` (an
+/// `Entry::kind_name`). A menu body takes no sections, assignments or images.
+pub fn allowed_in(entry_kind: &'static str, container: &Container) -> bool {
+    match container {
+        Container::Root(_) => true,
+        Container::Menu(_) => !matches!(entry_kind, "section" | "assign" | "image" | "error"),
+    }
+}
+
+/// True when both nodes belong to one tree (rowan nodes compare by identity).
+fn same_tree(a: &SyntaxNode, b: &SyntaxNode) -> bool {
+    a.ancestors().last() == b.ancestors().last()
 }
 
 /// `"\r\n"` if the first newline in the file is CRLF, otherwise `"\n"`.
@@ -267,18 +288,40 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
 /// the container; pass the entry count to append. A comment block directly
 /// above the entry at `index` stays glued to that entry. Lines of `entry_src`
 /// that start inside a multi-line string literal are not indented.
-pub fn insert_entry(c: &Container, index: usize, entry_src: &str) -> Vec<TextEdit> {
-    let text = full_text(c.node());
-    let Some(plan) = plan_insert(c, index, &text) else {
-        return Vec::new();
-    };
-    let nl = newline_style(&text);
+///
+/// Fails with `InvalidSource` unless `entry_src` is exactly one entry, and with
+/// `NotAllowedHere` when the container cannot hold that kind of entry.
+pub fn insert_entry(
+    c: &Container,
+    index: usize,
+    entry_src: &str,
+) -> Result<Vec<TextEdit>, EditError> {
     // One trailing newline is a line terminator, not an extra blank line.
     let entry_src = entry_src
         .strip_suffix("\r\n")
         .or_else(|| entry_src.strip_suffix('\n'))
         .unwrap_or(entry_src);
-    let strings = string_ranges(Root::parse(entry_src).0.syntax());
+    let (parsed, _) = Root::parse(entry_src);
+    let mut parsed_entries = parsed.entries();
+    let (Some(parsed_entry), None) = (parsed_entries.next(), parsed_entries.next()) else {
+        return Err(EditError::InvalidSource);
+    };
+    let kind = parsed_entry.kind_name();
+    if kind == "error" {
+        return Err(EditError::InvalidSource);
+    }
+    if !allowed_in(kind, c) {
+        return Err(EditError::NotAllowedHere {
+            entry: kind,
+            container: c.kind_name(),
+        });
+    }
+    let text = full_text(c.node());
+    let Some(plan) = plan_insert(c, index, &text) else {
+        return Ok(Vec::new());
+    };
+    let nl = newline_style(&text);
+    let strings = string_ranges(parsed.syntax());
     let mut offset = 0;
     let body = entry_src
         .split('\n')
@@ -294,10 +337,10 @@ pub fn insert_entry(c: &Container, index: usize, entry_src: &str) -> Vec<TextEdi
         })
         .collect::<Vec<_>>()
         .join(nl);
-    vec![edit(
+    Ok(vec![edit(
         plan.range,
         format!("{}{body}{}", plan.lead, plan.trail),
-    )]
+    )])
 }
 
 /// A way to delete an entry: the range, whether it covers whole lines, and a
@@ -391,15 +434,58 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
     a.0 < b.1 && b.0 < a.1
 }
 
+/// The text to insert at `plan` for `e` (read from `src`, the text of `e`'s
+/// tree) when the deletion `del` removes `e`. `target_text` is the file the plan
+/// was made for; its line ending is used for a split-off comment.
+fn moved_text(
+    e: &Entry,
+    src: &str,
+    del: &DeletePlan,
+    plan: &InsertPlan,
+    target_text: &str,
+) -> String {
+    let s = range_of(e.syntax().text_range()).0;
+    let from = if del.whole_line { del.range.0 } else { s };
+    let mut body = reindented(e, src, from, &plan.indent);
+    let mut trail = plan.trail.clone();
+    if let Some(comment) = &del.comment {
+        body.push(' ');
+        body.push_str(comment);
+    }
+    if plan.inline && (del.comment.is_some() || from < line_start(src, s)) {
+        // A `//` comment must not swallow what follows on the line.
+        trail = format!(
+            "{}{}",
+            newline_style(target_text),
+            line_indent(target_text, plan.range.0)
+        );
+    }
+    format!("{}{body}{trail}", plan.lead)
+}
+
+fn not_allowed(e: &Entry, target: &Container) -> EditError {
+    EditError::NotAllowedHere {
+        entry: e.kind_name(),
+        container: target.kind_name(),
+    }
+}
+
 /// Move `e` so it becomes entry `index` of `target` (counted in the original
 /// text, so when `e` is in `target` its own slot counts). Returns no edits when
 /// `target` is `e` or inside it, or when the slot is `e`'s own position or the
-/// one right after it, or when `target` is in another file (a tree with different text).
-/// The comment block attached above `e` and a trailing
-/// `//` comment travel with it.
-pub fn move_entry(e: &Entry, target: &Container, index: usize) -> Vec<TextEdit> {
+/// one right after it. Fails with `DifferentFiles` when `target` is in another
+/// tree (use [`move_entry_between`]) and `NotAllowedHere` when the target
+/// cannot hold `e`. The comment block attached above `e` and a trailing `//`
+/// comment travel with it.
+pub fn move_entry(e: &Entry, target: &Container, index: usize) -> Result<Vec<TextEdit>, EditError> {
+    if !same_tree(e.syntax(), target.node()) {
+        return Err(EditError::DifferentFiles);
+    }
+    if !allowed_in(e.kind_name(), target) {
+        return Err(not_allowed(e, target));
+    }
     if target.node().ancestors().any(|a| a == *e.syntax()) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let siblings = target.entries();
     if let Some(own) = siblings
@@ -407,43 +493,62 @@ pub fn move_entry(e: &Entry, target: &Container, index: usize) -> Vec<TextEdit> 
         .position(|x| x.syntax().text_range() == e.syntax().text_range())
         && (own..=own + 1).contains(&index.min(siblings.len()))
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let text = full_text(e.syntax());
-    // Cross-file moves would apply one file's offsets to another file's text; they need a
-    // future two-file API (delete in one source, insert in the other), so plan nothing.
-    // Trees count as one file when their text is identical.
-    if full_text(target.node()) != text {
-        return Vec::new();
-    }
     let Some(plan) = plan_insert(target, index, &text) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let s = range_of(e.syntax().text_range()).0;
     for del in delete_plans(e, &text, true) {
-        let from = if del.whole_line { del.range.0 } else { s };
-        let mut body = reindented(e, &text, from, &plan.indent);
-        let mut trail = plan.trail.clone();
-        if let Some(comment) = &del.comment {
-            body.push(' ');
-            body.push_str(comment);
-        }
-        if plan.inline && (del.comment.is_some() || from < line_start(&text, s)) {
-            // A `//` comment must not swallow what follows on the line.
-            trail = format!(
-                "{}{}",
-                newline_style(&text),
-                line_indent(&text, plan.range.0)
-            );
-        }
-        let insert = edit(plan.range, format!("{}{body}{trail}", plan.lead));
+        let insert = moved_text(e, &text, &del, &plan, &text);
         if plan.range.0 == plan.range.1 && plan.range.0 == del.range.0 {
             // Same start: one replacement keeps the result order-independent.
-            return vec![edit(del.range, insert.insert)];
+            return Ok(vec![edit(del.range, insert)]);
         }
         if !overlaps(plan.range, del.range) {
-            return vec![edit(del.range, String::new()), insert];
+            return Ok(vec![
+                edit(del.range, String::new()),
+                edit(plan.range, insert),
+            ]);
         }
     }
-    Vec::new()
+    Ok(Vec::new())
+}
+
+/// The edits for a move between two files: apply `source` to the entry's file
+/// and `target` to the target's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMove {
+    pub source: Vec<TextEdit>,
+    pub target: Vec<TextEdit>,
+}
+
+/// Move `e` into `target` in another file. Like [`move_entry`], the attached
+/// comment block and a trailing `//` comment travel with the entry. Fails with
+/// `SameFile` when both are in one tree.
+pub fn move_entry_between(
+    e: &Entry,
+    target: &Container,
+    index: usize,
+) -> Result<FileMove, EditError> {
+    if same_tree(e.syntax(), target.node()) {
+        return Err(EditError::SameFile);
+    }
+    if !allowed_in(e.kind_name(), target) {
+        return Err(not_allowed(e, target));
+    }
+    let src = full_text(e.syntax());
+    let target_text = full_text(target.node());
+    let Some(plan) = plan_insert(target, index, &target_text) else {
+        return Ok(FileMove {
+            source: Vec::new(),
+            target: Vec::new(),
+        });
+    };
+    let del = delete_plans(e, &src, true).remove(0);
+    let insert = moved_text(e, &src, &del, &plan, &target_text);
+    Ok(FileMove {
+        source: vec![edit(del.range, String::new())],
+        target: vec![edit(plan.range, insert)],
+    })
 }
