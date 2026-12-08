@@ -3,7 +3,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use eframe::egui::{Key, Modifiers, ViewportCommand};
+use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::Queryable;
 
 #[test]
@@ -326,4 +326,60 @@ fn enter_in_lf_file_stays_lf() {
     harness.key_press(Key::Enter);
     harness.run();
     assert_eq!(active_text(&harness), "a\n\nb\n");
+}
+
+/// A CRLF file `text` open, with the cursor at `byte`.
+fn crlf_at(text: &'static [u8], byte: usize) -> (tempfile::TempDir, H) {
+    let (td, mut harness) = project(&[("shell.nss", text)]);
+    open_in_tree(&mut harness, "shell.nss");
+    harness.state_mut().set_cursor_byte(byte);
+    harness.run();
+    (td, harness)
+}
+
+fn type_char(harness: &mut H, s: &str) {
+    harness.event(egui::Event::Text(s.into()));
+    harness.run();
+}
+
+#[test]
+fn typing_after_end_stays_on_the_line() {
+    let (_td, mut harness) = crlf_at(b"a\r\nb\r\n", 0);
+    // End puts egui's cursor between the invisible "\r" and the "\n".
+    harness.key_press(Key::End);
+    harness.run();
+    type_char(&mut harness, "x");
+    assert_eq!(active_text(&harness), "ax\r\nb\r\n");
+}
+
+#[test]
+fn backspace_after_end_deletes_the_last_visible_char() {
+    let (_td, mut harness) = crlf_at(b"ab\r\nc\r\n", 0);
+    harness.key_press(Key::End);
+    harness.run();
+    harness.key_press(Key::Backspace);
+    harness.run();
+    assert_eq!(active_text(&harness), "a\r\nc\r\n");
+}
+
+#[test]
+fn enter_over_selection_to_line_end_loses_no_line() {
+    let (_td, mut harness) = crlf_at(b"ab\r\ncd\r\n", 1);
+    // Selects "b" up to the line end (egui's selection ends after the "\r").
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::End);
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(active_text(&harness), "a\r\n\r\ncd\r\n");
+}
+
+#[test]
+fn right_arrow_crosses_a_crlf_line_end() {
+    let (_td, mut harness) = crlf_at(b"a\r\nb\r\n", 0);
+    harness.key_press(Key::End);
+    harness.run();
+    harness.key_press(Key::ArrowRight);
+    harness.run();
+    type_char(&mut harness, "y");
+    assert_eq!(active_text(&harness), "a\r\nyb\r\n");
 }

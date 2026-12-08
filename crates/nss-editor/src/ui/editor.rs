@@ -6,6 +6,7 @@ use std::time::Instant;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, TextBuffer};
 use nss_model::diagnostics::{Diagnostic, Severity};
+use nss_model::edit_entries::newline_style;
 use rowan::{TextRange, TextSize};
 
 use crate::app::App;
@@ -106,7 +107,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         }
     }
 
-    let mut cursor = output.cursor_range.map(|r| r.primary.index.0);
+    let mut range = output.cursor_range;
+    let mut store = false;
     let mut edited = false;
     if output.response.changed()
         && let Some(doc) = ws.doc(&path)
@@ -114,25 +116,60 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     {
         // A CRLF file keeps CRLF: the buffer is repaired in place, so it stays
         // byte-identical to the document and needs no offset mapping.
-        let (fixed, at) = keep_crlf(doc.text(), &buf, cursor.unwrap_or(0));
+        let cursor = range.map_or(0, |r| r.primary.index.0);
+        let (fixed, at) = keep_crlf(doc.text(), &buf, cursor);
         if fixed != buf {
             buf = fixed;
-            if cursor.is_some() {
-                let mut state = output.state;
-                state
-                    .cursor
-                    .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
-                state.store(ui.ctx(), id);
-                cursor = Some(at);
+            if range.is_some() {
+                range = Some(CCursorRange::one(CCursor::new(at)));
+                store = true;
             }
         }
         edited = doc.text() != buf;
     }
-    app.cursor = cursor.map(|c| (path.clone(), char_to_byte(&buf, c)));
+    // No cursor rests between a "\r" and its "\n" (where End, a click past
+    // the line end or Left from the next line put it, as egui draws "\r" with
+    // no width): an edit there would split the pair. It moves before the "\r",
+    // or past the "\n" when Right moved it in.
+    if let Some(r) = range
+        && newline_style(&buf) == "\r\n"
+    {
+        let forward = ui.input(|i| i.key_pressed(egui::Key::ArrowRight));
+        let snapped = CCursorRange {
+            primary: off_crlf(&buf, r.primary, forward),
+            secondary: off_crlf(&buf, r.secondary, forward),
+            ..r
+        };
+        if snapped != r {
+            range = Some(snapped);
+            store = true;
+        }
+    }
+    if store {
+        let mut state = output.state;
+        state.cursor.set_char_range(range);
+        state.store(ui.ctx(), id);
+    }
+    app.cursor = range.map(|r| (path.clone(), char_to_byte(&buf, r.primary.index.0)));
     if edited && let Some(doc) = ws.doc_mut(&path) {
         doc.set_text(buf, EditKind::Typing, now);
         ws.edited(now);
     }
+}
+
+/// `c`, or the nearest position outside the `"\r\n"` it splits: before the
+/// `"\r"`, or after the `"\n"` when `forward`.
+fn off_crlf(text: &str, c: CCursor, forward: bool) -> CCursor {
+    let b = char_to_byte(text, c.index.0);
+    let bytes = text.as_bytes();
+    if b == 0 || bytes[b - 1] != b'\r' || bytes.get(b) != Some(&b'\n') {
+        return c;
+    }
+    CCursor::new(if forward {
+        c.index.0 + 1
+    } else {
+        c.index.0 - 1
+    })
 }
 
 /// The messages of the diagnostics covering `byte`. A range may be stale (from

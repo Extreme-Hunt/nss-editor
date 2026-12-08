@@ -232,14 +232,18 @@ pub fn keep_crlf(old: &str, new: &str, cursor: usize) -> (String, usize) {
     }
     let end = n.len() - suffix;
     let old_end = o.len() - suffix;
+    // Only an edit that removed text can have cut a "\r\n" in half; a pure
+    // insertion never drops a neighbour.
+    let removed = old_end > start;
     // The edit took the "\n" after the "\r" just before it ...
-    let lone_cr_before = start > 0
+    let lone_cr_before = removed
+        && start > 0
         && n[start - 1] == b'\r'
         && o.get(start) == Some(&b'\n')
         && n.get(start) != Some(&b'\n');
     // ... or the "\r" before the "\n" just after it.
-    let lone_lf_after = n.get(end) == Some(&b'\n')
-        && old_end > 0
+    let lone_lf_after = removed
+        && n.get(end) == Some(&b'\n')
         && o[old_end - 1] == b'\r'
         && (end == 0 || n[end - 1] != b'\r');
 

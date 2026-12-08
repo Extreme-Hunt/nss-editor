@@ -240,3 +240,31 @@ fn keep_crlf_leaves_lf_files_and_untouched_text_alone() {
         ("a\r\nb\rc\ndx".to_string(), 9)
     );
 }
+
+#[test]
+fn keep_crlf_pure_insertion_never_drops_a_neighbour() {
+    // Typed with the cursor between "\r" and "\n" (the editor snaps the
+    // cursor away from there, so this is the helper's last line of defence):
+    // the line break is not joined away.
+    let (text, cursor) = keep_crlf("a\r\nb", "a\rx\nb", 3);
+    assert!(text.contains('x') && text.contains('\n'), "{text:?}");
+    assert_eq!(text, "a\rx\nb");
+    assert_eq!(cursor, 3);
+}
+
+#[test]
+fn keep_crlf_at_the_snapped_line_end() {
+    // The editor's cursor sits before the "\r" at the end of a line.
+    // Typing "x" there.
+    assert_eq!(
+        keep_crlf("a\r\nb", "ax\r\nb", 2),
+        ("ax\r\nb".to_string(), 2)
+    );
+    // Backspace there deletes the last visible char.
+    assert_eq!(keep_crlf("a\r\nb", "\r\nb", 0), ("\r\nb".to_string(), 0));
+    // Enter over "b" (the selection "b\r" snapped to before the "\r").
+    assert_eq!(
+        keep_crlf("ab\r\ncd", "a\n\r\ncd", 2),
+        ("a\r\n\r\ncd".to_string(), 3)
+    );
+}
