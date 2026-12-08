@@ -3,6 +3,19 @@
 use super::{Parser, expr, props};
 use crate::SyntaxKind::{self, *};
 
+/// The keywords that start an entry, and the node kind each one starts.
+pub(crate) const ENTRY_KEYWORDS: [(&str, SyntaxKind); 9] = [
+    ("item", ITEM),
+    ("menu", MENU),
+    ("separator", SEPARATOR),
+    ("sep", SEPARATOR),
+    ("modify", MODIFY),
+    ("set", MODIFY),
+    ("update", MODIFY),
+    ("change", MODIFY),
+    ("remove", REMOVE),
+];
+
 /// The entry node kind introduced by the current token, if it is an entry head.
 /// At top level, an entry keyword followed by `{`, `=`, `:` or `.` is a section
 /// key (`item.radius = 3`), not an entry: Shell entries need `(`.
@@ -14,20 +27,10 @@ fn entry_head(p: &Parser, in_body: bool) -> Option<SyntaxKind> {
         return None;
     }
     let t = p.current_text();
-    let is = |s: &str| t.eq_ignore_ascii_case(s);
-    if is("item") {
-        Some(ITEM)
-    } else if is("menu") {
-        Some(MENU)
-    } else if is("separator") || is("sep") {
-        Some(SEPARATOR)
-    } else if ["modify", "set", "update", "change"].iter().any(|k| is(k)) {
-        Some(MODIFY)
-    } else if is("remove") {
-        Some(REMOVE)
-    } else {
-        None
-    }
+    ENTRY_KEYWORDS
+        .iter()
+        .find(|(kw, _)| t.eq_ignore_ascii_case(kw))
+        .map(|&(_, kind)| kind)
 }
 
 /// True when the current token can begin an entry (including forms parsed later).

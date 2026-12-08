@@ -301,19 +301,10 @@ impl<'t> Parser<'t> {
     /// True at a line-leading entry keyword followed by `(`, e.g. `item(`. Used to end an
     /// unclosed property list while the user is still typing it.
     pub(crate) fn at_entry_start(&self) -> bool {
-        const ENTRIES: [&str; 9] = [
-            "item",
-            "menu",
-            "separator",
-            "sep",
-            "modify",
-            "set",
-            "update",
-            "change",
-            "remove",
-        ];
         self.at(SyntaxKind::IDENT)
-            && ENTRIES.iter().any(|kw| self.at_ident(kw))
+            && entries::ENTRY_KEYWORDS
+                .iter()
+                .any(|(kw, _)| self.at_ident(kw))
             && self.nth(1) == Some(SyntaxKind::L_PAREN)
             && self.at_line_start()
     }
