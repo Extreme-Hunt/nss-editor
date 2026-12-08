@@ -105,18 +105,17 @@ fn segments_cover_text() {
 
     // Rebuild the inner text from the ranges plus the delimiters.
     let mut rebuilt = String::new();
-    let mut exprs = 0;
     for s in &segs {
         match s {
             InterpSegment::Text(r) => rebuilt.push_str(&tok[r.clone()]),
             InterpSegment::At => rebuilt.push_str("@@"),
             InterpSegment::Expr(r) => {
-                exprs += 1;
-                if exprs == 1 {
+                if tok[..r.start].ends_with("@(") {
+                    rebuilt.push_str(&format!("@({})", &tok[r.clone()]));
+                } else {
+                    assert!(tok[..r.start].ends_with('@'));
                     rebuilt.push('@');
                     rebuilt.push_str(&tok[r.clone()]);
-                } else {
-                    rebuilt.push_str(&format!("@({})", &tok[r.clone()]));
                 }
             }
             InterpSegment::Block(r) => rebuilt.push_str(&format!("@{{{}}}", &tok[r.clone()])),
@@ -158,8 +157,30 @@ fn segments_handle_odd_strings() {
     assert!(interp_segments("''").is_empty());
     let tok = "'@\"abc";
     assert!(matches!(&interp_segments(tok)[0], InterpSegment::Str(r) if &tok[r.clone()] == "abc"));
-    let tok = "'@(x'";
-    assert!(matches!(&interp_segments(tok)[0], InterpSegment::Expr(_)));
+}
+
+/// Unclosed groups run to the end of the token: the inner range keeps everything the
+/// scanner consumed, even when the last char happens to equal the closer.
+#[test]
+fn unclosed_groups_keep_their_whole_body() {
+    let expr = |tok: &str| match &interp_segments(tok)[..] {
+        [InterpSegment::Expr(r)] => tok[r.clone()].to_string(),
+        other => panic!("{tok}: {other:?}"),
+    };
+    assert_eq!(expr("'@((a)"), "(a)");
+    assert_eq!(expr("'@(x'"), "x'");
+    let block = |tok: &str| match &interp_segments(tok)[..] {
+        [InterpSegment::Block(r)] => tok[r.clone()].to_string(),
+        other => panic!("{tok}: {other:?}"),
+    };
+    assert_eq!(block("'@{{a}"), "{a}");
+    // A closed group drops exactly its closer.
+    assert_eq!(expr("'@((a))'"), "(a)");
+    // An unterminated `@"` stops before the newline and keeps its whole body.
+    let tok = "'@\"a\\\n";
+    assert!(
+        matches!(&interp_segments(tok)[..], [InterpSegment::Str(r), ..] if &tok[r.clone()] == "a\\")
+    );
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

@@ -203,17 +203,11 @@ fn interpolation(s: &str, depth: usize) -> (usize, Interp) {
     match c {
         '@' => (2, Interp::At),
         '"' => {
-            let n = dq_string(after);
-            let body = &after[1..n];
-            // A closing quote preceded by an odd number of backslashes is escaped.
-            let escapes = body.len() - body.trim_end_matches('\\').len();
-            let closed = n >= 2 && body.ends_with('"') && escapes.is_multiple_of(2);
+            let (n, closed) = dq_scan(after);
             (1 + n, Interp::Str(2..1 + n - usize::from(closed)))
         }
         '(' | '{' => {
-            let n = group_len(after, depth);
-            let close = if c == '(' { ')' } else { '}' };
-            let closed = n >= 2 && after[..n].ends_with(close);
+            let (n, closed) = group_scan(after, depth);
             let inner = 2..1 + n - usize::from(closed);
             (
                 1 + n,
@@ -249,8 +243,13 @@ fn interpolation(s: &str, depth: usize) -> (usize, Interp) {
 /// Length of the balanced group starting at the opening bracket of `s`, skipping nested
 /// strings; the whole of `s` if it never closes.
 fn group_len(s: &str, nesting: usize) -> usize {
+    group_scan(s, nesting).0
+}
+
+/// Like `group_len`, also reporting whether the group's closing bracket was found.
+fn group_scan(s: &str, nesting: usize) -> (usize, bool) {
     if nesting >= MAX_NESTING {
-        return s.len();
+        return (s.len(), false);
     }
     let open = s.chars().next().expect("group_len on empty input");
     let close = match open {
@@ -267,7 +266,7 @@ fn group_len(s: &str, nesting: usize) -> usize {
         } else if c == close {
             depth -= 1;
             if depth == 0 {
-                return i + step;
+                return (i + step, true);
             }
         } else if matches!(c, '"' | '\'' | '`') {
             // A string glued to the end of an operand (`a'`, `)'`) cannot be a valid nested
@@ -277,7 +276,7 @@ fn group_len(s: &str, nesting: usize) -> usize {
                 .next_back()
                 .is_some_and(|p| p.is_ascii_alphanumeric() || matches!(p, '_' | ')' | ']' | '}'));
             if glued {
-                return s.len();
+                return (s.len(), false);
             }
             step = if c == '"' {
                 dq_string(&s[i..])
@@ -287,27 +286,32 @@ fn group_len(s: &str, nesting: usize) -> usize {
         }
         i += step;
     }
-    s.len()
+    (s.len(), false)
 }
 
 /// Length of a double-quoted string: backslash escapes the next char, and an
 /// unterminated string ends before a newline or EOF.
 fn dq_string(s: &str) -> usize {
+    dq_scan(s).0
+}
+
+/// Like `dq_string`, also reporting whether the closing quote was found.
+fn dq_scan(s: &str) -> (usize, bool) {
     let mut chars = s.char_indices().skip(1);
     while let Some((i, c)) = chars.next() {
         match c {
-            '"' => return i + 1,
-            '\n' => return i,
+            '"' => return (i + 1, true),
+            '\n' => return (i, false),
             '\\' => {
                 // The escaped char is consumed, unless it is a newline (which still ends the string).
                 if let Some((j, '\n')) = chars.next() {
-                    return j;
+                    return (j, false);
                 }
             }
             _ => {}
         }
     }
-    s.len()
+    (s.len(), false)
 }
 
 fn punct(c: char, next: Option<char>, c_len: usize) -> (SyntaxKind, usize) {
