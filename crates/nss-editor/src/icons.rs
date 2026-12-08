@@ -5,7 +5,11 @@
 use crate::fonts::FontIndex;
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use nss_preview::IconSource;
+use resvg::usvg;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::fmt::{self, Write as _};
+use std::hash::Hasher;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Largest icon edge produced.
@@ -13,10 +17,13 @@ const MAX_SIZE: u32 = 256;
 /// Largest SVG or image file read.
 const MAX_FILE: u64 = 16 << 20;
 const MAX_SVG: usize = 2 << 20;
+/// Decoded image limits: edge in pixels and total decoder allocation in bytes.
+const MAX_IMAGE_EDGE: u32 = 4096;
+const MAX_IMAGE_ALLOC: u64 = 64 << 20;
 
 #[derive(Default)]
 pub struct IconCache {
-    textures: HashMap<String, Option<TextureHandle>>,
+    textures: HashMap<u64, Option<TextureHandle>>,
     attempts: usize,
 }
 
@@ -36,7 +43,7 @@ impl IconCache {
             _ => {}
         }
         let size = size_px.clamp(1, MAX_SIZE);
-        let key = format!("{size}:{src:?}");
+        let key = cache_key(src, size);
         if let Some(hit) = self.textures.get(&key) {
             return hit.clone();
         }
@@ -46,6 +53,11 @@ impl IconCache {
             .map(|img| ctx.load_texture("nss-icon", img, TextureOptions::LINEAR));
         self.textures.insert(key, tex.clone());
         tex
+    }
+
+    /// Forgets every texture and every remembered failure.
+    pub fn clear(&mut self) {
+        self.textures.clear();
     }
 
     /// How many times a source was actually rasterised (cache misses).
@@ -71,6 +83,21 @@ impl IconCache {
     }
 }
 
+/// Hashes the source's `Debug` text and the size without building the string.
+fn cache_key(src: &IconSource, size: u32) -> u64 {
+    struct Feed(DefaultHasher);
+    impl fmt::Write for Feed {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut feed = Feed(DefaultHasher::new());
+    let _ = write!(feed, "{src:?}");
+    feed.0.write_u32(size);
+    feed.0.finish()
+}
+
 /// The Segoe Fluent Icons code point of a built-in id, if it has one.
 pub fn builtin_glyph(name: &str) -> Option<char> {
     nss_eval::id_info(name).and_then(|i| i.glyph)
@@ -90,23 +117,57 @@ fn placeholder_image(size: u32) -> ColorImage {
     img
 }
 
+/// Options that never touch the disk or the network: `<image href>` strings (file paths, UNC
+/// shares, `file:` URLs) resolve to nothing, `resources_dir` is unset and the font database stays
+/// empty (it is never loaded). Only inline `data:` URLs are resolved.
+fn svg_options() -> usvg::Options<'static> {
+    usvg::Options {
+        resources_dir: None,
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    }
+}
+
+/// `text` with the SVG namespace on its root start tag when that tag has none.
+fn with_namespace(text: &str) -> Option<String> {
+    const NS: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    let at = loop {
+        let at = from + lower.get(from..)?.find("<svg")?;
+        let after = lower.as_bytes().get(at + 4).copied();
+        if matches!(after, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
+            break at;
+        }
+        from = at + 4;
+    };
+    let tag_end = at + lower.get(at..)?.find('>')?;
+    // `xmlns:xlink=` does not count; the attribute must be exactly `xmlns=` (or `xmlns =`).
+    let tag = text.get(at..tag_end)?;
+    let has_ns = tag
+        .split(|c: char| c.is_whitespace())
+        .any(|part| part.starts_with("xmlns="))
+        || tag.contains("xmlns =");
+    if has_ns {
+        return Some(text.to_string());
+    }
+    Some(format!(
+        "{}{NS}{}",
+        text.get(..at + 4)?,
+        text.get(at + 4..)?
+    ))
+}
+
 fn svg_image(text: &str, size: u32) -> Option<ColorImage> {
-    use resvg::{tiny_skia, usvg};
+    use resvg::tiny_skia;
     if text.len() > MAX_SVG {
         return None;
     }
-    // Nilesoft's SVGs usually omit the namespace, which usvg requires.
-    let doc = if text.contains("xmlns=") {
-        text.to_string()
-    } else {
-        let at = text.to_lowercase().find("<svg")?;
-        format!(
-            "{}<svg xmlns=\"http://www.w3.org/2000/svg\"{}",
-            &text[..at],
-            text.get(at + 4..)?
-        )
-    };
-    let tree = usvg::Tree::from_str(&doc, &usvg::Options::default()).ok()?;
+    let doc = with_namespace(text)?;
+    let tree = usvg::Tree::from_str(&doc, &svg_options()).ok()?;
     let (w, h) = (tree.size().width(), tree.size().height());
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return None;
@@ -145,19 +206,29 @@ fn file_image(path: &str, index: i32, size: u32) -> Option<ColorImage> {
             if !readable(path) {
                 return None;
             }
-            let img = image::open(path).ok()?.to_rgba8();
+            let mut reader = image::ImageReader::open(path)
+                .ok()?
+                .with_guessed_format()
+                .ok()?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(MAX_IMAGE_EDGE);
+            limits.max_image_height = Some(MAX_IMAGE_EDGE);
+            limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+            reader.limits(limits);
+            let img = reader.decode().ok()?.to_rgba8();
             fitted(img.width(), img.height(), img.into_raw(), size)
         }
         #[cfg(windows)]
-        _ => {
+        "exe" | "dll" => {
             let bmp = crate::winicon::extract(path, index, size)?;
             fitted(bmp.width as u32, bmp.height as u32, bmp.rgba, size)
         }
         #[cfg(not(windows))]
-        _ => {
+        "exe" | "dll" => {
             let _ = index;
             None
         }
+        _ => None,
     }
 }
 

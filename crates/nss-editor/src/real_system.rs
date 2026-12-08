@@ -181,8 +181,12 @@ impl System for RealSystem {
         None
     }
 
+    /// Whether the font family is installed, from the process-wide [`FontIndex`](crate::fonts::FontIndex).
+    ///
+    /// The first call builds that index, which reads hundreds of font files and blocks for a
+    /// long time on a cold disk. Callers must warm it with `FontIndex::scan()` from a background
+    /// thread at startup so this never runs on the UI thread first.
     fn font_exists(&self, family: &str) -> bool {
-        // The first call builds the process-wide font index.
         crate::fonts::FontIndex::scan().find(family).is_some()
     }
 

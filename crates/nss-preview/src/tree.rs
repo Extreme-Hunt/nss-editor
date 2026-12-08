@@ -1,7 +1,7 @@
 //! The simulated menu: what [`crate::build_menu`] returns.
 
-use crate::pipeline::{PreviewEnv, eval_image_decl};
-use nss_eval::Value;
+use crate::pipeline::{GlobalDecl, PreviewEnv, eval_global_vars, eval_image_decl};
+use nss_eval::{Rgba, Value};
 use nss_syntax::SyntaxNode;
 use rowan::TextRange;
 use std::cell::RefCell;
@@ -102,27 +102,62 @@ pub struct MenuTree {
     /// `@name = expr` declarations by normalised name, unevaluated. Evaluated lazily when an
     /// `icon.name` is rendered.
     pub image_decls: BTreeMap<String, (PathBuf, SyntaxNode)>,
-    /// The top-level `$name = expr` variables (lowercase name, evaluated in file order), which
-    /// image declarations can read (`@color3`).
-    pub global_vars: Vec<(String, Value)>,
-    /// Memo for [`MenuTree::image_decl`]. Declarations such as `@if(theme.islight, ..)` depend on
-    /// the build's `PreviewEnv`, so a tree is only valid for the env it was built with (a new tree
-    /// is built per env), and so is this memo.
-    pub image_memo: RefCell<HashMap<String, Option<Value>>>,
+    /// The top-level `$name = expr` declarations in file order, which image declarations can
+    /// read (`@color3`). Kept unevaluated: they depend on the env (`theme.islight`).
+    pub global_decls: Vec<GlobalDecl>,
+    pub(crate) memo: RefCell<ImageMemo>,
+}
+
+/// The inputs of image declarations that can change between calls. The scenario and system are
+/// not part of it: a tree is rebuilt whenever those change.
+#[derive(Debug, Clone, PartialEq)]
+struct EnvKey {
+    theme_dark: bool,
+    image_colors: [Rgba; 3],
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ImageMemo {
+    key: Option<EnvKey>,
+    vars: Option<Vec<(String, Value)>>,
+    values: HashMap<String, Option<Value>>,
 }
 
 impl MenuTree {
-    /// The value of the project's `@name` image declaration, evaluated on first use and memoised.
-    /// `env` must be the one this tree was built with. `None` for an unknown name, or when the
-    /// declaration is undetermined, hits an evaluation cap, or yields nothing.
+    /// A tree holding only `root` (for tests and hand-built menus).
+    pub fn with_root(root: Vec<MenuNode>) -> MenuTree {
+        MenuTree {
+            root,
+            ..MenuTree::default()
+        }
+    }
+
+    /// The value of the project's `@name` image declaration, evaluated on first use and memoised
+    /// per `env` (`theme_dark` and `image_colors`; the memo is dropped when they change).
+    /// `None` for an unknown name, or when the declaration is undetermined, hits an evaluation
+    /// cap, or yields nothing.
     pub fn image_decl(&self, name: &str, env: &PreviewEnv) -> Option<Value> {
         let key = name.to_lowercase().replace(' ', "_");
-        if let Some(hit) = self.image_memo.borrow().get(&key) {
+        let (_, node) = self.image_decls.get(&key)?;
+        let want = EnvKey {
+            theme_dark: env.theme_dark,
+            image_colors: env.image_colors,
+        };
+        let mut memo = self.memo.borrow_mut();
+        if memo.key.as_ref() != Some(&want) {
+            *memo = ImageMemo {
+                key: Some(want),
+                ..ImageMemo::default()
+            };
+        }
+        if let Some(hit) = memo.values.get(&key) {
             return hit.clone();
         }
-        let (_, node) = self.image_decls.get(&key)?;
-        let value = eval_image_decl(node, &self.global_vars, env);
-        self.image_memo.borrow_mut().insert(key, value.clone());
+        let vars = memo
+            .vars
+            .get_or_insert_with(|| eval_global_vars(&self.global_decls, env));
+        let value = eval_image_decl(node, vars, env);
+        memo.values.insert(key, value.clone());
         value
     }
 }

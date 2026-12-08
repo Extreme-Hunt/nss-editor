@@ -5,7 +5,7 @@
 //! file it reads the sfnt table directory and then only the `name` table.
 
 use eframe::egui;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,8 @@ struct Face {
     /// Lowercase full name (name ID 4).
     full: Vec<String>,
     regular: bool,
+    /// [`normalise`]d `families` and `full`, computed once at scan time.
+    norm: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -110,12 +112,14 @@ fn read_face(f: &mut File, path: &Path, index: u32, off: u64) -> Option<Face> {
             _ => {}
         }
     }
+    let norm = families.iter().chain(&full).map(|n| normalise(n)).collect();
     (!families.is_empty() || !full.is_empty()).then(|| Face {
         path: path.to_path_buf(),
         index,
         families,
         full,
         regular,
+        norm,
     })
 }
 
@@ -139,7 +143,11 @@ static INDEX: OnceLock<FontIndex> = OnceLock::new();
 
 impl FontIndex {
     /// The machine's fonts (`%WINDIR%\Fonts` and the per-user font folder), indexed on first use
-    /// and cached for the process. Keep the first call off the paint path.
+    /// and cached for the process.
+    ///
+    /// The first call blocks while it reads the `name` table of every font file (hundreds of
+    /// files, seconds on a cold disk). Warm it from a background thread at startup; never let the
+    /// first call happen on the UI thread or inside the paint path. Later calls are free.
     pub fn scan() -> &'static FontIndex {
         INDEX.get_or_init(|| FontIndex::from_dirs(&default_dirs()))
     }
@@ -190,12 +198,7 @@ impl FontIndex {
             .or_else(|| best(&|f| f.full.contains(&want)))
             .or_else(|| {
                 let norm = normalise(&want);
-                best(&|f| {
-                    f.families
-                        .iter()
-                        .chain(&f.full)
-                        .any(|n| normalise(n) == norm)
-                })
+                best(&|f| f.norm.contains(&norm))
             })
     }
 
@@ -210,7 +213,16 @@ impl FontIndex {
     }
 }
 
-type Registered = Arc<Mutex<HashSet<String>>>;
+/// Per-context font state, shared through egui's data store.
+#[derive(Default)]
+struct FontState {
+    /// Each requested family string -> what it resolved to (`None`: not installed).
+    by_request: HashMap<String, Option<egui::FontFamily>>,
+    /// Faces already handed to egui, so two spellings of one font share a single copy.
+    loaded: HashMap<(PathBuf, u32), egui::FontFamily>,
+}
+
+type Registered = Arc<Mutex<FontState>>;
 
 fn registered(ctx: &egui::Context) -> Registered {
     ctx.data_mut(|d| {
@@ -222,35 +234,65 @@ fn registered(ctx: &egui::Context) -> Registered {
     })
 }
 
-/// Whether [`ensure_font`] has registered `family` with this context.
+/// Whether [`ensure_font`] has registered `family` (as asked) with this context.
 pub fn font_registered(ctx: &egui::Context, family: &str) -> bool {
-    registered(ctx).lock().is_ok_and(|set| set.contains(family))
+    registered(ctx)
+        .lock()
+        .is_ok_and(|s| matches!(s.by_request.get(family), Some(Some(_))))
 }
 
-/// Registers the installed font `family` with egui once, under `FontFamily::Name(family)`.
-/// A font that is missing or unreadable gives `Proportional` (Segoe UI) and a note.
+/// How many distinct font faces [`ensure_font`] has handed to this context.
+pub fn fonts_loaded(ctx: &egui::Context) -> usize {
+    registered(ctx).lock().map_or(0, |s| s.loaded.len())
+}
+
+/// How many requested families were looked up, not found, and remembered as missing.
+pub fn font_misses(ctx: &egui::Context) -> usize {
+    registered(ctx)
+        .lock()
+        .map_or(0, |s| s.by_request.values().filter(|v| v.is_none()).count())
+}
+
+fn missing(family: &str) -> (egui::FontFamily, Option<String>) {
+    (
+        egui::FontFamily::Proportional,
+        Some(format!("font '{family}' not found, using Segoe UI")),
+    )
+}
+
+/// Registers the installed font `family` with egui once, under `FontFamily::Name(..)`. Another
+/// spelling of a font already registered returns that font's family, so one file is loaded once.
+/// A font that is missing or unreadable gives `Proportional` (Segoe UI) and a note; the miss is
+/// remembered, so a repeated call costs a map lookup.
 pub fn ensure_font(
     ctx: &egui::Context,
     index: &FontIndex,
     family: &str,
 ) -> (egui::FontFamily, Option<String>) {
-    let named = egui::FontFamily::Name(family.into());
     let guard = registered(ctx);
-    let Ok(mut done) = guard.lock() else {
+    let Ok(mut state) = guard.lock() else {
         return (egui::FontFamily::Proportional, None);
     };
-    if done.contains(family) {
-        return (named, None);
+    if let Some(known) = state.by_request.get(family) {
+        return match known {
+            Some(f) => (f.clone(), None),
+            None => missing(family),
+        };
     }
-    let loaded = index
-        .find_face(family)
-        .and_then(|(path, face)| Some((std::fs::read(path).ok()?, face)));
-    let Some((bytes, face)) = loaded else {
-        return (
-            egui::FontFamily::Proportional,
-            Some(format!("font '{family}' not found, using Segoe UI")),
-        );
+    let Some((path, face)) = index.find_face(family) else {
+        state.by_request.insert(family.to_string(), None);
+        return missing(family);
     };
+    let key = (path, face);
+    if let Some(f) = state.loaded.get(&key).cloned() {
+        state.by_request.insert(family.to_string(), Some(f.clone()));
+        return (f, None);
+    }
+    let Ok(bytes) = std::fs::read(&key.0) else {
+        state.by_request.insert(family.to_string(), None);
+        return missing(family);
+    };
+    let named = egui::FontFamily::Name(family.into());
     let mut data = egui::FontData::from_owned(bytes);
     data.index = face;
     ctx.add_font(egui::FontInsert::new(
@@ -261,6 +303,9 @@ pub fn ensure_font(
             priority: egui::epaint::text::FontPriority::Highest,
         }],
     ));
-    done.insert(family.to_string());
+    state.loaded.insert(key, named.clone());
+    state
+        .by_request
+        .insert(family.to_string(), Some(named.clone()));
     (named, None)
 }

@@ -38,10 +38,7 @@ fn item(t: &str) -> MenuNode {
 }
 
 fn tree(root: Vec<MenuNode>) -> MenuTree {
-    MenuTree {
-        root,
-        ..MenuTree::default()
-    }
+    MenuTree::with_root(root)
 }
 
 fn lay(t: &MenuTree, th: &ResolvedTheme, open: &[NodePath]) -> DrawList {

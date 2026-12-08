@@ -74,6 +74,8 @@ struct Decl {
     kids: Vec<Decl>,
 }
 
+/// A top-level `$name = expr` (the expression is absent for `$name =`).
+pub(crate) type GlobalDecl = (String, Option<SyntaxNode>);
 type ImageDecls = BTreeMap<String, (PathBuf, SyntaxNode)>;
 type Flat = Vec<(PathBuf, Entry, usize)>;
 
@@ -666,7 +668,7 @@ impl<'a> Builder<'a> {
 
     // ---- step 1: globals ----
 
-    fn globals(&mut self, flat: &Flat) -> (ImageDecls, Vec<(String, Value)>) {
+    fn globals(&mut self, flat: &Flat) -> (ImageDecls, Vec<GlobalDecl>) {
         let mut images = BTreeMap::new();
         let mut vars = Vec::new();
         self.clear_this();
@@ -674,7 +676,7 @@ impl<'a> Builder<'a> {
             match entry {
                 Entry::VarDecl(v) if *depth == 0 => {
                     let value = v.value().map_or(Value::Null, |n| self.ev.eval(&n).value);
-                    vars.push((v.name(), value.clone()));
+                    vars.push((v.name(), v.value()));
                     self.ev.set_var(&v.name(), value);
                 }
                 Entry::ImageDecl(i) => {
@@ -1352,7 +1354,7 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         next_seq: 0,
     };
 
-    let (image_decls, global_vars) = b.globals(&flat);
+    let (image_decls, global_decls) = b.globals(&flat);
     let decls = nest(&mut flat.into_iter().peekable(), 0);
 
     let items = system_items(&env.scenario.target);
@@ -1376,13 +1378,31 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         hidden: b.hidden,
         notes: b.notes,
         image_decls,
-        global_vars,
+        global_decls,
         ..MenuTree::default()
     }
 }
 
-/// Evaluates one `@name` declaration with the tree's global variables. `None` when it cannot be
-/// decided (undetermined, over a cap) or gives no value.
+/// Evaluates the top-level variables in file order under `env`.
+pub(crate) fn eval_global_vars(decls: &[GlobalDecl], env: &PreviewEnv) -> Vec<(String, Value)> {
+    let loc = HashMap::new();
+    let ctx = PreviewCtx {
+        env,
+        loc: &loc,
+        this: RefCell::new(None),
+    };
+    let mut ev = Evaluator::new(&ctx);
+    let mut out = Vec::with_capacity(decls.len());
+    for (name, expr) in decls {
+        let value = expr.as_ref().map_or(Value::Null, |n| ev.eval(n).value);
+        ev.set_var(name, value.clone());
+        out.push((name.to_lowercase(), value));
+    }
+    out
+}
+
+/// Evaluates one `@name` declaration with the evaluated global variables. `None` when it cannot
+/// be decided (undetermined, over a cap) or gives no value.
 pub(crate) fn eval_image_decl(
     node: &SyntaxNode,
     vars: &[(String, Value)],

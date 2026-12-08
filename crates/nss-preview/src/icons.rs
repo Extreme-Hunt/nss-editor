@@ -62,8 +62,8 @@ fn map(value: &Value, images: &mut dyn FnMut(&str) -> Option<Value>, hops: u8) -
             let name = r.name.to_lowercase();
             let declared = if hops < MAX_HOPS { images(&name) } else { None };
             match declared {
-                // A declaration that is itself an icon id stays a built-in, never a loop.
-                Some(Value::Icon(_)) | None => IconSource::Builtin(name),
+                None => IconSource::Builtin(name),
+                // A declaration that is itself an icon id is followed; the hop cap ends loops.
                 Some(v) => match map(&v, images, hops + 1) {
                     IconSource::Placeholder(_) => IconSource::Builtin(name),
                     s => s,

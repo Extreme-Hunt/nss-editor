@@ -155,10 +155,63 @@ fn icon_ids_use_declarations_or_builtin() {
     assert_eq!(got, IconSource::Svg(svg.into()));
     // A declaration that is itself an icon id never loops.
     let got = icon_source(&icon("a"), &mut |_| Some(icon("a")), &theme());
-    assert!(matches!(
-        got,
-        IconSource::Builtin(_) | IconSource::Placeholder(_)
-    ));
+    assert_eq!(got, IconSource::Builtin("a".into()));
+    // `@copy = icon.paste` follows the hop to the built-in.
+    let got = icon_source(
+        &icon("copy"),
+        &mut |n| (n == "copy").then(|| icon("paste")),
+        &theme(),
+    );
+    assert_eq!(got, IconSource::Builtin("paste".into()));
+}
+
+#[test]
+fn image_decl_follows_the_env_it_is_given() {
+    let project = user_project();
+    let sc = scenario();
+    let system = FakeSystem::new();
+    let th = resolve_theme(&project, &sc, &system);
+    let env_for = |dark: bool, colors: [Rgba; 3]| PreviewEnv {
+        scenario: &sc,
+        system: &system,
+        theme_dark: dark,
+        image_colors: colors,
+    };
+    let dark = env_for(true, th.image_colors);
+    let tree = build_menu(&project, &dark);
+    let c3 = th.image_colors[2].to_hex().to_lowercase();
+    // `$color3 = @if(theme.islight, image.color3, 'none')`.
+    let in_dark = tree
+        .image_decl("copy", &dark)
+        .unwrap()
+        .to_text()
+        .to_lowercase();
+    assert!(!in_dark.contains(&c3) || th.image_colors[2] == th.image_colors[0]);
+    let light = env_for(false, th.image_colors);
+    let in_light = tree
+        .image_decl("copy", &light)
+        .unwrap()
+        .to_text()
+        .to_lowercase();
+    assert_ne!(in_dark, in_light, "memo must not outlive its env");
+    assert!(in_light.contains(&c3));
+    // And back again.
+    assert_eq!(
+        tree.image_decl("copy", &dark)
+            .unwrap()
+            .to_text()
+            .to_lowercase(),
+        in_dark
+    );
+    // New image colours show up too.
+    let red = Rgba::parse("#ff0001").unwrap();
+    let recolored = env_for(true, [red, red, red]);
+    let s = tree
+        .image_decl("copy", &recolored)
+        .unwrap()
+        .to_text()
+        .to_lowercase();
+    assert!(s.contains("#ff0001"), "{s}");
 }
 
 #[test]

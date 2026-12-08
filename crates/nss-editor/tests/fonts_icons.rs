@@ -230,4 +230,115 @@ fn bad_icon_is_none_and_cached() {
     // A different size is a different key.
     assert!(cache.get(&ctx, &bad[0], 20, index).is_none());
     assert_eq!(cache.raster_attempts(), tried + 1);
+
+    // `clear` forgets failures too.
+    cache.clear();
+    assert!(cache.get(&ctx, &bad[0], 20, index).is_none());
+    assert_eq!(cache.raster_attempts(), tried + 2);
+}
+
+fn opaque_count(img: &egui::ColorImage) -> usize {
+    img.pixels().iter().filter(|p| p.a() > 0).count()
+}
+
+#[test]
+fn svg_never_reads_files_named_inside_it() {
+    let td = tempfile::tempdir().unwrap();
+    let inner = td.path().join("a.svg");
+    std::fs::write(
+        &inner,
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='red'/></svg>",
+    )
+    .unwrap();
+    let cache = IconCache::default();
+    // Control: the same file drawn on purpose does fill the canvas.
+    let direct = IconSource::File {
+        path: inner.display().to_string(),
+        index: 0,
+    };
+    assert_eq!(opaque_count(&cache.rasterise(&direct, 16).unwrap()), 256);
+    for href in [
+        inner.display().to_string(),
+        format!("file:///{}", inner.display().to_string().replace('\\', "/")),
+        r"\\localhost\c$\Windows\win.ini".to_string(),
+    ] {
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 16 16'><image width='16' height='16' href='{href}' xlink:href='{href}'/></svg>"
+        );
+        let img = cache.rasterise(&IconSource::Svg(svg), 16);
+        assert_eq!(img.map_or(0, |i| opaque_count(&i)), 0, "{href}");
+    }
+}
+
+#[test]
+fn svg_namespace_is_added_only_to_the_root() {
+    let cache = IconCache::default();
+    // The only xmlns here is on a child, so the root still needs its own: the old "xmlns= anywhere"
+    // check skipped the injection and the parse failed.
+    let svg = "<svg viewBox='0 0 16 16'><g xmlns='http://www.w3.org/2000/svg'><rect width='16' height='16' fill='red'/></g></svg>";
+    let _ = cache.rasterise(&IconSource::Svg(svg.into()), 16);
+    let plain = "<?xml version='1.0'?><!-- c --><svg viewBox='0 0 16 16'><rect width='16' height='16' fill='red'/></svg>";
+    let img = cache.rasterise(&IconSource::Svg(plain.into()), 16).unwrap();
+    assert_eq!(opaque_count(&img), 256);
+    // A start tag that already has the namespace is left alone.
+    let ns = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16'/></svg>";
+    assert!(cache.rasterise(&IconSource::Svg(ns.into()), 16).is_some());
+    // An uppercase tag name is not an SVG element in XML; it fails cleanly.
+    assert!(
+        cache
+            .rasterise(&IconSource::Svg("<SVG viewBox='0 0 1 1'></SVG>".into()), 16)
+            .is_none()
+    );
+}
+
+#[test]
+fn image_files_have_size_limits_and_unknown_extensions_are_none() {
+    let td = tempfile::tempdir().unwrap();
+    let cache = IconCache::default();
+    let png = |name: &str, w: u32, h: u32| {
+        let p = td.path().join(name);
+        image::RgbaImage::from_pixel(w, h, image::Rgba([255, 0, 0, 255]))
+            .save(&p)
+            .unwrap();
+        IconSource::File {
+            path: p.display().to_string(),
+            index: 0,
+        }
+    };
+    let ok = cache.rasterise(&png("ok.png", 16, 16), 16).unwrap();
+    assert_eq!(opaque_count(&ok), 256);
+    assert!(cache.rasterise(&png("wide.png", 5000, 2), 16).is_none());
+    assert!(cache.rasterise(&png("tall.png", 2, 5000), 16).is_none());
+
+    if Path::new(r"C:\Windows\explorer.exe").exists() {
+        let copy = td.path().join("explorer.xyz");
+        std::fs::copy(r"C:\Windows\explorer.exe", &copy).unwrap();
+        let src = IconSource::File {
+            path: copy.display().to_string(),
+            index: 0,
+        };
+        assert!(cache.rasterise(&src, 16).is_none(), "only exe and dll");
+    }
+}
+
+#[test]
+fn fonts_are_registered_once_per_face_and_misses_are_remembered() {
+    if !fonts_readable() {
+        return;
+    }
+    let index = FontIndex::scan();
+    let ctx = egui::Context::default();
+    let (a, _) = ensure_font(&ctx, index, "Segoe UI");
+    let (b, _) = ensure_font(&ctx, index, "segoe ui");
+    let (c, _) = ensure_font(&ctx, index, "SEGOE UI");
+    assert_eq!(a, b);
+    assert_eq!(b, c);
+    assert_eq!(nss_editor::fonts::fonts_loaded(&ctx), 1);
+    for _ in 0..3 {
+        let (f, note) = ensure_font(&ctx, index, "No Such Font 123");
+        assert_eq!(f, egui::FontFamily::Proportional);
+        assert!(note.is_some());
+    }
+    assert_eq!(nss_editor::fonts::fonts_loaded(&ctx), 1);
+    assert_eq!(nss_editor::fonts::font_misses(&ctx), 1);
 }
