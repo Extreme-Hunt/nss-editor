@@ -137,6 +137,11 @@ impl Workspace {
         }
     }
 
+    /// Whether a refresh is owed (the UI keeps repainting until `tick` runs it).
+    pub fn refresh_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Copies changed document texts into the project, then recomputes
     /// diagnostics, outline and reachability.
     pub fn refresh(&mut self) {

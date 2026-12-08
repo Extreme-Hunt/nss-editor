@@ -2152,6 +2152,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui_kittest",
+ "egui_system_font_provider",
  "notify",
  "nss-model",
  "nss-syntax",

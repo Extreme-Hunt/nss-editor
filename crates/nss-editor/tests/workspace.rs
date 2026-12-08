@@ -78,6 +78,20 @@ fn tick_debounces() {
 }
 
 #[test]
+fn refresh_pending_tracks_debounce() {
+    let (_td, mut ws) = fixture();
+    assert!(!ws.refresh_pending());
+    let t0 = Instant::now();
+    let p = shell(&ws);
+    type_at_end(&mut ws, &p, "\n", t0);
+    assert!(ws.refresh_pending());
+    assert!(!ws.tick(ms(t0, 100)));
+    assert!(ws.refresh_pending());
+    assert!(ws.tick(ms(t0, 150)));
+    assert!(!ws.refresh_pending());
+}
+
+#[test]
 fn own_save_is_not_an_external_change() {
     let (_td, mut ws) = fixture();
     let p = shell(&ws);

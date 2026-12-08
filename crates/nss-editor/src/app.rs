@@ -1,0 +1,366 @@
+//! The eframe app: owns the workspace, the open tabs and the UI state, and
+//! runs one frame of input handling, external-change syncing and drawing.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use rowan::TextRange;
+
+use crate::highlight::Highlighter;
+use crate::recent::{load_recent, push_recent};
+use crate::ui;
+use crate::watcher::{Watcher, watch_dirs};
+use crate::workspace::{REFRESH_DELAY, Workspace};
+
+/// The entry selected in the outline, inspector or text (Task 12 syncs it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    pub file: PathBuf,
+    pub range: TextRange,
+}
+
+/// Which docked panels are shown (View menu).
+pub(crate) struct Panels {
+    pub left: bool,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Dialogs {
+    /// The "unsaved changes" prompt shown on a window close request.
+    pub close_prompt: bool,
+    /// The user chose to close; the next close request is let through.
+    pub closing: bool,
+}
+
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+const REDO_SHIFT_Z: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+const SAVE_ALL: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+
+pub struct App {
+    pub(crate) ws: Option<Workspace>,
+    watcher: Option<Watcher>,
+    /// The folders the current watcher watches (empty: none built yet).
+    watched: BTreeSet<PathBuf>,
+    pub(crate) tabs: Vec<PathBuf>,
+    pub(crate) active: Option<PathBuf>,
+    selection: Option<Selection>,
+    /// A cursor move for a file's editor, applied when that editor is drawn.
+    pub(crate) pending_cursor: Option<(PathBuf, usize)>,
+    /// The active editor's cursor as of the last frame, as a byte offset.
+    pub(crate) cursor: Option<(PathBuf, usize)>,
+    pub(crate) dialogs: Dialogs,
+    pub(crate) recent: Vec<PathBuf>,
+    config_dir: Option<PathBuf>,
+    pub(crate) highlighter: Highlighter,
+    pub(crate) panels: Panels,
+    /// The last error, shown in the status bar.
+    pub(crate) status_error: Option<String>,
+}
+
+impl App {
+    /// `config_dir` holds the recent list; `None` keeps no list.
+    pub fn new(project: Option<PathBuf>, config_dir: Option<PathBuf>) -> App {
+        let recent = config_dir.as_deref().map(load_recent).unwrap_or_default();
+        let mut app = App {
+            ws: None,
+            watcher: None,
+            watched: BTreeSet::new(),
+            tabs: Vec::new(),
+            active: None,
+            selection: None,
+            pending_cursor: None,
+            cursor: None,
+            dialogs: Dialogs::default(),
+            recent,
+            config_dir,
+            highlighter: Highlighter::default(),
+            panels: Panels {
+                left: true,
+                right: true,
+                bottom: true,
+            },
+            status_error: None,
+        };
+        if let Some(root) = project {
+            // A failure is already shown in the status bar.
+            let _ = app.open_project(&root);
+        }
+        app
+    }
+
+    /// Opens `root` as the project, replacing the current one. Refused while
+    /// the current project has unsaved changes. Errors also go to the status bar.
+    pub fn open_project(&mut self, root: &Path) -> io::Result<()> {
+        let result = self.try_open_project(root);
+        if let Err(e) = &result {
+            self.status_error = Some(format!("Could not open {}: {e}", root.display()));
+        }
+        result
+    }
+
+    fn try_open_project(&mut self, root: &Path) -> io::Result<()> {
+        if self
+            .ws
+            .as_ref()
+            .is_some_and(|ws| !ws.dirty_files().is_empty())
+        {
+            return Err(io::Error::other("the current project has unsaved changes"));
+        }
+        let ws = Workspace::open(root)?;
+        self.status_error = None;
+        if let Some(dir) = &self.config_dir {
+            match push_recent(dir, ws.root()) {
+                Ok(list) => self.recent = list,
+                Err(e) => self.status_error = Some(format!("Could not save the recent list: {e}")),
+            }
+        }
+        self.ws = Some(ws);
+        self.watcher = None;
+        self.watched.clear();
+        self.tabs.clear();
+        self.active = None;
+        self.selection = None;
+        self.pending_cursor = None;
+        self.cursor = None;
+        Ok(())
+    }
+
+    /// Opens a tab for a project file (or activates its tab).
+    pub fn open_file(&mut self, path: &Path) {
+        let Some(doc) = self.ws.as_ref().and_then(|ws| ws.doc(path)) else {
+            return;
+        };
+        let path = doc.path().to_path_buf();
+        if !self.tabs.contains(&path) {
+            self.tabs.push(path.clone());
+        }
+        self.active = Some(path);
+    }
+
+    pub(crate) fn close_tab(&mut self, path: &Path) {
+        let Some(i) = self.tabs.iter().position(|t| t == path) else {
+            return;
+        };
+        self.tabs.remove(i);
+        if self.active.as_deref() == Some(path) {
+            self.active = self
+                .tabs
+                .get(i.min(self.tabs.len().saturating_sub(1)))
+                .cloned();
+        }
+    }
+
+    pub fn active(&self) -> Option<&Path> {
+        self.active.as_deref()
+    }
+
+    pub fn workspace(&self) -> Option<&Workspace> {
+        self.ws.as_ref()
+    }
+
+    pub fn workspace_mut(&mut self) -> Option<&mut Workspace> {
+        self.ws.as_mut()
+    }
+
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
+    pub fn cursor_byte(&self) -> Option<usize> {
+        match (&self.cursor, &self.active) {
+            (Some((file, byte)), Some(active)) if file == active => Some(*byte),
+            _ => None,
+        }
+    }
+
+    pub fn set_cursor_byte(&mut self, byte: usize) {
+        if let Some(active) = &self.active {
+            self.pending_cursor = Some((active.clone(), byte));
+        }
+    }
+
+    pub(crate) fn save_active(&mut self) {
+        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
+            return;
+        };
+        if let Err(e) = ws.save(path) {
+            self.status_error = Some(format!("Could not save {}: {e}", path.display()));
+        }
+    }
+
+    /// Saves every dirty file; true when all of them were saved.
+    pub(crate) fn save_all(&mut self) -> bool {
+        let Some(ws) = self.ws.as_mut() else {
+            return true;
+        };
+        let failed = ws.save_all();
+        if failed.is_empty() {
+            return true;
+        }
+        let list: Vec<String> = failed
+            .iter()
+            .map(|(p, e)| format!("{}: {e}", p.display()))
+            .collect();
+        self.status_error = Some(format!("Could not save {}", list.join("; ")));
+        false
+    }
+
+    pub(crate) fn undo(&mut self, now: Instant) {
+        self.history_step(now, |doc| doc.undo());
+    }
+
+    pub(crate) fn redo(&mut self, now: Instant) {
+        self.history_step(now, |doc| doc.redo());
+    }
+
+    fn history_step(
+        &mut self,
+        now: Instant,
+        step: impl FnOnce(&mut crate::document::Document) -> bool,
+    ) {
+        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
+            return;
+        };
+        if ws.doc_mut(path).is_some_and(step) {
+            ws.edited(now);
+        }
+    }
+
+    pub(crate) fn dirty_count(&self) -> usize {
+        self.ws.as_ref().map_or(0, |ws| ws.dirty_files().len())
+    }
+
+    /// Lets the window close: the next close request is not cancelled.
+    pub(crate) fn close_now(&mut self, ctx: &egui::Context) {
+        self.dialogs.close_prompt = false;
+        self.dialogs.closing = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// The whole UI, one frame.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let now = Instant::now();
+        // Before any TextEdit is drawn, so egui's own undo never sees these keys.
+        self.handle_shortcuts(&ctx, now);
+        self.sync_external(&ctx, now);
+        self.handle_close_request(&ctx);
+
+        ui::menu_bar::show(self, ui);
+        ui::status::show(self, ui);
+        if self.panels.bottom {
+            egui::Panel::bottom("problems_panel")
+                .resizable(true)
+                .show(ui, |ui| ui::problems_slot(self, ui));
+        }
+        if self.panels.left {
+            egui::Panel::left("project_panel")
+                .resizable(true)
+                .default_size(240.0)
+                .show(ui, |ui| {
+                    ui::file_tree::show(self, ui);
+                    ui.separator();
+                    ui::outline_slot(self, ui);
+                });
+        }
+        if self.panels.right {
+            egui::Panel::right("inspector_panel")
+                .resizable(true)
+                .default_size(260.0)
+                .show(ui, |ui| ui::inspector_slot(self, ui));
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui::tabs::show(self, ui);
+            ui::editor::show(self, ui, now);
+        });
+        ui::close_prompt(self, &ctx);
+
+        if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
+            ctx.request_repaint_after(REFRESH_DELAY);
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context, now: Instant) {
+        // Most specific first: `consume_shortcut` ignores extra Shift.
+        let (redo, undo, save_all, save) = ctx.input_mut(|i| {
+            let redo = i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y);
+            let undo = i.consume_shortcut(&UNDO);
+            let save_all = i.consume_shortcut(&SAVE_ALL);
+            let save = i.consume_shortcut(&SAVE);
+            (redo, undo, save_all, save)
+        });
+        if undo {
+            self.undo(now);
+        }
+        if redo {
+            self.redo(now);
+        }
+        if save_all {
+            self.save_all();
+        }
+        if save {
+            self.save_active();
+        }
+    }
+
+    /// Applies file-system events and the debounced refresh, keeps the watcher
+    /// covering every project folder, and drops tabs of files that left.
+    fn sync_external(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(ws) = self.ws.as_mut() else {
+            return;
+        };
+        let mut changed = self.watched.is_empty();
+        if let Some(w) = &self.watcher {
+            for c in w.poll() {
+                ws.handle_fs_change(c);
+                changed = true;
+            }
+        }
+        changed |= ws.tick(now);
+        if changed {
+            let dirs = watch_dirs(ws);
+            if dirs != self.watched {
+                let wake = ctx.clone();
+                match Watcher::new(&dirs, move || wake.request_repaint()) {
+                    Ok(w) => self.watcher = Some(w),
+                    Err(e) => {
+                        self.watcher = None;
+                        self.status_error = Some(format!("Could not watch for changes: {e}"));
+                    }
+                }
+                self.watched = dirs;
+            }
+        }
+        self.tabs.retain(|t| ws.doc(t).is_some());
+        if let Some(active) = &self.active
+            && !self.tabs.contains(active)
+        {
+            self.active = self.tabs.last().cloned();
+        }
+    }
+
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.dialogs.closing {
+            return;
+        }
+        if self.dirty_count() > 0 {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialogs.close_prompt = true;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui)
+    }
+}

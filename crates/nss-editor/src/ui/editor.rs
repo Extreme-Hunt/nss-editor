@@ -1,0 +1,90 @@
+//! The active tab's text editor: a `TextEdit` laid out by `Highlighter`, with
+//! the document as the single source of truth for its text.
+
+use std::time::Instant;
+
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::{self, TextBuffer};
+use nss_model::diagnostics::Severity;
+use rowan::TextRange;
+
+use crate::app::App;
+use crate::document::EditKind;
+use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
+
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
+    let Some(path) = app.active.clone() else {
+        ui.weak("Open a file from the project tree.");
+        return;
+    };
+    let Some(ws) = app.ws.as_mut() else { return };
+    let Some(doc) = ws.doc(&path) else { return };
+    let mut buf = doc.text().to_string();
+    let diags: Vec<(TextRange, Severity)> = ws
+        .diagnostics()
+        .iter()
+        .filter(|d| d.file == path)
+        .map(|d| (d.range, d.severity))
+        .collect();
+    let theme = if ui.visuals().dark_mode {
+        HighlightTheme::dark()
+    } else {
+        HighlightTheme::light()
+    };
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let id = egui::Id::unique(("nss_editor", &path));
+
+    // A requested cursor move (e.g. from the outline) for this file.
+    let jump = app
+        .pending_cursor
+        .take_if(|(file, _)| *file == path)
+        .map(|(_, byte)| CCursor::new(byte_to_char(&buf, byte)));
+    if let Some(cursor) = jump {
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+        state.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+
+    let highlighter = &mut app.highlighter;
+    let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap_width: f32| {
+        let mut job = highlighter.job(text.as_str(), &diags, &theme, font.clone());
+        // Code doesn't wrap; the scroll area scrolls horizontally instead.
+        job.wrap.max_width = f32::INFINITY;
+        ui.ctx().fonts_mut(|f| f.layout_job(job))
+    };
+    let output = egui::ScrollArea::both()
+        .id_salt(("nss_editor_scroll", &path))
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            let output = ui.name_inputs("Editor", |ui| {
+                egui::TextEdit::multiline(&mut buf)
+                    .id(id)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(40)
+                    .layouter(&mut layouter)
+                    .show(ui)
+            });
+            if let Some(cursor) = jump {
+                let rect = output.galley.pos_from_cursor(cursor);
+                ui.scroll_to_rect(
+                    rect.translate(output.galley_pos.to_vec2()),
+                    Some(egui::Align::Center),
+                );
+            }
+            output
+        })
+        .inner;
+
+    app.cursor = output
+        .cursor_range
+        .map(|r| (path.clone(), char_to_byte(&buf, r.primary.index.0)));
+    if output.response.changed()
+        && let Some(doc) = ws.doc_mut(&path)
+        && doc.text() != buf
+    {
+        doc.set_text(buf, EditKind::Typing, now);
+        ws.edited(now);
+    }
+}
