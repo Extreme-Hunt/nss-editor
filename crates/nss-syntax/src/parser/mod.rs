@@ -287,6 +287,37 @@ impl<'t> Parser<'t> {
         self.at(SyntaxKind::IDENT) && self.current_text().eq_ignore_ascii_case(kw)
     }
 
+    /// True when only spaces or tabs precede the current token on its line.
+    fn at_line_start(&self) -> bool {
+        let i = self.sig_index();
+        let start = self.starts[i.min(self.kinds.len())];
+        self.text[..start]
+            .bytes()
+            .rev()
+            .take_while(|&b| b != b'\n')
+            .all(|b| b == b' ' || b == b'\t')
+    }
+
+    /// True at a line-leading entry keyword followed by `(`, e.g. `item(`. Used to end an
+    /// unclosed property list while the user is still typing it.
+    pub(crate) fn at_entry_start(&self) -> bool {
+        const ENTRIES: [&str; 9] = [
+            "item",
+            "menu",
+            "separator",
+            "sep",
+            "modify",
+            "set",
+            "update",
+            "change",
+            "remove",
+        ];
+        self.at(SyntaxKind::IDENT)
+            && ENTRIES.iter().any(|kw| self.at_ident(kw))
+            && self.nth(1) == Some(SyntaxKind::L_PAREN)
+            && self.at_line_start()
+    }
+
     /// True when no trivia separates the previous token from the current one.
     pub(crate) fn adjacent(&self) -> bool {
         let i = self.sig_index();

@@ -359,6 +359,34 @@ fn menu_with_var_decl() {
     ));
 }
 
+#[test]
+fn unclosed_prop_list_stops_at_next_entry() {
+    let src = "item(title='a'\nitem(title='b')\n  menu(title='m'){}\n";
+    let p = parse(src);
+    assert_eq!(p.syntax().to_string(), src);
+    let top: Vec<_> = p.syntax().children().map(|n| n.kind()).collect();
+    assert_eq!(top, [ITEM, ITEM, MENU]);
+    assert_eq!(p.errors().len(), 1);
+    assert_eq!(p.errors()[0].message, "expected `)`");
+}
+
+#[test]
+fn keyword_props_are_not_entries() {
+    // `menu=`, a bare `sep` on its own line, and same-line `item(` stay inside the list.
+    for src in [
+        "item(title='a' menu='x')",
+        "item(title='a'\n  sep\n  image=x)",
+        "item(title='a' item(x))",
+    ] {
+        let p = parse(src);
+        let top: Vec<_> = p.syntax().children().map(|n| n.kind()).collect();
+        // `item(x))` leaves one stray `)` at top level (pre-existing recovery); no second entry.
+        assert_eq!(top.iter().filter(|k| **k == ITEM).count(), 1, "{src}");
+        assert_eq!(top[0], ITEM, "{src}");
+        assert!(top.iter().all(|k| matches!(*k, ITEM | ERROR)), "{src}");
+    }
+}
+
 fn kinds(src: &str) -> Vec<nss_syntax::SyntaxKind> {
     let p = parse(src);
     assert!(p.errors().is_empty(), "{:?}", p.errors());

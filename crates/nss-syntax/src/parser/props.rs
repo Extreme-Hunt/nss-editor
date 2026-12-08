@@ -18,6 +18,11 @@ pub(crate) fn prop_list(p: &mut Parser) {
                 p.error("expected `)`");
                 break;
             }
+            Some(IDENT) if p.at_entry_start() => {
+                // An unclosed list: the next line-leading entry is not part of it.
+                p.error("expected `)`");
+                break;
+            }
             Some(IDENT) => property(p),
             Some(_) => p.error_bump("expected a property"),
         }
