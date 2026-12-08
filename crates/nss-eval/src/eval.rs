@@ -191,6 +191,13 @@ impl<'c> Evaluator<'c> {
         self.store_var(name.to_lowercase(), v);
     }
 
+    /// Forgets a variable, so a scoped `$var` can be dropped when its menu ends.
+    pub fn unset_var(&mut self, name: &str) {
+        let name = name.to_lowercase();
+        self.vars.remove(&name);
+        self.var_gen.remove(&name);
+    }
+
     fn store_var(&mut self, name: String, v: Value) {
         self.generation += 1;
         self.var_gen.insert(name.clone(), self.generation);

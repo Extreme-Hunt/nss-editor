@@ -142,6 +142,30 @@ impl ImportWalk<'_, '_, '_, '_> {
     }
 }
 
+/// Visits every entry of the project in import order, with the file it is written in and its menu
+/// depth (0 at the top level, 1 inside a menu body, and so on). Imports are followed from
+/// `root/shell.nss` using the project's in-memory text, so a followed file's entries appear right
+/// after the import entry, at the importing position's depth. Section children are visited too;
+/// language imports are reported but not followed.
+pub fn walk_entries(project: &Project, visit: &mut dyn FnMut(&Path, &Entry, usize)) {
+    let start = project.root.join("shell.nss");
+    let Some(shell) = project.file(&start) else {
+        return;
+    };
+    let depth = std::cell::Cell::new(0usize);
+    walk_tree(
+        &shell.path,
+        &Root::parse(&shell.text).0,
+        &mut project_resolver(project),
+        &mut |file, entry, _| visit(file, entry, depth.get()),
+        &mut |scope| match scope {
+            Scope::Enter(Entry::Menu(_)) => depth.set(depth.get() + 1),
+            Scope::Leave(Entry::Menu(_)) => depth.set(depth.get().saturating_sub(1)),
+            _ => {}
+        },
+    );
+}
+
 /// All assignments under top-level section `section`, in source order.
 /// Imports are not followed (see [`flatten_project`]).
 pub fn flatten(root: &Root, section: &str) -> Vec<FlatAssign> {

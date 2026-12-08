@@ -6,5 +6,10 @@ edition.workspace = true
 [dependencies]
 nss-model = { path = "../nss-model" }
 nss-eval = { path = "../nss-eval" }
+nss-syntax = { path = "../nss-syntax" }
+rowan = "0.16"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+
+[dev-dependencies]
+tempfile = "3"

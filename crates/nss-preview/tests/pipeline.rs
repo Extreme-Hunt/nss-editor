@@ -1,0 +1,475 @@
+use nss_eval::{FakeSystem, Keys, Rgba, Scenario, builtin_scenarios};
+use nss_model::project::Project;
+use nss_preview::{MenuNode, MenuTree, NodeKind, PreviewEnv, VisState, build_menu};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+const COLORS: [Rgba; 3] = [
+    Rgba {
+        r: 200,
+        g: 200,
+        b: 200,
+        a: 255,
+    },
+    Rgba {
+        r: 100,
+        g: 100,
+        b: 100,
+        a: 255,
+    },
+    Rgba {
+        r: 50,
+        g: 50,
+        b: 50,
+        a: 255,
+    },
+];
+
+fn scenario(name: &str) -> Scenario {
+    builtin_scenarios()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap()
+}
+
+fn build_with(project: &Project, sc: &Scenario) -> MenuTree {
+    let system = FakeSystem::new().with_folder("bin", r"C:\Windows\System32");
+    let env = PreviewEnv {
+        scenario: sc,
+        system: &system,
+        theme_dark: false,
+        image_colors: COLORS,
+    };
+    build_menu(project, &env)
+}
+
+fn tmp_project(shell: &str, extra: &[(&str, &str)]) -> (tempfile::TempDir, Project) {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), shell).unwrap();
+    for (name, text) in extra {
+        std::fs::write(td.path().join(name), text).unwrap();
+    }
+    let project = Project::open(td.path()).unwrap();
+    (td, project)
+}
+
+fn build(shell: &str, sc: &str) -> MenuTree {
+    let (_td, project) = tmp_project(shell, &[]);
+    build_with(&project, &scenario(sc))
+}
+
+fn titles(nodes: &[MenuNode]) -> Vec<&str> {
+    nodes.iter().map(|n| n.title.as_str()).collect()
+}
+
+/// Top-level nodes written by the user (system items have no source).
+fn user_titles(tree: &MenuTree) -> Vec<&str> {
+    tree.root
+        .iter()
+        .filter(|n| n.source.is_some())
+        .map(|n| n.title.as_str())
+        .collect()
+}
+
+fn find<'a>(nodes: &'a [MenuNode], title: &str) -> Option<&'a MenuNode> {
+    for n in nodes {
+        if n.title == title {
+            return Some(n);
+        }
+        if let Some(f) = find(&n.children, title) {
+            return Some(f);
+        }
+    }
+    None
+}
+
+fn fixture_user() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user")
+}
+
+fn user_project() -> Project {
+    Project::open(&fixture_user()).unwrap()
+}
+
+#[test]
+fn new_items_follow_type_and_where() {
+    let t = build(
+        "item(title='a' type='file')\nitem(title='b' type='dir')",
+        "File",
+    );
+    assert_eq!(user_titles(&t), ["a"]);
+    let h = t.hidden.iter().find(|h| h.title == "b").expect("b hidden");
+    assert!(h.reason.contains("type"), "{}", h.reason);
+
+    let t = build("item(title='c' where=sel.count>5)", "File");
+    assert!(user_titles(&t).is_empty());
+    assert!(t.hidden[0].reason.contains("where: sel.count>5 is false"));
+}
+
+#[test]
+fn undetermined_where_shows_item_dashed() {
+    let t = build("item(title='x' where=nope.fn())\nitem(title='y')", "File");
+    let x = t.root.iter().find(|n| n.title == "x").expect("x shown");
+    let y = t.root.iter().find(|n| n.title == "y").expect("y shown");
+    assert!(!x.undetermined.is_empty());
+    assert!(y.undetermined.is_empty());
+    assert!(t.hidden.is_empty());
+}
+
+#[test]
+fn undetermined_vis_shows_item_and_side_effects_never_hide() {
+    let t = build(
+        "item(title='v' vis=nope.fn())\nitem(title='s' where=msg.beep())",
+        "File",
+    );
+    let v = find(&t.root, "v").unwrap();
+    assert!(!v.undetermined.is_empty());
+    assert_eq!(v.state, VisState::Normal);
+    let s = find(&t.root, "s").expect("side effect does not hide");
+    assert!(s.side_effect);
+}
+
+#[test]
+fn remove_and_modify_rules() {
+    let t = build(
+        "remove(find='cut')\nmodify(find='copy' title='Kopie' pos=top)",
+        "File",
+    );
+    assert_eq!(t.root[0].title, "Kopie");
+    assert!(!t.root[0].modified_by.is_empty());
+    assert!(find(&t.root, "Cut").is_none());
+    let cut = t
+        .hidden
+        .iter()
+        .find(|h| h.title == "Cut")
+        .expect("Cut hidden");
+    assert!(
+        cut.reason.starts_with("removed by `remove` (shell.nss:1)"),
+        "{}",
+        cut.reason
+    );
+}
+
+#[test]
+fn modify_vis_variants() {
+    let t = build(
+        "modify(find='delete' vis=hidden)\nmodify(find='rename' vis=disable)\nmodify(find='properties' vis=label)",
+        "File",
+    );
+    let h = t.hidden.iter().find(|h| h.title == "Delete").unwrap();
+    assert!(
+        h.reason.starts_with("hidden by modify (shell.nss:1)"),
+        "{}",
+        h.reason
+    );
+    assert_eq!(find(&t.root, "Rename").unwrap().state, VisState::Disabled);
+    assert_eq!(find(&t.root, "Properties").unwrap().state, VisState::Label);
+}
+
+#[test]
+fn undetermined_rule_where_does_not_apply_and_flags_node() {
+    let t = build("modify(find='cut' where=nope.fn() title='X')", "File");
+    let cut = find(&t.root, "Cut").expect("rule not applied");
+    assert!(!cut.undetermined.is_empty());
+    assert!(cut.modified_by.is_empty());
+}
+
+#[test]
+fn menu_move_creates_missing_destination() {
+    let t = build("modify(find='share' menu='More')", "File");
+    let more = t
+        .root
+        .iter()
+        .find(|n| n.title == "More")
+        .expect("More created");
+    assert_eq!(more.kind, NodeKind::Menu);
+    assert_eq!(titles(&more.children), ["Share"]);
+    assert_eq!(t.root.last().unwrap().title, "More");
+    assert!(find(&t.root[..t.root.len() - 1], "Share").is_none());
+}
+
+#[test]
+fn menu_move_finds_existing_destination_case_insensitively() {
+    let t = build(
+        "menu(title='&Tools'){ item(title='t1') }\nmodify(find='\"cut\"' menu='tools' pos=top)",
+        "File",
+    );
+    let tools = t.root.iter().find(|n| n.title == "&Tools").unwrap();
+    assert_eq!(titles(&tools.children), ["Cut", "t1"]);
+    assert!(
+        t.root
+            .iter()
+            .all(|n| !n.title.eq_ignore_ascii_case("tools") || n.source.is_some())
+    );
+}
+
+#[test]
+fn pos_integer_indexof_and_sep() {
+    let t = build(
+        "modify(find='delete' pos=1 sep)\nitem(title='after cut' pos=indexof('Cut', 1))\nitem(title='lost' pos=indexof('nothing', 1))",
+        "File",
+    );
+    let names = titles(&t.root);
+    let delete = names.iter().position(|n| *n == "Delete").unwrap();
+    assert_eq!(
+        delete, 2,
+        "separator before, then Delete at index 1: {names:?}"
+    );
+    assert_eq!(t.root[1].kind, NodeKind::Separator);
+    assert_eq!(t.root[3].kind, NodeKind::Separator);
+    let cut = names.iter().position(|n| *n == "Cut").unwrap();
+    assert_eq!(names[cut + 1], "after cut");
+    assert_eq!(*names.last().unwrap(), "lost");
+}
+
+#[test]
+fn settings_remove_duplicate_and_separator() {
+    let t = build(
+        "settings{ modify.remove.duplicate=1 modify.remove.separator=1 }\nmodify(find='cut' vis=remove)",
+        "File",
+    );
+    // No double or edge separators remain in step 3's cleanup.
+    for pair in t.root.windows(2) {
+        assert!(!(pair[0].kind == NodeKind::Separator && pair[1].kind == NodeKind::Separator));
+    }
+    assert_ne!(t.root.first().unwrap().kind, NodeKind::Separator);
+    assert_ne!(t.root.last().unwrap().kind, NodeKind::Separator);
+}
+
+#[test]
+fn title_keys_checked_flags_and_empty_title() {
+    let t = build(
+        "item(title='Run\\tCtrl+R' checked=2 default col)\nitem(title='' image=\\uE10A)\nitem(title='')\nitem(title='tipped' tip=['hello', tip.warning, 1.0] keys='F2')",
+        "File",
+    );
+    let run = find(&t.root, "Run").expect("tab splits");
+    assert_eq!(run.keys.as_deref(), Some("Ctrl+R"));
+    assert_eq!(run.checked, 2);
+    assert!(run.default && run.col);
+    let tipped = find(&t.root, "tipped").unwrap();
+    assert_eq!(tipped.tip.as_deref(), Some("hello"));
+    assert_eq!(tipped.keys.as_deref(), Some("F2"));
+    assert!(
+        t.hidden.iter().any(|h| h.reason == "no title or image"),
+        "{:?}",
+        t.hidden
+    );
+    assert!(
+        t.root
+            .iter()
+            .any(|n| n.title.is_empty() && n.image.is_some())
+    );
+}
+
+#[test]
+fn undetermined_title_shows_source_text() {
+    let t = build("item(title=nope.fn())", "File");
+    let n = t.root.iter().find(|n| n.source.is_some()).unwrap();
+    assert_eq!(n.title, "nope.fn()");
+    assert!(!n.undetermined.is_empty());
+}
+
+#[test]
+fn variables_scope() {
+    let t = build(
+        "$a='g'\nitem(title='@a')\nmenu(title='M'){ $a='l'\n item(title='@a') }\nitem(title='@a again')",
+        "File",
+    );
+    assert_eq!(user_titles(&t), ["g", "M", "g again"]);
+    let m = t.root.iter().find(|n| n.title == "M").unwrap();
+    assert_eq!(titles(&m.children), ["l"]);
+}
+
+#[test]
+fn image_declarations_are_stored_unevaluated() {
+    let t = build("@my_icon='<svg/>'\nitem(title='x')", "File");
+    let (file, node) = t.image_decls.get("my_icon").expect("stored");
+    assert!(file.ends_with("shell.nss"));
+    assert_eq!(node.text().to_string(), "'<svg/>'");
+}
+
+#[test]
+fn loc_from_lang_imports_and_sections() {
+    let (_td, project) = tmp_project(
+        "import lang 'en.nss'\nlang{ greet='hi' }\nitem(title=loc.greet)\nitem(title=loc.bye)",
+        &[("en.nss", "bye = \"Goodbye\"\ngreet='old'\n")],
+    );
+    let t = build_with(&project, &scenario("File"));
+    assert_eq!(user_titles(&t), ["hi", "Goodbye"]);
+}
+
+#[test]
+fn deterministic() {
+    let project = user_project();
+    let sc = scenario("File");
+    assert_eq!(build_with(&project, &sc), build_with(&project, &sc));
+}
+
+#[test]
+fn user_file_scenario() {
+    let project = user_project();
+    let t = build_with(&project, &scenario("File"));
+    // The whole top level, written from a first run and checked by hand against the fixture.
+    // "" is a separator. System items come first, in Windows' order, minus what rules moved.
+    assert_eq!(
+        titles(&t.root),
+        [
+            "Open",
+            "Open with",
+            "Edit",
+            // Separators whose neighbours (cast_to_device, share, give_access_to,
+            // restore_previous_versions) were hidden or moved away stay (no settings cleanup).
+            "",
+            "",
+            "",
+            "Cut",
+            "Copy",
+            "",
+            "Delete",
+            "Rename",
+            "",
+            "Properties",
+            // shell.nss: menu "Pin/Unpin", after the system items. modify.nss pin* rules fill it.
+            "Pin/Unpin",
+            // shell.nss: menu title.more_options. modify.nss moves send_to, share, ... into it.
+            "Show more options",
+            // terminal.nss: sep=sep.top
+            "",
+            "Terminal",
+            // file-manage.nss: type includes file, where sel.count>0.
+            "File manage",
+            // develop.nss: pos=indexof('Open with VSCodium', 1); VSCodium is not a Windows item,
+            // so it stays where it was added.
+            "Open with VS Code",
+            // develop.nss: menu(title='&Develop' sep=sep.bottom).
+            "&Develop",
+            "",
+            // goto.nss: type='*', sel.count is 1; sep=sep.both merges with the separator above.
+            "Go to",
+        ]
+    );
+    let menu = |title: &str| t.root.iter().find(|n| n.title == title).unwrap();
+
+    // modify.nss: this.id(id.send_to, id.share, ...) pos=1 menu=title.more_options.
+    let more = menu("Show more options");
+    for moved in [
+        "Send to",
+        "Share",
+        "Give access to",
+        "Print",
+        "Create shortcut",
+    ] {
+        assert!(titles(&more.children).contains(&moved), "{moved} in More");
+        assert!(
+            !t.root.iter().any(|n| n.title == moved),
+            "{moved} left the top"
+        );
+    }
+    // Each rule match goes to index 1, so the last match in Windows' order is first.
+    assert_eq!(more.children.first().unwrap().title, "Print");
+
+    // modify.nss: find="pin*" pos="top" menu="Pin/Unpin".
+    assert_eq!(
+        titles(&menu("Pin/Unpin").children),
+        ["Pin to taskbar", "Pin to Start"]
+    );
+    // modify.nss: open_powershell_window_here goes to Terminal, bottom; terminal.nss gates
+    // Windows Terminal on package.exists, which the empty FakeSystem answers false.
+    let terminal = titles(&menu("Terminal").children);
+    assert_eq!(terminal.last(), Some(&"Open PowerShell window here"));
+    assert!(!terminal.contains(&"Windows Terminal"));
+    // modify.nss: where=this.id==id.copy_as_path menu="file manage".
+    assert!(titles(&menu("File manage").children).contains(&"Copy as path"));
+    // develop.nss: nested menus keep their separators and order.
+    assert_eq!(
+        titles(&menu("&Develop").children),
+        ["editors", "git", "npm", "Uv", "Universal Run File"]
+    );
+
+    // modify.nss: vis=vis.remove on these two ids.
+    for id in ["restore_previous_versions", "cast_to_device"] {
+        let h = t
+            .hidden
+            .iter()
+            .find(|h| h.sys_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("{id} hidden"));
+        assert!(
+            h.reason.starts_with("hidden by modify (modify.nss:"),
+            "{}",
+            h.reason
+        );
+        assert!(h.source.file.ends_with("modify.nss"));
+    }
+    // taskbar.nss and shell.nss entries typed for the taskbar are left out with their reason.
+    assert!(
+        t.hidden
+            .iter()
+            .any(|h| h.reason == "type 'taskbar' doesn't match File")
+    );
+    // Nothing is dashed except where the empty FakeSystem cannot answer (user.name, sys.name, ...).
+    fn assert_determined(nodes: &[MenuNode]) {
+        for n in nodes {
+            assert!(
+                n.undetermined.iter().all(|r| r.contains("system query")),
+                "{}: {:?}",
+                n.title,
+                n.undetermined
+            );
+            assert_determined(&n.children);
+        }
+    }
+    assert_determined(&t.root);
+    // images.nss declarations are stored for lazy evaluation.
+    assert!(t.image_decls.contains_key("copy_as_path") || t.image_decls.contains_key("copy"));
+}
+
+#[test]
+fn user_taskbar_scenario() {
+    let project = user_project();
+    let sc = scenario("Taskbar");
+    let t = build_with(&project, &sc);
+    // taskbar.nss: the first menu (app.name) has vis=key.shift() or key.lbutton().
+    let reason = t
+        .hidden
+        .iter()
+        .find(|h| h.source.file.ends_with("taskbar.nss") && h.reason.starts_with("vis:"))
+        .expect("taskbar menu hidden without a key")
+        .reason
+        .clone();
+    assert_eq!(reason, "vis: key.shift() or key.lbutton() is false");
+    assert!(find(&t.root, "Shell").is_none());
+    // terminal.nss and goto.nss use type='*' and a where that is true on the taskbar.
+    let top = titles(&t.root);
+    assert!(
+        top.contains(&"Terminal") && top.contains(&"Go to"),
+        "{top:?}"
+    );
+    // User items typed for files and folders stay out of the taskbar menu.
+    assert!(!top.contains(&"&Develop") && !top.contains(&"File manage"));
+
+    let mut held = sc.clone();
+    held.keys = Keys {
+        shift: true,
+        ..Keys::default()
+    };
+    let t = build_with(&project, &held);
+    // With Shift held the menu shows, at pos=0, with its three items.
+    let shell = &t.root[0];
+    assert_eq!(shell.title, "Shell");
+    assert_eq!(titles(&shell.children), ["config", "manager", "directory"]);
+}
+
+#[test]
+fn every_builtin_scenario_builds_fast_over_the_user_fixture() {
+    let project = user_project();
+    let started = Instant::now();
+    for sc in builtin_scenarios() {
+        let t = build_with(&project, &sc);
+        assert!(!t.root.is_empty(), "{} has an empty menu", sc.name);
+    }
+    assert!(
+        started.elapsed().as_secs_f64() < 1.0,
+        "took {:?}",
+        started.elapsed()
+    );
+}

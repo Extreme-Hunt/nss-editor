@@ -12,5 +12,5 @@ pub mod project;
 pub mod schema;
 
 pub use ast::*;
-pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project};
+pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project, walk_entries};
 pub use literal::{LiteralValue, literal_value, string_value};
