@@ -473,6 +473,75 @@ fn every_builtin_scenario_builds_fast_over_the_user_fixture() {
 }
 
 #[test]
+fn find_on_new_items_matches_the_selected_paths() {
+    let project = user_project();
+    let t = build_with(&project, &scenario("File"));
+    assert!(find(&t.root, "open file location").is_none());
+    let h = t
+        .hidden
+        .iter()
+        .find(|h| h.title == "open file location")
+        .expect("hidden by find");
+    assert!(h.reason.contains("find"), "{}", h.reason);
+    assert!(
+        h.evaluated.iter().any(|(k, _)| k == "find"),
+        "{:?}",
+        h.evaluated
+    );
+
+    let lnk = Scenario {
+        paths: vec![r"C:\Users\Public\Desktop\App.LNK".into()],
+        ..scenario("File")
+    };
+    let t = build_with(&project, &lnk);
+    let n = find(&t.root, "open file location").expect("shown for a .lnk");
+    assert!(n.undetermined.is_empty(), "{:?}", n.undetermined);
+    assert!(
+        n.evaluated
+            .iter()
+            .any(|(k, v)| k == "find" && v.contains('✓')),
+        "{:?}",
+        n.evaluated
+    );
+}
+
+#[test]
+fn find_on_new_items_without_selection_or_value() {
+    // Any selected path may match.
+    let two = Scenario {
+        paths: vec![r"C:\a\x.txt".into(), r"C:\a\y.lnk".into()],
+        ..scenario("File")
+    };
+    let (_td, project) = tmp_project("item(title='a' find='.lnk' mode='multiple')", &[]);
+    assert_eq!(user_titles(&build_with(&project, &two)), ["a"]);
+
+    // Nothing selected: hidden, with `find` as the reason.
+    let t = build("item(title='a' type='taskbar' find='.lnk')", "Taskbar");
+    assert!(user_titles(&t).is_empty());
+    assert!(
+        t.hidden[0].reason.contains("find"),
+        "{}",
+        t.hidden[0].reason
+    );
+
+    // A `find` that can't be evaluated keeps the entry, marked undetermined.
+    let t = build("item(title='a' find=nope.fn())", "File");
+    let a = t.root.iter().find(|n| n.title == "a").expect("a shown");
+    assert!(
+        a.undetermined.iter().any(|r| r.starts_with("find")),
+        "{:?}",
+        a.undetermined
+    );
+    assert!(
+        a.evaluated
+            .iter()
+            .any(|(k, v)| k == "find" && v.starts_with("can't evaluate")),
+        "{:?}",
+        a.evaluated
+    );
+}
+
+#[test]
 fn one_build_has_an_overall_time_budget() {
     // Each `where` runs to the per-expression cap; without a shared budget 60 of them take
     // seconds.

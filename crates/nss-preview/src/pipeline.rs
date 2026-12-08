@@ -683,6 +683,42 @@ impl<'a> Builder<'a> {
         hide
     }
 
+    /// R13: a new entry's `find` filters on the selected paths (any one matching shows it).
+    /// Returns the reason when it hides the entry; an undetermined `find` keeps it.
+    fn apply_find(&mut self, entry: &Entry, b: &mut B) -> Option<String> {
+        let Prop::Val(n) = prop_of(entry, "find") else {
+            return None;
+        };
+        let seen = b.n.undetermined.len();
+        let Some(value) = self.value_of(&n, b, "find") else {
+            if let Some(r) = b.n.undetermined.get(seen) {
+                let r = r.strip_prefix("find: ").unwrap_or(r);
+                let text = format!("can't evaluate: {r}");
+                b.n.evaluated.push(("find".into(), text));
+            }
+            return None;
+        };
+        let text = value.to_text();
+        // An empty pattern (or one that only had a side effect) filters nothing.
+        if text.trim().is_empty() {
+            return None;
+        }
+        let pattern = FindPattern::parse(&text);
+        let paths = &self.scenario.paths;
+        if paths.is_empty() {
+            b.n.evaluated
+                .push(("find".into(), "✗ nothing is selected".into()));
+            return Some(format!("find '{text}': nothing is selected"));
+        }
+        if paths.iter().any(|p| pattern.matches(p)) {
+            b.n.evaluated.push(("find".into(), "✓".into()));
+            None
+        } else {
+            b.n.evaluated.push(("find".into(), "✗".into()));
+            Some(format!("find '{text}' doesn't match the selection"))
+        }
+    }
+
     fn apply_vis(&mut self, entry: &Entry, b: &mut B) -> Option<String> {
         let Prop::Val(n) = prop_of(entry, "vis") else {
             return None;
@@ -1203,6 +1239,10 @@ impl<'a> Builder<'a> {
                 "mode '{text}' doesn't match selection ({})",
                 self.scenario.sel_mode()
             );
+            self.hide(source, reason, &b.n);
+            return;
+        }
+        if let Some(reason) = self.apply_find(entry, &mut b) {
             self.hide(source, reason, &b.n);
             return;
         }
