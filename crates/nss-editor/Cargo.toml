@@ -1,0 +1,24 @@
+[package]
+name = "nss-editor"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+
+[[bin]]
+name = "nss-editor"
+
+[dependencies]
+nss-syntax = { path = "../nss-syntax" }
+nss-model = { path = "../nss-model" }
+eframe = "0.38"
+notify = "9"
+rfd = "0.18"
+similar = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+rowan = "0.16"
+egui_kittest = { version = "0.38", default-features = false }
