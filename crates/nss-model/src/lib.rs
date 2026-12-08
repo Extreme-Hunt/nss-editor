@@ -7,6 +7,7 @@ pub mod edit_entries;
 pub mod flatten;
 pub mod literal;
 pub mod project;
+pub mod schema;
 
 pub use ast::*;
 pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project};
