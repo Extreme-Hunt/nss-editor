@@ -60,17 +60,20 @@ fn build(id: &str, title: Option<String>, sub: Vec<SysItem>) -> SysItem {
     }
 }
 
-fn convert(row: Row) -> SysItem {
+fn convert(row: Row) -> Result<SysItem, String> {
     if row.sep {
-        return SysItem {
+        return Ok(SysItem {
             id: None,
             title: String::new(),
             glyph: None,
             sep: true,
             sub: Vec::new(),
-        };
+        });
     }
-    let id = row.id.unwrap_or_default();
+    let id = row
+        .id
+        .filter(|i| !i.is_empty())
+        .ok_or("system-items row has neither `id` nor `sep`")?;
     let sub = row
         .sub
         .iter()
@@ -88,23 +91,27 @@ fn convert(row: Row) -> SysItem {
             }
         })
         .collect();
-    build(&id, row.title, sub)
+    Ok(build(&id, row.title, sub))
+}
+
+type Menus = Vec<(Vec<String>, Vec<SysItem>)>;
+
+fn parse_table(text: &str) -> Result<Menus, String> {
+    let parsed: Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    parsed
+        .menu
+        .into_iter()
+        .map(|m| {
+            let keys = m.target.iter().map(|k| k.to_lowercase()).collect();
+            let items = m.item.into_iter().map(convert).collect::<Result<_, _>>()?;
+            Ok((keys, items))
+        })
+        .collect()
 }
 
 fn table() -> &'static [(Vec<String>, Vec<SysItem>)] {
-    TABLE.get_or_init(|| {
-        // The table is embedded and `system_items_ids_exist` guards it.
-        let parsed: Table = toml::from_str(include_str!("../data/system-items.toml"))
-            .unwrap_or(Table { menu: Vec::new() });
-        parsed
-            .menu
-            .into_iter()
-            .map(|m| {
-                let keys = m.target.iter().map(|k| k.to_lowercase()).collect();
-                (keys, m.item.into_iter().map(convert).collect())
-            })
-            .collect()
-    })
+    // The table is embedded and `embedded_table_parses` guards it; a failure is only a bad build.
+    TABLE.get_or_init(|| parse_table(include_str!("../data/system-items.toml")).unwrap_or_default())
 }
 
 /// The Windows items for a target: the first table whose keys intersect its type names.
@@ -115,4 +122,22 @@ pub fn system_items(target: &Target) -> Vec<SysItem> {
         .find(|(keys, _)| keys.iter().any(|k| names.contains(&k.as_str())))
         .map(|(_, items)| items.clone())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_table_parses() {
+        let t = parse_table(include_str!("../data/system-items.toml")).expect("table parses");
+        assert!(t.len() >= 7);
+    }
+
+    #[test]
+    fn row_without_id_or_sep_is_an_error() {
+        let bad = "[[menu]]\ntarget = [\"file\"]\nitem = [{ title = \"x\" }]\n";
+        assert!(parse_table(bad).is_err());
+        assert!(parse_table("not toml [").is_err());
+    }
 }

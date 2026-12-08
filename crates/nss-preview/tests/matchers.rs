@@ -155,3 +155,57 @@ fn mode_matches_agrees_with_sel_mode() {
     assert!(mode_matches(Some("multi_single"), &dirs));
     assert!(!mode_matches(Some("single"), &dirs));
 }
+
+#[test]
+fn empty_alternatives_match_nothing() {
+    let m = |p: &str, t: &str| FindPattern::parse(p).matches(t);
+    assert!(!m("copy|", "Paste"));
+    assert!(m("copy|", "Copy"));
+    assert!(!m("|", "x"));
+    assert!(!m("", "x"));
+    assert!(!m("!", "x"));
+    assert!(!in_matches("", Some("Send to")));
+    assert!(in_matches("", None));
+}
+
+#[test]
+fn mode_matches_agrees_for_every_scenario() {
+    for mut sc in builtin_scenarios() {
+        for n in [0usize, 1, 2, 3] {
+            sc.paths = (0..n).map(|i| format!(r"C:\a\f{i}.txt")).collect();
+            let m = sc.sel_mode();
+            assert_eq!(
+                mode_matches(Some("none"), &sc),
+                m == "none",
+                "{} {n}",
+                sc.name
+            );
+            assert_eq!(
+                mode_matches(Some("single"), &sc),
+                m == "none" || m == "single",
+                "{} {n}",
+                sc.name
+            );
+            assert_eq!(
+                mode_matches(Some("multi_unique"), &sc),
+                m == "multi_unique",
+                "{} {n}",
+                sc.name
+            );
+            assert_eq!(
+                mode_matches(Some("multi_single"), &sc),
+                m.starts_with("multi"),
+                "{} {n}",
+                sc.name
+            );
+        }
+    }
+}
+
+#[test]
+fn very_long_back_chain_does_not_overflow() {
+    let long = "back.".repeat(200_000);
+    let f = TypeFilter::parse(&long);
+    assert!(!f.matches(&Target::File));
+    let _ = TypeFilter::parse(&format!("{}x", "x.back".repeat(100_000)));
+}

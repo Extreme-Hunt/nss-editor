@@ -452,7 +452,7 @@ impl ScenarioCtx<'_> {
                 Target::Back(_) | Target::Desktop => 4,
                 _ => 0,
             }),
-            ["mode"] => text(self.sel_mode(ev)?),
+            ["mode"] => text(self.scenario.sel_mode()),
             ["back"] => boolean(self.is_back()),
             ["file"] | ["file", "name"] => text(file_name(ev)?),
             ["file", "title"] => {
@@ -481,31 +481,6 @@ impl ScenarioCtx<'_> {
     /// A `FILE_ATTRIBUTE_*` bit of a scenario path, only when the scenario uses real paths.
     fn attribute(&self, path: &str, bit: u32) -> bool {
         self.attributes(path) & bit != 0
-    }
-
-    fn sel_mode(&self, ev: &mut Evaluator) -> Result<&'static str, EvalError> {
-        let paths = &self.scenario.paths;
-        match self.scenario.sel_count() {
-            0 => Ok("none"),
-            1 => Ok("single"),
-            _ => {
-                let mut exts = Vec::new();
-                for p in paths {
-                    let name = path_part(ev, "name", p)?;
-                    exts.push(path_part(ev, "ext", &name)?.to_lowercase());
-                }
-                let same_type = match self.scenario.target {
-                    Target::File => exts.windows(2).all(|w| w[0] == w[1]),
-                    Target::Dir => true,
-                    _ => false,
-                };
-                Ok(if same_type {
-                    "multi_unique"
-                } else {
-                    "multi_single"
-                })
-            }
-        }
     }
 
     // ---- this -------------------------------------------------------------------------------

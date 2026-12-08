@@ -121,6 +121,33 @@ impl Scenario {
             _ => self.paths.len(),
         }
     }
+
+    /// What `sel.mode` reports: `none`, `single`, `multi_unique` (all files share one extension,
+    /// or all items are dirs) or `multi_single` (several items otherwise).
+    pub fn sel_mode(&self) -> &'static str {
+        match self.sel_count() {
+            0 => "none",
+            1 => "single",
+            _ => {
+                let ext = |p: &String| {
+                    let name = p.rsplit(['\\', '/']).next().unwrap_or("");
+                    name.rfind('.')
+                        .map(|i| name[i..].to_lowercase())
+                        .unwrap_or_default()
+                };
+                let unique = match self.target {
+                    Target::File => self.paths.windows(2).all(|w| ext(&w[0]) == ext(&w[1])),
+                    Target::Dir => true,
+                    _ => false,
+                };
+                if unique {
+                    "multi_unique"
+                } else {
+                    "multi_single"
+                }
+            }
+        }
+    }
 }
 
 const DOCUMENTS: &str = r"C:\Users\Public\Documents";

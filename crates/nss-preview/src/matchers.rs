@@ -3,18 +3,19 @@
 use nss_eval::{Scenario, Target};
 
 /// Canonical form of a type name: `directory` is `dir`, `root` is `drive`, `x.back` is `back.x`.
+/// At most one back marker is moved, so the work is linear in the input.
 fn norm_type(name: &str) -> String {
     let n = name.trim().to_lowercase();
-    if let Some(x) = n.strip_suffix(".back") {
-        return format!("back.{}", norm_type(x));
-    }
-    if let Some(x) = n.strip_prefix("back.") {
-        return format!("back.{}", norm_type(x));
-    }
-    match n.as_str() {
-        "directory" => "dir".into(),
-        "root" => "drive".into(),
-        _ => n,
+    let stripped = n.strip_suffix(".back").or_else(|| n.strip_prefix("back."));
+    let base = match stripped.unwrap_or(&n) {
+        "directory" => "dir",
+        "root" => "drive",
+        other => other,
+    };
+    if stripped.is_some() {
+        format!("back.{base}")
+    } else {
+        base.to_string()
     }
 }
 
@@ -74,34 +75,17 @@ impl TypeFilter {
     }
 }
 
-fn file_ext(path: &str) -> String {
-    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
-    match name.rfind('.') {
-        Some(i) => name[i..].to_lowercase(),
-        None => String::new(),
-    }
-}
-
 /// Whether an item with this `mode` shows for the scenario's selection. `None` means `single`.
 /// An unrecognised mode matches, so a typo never hides an item.
 pub fn mode_matches(mode: Option<&str>, scenario: &Scenario) -> bool {
     let count = scenario.sel_count();
     let taskbar = scenario.target == Target::Taskbar;
-    let uniform = |paths: &[String]| match scenario.target {
-        Target::File => {
-            let mut exts = paths.iter().map(|p| file_ext(p));
-            let first = exts.next();
-            exts.all(|e| Some(&e) == first.as_ref())
-        }
-        Target::Dir => true,
-        _ => false,
-    };
-    let one_kind = matches!(scenario.target, Target::File | Target::Dir);
+    let actual = scenario.sel_mode();
     let check = |m: &str| match m {
-        "none" => count == 0,
-        "single" => count <= 1,
-        "multi_unique" => count >= 2 && uniform(&scenario.paths),
-        "multi_single" => count >= 2 && one_kind,
+        "none" => actual == "none",
+        "single" => matches!(actual, "none" | "single"),
+        "multi_unique" => actual == "multi_unique",
+        "multi_single" => actual.starts_with("multi"),
         "multiple" => count >= 1 || taskbar,
         _ => true,
     };
@@ -170,12 +154,15 @@ impl FindPattern {
     pub fn parse(text: &str) -> FindPattern {
         let alts = text
             .split('|')
-            .map(|raw| {
+            .filter_map(|raw| {
                 let raw = raw.trim();
                 let (negated, rest) = match raw.strip_prefix('!') {
                     Some(r) => (true, r.trim()),
                     None => (false, raw),
                 };
+                if clean(rest).is_empty() {
+                    return None;
+                }
                 let quoted = rest
                     .strip_prefix('"')
                     .and_then(|r| r.strip_suffix('"'))
@@ -187,7 +174,7 @@ impl FindPattern {
                 } else {
                     Piece::Contains(clean(rest))
                 };
-                Alt { negated, piece }
+                Some(Alt { negated, piece })
             })
             .collect();
         FindPattern { alts }
