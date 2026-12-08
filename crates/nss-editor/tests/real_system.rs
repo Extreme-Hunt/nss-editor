@@ -47,3 +47,20 @@ fn real_system_smoke() {
     let entries = std::fs::read_dir(watched.path()).unwrap().count();
     assert_eq!(entries, 0, "nothing is written");
 }
+
+#[test]
+fn real_system_refuses_network_and_device_paths() {
+    let sys = RealSystem;
+    // `\\.\C:\Windows` names a real local folder through the device namespace: refusing it
+    // shows the guard runs before any query, without needing a network share.
+    for p in [r"\\.\C:\Windows", r"\??\C:\Windows"] {
+        assert!(!sys.path_exists(p), "{p}");
+        assert!(!sys.is_dir(p), "{p}");
+        assert_eq!(sys.attributes(p), None, "{p}");
+    }
+    // The drive-letter `\\?\` form is a local path.
+    assert!(sys.path_exists(r"\\?\C:\Windows"));
+    assert!(sys.is_dir(r"\\?\C:\Windows"));
+    assert!(sys.path_exists(r"C:\Windows\explorer.exe"));
+    assert!(!sys.is_dir(r"C:\Windows\explorer.exe"));
+}

@@ -18,6 +18,123 @@ pub trait System {
     fn known_folder(&self, name: &str) -> Option<String>;
 }
 
+/// True for a path that would leave the machine or open a device instead of a local file: UNC
+/// shares (`\\host\share`, `//host/share`), device and pipe paths (`\\.\`), `\\?\UNC\` and
+/// other `\\?\` forms, and NT paths (`\??\`). Querying one can block for the SMB timeout,
+/// connect to a named pipe or send credentials, so nothing that reads the disk accepts it. The
+/// only `\\?\` form allowed is a drive-letter path (`\\?\C:\...`).
+pub fn is_network_path(p: &str) -> bool {
+    let sep = |c: char| c == '\\' || c == '/';
+    let mut chars = p.trim_start().chars();
+    let (Some(a), Some(b)) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    if !sep(a) {
+        return false;
+    }
+    let rest: String = chars.collect();
+    if !sep(b) {
+        // `\??\...` reaches the NT namespace directly, `\??\UNC\` included.
+        return b == '?' && rest.starts_with("?") && rest[1..].starts_with(sep);
+    }
+    // `\\?\X:\...` is the only double-separator form that stays on a local drive.
+    let mut r = rest.chars();
+    let local = matches!(
+        (r.next(), r.next(), r.next(), r.next(), r.next()),
+        (Some('?'), Some(s), Some(d), Some(':'), Some(t))
+            if sep(s) && d.is_ascii_alphabetic() && sep(t)
+    );
+    !local
+}
+
+/// A [`System`] that asks `inner` once per distinct query (method and arguments) and answers
+/// repeats from memory. One preview build uses one, so a slow query costs once per build.
+pub struct MemoSystem<'a> {
+    inner: &'a dyn System,
+    memo: RefCell<HashMap<(&'static str, String, String), Memo>>,
+}
+
+#[derive(Clone)]
+enum Memo {
+    Flag(bool),
+    Bits(Option<u32>),
+    Text(Option<String>),
+    Value(Option<Value>),
+}
+
+impl<'a> MemoSystem<'a> {
+    pub fn new(inner: &'a dyn System) -> Self {
+        MemoSystem {
+            inner,
+            memo: RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn ask(&self, method: &'static str, a: &str, b: &str, f: impl FnOnce() -> Memo) -> Memo {
+        let key = (method, a.to_string(), b.to_string());
+        if let Some(hit) = self.memo.borrow().get(&key) {
+            return hit.clone();
+        }
+        let answer = f();
+        self.memo.borrow_mut().insert(key, answer.clone());
+        answer
+    }
+
+    fn flag(&self, method: &'static str, a: &str, f: impl FnOnce() -> bool) -> bool {
+        match self.ask(method, a, "", || Memo::Flag(f())) {
+            Memo::Flag(b) => b,
+            _ => false,
+        }
+    }
+
+    fn text(
+        &self,
+        method: &'static str,
+        a: &str,
+        f: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        match self.ask(method, a, "", || Memo::Text(f())) {
+            Memo::Text(t) => t,
+            _ => None,
+        }
+    }
+}
+
+impl System for MemoSystem<'_> {
+    fn path_exists(&self, p: &str) -> bool {
+        self.flag("path_exists", p, || self.inner.path_exists(p))
+    }
+    fn is_dir(&self, p: &str) -> bool {
+        self.flag("is_dir", p, || self.inner.is_dir(p))
+    }
+    fn attributes(&self, p: &str) -> Option<u32> {
+        match self.ask("attributes", p, "", || Memo::Bits(self.inner.attributes(p))) {
+            Memo::Bits(b) => b,
+            _ => None,
+        }
+    }
+    fn package_path(&self, name: &str) -> Option<String> {
+        self.text("package_path", name, || self.inner.package_path(name))
+    }
+    fn reg_get(&self, key: &str, value: &str) -> Option<Value> {
+        match self.ask("reg_get", key, value, || {
+            Memo::Value(self.inner.reg_get(key, value))
+        }) {
+            Memo::Value(v) => v,
+            _ => None,
+        }
+    }
+    fn font_exists(&self, family: &str) -> bool {
+        self.flag("font_exists", family, || self.inner.font_exists(family))
+    }
+    fn env(&self, name: &str) -> Option<String> {
+        self.text("env", name, || self.inner.env(name))
+    }
+    fn known_folder(&self, name: &str) -> Option<String> {
+        self.text("known_folder", name, || self.inner.known_folder(name))
+    }
+}
+
 /// A system that knows nothing.
 pub struct NoSystem;
 

@@ -52,9 +52,9 @@ impl Drop for Dc {
 
 /// The icon at `index` of `path` (negative: a resource id, as `ExtractIconEx` defines it), the
 /// small (16 px) one when `size <= 16`, else the large (32 px) one. `None` when the file has no
-/// such icon or cannot be read.
+/// such icon or cannot be read, and for network and device paths, which are never opened.
 pub fn extract(path: &str, index: i32, size: u32) -> Option<Bitmap> {
-    if path.is_empty() || path.contains('\0') {
+    if path.is_empty() || path.contains('\0') || nss_eval::is_network_path(path) {
         return None;
     }
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();

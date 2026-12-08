@@ -275,3 +275,178 @@ fn scenarios_round_trip() {
     assert_eq!(broken, builtin_scenarios());
     assert!(warn.is_some());
 }
+
+#[test]
+fn network_path_helper_refuses_unc_and_device_paths() {
+    use nss_eval::is_network_path;
+    for p in [
+        r"\\host\share\x",
+        r"\\.\pipe\name",
+        r"\\?\UNC\host\share",
+        r"//host/share/x",
+        r"\/host\share",
+        r"  \\host\x",
+        r"\??\UNC\host\x",
+        r"\\?\GLOBALROOT\Device\Mup\host",
+    ] {
+        assert!(is_network_path(p), "{p}");
+    }
+    for p in [
+        r"C:\Windows",
+        r"\\?\C:\Windows",
+        r"\\?\c:/x",
+        r"relative\x",
+        r"\Windows",
+        "",
+    ] {
+        assert!(!is_network_path(p), "{p}");
+    }
+}
+
+#[test]
+fn network_paths_are_undetermined_and_never_reach_system() {
+    let sys = FakeSystem::new().with_path(r"\\host\share\x", false);
+    let sc = scenario(false);
+    for text in [
+        r"path.exists('\\host\share\x')",
+        r"path.isdir('\\.\pipe\name')",
+        r"path.isfile('\\?\UNC\host\share\x')",
+        r"io.exists('//host/share/x')",
+        r"io.attributes('\\host\x')",
+        r"io.attribute.hidden('\\host\x')",
+    ] {
+        let o = eval(&sys, &sc, text);
+        assert_eq!(
+            o.undetermined.as_deref(),
+            Some("network path not queried"),
+            "{text}"
+        );
+    }
+    assert_eq!(sys.calls(), Vec::<String>::new());
+
+    // A real-path scenario on a share is not queried either.
+    let unc = Scenario {
+        paths: vec![r"\\host\share\a.txt".into()],
+        ..scenario(true)
+    };
+    let o = eval(&sys, &unc, "sel.readonly");
+    assert_eq!(o.undetermined.as_deref(), Some("network path not queried"));
+    assert_eq!(sys.calls(), Vec::<String>::new());
+
+    // A drive-letter path in the `\\?\` form is a local query.
+    let sys = FakeSystem::new().with_path(r"\\?\C:\Windows", true);
+    assert_eq!(
+        val(&sys, &sc, r"path.exists('\\?\C:\Windows')"),
+        Value::Bool(true)
+    );
+    assert_eq!(sys.calls(), [r"path_exists:\\?\C:\Windows"]);
+}
+
+#[test]
+fn drive_root_scenario_does_not_fake_the_drive() {
+    let sys = FakeSystem::new().with_path(r"C:\Program Files\x", false);
+    let sc = Scenario {
+        name: "Drive".into(),
+        target: Target::Drive(DriveKind::Fixed),
+        paths: vec![r"C:\".into()],
+        ..Scenario::default()
+    };
+    assert_eq!(
+        val(&sys, &sc, r"path.exists('C:\Program Files\x')"),
+        Value::Bool(true)
+    );
+    assert_eq!(sys.calls(), [r"path_exists:C:\Program Files\x"]);
+    // The drive itself is still the scenario's own path.
+    assert_eq!(val(&sys, &sc, r"path.isdir('C:\')"), Value::Bool(true));
+    assert_eq!(sys.calls().len(), 1);
+
+    // A file directly under a drive root does not fake the drive through its folder.
+    let sys = FakeSystem::new().with_path(r"C:\Program Files\x", false);
+    let sc = Scenario {
+        paths: vec![r"C:\x.txt".into()],
+        ..scenario(false)
+    };
+    assert_eq!(
+        val(&sys, &sc, r"path.exists('C:\Program Files\x')"),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        val(&sys, &sc, r"path.exists('C:\x.txt')"),
+        Value::Bool(true)
+    );
+    assert_eq!(sys.calls().len(), 1);
+}
+
+#[test]
+fn attribute_checks_take_attribute_bits_as_a_number() {
+    let sys = FakeSystem::new();
+    let sc = scenario(false);
+    // hidden 0x2 | system 0x4 | archive 0x20
+    for (text, want) in [
+        ("io.attribute.hidden(38)", true),
+        ("io.attribute.system(38)", true),
+        ("io.attribute.archive(38)", true),
+        ("io.attribute.readonly(38)", false),
+        ("io.attribute.readonly(1)", true),
+        ("io.attribute.hidden(0)", false),
+    ] {
+        assert_eq!(val(&sys, &sc, text), Value::Bool(want), "{text}");
+    }
+    assert_eq!(sys.calls(), Vec::<String>::new());
+
+    // The user's Attributes menu: `$atrr = io.attributes(sel.path)` then
+    // `io.attribute.hidden(atrr)` with a real-path scenario.
+    let sys = FakeSystem::new().with_attributes(FILE, 0x2 | 0x20);
+    let sc = scenario(true);
+    let loc = HashMap::new();
+    let ctx = ScenarioCtx {
+        scenario: &sc,
+        system: &sys,
+        this: None,
+        loc: &loc,
+        theme_dark: false,
+        image_colors: [BLACK; 3],
+    };
+    let mut ev = Evaluator::new(&ctx);
+    let bits = ev.eval_text("io.attributes(sel.path)").value;
+    assert_eq!(bits, Value::Number(34.0));
+    ev.set_var("atrr", bits);
+    assert_eq!(
+        ev.eval_text("io.attribute.hidden(atrr)").value,
+        Value::Bool(true)
+    );
+    assert_eq!(
+        ev.eval_text("io.attribute.readonly(atrr)").value,
+        Value::Bool(false)
+    );
+    assert_eq!(sys.calls().len(), 1, "the bits are not a path to look up");
+}
+
+#[test]
+fn memo_system_asks_the_inner_system_once_per_query() {
+    use nss_eval::{MemoSystem, System};
+    let inner = FakeSystem::new()
+        .with_path(r"C:\a", true)
+        .with_attributes(r"C:\a", 0x10)
+        .with_env("x", "1")
+        .with_folder("desktop", r"C:\D")
+        .with_reg("HKCU\\k", "v", Value::Number(1.0))
+        .with_font("Segoe UI")
+        .with_package("calc", r"C:\P");
+    let memo = MemoSystem::new(&inner);
+    for _ in 0..3 {
+        assert!(memo.path_exists(r"C:\a"));
+        assert!(memo.is_dir(r"C:\a"));
+        assert!(!memo.path_exists(r"C:\b"));
+        assert_eq!(memo.attributes(r"C:\a"), Some(0x10));
+        assert_eq!(memo.env("x").as_deref(), Some("1"));
+        assert_eq!(memo.known_folder("desktop").as_deref(), Some(r"C:\D"));
+        assert_eq!(memo.reg_get("HKCU\\k", "v"), Some(Value::Number(1.0)));
+        assert_eq!(memo.reg_get("HKCU\\k", "w"), None);
+        assert!(memo.font_exists("Segoe UI"));
+        assert_eq!(memo.package_path("calc").as_deref(), Some(r"C:\P"));
+    }
+    assert_eq!(inner.calls().len(), 10, "{:?}", inner.calls());
+    // The method is part of the key: is_dir and path_exists of one path are separate queries.
+    assert!(inner.calls().contains(&r"is_dir:C:\a".to_string()));
+}

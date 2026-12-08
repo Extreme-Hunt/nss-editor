@@ -1,11 +1,15 @@
 //! The real machine behind the evaluator's `System` trait. Every call is read-only, and every
-//! buffer the OS hands back is freed.
+//! buffer the OS hands back is freed. Network and device paths ([`is_network_path`]) are never
+//! queried, and path checks use `GetFileAttributesW`, which opens no handle (opening
+//! `\\.\pipe\x` would connect to the pipe).
 
-use nss_eval::{System, Value};
+use nss_eval::{System, Value, is_network_path};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
-use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
@@ -94,15 +98,19 @@ fn find_package_dir(root: &str, name: &str) -> Option<PathBuf> {
 
 impl System for RealSystem {
     fn path_exists(&self, p: &str) -> bool {
-        !p.is_empty() && std::fs::metadata(p).is_ok()
+        self.attributes(p).is_some()
     }
 
     fn is_dir(&self, p: &str) -> bool {
-        !p.is_empty() && std::fs::metadata(p).is_ok_and(|m| m.is_dir())
+        self.attributes(p)
+            .is_some_and(|a| a & FILE_ATTRIBUTE_DIRECTORY != 0)
     }
 
     fn attributes(&self, p: &str) -> Option<u32> {
-        let w = wide(p).filter(|_| !p.is_empty())?;
+        if p.is_empty() || is_network_path(p) {
+            return None;
+        }
+        let w = wide(p)?;
         // SAFETY: `w` is a NUL-terminated UTF-16 string that outlives the call; the call only reads.
         let a = unsafe { GetFileAttributesW(w.as_ptr()) };
         (a != INVALID_FILE_ATTRIBUTES).then_some(a)

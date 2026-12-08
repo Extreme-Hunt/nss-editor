@@ -237,6 +237,50 @@ fn bad_icon_is_none_and_cached() {
     assert_eq!(cache.raster_attempts(), tried + 2);
 }
 
+#[test]
+fn icon_files_on_network_or_device_paths_are_never_read() {
+    let td = tempfile::tempdir().unwrap();
+    let png = td.path().join("ok.png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+        .save(&png)
+        .unwrap();
+    let local = png.display().to_string();
+    let cache = IconCache::default();
+    let file = |path: String| IconSource::File { path, index: 0 };
+    assert!(cache.rasterise(&file(local.clone()), 16).is_some());
+    // The same local file through the device namespace: readable if the guard were missing.
+    assert!(
+        cache
+            .rasterise(&file(format!(r"\\.\{local}")), 16)
+            .is_none()
+    );
+    assert!(
+        cache
+            .rasterise(&file(format!(r"\\?\{local}")), 16)
+            .is_some()
+    );
+    if Path::new(r"C:\Windows\explorer.exe").exists() {
+        let exe = file(r"\\.\C:\Windows\explorer.exe".into());
+        assert!(cache.rasterise(&exe, 16).is_none(), "exe icons too");
+    }
+    let mut cache = IconCache::default();
+    let ctx = egui::Context::default();
+    let started = std::time::Instant::now();
+    for p in [
+        r"\\unreachable-host-x\share\x.ico",
+        r"\\.\pipe\nss-editor-test.png",
+        r"//unreachable-host-x/share/x.svg",
+        r"\\?\UNC\unreachable-host-x\share\x.dll",
+    ] {
+        assert!(
+            cache
+                .get(&ctx, &file(p.into()), 16, FontIndex::scan())
+                .is_none()
+        );
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
 fn opaque_count(img: &egui::ColorImage) -> usize {
     img.pixels().iter().filter(|p| p.a() > 0).count()
 }

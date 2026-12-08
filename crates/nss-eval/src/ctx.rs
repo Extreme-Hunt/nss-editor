@@ -4,7 +4,7 @@ use crate::builtins::call_builtin;
 use crate::eval::{Context, EvalError, Evaluator};
 use crate::ids::id_info;
 use crate::scenario::{BackOf, Scenario, Target};
-use crate::system::System;
+use crate::system::{System, is_network_path};
 use crate::value::{IconRef, Rgba, Value};
 use std::collections::HashMap;
 
@@ -155,6 +155,14 @@ fn components(p: &str) -> Vec<String> {
         .collect()
 }
 
+/// Refuses a network or device path before it reaches `System`.
+fn local_only(p: &str) -> Result<(), EvalError> {
+    if is_network_path(p) {
+        return undetermined("network path not queried");
+    }
+    Ok(())
+}
+
 /// True when `path` is `base` or below it, comparing whole components.
 fn is_under(path: &[String], base: &[String]) -> bool {
     !base.is_empty() && path.starts_with(base)
@@ -296,11 +304,11 @@ impl ScenarioCtx<'_> {
                     ["io", "file", "exists"] => PathQuery::IsFile,
                     _ => PathQuery::Exists,
                 };
-                boolean(self.path_query(&first, q))
+                boolean(self.path_query(&first, q)?)
             }
-            ["path", "isdir"] => boolean(self.path_query(&first, PathQuery::IsDir)),
-            ["path", "isfile"] => boolean(self.path_query(&first, PathQuery::IsFile)),
-            ["io", "attributes"] => number(self.attributes(&first)),
+            ["path", "isdir"] => boolean(self.path_query(&first, PathQuery::IsDir)?),
+            ["path", "isfile"] => boolean(self.path_query(&first, PathQuery::IsFile)?),
+            ["io", "attributes"] => number(self.attributes(&first)?),
             [
                 "io",
                 "attribute",
@@ -312,7 +320,12 @@ impl ScenarioCtx<'_> {
                     "system" => 0x4,
                     _ => 0x20,
                 };
-                boolean(self.attribute(&first, bit))
+                // `io.attribute.hidden(bits)` tests bits from `io.attributes(path)`.
+                let bits = match a.first() {
+                    Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => *n as u32,
+                    _ => self.attributes(&first)?,
+                };
+                boolean(bits & bit != 0)
             }
             ["package" | "appx" | "uwp", "exists"] => {
                 boolean(self.system.package_path(&first).is_some())
@@ -344,17 +357,19 @@ impl ScenarioCtx<'_> {
             if own == want {
                 return Scope::Own(self.scenario.target != Target::File);
             }
+            // A drive root (or a file directly on one) never fakes the whole drive.
+            if own.len() <= 1 {
+                continue;
+            }
             if is_under(&want, &own) {
                 scope = Scope::Fake;
             }
-            let folder = &own[..own.len().saturating_sub(1)];
-            if !folder.is_empty() {
-                if folder == want.as_slice() {
-                    return Scope::Folder;
-                }
-                if is_under(&want, folder) {
-                    scope = Scope::Fake;
-                }
+            let folder = &own[..own.len() - 1];
+            if folder == want.as_slice() {
+                return Scope::Folder;
+            }
+            if folder.len() > 1 && is_under(&want, folder) {
+                scope = Scope::Fake;
             }
         }
         scope
@@ -362,36 +377,39 @@ impl ScenarioCtx<'_> {
 
     /// `path.exists` and friends. Without `use_real_paths` the fake selection is answered from
     /// the scenario and never reaches `System`; every other path is a real, read-only query.
-    fn path_query(&self, raw: &str, q: PathQuery) -> bool {
+    /// Network and device paths are never queried (see [`is_network_path`]).
+    fn path_query(&self, raw: &str, q: PathQuery) -> Result<bool, EvalError> {
         if raw.trim().is_empty() {
-            return false;
+            return Ok(false);
         }
         if !self.scenario.use_real_paths {
             match (self.scope(raw), q) {
                 (Scope::Outside, _) => {}
-                (Scope::Fake, _) => return false,
-                (Scope::Folder, PathQuery::IsFile) => return false,
-                (Scope::Folder, _) => return true,
-                (Scope::Own(_), PathQuery::Exists) => return true,
-                (Scope::Own(dir), PathQuery::IsDir) => return dir,
-                (Scope::Own(dir), PathQuery::IsFile) => return !dir,
+                (Scope::Fake, _) => return Ok(false),
+                (Scope::Folder, PathQuery::IsFile) => return Ok(false),
+                (Scope::Folder, _) => return Ok(true),
+                (Scope::Own(_), PathQuery::Exists) => return Ok(true),
+                (Scope::Own(dir), PathQuery::IsDir) => return Ok(dir),
+                (Scope::Own(dir), PathQuery::IsFile) => return Ok(!dir),
             }
         }
-        match q {
+        local_only(raw)?;
+        Ok(match q {
             PathQuery::Exists => self.system.path_exists(raw),
             PathQuery::IsDir => self.system.is_dir(raw),
             PathQuery::IsFile => self.system.path_exists(raw) && !self.system.is_dir(raw),
-        }
+        })
     }
 
     /// `FILE_ATTRIBUTE_*` bits of a path; 0 for the fake selection unless the scenario uses
     /// real paths.
-    fn attributes(&self, path: &str) -> u32 {
+    fn attributes(&self, path: &str) -> Result<u32, EvalError> {
         if path.is_empty() || (!self.scenario.use_real_paths && self.scope(path) != Scope::Outside)
         {
-            return 0;
+            return Ok(0);
         }
-        self.system.attributes(path).unwrap_or(0)
+        local_only(path)?;
+        Ok(self.system.attributes(path).unwrap_or(0))
     }
 
     // ---- sel --------------------------------------------------------------------------------
@@ -466,21 +484,20 @@ impl ScenarioCtx<'_> {
             ["file", "quote"] => text(quoted(&file_name(ev)?)),
             ["lnk"] => {
                 let is_lnk = path_part(ev, "ext", path)?.eq_ignore_ascii_case(".lnk");
-                boolean(is_lnk && self.scenario.use_real_paths && self.system.path_exists(path))
+                if !(is_lnk && self.scenario.use_real_paths) {
+                    return boolean(false);
+                }
+                local_only(path)?;
+                boolean(self.system.path_exists(path))
             }
-            ["readonly"] => boolean(self.attribute(path, 0x1)),
-            ["hidden"] => boolean(self.attribute(path, 0x2)),
+            ["readonly"] => boolean(self.attributes(path)? & 0x1 != 0),
+            ["hidden"] => boolean(self.attributes(path)? & 0x2 != 0),
             _ => {
                 let mut full = vec!["sel"];
                 full.extend_from_slice(rest);
                 unknown(&full)
             }
         }
-    }
-
-    /// A `FILE_ATTRIBUTE_*` bit of a scenario path, only when the scenario uses real paths.
-    fn attribute(&self, path: &str, bit: u32) -> bool {
-        self.attributes(path) & bit != 0
     }
 
     // ---- this -------------------------------------------------------------------------------

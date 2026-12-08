@@ -197,8 +197,9 @@ fn svg_image(text: &str, size: u32) -> Option<ColorImage> {
     ))
 }
 
+/// The pixels of an icon file. Network and device paths are refused before anything is read.
 fn file_image(path: &str, index: i32, size: u32, colors: Option<[Rgba; 3]>) -> Option<ColorImage> {
-    if path.is_empty() || path.contains('\0') {
+    if path.is_empty() || path.contains('\0') || nss_eval::is_network_path(path) {
         return None;
     }
     let ext = std::path::Path::new(path)

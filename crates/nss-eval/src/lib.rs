@@ -16,5 +16,5 @@ pub use eval::{Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIM
 pub use ids::{IdInfo, id_info};
 pub use scenario::{BackOf, DriveKind, Keys, Scenario, Target, builtin_scenarios};
 pub use store::{load_scenarios, save_scenarios};
-pub use system::{FakeSystem, NoSystem, System};
+pub use system::{FakeSystem, MemoSystem, NoSystem, System, is_network_path};
 pub use value::{IconRef, Rgba, Value};
