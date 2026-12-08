@@ -96,8 +96,14 @@ fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
             row(ui, n, rows);
             continue;
         }
-        // The index keeps a file imported twice into one parent apart.
-        let id = ui.make_persistent_id(("outline_node", i, &n.file, n.range.start()));
+        // Keyed by what survives edits elsewhere in the file (not offsets),
+        // so the open state does too. The parent's id is part of `ui`'s; the
+        // count tells apart same-named siblings (e.g. a file imported twice).
+        let twin = nodes[..i]
+            .iter()
+            .filter(|m| m.file == n.file && m.label == n.label)
+            .count();
+        let id = ui.make_persistent_id(("outline_node", &n.file, &n.label, twin));
         let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
         if rows.reveal && contains(&n.children, rows.sel) {
             state.set_open(true);

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_model::ast::entry_at;
@@ -46,8 +46,16 @@ pub(crate) struct Dialogs {
     pub unsaved: Option<Pending>,
     /// The user chose to close; the next close request is let through.
     pub closing: bool,
-    /// The conflict prompt's "View diff" text, for the file it was made for.
-    pub diff: Option<(PathBuf, String)>,
+    /// The conflict prompt's "View diff", while shown.
+    pub diff: Option<DiffView>,
+}
+
+/// A unified diff of a document against its file on disk.
+pub(crate) struct DiffView {
+    pub path: PathBuf,
+    /// The disk version it was made from (modification time, length).
+    pub stamp: Option<(SystemTime, u64)>,
+    pub text: String,
 }
 
 /// What the outline shows.
@@ -190,6 +198,7 @@ impl App {
             return;
         };
         self.tabs.remove(i);
+        self.pending_cursor.take_if(|(file, _)| file == path);
         if self.active.as_deref() == Some(path) {
             self.active = self
                 .tabs
@@ -420,7 +429,12 @@ impl App {
                 changed = true;
             }
         }
-        changed |= ws.tick(now);
+        if ws.tick(now) {
+            changed = true;
+            // The text may have changed under a cursor that didn't move
+            // (undo, reload, forward delete): derive the selection again.
+            self.synced_cursor = None;
+        }
         if changed {
             let dirs = watch_dirs(ws);
             if dirs != self.watched {

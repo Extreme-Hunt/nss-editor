@@ -39,9 +39,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     if clicking && app.pending_cursor.is_some() {
         ui.ctx().request_repaint();
     }
-    let jump = app
-        .pending_cursor
-        .take_if(|(file, _)| !clicking && *file == path)
+    // A move meant for a file that is no longer active is dropped.
+    let jump = (!clicking)
+        .then(|| app.pending_cursor.take())
+        .flatten()
+        .filter(|(file, _)| *file == path)
         .map(|(_, byte)| CCursor::new(byte_to_char(&buf, byte)));
     if let Some(cursor) = jump {
         let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -82,12 +84,18 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         .inner;
 
     // Diagnostic hover: the messages of the diagnostics under the pointer.
-    if let Some(pos) = output.response.hover_pos() {
-        let ch = output
-            .galley
-            .cursor_from_pos(pos - output.galley_pos)
-            .index
-            .0;
+    // Only over text: `cursor_from_pos` snaps blank space to the nearest row
+    // end, which would report what's there.
+    let over_text = output
+        .response
+        .hover_pos()
+        .map(|pos| pos - output.galley_pos)
+        .filter(|rel| {
+            let rel = rel.to_pos2();
+            output.galley.rows.iter().any(|r| r.rect().contains(rel))
+        });
+    if let Some(rel) = over_text {
+        let ch = output.galley.cursor_from_pos(rel).index.0;
         let messages = messages_at(&file_diags, char_to_byte(&buf, ch));
         if !messages.is_empty() {
             output

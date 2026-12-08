@@ -183,6 +183,12 @@ impl Workspace {
         self.parsed_entry(path).map(|p| p.root.clone())
     }
 
+    /// A file's text as of the last refresh: the text `parsed`, the
+    /// diagnostics and the outline describe.
+    pub fn refreshed_text(&self, path: &Path) -> Option<&str> {
+        self.project.file(path).map(|sf| sf.text.as_str())
+    }
+
     /// `file_outline` of the same text as `parsed`.
     pub fn file_outline(&mut self, path: &Path) -> Option<&[OutlineNode]> {
         self.parsed_entry(path).map(|p| p.outline.as_slice())

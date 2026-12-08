@@ -2,10 +2,13 @@
 //! unsaved edits changed (or was deleted) on disk. Reload, Keep mine, or View
 //! diff (modified files only).
 
+use std::path::Path;
+use std::time::SystemTime;
+
 use eframe::egui;
 use nss_model::project::SourceFile;
 
-use crate::app::App;
+use crate::app::{App, DiffView};
 use crate::workspace::{ConflictKind, Resolution};
 
 /// `mine` → `disk` as a unified diff.
@@ -14,6 +17,32 @@ fn unified_diff(mine: &str, disk: &str) -> String {
         .unified_diff()
         .header("mine", "disk")
         .to_string()
+}
+
+/// What identifies the disk version: modification time and length.
+fn disk_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+/// The diff of the document against the file on disk now.
+fn diff_view(app: &App, path: &Path) -> DiffView {
+    let mine = app
+        .ws
+        .as_ref()
+        .and_then(|ws| ws.doc(path))
+        .map(|d| d.text().to_string())
+        .unwrap_or_default();
+    let stamp = disk_stamp(path);
+    let text = match SourceFile::load(path) {
+        Ok(sf) => unified_diff(&mine, &sf.text),
+        Err(e) => format!("Could not read {}: {e}", path.display()),
+    };
+    DiffView {
+        path: path.to_path_buf(),
+        stamp,
+        text,
+    }
 }
 
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
@@ -31,12 +60,21 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     );
     let mut choice = None;
     let mut view_diff = false;
+    // A shown diff follows the file if it changes on disk again.
+    if app
+        .dialogs
+        .diff
+        .as_ref()
+        .is_some_and(|d| d.path == path && d.stamp != disk_stamp(&path))
+    {
+        app.dialogs.diff = Some(diff_view(app, &path));
+    }
     let diff = app
         .dialogs
         .diff
         .as_ref()
-        .filter(|(p, _)| *p == path)
-        .map(|(_, d)| d.as_str());
+        .filter(|d| d.path == path)
+        .map(|d| d.text.as_str());
     // No backdrop or Esc dismissal: the conflict stays until it's settled.
     egui::Modal::new(egui::Id::unique("conflict_prompt")).show(ctx, |ui| {
         ui.set_max_width(640.0);
@@ -88,17 +126,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     });
 
     if view_diff {
-        let mine = app
-            .ws
-            .as_ref()
-            .and_then(|ws| ws.doc(&path))
-            .map(|d| d.text().to_string())
-            .unwrap_or_default();
-        let diff = match SourceFile::load(&path) {
-            Ok(sf) => unified_diff(&mine, &sf.text),
-            Err(e) => format!("Could not read {}: {e}", path.display()),
-        };
-        app.dialogs.diff = Some((path.clone(), diff));
+        app.dialogs.diff = Some(diff_view(app, &path));
     }
     if let Some(r) = choice
         && let Some(ws) = app.ws.as_mut()

@@ -44,11 +44,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         .iter()
         .map(|d| {
             let rel = d.file.strip_prefix(ws.root()).unwrap_or(&d.file);
-            // Positions come from the text the diagnostics were computed on;
-            // a stale one is clamped by `line_col`.
+            // Counted in the text the diagnostics were computed on.
             let (line, col) = ws
-                .doc(&d.file)
-                .map_or((0, 0), |doc| line_col(doc.text(), d.range.start().into()));
+                .refreshed_text(&d.file)
+                .map_or((0, 0), |text| line_col(text, d.range.start().into()));
             let text = format!(
                 "{}:{line}:{col}  {}  {}",
                 display(rel),

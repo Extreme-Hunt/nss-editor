@@ -340,3 +340,115 @@ fn own_save_raises_no_prompt() {
     assert!(harness.query_by_label("Keep mine").is_none());
     assert!(harness.state().workspace().unwrap().conflicts().is_empty());
 }
+
+/// Replaces a document's text as an edit would, then waits out the debounce.
+fn edit_and_refresh(harness: &mut H, path: &std::path::Path, text: String) {
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    let now = Instant::now();
+    ws.doc_mut(path)
+        .unwrap()
+        .set_text(text, EditKind::Other, now);
+    ws.edited(now);
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run();
+}
+
+#[test]
+fn outline_nodes_stay_open_after_edit_above() {
+    let (td, mut harness) = fixture();
+    let git = outline_node(&harness, "git");
+    let pin = outline_node(&harness, "Pin/Unpin");
+    // Selecting `git` opens `&Develop`; then select elsewhere.
+    harness.state_mut().select(Selection {
+        file: git.file.clone(),
+        range: git.range,
+    });
+    harness.run();
+    harness.state_mut().select(Selection {
+        file: pin.file.clone(),
+        range: pin.range,
+    });
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Outline")
+            .query_by_label("git")
+            .is_some()
+    );
+
+    // Text inserted above `&Develop` shifts every offset below it.
+    let path = develop(&td);
+    let text = format!("// above\n{}", disk(&td));
+    edit_and_refresh(&mut harness, &path, text);
+    assert!(
+        harness
+            .get_by_label("Outline")
+            .query_by_label("git")
+            .is_some()
+    );
+}
+
+#[test]
+fn selection_follows_text_changed_under_cursor() {
+    let (td, mut harness) = project(&[("shell.nss", b"item(title='x')\nitem(title='y')\n")]);
+    click_row(&mut harness, "Outline", "x");
+    assert_eq!(harness.state().cursor_byte(), Some(0));
+    let grown = "item(title='x' admin)";
+    let path = td.path().join("shell.nss");
+    edit_and_refresh(&mut harness, &path, format!("{grown}\nitem(title='y')\n"));
+    assert_eq!(
+        harness.state().selection().unwrap().range,
+        TextRange::new(at(0), at(grown.len()))
+    );
+    assert!(is_selected_row(&harness, "Outline", "x"));
+}
+
+#[test]
+fn no_hover_tooltip_over_blank_space() {
+    // The missing `)` is reported at the very end of the text.
+    let (_td, mut harness) = project(&[("shell.nss", b"item(title='x'")]);
+    open_in_tree(&mut harness, "shell.nss");
+    let ws = harness.state().workspace().unwrap();
+    let d = ws
+        .diagnostics()
+        .iter()
+        .find(|d| usize::from(d.range.end()) == "item(title='x'".len())
+        .expect("a diagnostic at the end of the text")
+        .clone();
+    let editor = harness
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .rect();
+    // Far below the only line: nearest-cursor snapping would land on the end.
+    harness.hover_at(editor.min + egui::vec2(150.0, 200.0));
+    harness.run();
+    assert!(harness.query_by_label(&d.message).is_none());
+}
+
+#[test]
+fn conflict_diff_follows_new_disk_text() {
+    let (td, mut harness) = fixture();
+    conflict_on_develop(&td, &mut harness);
+    harness.get_by_label("View diff").click();
+    harness.run();
+    harness.get_by_label("+a line from the other editor");
+    change_on_disk(&mut harness, &develop(&td), "a second version\n");
+    harness.get_by_label("+a second version");
+    assert!(
+        harness
+            .query_by_label("+a line from the other editor")
+            .is_none()
+    );
+}
+
+#[test]
+fn pending_cursor_for_another_file_is_dropped() {
+    let (td, mut harness) = fixture();
+    open_in_tree(&mut harness, "shell.nss");
+    // Requested for shell.nss, but another file becomes active first.
+    harness.state_mut().set_cursor_byte(5);
+    harness.state_mut().open_file(&develop(&td));
+    harness.run();
+    harness.state_mut().open_file(&td.path().join("shell.nss"));
+    harness.run();
+    assert_ne!(harness.state().cursor_byte(), Some(5));
+}
