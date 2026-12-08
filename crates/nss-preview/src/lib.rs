@@ -1,12 +1,19 @@
 //! The simulated context menu: Windows' own items, the matchers that decide which
 //! `modify`/`remove`/`item` blocks apply, and the pipeline that builds the menu tree.
 
+mod icons;
+mod layout;
 mod matchers;
 mod pipeline;
 mod system_items;
 mod theme;
 mod tree;
 
+pub use icons::IconSource;
+pub use layout::{
+    CHEVRON_W, DrawList, FontSpec, MIN_PANEL_WIDTH, NodePath, PRect, Panel, Row, SUBMENU_OVERLAP,
+    TEXT_GAP, TextMeasure, hit, layout,
+};
 pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 pub use pipeline::{PreviewEnv, build_menu};
 pub use system_items::{SysItem, system_items};
