@@ -171,6 +171,51 @@ fn move_between_files() {
     assert_eq!(move_entry_between(&e, &own, 0), Err(EditError::SameFile));
 }
 
+fn between(a: &str, b: &str, idx: usize) -> (String, String) {
+    let (root_a, _) = Root::parse(a);
+    let (root_b, _) = Root::parse(b);
+    let e = root_a.entries().last().unwrap();
+    let mv = move_entry_between(&e, &Container::Menu(menu_in(&root_b)), idx).unwrap();
+    (
+        apply_edits(a, &mv.source).unwrap(),
+        apply_edits(b, &mv.target).unwrap(),
+    )
+}
+
+#[test]
+fn move_between_files_uses_the_target_line_endings() {
+    let lf = "item(title='keep')\n// c\nitem(title='x'\n\tcmd='y')\n";
+    let crlf = "menu(title='m'){\r\n\titem(title='b')\r\n}\r\n";
+    let (a, b) = between(lf, crlf, 1);
+    assert_eq!(a, "item(title='keep')\n");
+    assert_eq!(
+        b,
+        "menu(title='m'){\r\n\titem(title='b')\r\n\t// c\r\n\titem(title='x'\r\n\t\tcmd='y')\r\n}\r\n"
+    );
+
+    let lf_target = "menu(title='m'){\n\titem(title='b')\n}\n";
+    let crlf_src = "item(title='keep')\r\n// c\r\nitem(title='x'\r\n\tcmd='y')\r\n";
+    let (a, b) = between(crlf_src, lf_target, 1);
+    assert_eq!(a, "item(title='keep')\r\n");
+    assert_eq!(
+        b,
+        "menu(title='m'){\n\titem(title='b')\n\t// c\n\titem(title='x'\n\t\tcmd='y')\n}\n"
+    );
+    assert!(!b.contains('\r'));
+}
+
+#[test]
+fn move_between_files_keeps_line_endings_inside_strings() {
+    // A raw CRLF inside a string literal is part of its value: leave it alone.
+    let src = "item(title='x' image='<svg>\r\n  <p/>\r\n</svg>'\r\n\tcmd='y')\r\n";
+    let target = "menu(title='m'){\n\titem(title='b')\n}\n";
+    let (_, b) = between(src, target, 0);
+    assert_eq!(
+        b,
+        "menu(title='m'){\n\titem(title='x' image='<svg>\r\n  <p/>\r\n</svg>'\n\t\tcmd='y')\n\titem(title='b')\n}\n"
+    );
+}
+
 #[test]
 fn move_between_files_rejects_a_menu_target_for_a_section() {
     let (root_a, _) = Root::parse("theme{ x=1 }\n");

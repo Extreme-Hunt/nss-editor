@@ -398,9 +398,11 @@ pub fn delete_entry(e: &Entry) -> Vec<TextEdit> {
 
 /// Text from `from` to the end of the entry, re-indented for `indent`. Lines
 /// starting inside a string literal are copied verbatim since changing them
-/// changes the string value. When `from` is before the entry's first token it
-/// is a line start and that first line is re-indented like the others.
-fn reindented(e: &Entry, text: &str, from: usize, indent: &str) -> String {
+/// changes the string value. Line breaks are rewritten to `nl`, except those
+/// inside a string literal, which are part of its value. When `from` is before
+/// the entry's first token it is a line start and that first line is
+/// re-indented like the others.
+fn reindented(e: &Entry, text: &str, from: usize, indent: &str, nl: &str) -> String {
     let (s, end) = range_of(e.syntax().text_range());
     let strings = string_ranges(e.syntax());
     let old_indent = if is_line_leading(text, s) {
@@ -413,19 +415,29 @@ fn reindented(e: &Entry, text: &str, from: usize, indent: &str) -> String {
     for (i, line) in text[from..end].split_inclusive('\n').enumerate() {
         let start = offset;
         offset += line.len();
+        // Split off the break; it is rewritten unless the next line starts in a string.
+        let content = line
+            .strip_suffix('\n')
+            .map_or(line, |c| c.strip_suffix('\r').unwrap_or(c));
+        let brk = &line[content.len()..];
         if starts_in_string(&strings, start) {
-            out.push_str(line);
-            continue;
-        }
-        let stripped = if i == 0 && from == s {
-            line
+            out.push_str(content);
         } else {
-            line.strip_prefix(old_indent).unwrap_or(line)
-        };
-        if !stripped.trim().is_empty() {
-            out.push_str(indent);
+            let stripped = if i == 0 && from == s {
+                content
+            } else {
+                content.strip_prefix(old_indent).unwrap_or(content)
+            };
+            if !stripped.trim().is_empty() {
+                out.push_str(indent);
+            }
+            out.push_str(stripped);
         }
-        out.push_str(stripped);
+        out.push_str(if brk.is_empty() || starts_in_string(&strings, offset) {
+            brk
+        } else {
+            nl
+        });
     }
     out
 }
@@ -446,7 +458,7 @@ fn moved_text(
 ) -> String {
     let s = range_of(e.syntax().text_range()).0;
     let from = if del.whole_line { del.range.0 } else { s };
-    let mut body = reindented(e, src, from, &plan.indent);
+    let mut body = reindented(e, src, from, &plan.indent, newline_style(target_text));
     let mut trail = plan.trail.clone();
     if let Some(comment) = &del.comment {
         body.push(' ');
@@ -524,8 +536,10 @@ pub struct FileMove {
 }
 
 /// Move `e` into `target` in another file. Like [`move_entry`], the attached
-/// comment block and a trailing `//` comment travel with the entry. Fails with
-/// `SameFile` when both are in one tree.
+/// comment block and a trailing `//` comment travel with the entry, and line
+/// breaks outside string literals take the target file's style. Fails with
+/// `SameFile` when both are in one tree. Returns an empty `FileMove` (no source
+/// delete either) when the target slot cannot be planned.
 pub fn move_entry_between(
     e: &Entry,
     target: &Container,
