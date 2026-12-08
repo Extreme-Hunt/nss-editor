@@ -164,7 +164,7 @@ glyph = "E749"
 [[id]]
 name = "cast_to_device"
 title = "Cast to Device"
-glyph = "E7F4"
+glyph = "EC15"
 
 [[id]]
 name = "share"

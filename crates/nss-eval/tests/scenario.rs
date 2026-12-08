@@ -483,3 +483,95 @@ fn id_table_covers_the_required_ids() {
     }
     assert_eq!(id_info("more_options").unwrap().title, "Show more options");
 }
+
+fn with_build(build: u32, text: &str) -> Value {
+    let mut sc = scenario("File");
+    sc.windows_build = build;
+    let o = eval_with(&sc, None, text);
+    assert_eq!(o.undetermined, None, "{text}");
+    o.value
+}
+
+#[test]
+fn windows_version_flags_are_exact_ranges() {
+    let b = Value::Bool;
+    assert_eq!(with_build(22631, "sys.is10"), b(false));
+    assert_eq!(with_build(19045, "sys.is10"), b(true));
+    assert_eq!(with_build(22631, "sys.is7"), b(false));
+    assert_eq!(with_build(22631, "sys.is8"), b(false));
+    assert_eq!(with_build(7601, "sys.is7"), b(true));
+    assert_eq!(with_build(9200, "sys.is8"), b(true));
+    assert_eq!(with_build(9600, "sys.is81"), b(true));
+    assert_eq!(with_build(9600, "sys.is8_1"), b(true));
+    assert_eq!(with_build(10239, "sys.is81"), b(true));
+    assert_eq!(with_build(10240, "sys.is81"), b(false));
+    assert_eq!(with_build(22000, "sys.is11"), b(true));
+    assert_eq!(with_build(21999, "sys.is11"), b(false));
+    assert_eq!(with_build(22631, "sys.isorgreater(10)"), b(true));
+    assert_eq!(with_build(19045, "sys.isorgreater(11)"), b(false));
+    assert_eq!(with_build(22631, "sys.isorearlier(10)"), b(false));
+    assert_eq!(with_build(19045, "sys.isorearlier(10)"), b(true));
+    assert_eq!(with_build(22631, "sys.isorearlier(11)"), b(true));
+    assert_eq!(with_build(9300, "sys.isorearlier(8.1)"), b(true));
+}
+
+#[test]
+fn sel_type_is_numeric() {
+    assert_eq!(val("File", "sel.type"), Value::Number(1.0));
+    assert_eq!(val("Folder", "sel.type"), Value::Number(2.0));
+    assert_eq!(val("Folder background", "sel.type"), Value::Number(4.0));
+    assert_eq!(val("Desktop", "sel.type"), Value::Number(4.0));
+    assert_eq!(val("Taskbar", "sel.type"), Value::Number(0.0));
+    let mut drive = scenario("Folder");
+    drive.target = Target::Drive(DriveKind::Fixed);
+    assert_eq!(
+        eval_with(&drive, None, "sel.type").value,
+        Value::Number(3.0)
+    );
+    assert_eq!(
+        val("File", r#"@if(sel.type==1,null,"/r /d y")"#),
+        Value::Null
+    );
+    assert_eq!(
+        val("Folder", r#"if(sel.type==1,null,"/r /d y")"#),
+        s("/r /d y")
+    );
+}
+
+#[test]
+fn sel_edge_cases() {
+    assert_eq!(val("File", "sel.get(99)"), s(""));
+    assert_eq!(val("File", "sel.get(-1)"), s(""));
+    let mut empty = scenario("File");
+    empty.paths.clear();
+    for t in [
+        "sel.path",
+        "sel.name",
+        "sel.parent",
+        "sel.get(0)",
+        "sel",
+        "sel.file.ext",
+    ] {
+        assert_eq!(eval_with(&empty, None, t).value, s(""), "{t}");
+    }
+    let mut uni = scenario("File");
+    uni.paths = vec![r"C:\Users\Public\Ünïcödé\fäke.txt".into()];
+    assert_eq!(eval_with(&uni, None, "sel.title").value, s("fäke"));
+    assert_eq!(eval_with(&uni, None, "sel.file.ext").value, s(".txt"));
+    assert_eq!(
+        eval_with(&uni, None, "sel.parent").value,
+        s(r"C:\Users\Public\Ünïcödé")
+    );
+    assert_eq!(val("Folder", "sel.dir"), s(r"C:\Users\Public\Documents"));
+    assert_eq!(
+        val("Folder background", "sel.dir"),
+        s(r"C:\Users\Public\Documents")
+    );
+    assert_eq!(val("File", "sel.dir"), s(r"C:\Users\Public\Documents"));
+}
+
+#[test]
+fn percent_env_reaches_sys_var_and_stays_literal_without_a_value() {
+    assert_eq!(val("File", r"'%USERNAME%\x'"), s(r"%USERNAME%\x"));
+    assert_eq!(val("File", "key()"), Value::Bool(false));
+}

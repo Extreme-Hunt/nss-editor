@@ -90,13 +90,21 @@ const SYSTEM_NAMESPACES: &[&str] = &[
     "ini",
 ];
 
-const WIN_THRESHOLDS: &[(f64, u32)] = &[
-    (7.0, 7600),
-    (8.0, 9200),
-    (8.1, 9600),
-    (10.0, 10240),
-    (11.0, 22000),
+/// Windows versions with the first and last build of each.
+const WINDOWS: &[(f64, u32, u32)] = &[
+    (7.0, 7600, 9199),
+    (8.0, 9200, 9599),
+    (8.1, 9600, 10239),
+    (10.0, 10240, 21999),
+    (11.0, 22000, u32::MAX),
 ];
+
+fn windows_range(version: f64) -> Option<(u32, u32)> {
+    WINDOWS
+        .iter()
+        .find(|(v, ..)| (v - version).abs() < 1e-9)
+        .map(|&(_, first, last)| (first, last))
+}
 
 const SYS_FOLDERS: &[&str] = &[
     "root",
@@ -175,10 +183,13 @@ impl ScenarioCtx<'_> {
             })),
             ["window" | "wnd", rest @ ..] => self.window(rest),
             ["process", rest @ ..] => self.process(rest),
+            // `key(a, b, ...)`: true when every key is held; no keys is false.
             ["key" | "keys"] => match args {
-                Some(a) => boolean(a.iter().all(|k| self.key_held(&k.to_text()))),
+                Some(a) => boolean(!a.is_empty() && a.iter().all(|k| self.key_held(&k.to_text()))),
                 None => unknown(&p),
             },
+            // A bare `key.shift` is the key's name, the form `key(key.shift, ...)` consumes;
+            // `key.shift()` and `keys.shift` are the held state.
             ["key", k] if args.is_none() => text(*k),
             ["key" | "keys", k] => boolean(self.key_held(k)),
             ["sys", rest @ ..] => self.sys(rest, args),
@@ -267,7 +278,14 @@ impl ScenarioCtx<'_> {
                     .map_or(usize::MAX, |n| n as usize);
                 text(self.scenario.paths.get(i).cloned().unwrap_or_default())
             }
-            ["type"] => text(self.scenario.target.type_names()[0]),
+            // file 1, dir 2, drive 3, back/desktop 4, anything else 0.
+            ["type"] => number(match self.scenario.target {
+                Target::File => 1,
+                Target::Dir => 2,
+                Target::Drive(_) => 3,
+                Target::Back(_) | Target::Desktop => 4,
+                _ => 0,
+            }),
             ["mode"] => text(self.sel_mode(ev)?),
             ["back"] => boolean(self.is_back()),
             ["file"] | ["file", "name"] => text(file_name(ev)?),
@@ -427,32 +445,29 @@ impl ScenarioCtx<'_> {
 
     fn sys(&self, rest: &[&str], args: Option<&[Value]>) -> R {
         let build = self.scenario.windows_build;
-        let at_least = |version: f64| {
-            WIN_THRESHOLDS
-                .iter()
-                .find(|(v, _)| (*v - version).abs() < 1e-9)
-                .map(|(_, b)| build >= *b)
-        };
         match rest {
-            [v @ ("is7" | "is8" | "is81" | "is10" | "is11")] => {
+            [v @ ("is7" | "is8" | "is81" | "is8_1" | "is10" | "is11")] => {
                 let version = match *v {
                     "is7" => 7.0,
                     "is8" => 8.0,
-                    "is81" => 8.1,
+                    "is81" | "is8_1" => 8.1,
                     "is10" => 10.0,
                     _ => 11.0,
                 };
-                boolean(at_least(version).unwrap_or(false))
+                boolean(windows_range(version).is_some_and(|(a, b)| (a..=b).contains(&build)))
             }
-            ["isorgreater"] => {
+            [f @ ("isorgreater" | "isorearlier")] => {
                 let Some(v) = args.and_then(|a| a.first()).and_then(Value::as_number) else {
                     return undetermined("not a number");
                 };
-                match at_least(v) {
-                    Some(b) => boolean(b),
-                    None if v >= 1000.0 => boolean(f64::from(build) >= v),
-                    None => undetermined("unknown windows version"),
-                }
+                let Some((first, last)) = windows_range(v) else {
+                    return undetermined("unknown windows version");
+                };
+                boolean(if *f == "isorgreater" {
+                    build >= first
+                } else {
+                    build <= last
+                })
             }
             ["ver"] => text(format!("10.0.{build}")),
             ["ver", "major"] => number(10),

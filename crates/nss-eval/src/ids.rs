@@ -26,33 +26,45 @@ struct Row {
 
 static TABLE: OnceLock<HashMap<String, IdInfo>> = OnceLock::new();
 
+fn parse() -> Result<HashMap<String, IdInfo>, toml::de::Error> {
+    let parsed: Table = toml::from_str(include_str!("../data/ids.toml"))?;
+    Ok(parsed
+        .id
+        .into_iter()
+        .map(|r| {
+            let glyph = r
+                .glyph
+                .and_then(|g| u32::from_str_radix(&g, 16).ok())
+                .and_then(char::from_u32);
+            let name = r.name.to_lowercase();
+            (
+                name.clone(),
+                IdInfo {
+                    name,
+                    title: r.title,
+                    glyph,
+                },
+            )
+        })
+        .collect())
+}
+
 fn table() -> &'static HashMap<String, IdInfo> {
-    TABLE.get_or_init(|| {
-        let parsed: Table =
-            toml::from_str(include_str!("../data/ids.toml")).unwrap_or(Table { id: Vec::new() });
-        parsed
-            .id
-            .into_iter()
-            .map(|r| {
-                let glyph = r
-                    .glyph
-                    .and_then(|g| u32::from_str_radix(&g, 16).ok())
-                    .and_then(char::from_u32);
-                let name = r.name.to_lowercase();
-                (
-                    name.clone(),
-                    IdInfo {
-                        name,
-                        title: r.title,
-                        glyph,
-                    },
-                )
-            })
-            .collect()
-    })
+    // The table is embedded; `ids_toml_parses` guards it, so a failure here is only a bad build.
+    TABLE.get_or_init(|| parse().unwrap_or_default())
 }
 
 /// Looks an id up case-insensitively.
 pub fn id_info(name: &str) -> Option<&'static IdInfo> {
     table().get(&name.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ids_toml_parses() {
+        let table = super::parse().expect("data/ids.toml must parse");
+        assert!(table.len() > 60);
+        assert!(table.values().all(|i| i.glyph.is_some()));
+    }
 }
