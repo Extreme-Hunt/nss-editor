@@ -9,5 +9,5 @@ pub mod literal;
 pub mod project;
 
 pub use ast::*;
-pub use flatten::{FlatAssign, flatten};
+pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project};
 pub use literal::{LiteralValue, literal_value, string_value};

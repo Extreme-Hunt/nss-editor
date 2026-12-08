@@ -138,7 +138,7 @@ pub struct Project {
 }
 
 /// Comparison key: case-insensitive on Windows (NTFS), exact elsewhere.
-fn key_of(p: &Path) -> OsString {
+pub(crate) fn key_of(p: &Path) -> OsString {
     if cfg!(windows) {
         p.to_string_lossy().to_lowercase().into()
     } else {
@@ -193,7 +193,7 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-fn resolve_import(importing_dir: &Path, literal: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_import(importing_dir: &Path, literal: &str) -> Option<PathBuf> {
     if literal.is_empty() || literal.contains('@') {
         return None;
     }
@@ -259,6 +259,39 @@ fn walk(
     }
 }
 
+/// An import target exists if it is a project file or a file on disk.
+fn target_exists(lookup: &HashSet<OsString>, to: &Path) -> bool {
+    lookup.contains(&key_of(to)) || to.is_file()
+}
+
+/// Import edges and unresolvable imports of one file's `text`; `exists`
+/// decides whether a resolved target is present.
+fn edges_of(
+    path: &Path,
+    text: &str,
+    exists: &dyn Fn(&Path) -> bool,
+) -> (Vec<ImportEdge>, Vec<(PathBuf, TextRange)>) {
+    let (ast, _) = Root::parse(text);
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let mut edges = Vec::new();
+    let mut unresolved = Vec::new();
+    for imp in ast.syntax().descendants().filter_map(Import::cast) {
+        let range = imp.syntax().text_range();
+        match imp.path_literal().and_then(|lit| resolve_import(dir, &lit)) {
+            None => unresolved.push((path.to_path_buf(), range)),
+            Some(to) => edges.push(ImportEdge {
+                from: path.to_path_buf(),
+                exists: exists(&to),
+                to,
+                range,
+                partial: imp.is_partial(),
+                lang: imp.is_lang(),
+            }),
+        }
+    }
+    (edges, unresolved)
+}
+
 impl Project {
     /// Opens a project. Per-file / per-folder failures are recorded in
     /// `errors` and skipped; only an unreadable root or a missing / broken
@@ -287,25 +320,9 @@ impl Project {
         let mut imports = Vec::new();
         let mut unresolved = Vec::new();
         for (path, sf) in &files {
-            let (ast, _) = Root::parse(&sf.text);
-            let dir = path.parent().unwrap_or(&root);
-            for imp in ast.syntax().descendants().filter_map(Import::cast) {
-                let range = imp.syntax().text_range();
-                match imp.path_literal().and_then(|lit| resolve_import(dir, &lit)) {
-                    None => unresolved.push((path.clone(), range)),
-                    Some(to) => {
-                        let exists = lookup.contains(&key_of(&to)) || to.is_file();
-                        imports.push(ImportEdge {
-                            from: path.clone(),
-                            to,
-                            range,
-                            partial: imp.is_partial(),
-                            lang: imp.is_lang(),
-                            exists,
-                        });
-                    }
-                }
-            }
+            let (e, u) = edges_of(path, &sf.text, &|to| target_exists(&lookup, to));
+            imports.extend(e);
+            unresolved.extend(u);
         }
         Ok(Project {
             root,
@@ -314,6 +331,72 @@ impl Project {
             unresolved,
             errors,
         })
+    }
+
+    /// The stored key of `path` (case-insensitive on Windows).
+    fn stored_key(&self, path: &Path) -> Option<PathBuf> {
+        let k = key_of(path);
+        self.files.keys().find(|p| key_of(p) == k).cloned()
+    }
+
+    pub fn file(&self, path: &Path) -> Option<&SourceFile> {
+        self.stored_key(path).and_then(|k| self.files.get(&k))
+    }
+
+    /// Replaces a known file's text (keeping its encoding) and re-derives its
+    /// import edges. Returns false for an unknown path.
+    pub fn set_text(&mut self, path: &Path, text: String) -> bool {
+        let Some(key) = self.stored_key(path) else {
+            return false;
+        };
+        if let Some(sf) = self.files.get_mut(&key) {
+            sf.text = text;
+        }
+        self.rederive_edges(&key);
+        true
+    }
+
+    /// Adds (or replaces) a file and re-derives its import edges.
+    pub fn insert_file(&mut self, sf: SourceFile) {
+        if let Some(old) = self.stored_key(&sf.path) {
+            self.files.remove(&old);
+            self.drop_edges_of(&old);
+        }
+        let path = sf.path.clone();
+        self.files.insert(path.clone(), sf);
+        self.rederive_edges(&path);
+    }
+
+    pub fn remove_file(&mut self, path: &Path) -> Option<SourceFile> {
+        let key = self.stored_key(path)?;
+        let sf = self.files.remove(&key);
+        self.drop_edges_of(&key);
+        self.refresh_exists();
+        sf
+    }
+
+    fn drop_edges_of(&mut self, key: &Path) {
+        self.imports.retain(|e| e.from != key);
+        self.unresolved.retain(|(f, _)| f != key);
+    }
+
+    /// Replaces the edges of the file stored at `key`, then refreshes `exists`
+    /// everywhere (the file set may have changed).
+    fn rederive_edges(&mut self, key: &Path) {
+        self.drop_edges_of(key);
+        if let Some(sf) = self.files.get(key) {
+            let (e, u) = edges_of(key, &sf.text, &|_| false);
+            self.imports.extend(e);
+            self.unresolved.extend(u);
+        }
+        self.refresh_exists();
+    }
+
+    fn refresh_exists(&mut self) {
+        let lookup: HashSet<OsString> = self.files.keys().map(|p| key_of(p)).collect();
+        for e in &mut self.imports {
+            e.exists = target_exists(&lookup, &e.to);
+        }
     }
 
     /// Files reachable from `root/shell.nss` through existing edges.
