@@ -63,6 +63,8 @@ pub struct Workspace {
     /// Time of the last edit, while a refresh is owed.
     pending: Option<Instant>,
     conflicts: Vec<(PathBuf, ConflictKind)>,
+    /// Disk text the user chose to ignore (`KeepMine`), per file.
+    acked: BTreeMap<PathBuf, String>,
 }
 
 impl Workspace {
@@ -84,6 +86,7 @@ impl Workspace {
             reachable: BTreeSet::new(),
             pending: None,
             conflicts: Vec::new(),
+            acked: BTreeMap::new(),
         };
         ws.refresh();
         Ok(ws)
@@ -161,14 +164,23 @@ impl Workspace {
         let key = self
             .key(path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "file is not open"))?;
+        // Saving now would overwrite an external edit the user hasn't decided on.
+        if self
+            .conflicts
+            .iter()
+            .any(|(p, k)| norm(p) == norm(&key) && *k == ConflictKind::Modified)
+        {
+            return Err(io::Error::other("unresolved external change"));
+        }
         if let Some(doc) = self.docs.get_mut(&key) {
             doc.save()?;
         }
+        self.acked.remove(&key);
         self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
         Ok(())
     }
 
-    /// Saves every dirty file; returns the ones that failed.
+    /// Saves every dirty file; returns the ones that failed or were refused.
     pub fn save_all(&mut self) -> Vec<(PathBuf, io::Error)> {
         self.dirty_files()
             .into_iter()
@@ -196,6 +208,7 @@ impl Workspace {
     fn close(&mut self, key: &Path) {
         self.docs.remove(key);
         self.synced.remove(key);
+        self.acked.remove(key);
         self.project.remove_file(key);
         self.conflicts.retain(|(p, _)| norm(p) != norm(key));
         self.pending = Some(Instant::now());
@@ -229,6 +242,11 @@ impl Workspace {
         };
         self.conflicts
             .retain(|(p, k)| !(norm(p) == norm(&key) && *k == ConflictKind::Deleted));
+        // The user already chose to keep their text over exactly this disk text.
+        if self.acked.get(&key) == Some(&sf.text) {
+            return;
+        }
+        self.acked.remove(&key);
         let Some(doc) = self.docs.get_mut(&key) else {
             return;
         };
@@ -249,7 +267,12 @@ impl Workspace {
             return;
         };
         match (r, kind) {
-            (Resolution::KeepMine, _) => {
+            (Resolution::KeepMine, kind) => {
+                if kind == ConflictKind::Modified
+                    && let Ok(sf) = SourceFile::load(&key)
+                {
+                    self.acked.insert(key.clone(), sf.text);
+                }
                 self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
             }
             (Resolution::Reload, ConflictKind::Deleted) => self.close(&key),
@@ -260,6 +283,7 @@ impl Workspace {
                 if let Some(doc) = self.docs.get_mut(&key) {
                     doc.reload(sf.text);
                 }
+                self.acked.remove(&key);
                 self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
                 self.pending = Some(Instant::now());
             }

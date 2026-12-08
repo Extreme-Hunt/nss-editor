@@ -68,7 +68,8 @@ impl Watcher {
             wake();
         })?;
         for d in dirs {
-            watcher.watch(d, RecursiveMode::NonRecursive)?;
+            // A folder that vanished since listing is simply not watched.
+            let _ = watcher.watch(d, RecursiveMode::NonRecursive);
         }
         Ok(Watcher {
             _watcher: watcher,

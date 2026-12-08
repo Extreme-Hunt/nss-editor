@@ -234,3 +234,81 @@ fn recent_list() {
     let l = push_recent(td.path(), &PathBuf::from("c:/P/5")).unwrap();
     assert_eq!(l.len(), 10, "case-insensitive dedupe");
 }
+
+fn dirty_with_external(ws: &mut Workspace, p: &Path, theirs: &str) {
+    type_at_end(ws, p, "\n// mine\n", Instant::now());
+    std::fs::write(p, theirs).unwrap();
+    ws.handle_fs_change(FsChange::Modified(p.to_path_buf()));
+}
+
+#[test]
+fn duplicate_events_give_one_conflict() {
+    let (_td, mut ws) = fixture();
+    let p = shell(&ws);
+    dirty_with_external(&mut ws, &p, "// theirs\n");
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    assert_eq!(ws.conflicts().len(), 1);
+}
+
+#[test]
+fn keep_mine_acknowledges_disk_text() {
+    let (_td, mut ws) = fixture();
+    let p = shell(&ws);
+    dirty_with_external(&mut ws, &p, "// theirs\n");
+    ws.resolve(&p, Resolution::KeepMine);
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    assert!(
+        ws.conflicts().is_empty(),
+        "trailing event must not re-prompt"
+    );
+    std::fs::write(&p, "// theirs v2\n").unwrap();
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    assert_eq!(ws.conflicts(), &[(p.clone(), ConflictKind::Modified)]);
+}
+
+#[test]
+fn save_is_refused_while_modified_conflict_pending() {
+    let (_td, mut ws) = fixture();
+    let p = shell(&ws);
+    dirty_with_external(&mut ws, &p, "// theirs\n");
+    assert!(ws.save(&p).is_err());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "// theirs\n");
+    assert!(ws.save_all().iter().any(|(q, _)| q == &p));
+    assert_eq!(ws.conflicts().len(), 1);
+    ws.resolve(&p, Resolution::KeepMine);
+    ws.save(&p).unwrap();
+    assert!(!ws.doc(&p).unwrap().is_dirty());
+    // after the save the acknowledgement is gone: normal rules apply again
+    type_at_end(&mut ws, &p, "\n// more\n", Instant::now());
+    std::fs::write(&p, "// theirs\n").unwrap();
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    assert_eq!(ws.conflicts().len(), 1);
+}
+
+#[test]
+fn removed_event_for_existing_path_is_a_modification() {
+    let (_td, mut ws) = fixture();
+    let p = shell(&ws);
+    std::fs::write(&p, "// theirs\n").unwrap();
+    ws.handle_fs_change(FsChange::Removed(p.clone()));
+    assert!(ws.doc(&p).is_some());
+    assert_eq!(ws.doc(&p).unwrap().text(), "// theirs\n");
+}
+
+#[test]
+fn watcher_skips_unwatchable_dir_and_poll_dedups() {
+    let (_td, ws) = fixture();
+    let mut dirs = watch_dirs(&ws);
+    dirs.insert(ws.root().join("does-not-exist"));
+    let w = Watcher::new(&dirs, || {}).unwrap();
+    let p = shell(&ws);
+    std::fs::write(&p, "// one\n").unwrap();
+    std::fs::write(&p, "// two\n").unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let got = w.poll();
+    let n = got
+        .iter()
+        .filter(|c| **c == FsChange::Modified(p.clone()))
+        .count();
+    assert_eq!(n, 1, "got {got:?}");
+}
