@@ -2163,6 +2163,7 @@ dependencies = [
  "egui_kittest",
  "egui_system_font_provider",
  "notify",
+ "nss-eval",
  "nss-model",
  "nss-syntax",
  "rfd",
@@ -2170,6 +2171,7 @@ dependencies = [
  "serde_json",
  "similar 3.2.1",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2180,6 +2182,7 @@ dependencies = [
  "nss-syntax",
  "regex",
  "serde",
+ "tempfile",
  "toml",
 ]
 

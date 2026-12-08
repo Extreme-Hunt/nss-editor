@@ -6,6 +6,7 @@ mod eval;
 mod ids;
 mod interp;
 mod scenario;
+mod store;
 mod system;
 mod value;
 
@@ -14,5 +15,6 @@ pub use ctx::{ScenarioCtx, ThisItem};
 pub use eval::{Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIME_LIMIT};
 pub use ids::{IdInfo, id_info};
 pub use scenario::{BackOf, DriveKind, Keys, Scenario, Target, builtin_scenarios};
-pub use system::{NoSystem, System};
+pub use store::{load_scenarios, save_scenarios};
+pub use system::{FakeSystem, NoSystem, System};
 pub use value::{IconRef, Rgba, Value};

@@ -317,6 +317,13 @@ impl<'c> Evaluator<'c> {
     // ---- literals and names -------------------------------------------------------------
 
     fn literal(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        // A plain `'…'` or backtick string with a `%NAME%` in it still expands the variable.
+        if let Some(t) = tokens(node).next()
+            && matches!(t.kind(), SyntaxKind::SQ_STRING | SyntaxKind::BT_STRING)
+            && t.text().contains('%')
+        {
+            return interpolate(self, t.text());
+        }
         match literal_value(node) {
             Some(LiteralValue::Number(n)) => Ok(Value::Number(n)),
             Some(LiteralValue::Str(s)) => Ok(Value::Str(s)),

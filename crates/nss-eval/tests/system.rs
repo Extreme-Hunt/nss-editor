@@ -1,0 +1,215 @@
+use nss_eval::{
+    DriveKind, Evaluator, FakeSystem, Outcome, Rgba, Scenario, ScenarioCtx, Target, Value,
+    builtin_scenarios, load_scenarios, save_scenarios,
+};
+use std::collections::HashMap;
+
+const FILE: &str = r"C:\Users\Public\Ünïcödé\fake.txt";
+const BLACK: Rgba = Rgba {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+
+fn scenario(real: bool) -> Scenario {
+    Scenario {
+        name: "Fake".into(),
+        target: Target::File,
+        paths: vec![FILE.into()],
+        use_real_paths: real,
+        ..Scenario::default()
+    }
+}
+
+fn eval(sys: &FakeSystem, sc: &Scenario, text: &str) -> Outcome {
+    let loc = HashMap::new();
+    let ctx = ScenarioCtx {
+        scenario: sc,
+        system: sys,
+        this: None,
+        loc: &loc,
+        theme_dark: false,
+        image_colors: [BLACK; 3],
+    };
+    Evaluator::new(&ctx).eval_text(text)
+}
+
+fn val(sys: &FakeSystem, sc: &Scenario, text: &str) -> Value {
+    let o = eval(sys, sc, text);
+    assert_eq!(o.undetermined, None, "{text}");
+    o.value
+}
+
+#[test]
+fn fake_paths_never_reach_system() {
+    let sys = FakeSystem::new()
+        .with_path(FILE, false)
+        .with_path(r"C:\Users\Public\Ünïcödé\x.txt", false)
+        .with_attributes(FILE, 0x2);
+    let sc = scenario(false);
+    assert_eq!(val(&sys, &sc, "path.exists(sel.path)"), Value::Bool(true));
+    assert_eq!(
+        val(&sys, &sc, r"path.exists(sel.dir + '\x.txt')"),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        val(&sys, &sc, "io.attribute.hidden(sel.path)"),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        val(&sys, &sc, "io.attributes(sel.path)"),
+        Value::Number(0.0)
+    );
+    assert_eq!(val(&sys, &sc, "path.isfile(sel.path)"), Value::Bool(true));
+    assert_eq!(val(&sys, &sc, "path.isdir(sel.dir)"), Value::Bool(true));
+    assert_eq!(sys.calls(), Vec::<String>::new());
+
+    let sc = scenario(true);
+    assert_eq!(val(&sys, &sc, "path.exists(sel.path)"), Value::Bool(true));
+    assert_eq!(
+        val(&sys, &sc, r"io.file.exists(sel.dir + '\x.txt')"),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        val(&sys, &sc, "io.attribute.hidden(sel.path)"),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        val(&sys, &sc, "io.attribute.readonly(sel.path)"),
+        Value::Bool(false)
+    );
+    let log = sys.calls();
+    assert!(log.iter().any(|c| c.starts_with("path_exists")), "{log:?}");
+    assert!(log.iter().any(|c| c.starts_with("attributes")), "{log:?}");
+}
+
+#[test]
+fn side_effects_return_null_and_never_touch_system() {
+    let sys = FakeSystem::new();
+    let sc = scenario(true);
+    for text in [
+        "command.copy(sel.path)",
+        "command.togglehidden",
+        "io.rename(sel.path, 'x')",
+        "io.copy(sel.path, 'y')",
+        "io.delete(sel.path)",
+        "io.dir.create('c:\\x')",
+        "msg('hi')",
+        "msg.error('hi')",
+        "input('t', 'p')",
+        "reg.set('HKCU\\x', 'v', 1)",
+        "reg.delete('HKCU\\x')",
+        "clipboard.set('x')",
+        "ini.set('f', 's', 'k', 'v')",
+        "app.reload",
+        "app.unload",
+        "io.dt.modified(sel.path, 'now')",
+    ] {
+        let o = eval(&sys, &sc, text);
+        assert!(o.side_effect, "{text}");
+        assert_eq!(o.undetermined, None, "{text}");
+        assert_eq!(o.value, Value::Null, "{text}");
+    }
+    let o = eval(&sys, &sc, "'@command.togglehidden'");
+    assert!(o.side_effect);
+    let o = eval(&sys, &sc, "'a @command.copy(sel.path) b'");
+    assert!(o.side_effect);
+    assert_eq!(sys.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn getters_are_undetermined() {
+    let sys = FakeSystem::new();
+    let sc = scenario(true);
+    for text in [
+        "clipboard.get",
+        "ini.get('f', 's', 'k')",
+        "io.dt.created(sel.path)",
+    ] {
+        let o = eval(&sys, &sc, text);
+        assert!(!o.side_effect, "{text}");
+        assert!(o.undetermined.is_some(), "{text}");
+    }
+}
+
+#[test]
+fn package_reg_font_follow_the_fake() {
+    let sys = FakeSystem::new()
+        .with_package("WindowsTerminal", r"C:\Pkgs\WindowsTerminal_1")
+        .with_reg("HKCU\\Software\\X", "n", Value::Number(5.0))
+        .with_font("Segoe UI");
+    let sc = scenario(false);
+    assert_eq!(
+        val(&sys, &sc, r#"package.exists("windowsterminal")"#),
+        Value::Bool(true)
+    );
+    assert_eq!(val(&sys, &sc, r#"appx.exists("Nope")"#), Value::Bool(false));
+    assert_eq!(
+        val(&sys, &sc, r#"'@package.path("WindowsTerminal")\wt.exe'"#),
+        Value::Str(r"C:\Pkgs\WindowsTerminal_1\wt.exe".into())
+    );
+    assert_eq!(
+        val(&sys, &sc, r#"reg.get("HKCU\Software\X", "n")"#),
+        Value::Number(5.0)
+    );
+    assert_eq!(
+        val(&sys, &sc, r#"reg.exists("HKCU\Software\X", "n")"#),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        val(&sys, &sc, r#"font.exists("segoe ui")"#),
+        Value::Bool(true)
+    );
+    assert_eq!(val(&sys, &sc, r#"font.exists("Nope")"#), Value::Bool(false));
+}
+
+#[test]
+fn env_and_folders_follow_the_fake() {
+    let sys = FakeSystem::new()
+        .with_env("USERNAME", "pat")
+        .with_folder("desktop", r"C:\Users\example\Desktop");
+    let sc = scenario(false);
+    assert_eq!(
+        val(&sys, &sc, r"'%USERNAME%\x'"),
+        Value::Str(r"pat\x".into())
+    );
+    assert_eq!(
+        val(&sys, &sc, "sys.var('username')"),
+        Value::Str("pat".into())
+    );
+    assert_eq!(
+        val(&sys, &sc, "user.desktop"),
+        Value::Str(r"C:\Users\example\Desktop".into())
+    );
+}
+
+#[test]
+fn scenarios_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (list, warn) = load_scenarios(dir.path());
+    assert_eq!(list, builtin_scenarios());
+    assert_eq!(warn, None);
+
+    let mut custom = list.clone();
+    custom.push(Scenario {
+        name: "USB stick".into(),
+        target: Target::Drive(DriveKind::Usb),
+        paths: vec![r"E:\".into()],
+        dark: true,
+        ..Scenario::default()
+    });
+    custom[0].windows_build = 19045; // overrides the built-in "File"
+    save_scenarios(dir.path(), &custom).unwrap();
+    let file = dir.path().join(".nss-editor/scenarios.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("Taskbar"), "{text}");
+    let (again, warn) = load_scenarios(dir.path());
+    assert_eq!(warn, None);
+    assert_eq!(again, custom);
+
+    std::fs::write(&file, "[[scenario\nbroken").unwrap();
+    let (broken, warn) = load_scenarios(dir.path());
+    assert_eq!(broken, builtin_scenarios());
+    assert!(warn.is_some());
+}

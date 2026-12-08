@@ -73,7 +73,7 @@ fn quoted(p: &str) -> String {
     format!("\"{p}\"")
 }
 
-/// Namespaces that need the real machine or have side effects; they arrive with `System`.
+/// Namespaces that read the real machine (through `System`) or have side effects (stubbed).
 const SYSTEM_NAMESPACES: &[&str] = &[
     "path",
     "io",
@@ -104,6 +104,38 @@ fn windows_range(version: f64) -> Option<(u32, u32)> {
         .iter()
         .find(|(v, ..)| (v - version).abs() < 1e-9)
         .map(|&(_, first, last)| (first, last))
+}
+
+/// `io.*` path segments that change the disk.
+const IO_EFFECTS: &[&str] = &[
+    "copy", "move", "delete", "rename", "write", "create", "append",
+];
+
+/// True when calling `name` with `nargs` arguments would act on the machine; the preview skips
+/// the action, returns Null and flags the outcome.
+fn is_side_effect(name: &[&str], nargs: usize) -> bool {
+    match name {
+        ["msg" | "command" | "cmd" | "input", ..] => true,
+        ["clipboard" | "ini", "set"] => true,
+        ["reg", f] => matches!(*f, "set" | "delete" | "create" | "write"),
+        // `io.dt.created(p)` reads; `io.dt.created(p, time)` sets.
+        ["io", "dt", ..] => nargs >= 2,
+        ["io", rest @ ..] => rest.iter().any(|s| IO_EFFECTS.contains(s)),
+        _ => false,
+    }
+}
+
+/// What a path argument is asked about.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathQuery {
+    Exists,
+    IsDir,
+    IsFile,
+}
+
+/// Trims, lowercases and drops trailing separators, so scenario paths compare reliably.
+fn normal(p: &str) -> String {
+    p.trim().trim_end_matches(['\\', '/']).to_lowercase()
 }
 
 const SYS_FOLDERS: &[&str] = &[
@@ -194,7 +226,7 @@ impl ScenarioCtx<'_> {
             ["key" | "keys", k] => boolean(self.key_held(k)),
             ["sys", rest @ ..] => self.sys(rest, args),
             ["user", rest @ ..] => self.user(rest),
-            ["app", rest @ ..] => self.app(rest),
+            ["app", rest @ ..] => self.app(ev, rest),
             ["theme", rest @ ..] => self.theme(rest),
             ["loc", rest @ ..] if !rest.is_empty() => {
                 let key = rest.join(".");
@@ -221,11 +253,110 @@ impl ScenarioCtx<'_> {
             ["image", "color1"] => Ok(Value::Color(self.image_colors[0])),
             ["image", "color2"] => Ok(Value::Color(self.image_colors[1])),
             ["image", "color3"] => Ok(Value::Color(self.image_colors[2])),
-            [ns, ..] if SYSTEM_NAMESPACES.contains(ns) => {
-                undetermined(format!("system query: {}", p.join(".")))
-            }
+            [ns, ..] if SYSTEM_NAMESPACES.contains(ns) => self.system_call(ev, &p, args),
             _ => unknown(&p),
         }
+    }
+
+    // ---- path, io, reg, package, font, side effects -----------------------------------------
+
+    fn system_call(&self, ev: &mut Evaluator, p: &[&str], args: Option<&[Value]>) -> R {
+        let a = args.unwrap_or_default();
+        if is_side_effect(p, a.len()) {
+            ev.mark_side_effect();
+            return Ok(Value::Null);
+        }
+        let first = a.first().map(Value::to_text).unwrap_or_default();
+        match p {
+            ["path", "exists"] | ["io", "exists" | "file" | "dir", "exists"] | ["io", "exists"] => {
+                let q = match p {
+                    ["io", "dir", "exists"] => PathQuery::IsDir,
+                    ["io", "file", "exists"] => PathQuery::IsFile,
+                    _ => PathQuery::Exists,
+                };
+                boolean(self.path_query(ev, &first, q)?)
+            }
+            ["path", "isdir"] => boolean(self.path_query(ev, &first, PathQuery::IsDir)?),
+            ["path", "isfile"] => boolean(self.path_query(ev, &first, PathQuery::IsFile)?),
+            ["io", "attributes"] => number(self.attributes(&first)),
+            [
+                "io",
+                "attribute",
+                k @ ("hidden" | "system" | "readonly" | "archive"),
+            ] => {
+                let bit = match *k {
+                    "readonly" => 0x1,
+                    "hidden" => 0x2,
+                    "system" => 0x4,
+                    _ => 0x20,
+                };
+                boolean(self.attribute(&first, bit))
+            }
+            ["package" | "appx" | "uwp", "exists"] => {
+                boolean(self.system.package_path(&first).is_some())
+            }
+            ["package" | "appx" | "uwp", "path"] => Ok(self
+                .system
+                .package_path(&first)
+                .map_or(Value::Null, Value::Str)),
+            ["reg", "get"] => {
+                let value = a.get(1).map(Value::to_text).unwrap_or_default();
+                Ok(self.system.reg_get(&first, &value).unwrap_or(Value::Null))
+            }
+            ["reg", "exists"] => {
+                let value = a.get(1).map(Value::to_text).unwrap_or_default();
+                boolean(self.system.reg_get(&first, &value).is_some())
+            }
+            ["font", "exists"] => boolean(self.system.font_exists(&first)),
+            // Getters such as `clipboard.get`, `ini.get`, `io.dt.created(p)`.
+            _ => undetermined(format!("system query: {}", p.join("."))),
+        }
+    }
+
+    /// Whether `raw` is one of the scenario's paths or derived from one: `Some(is_dir)`.
+    fn scenario_path_kind(&self, ev: &mut Evaluator, raw: &str) -> Result<Option<bool>, EvalError> {
+        let want = normal(raw);
+        for sp in &self.scenario.paths {
+            if normal(sp) == want {
+                return Ok(Some(self.scenario.target != Target::File));
+            }
+            for f in ["parent", "root"] {
+                if normal(&path_part(ev, f, sp)?) == want {
+                    return Ok(Some(true));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// `path.exists` and friends. Without `use_real_paths` the scenario answers and `System` is
+    /// never asked; with it the real machine does.
+    fn path_query(&self, ev: &mut Evaluator, raw: &str, q: PathQuery) -> Result<bool, EvalError> {
+        if raw.trim().is_empty() {
+            return Ok(false);
+        }
+        if !self.scenario.use_real_paths {
+            let kind = self.scenario_path_kind(ev, raw)?;
+            return Ok(match (q, kind) {
+                (_, None) => false,
+                (PathQuery::Exists, Some(_)) => true,
+                (PathQuery::IsDir, Some(d)) => d,
+                (PathQuery::IsFile, Some(d)) => !d,
+            });
+        }
+        Ok(match q {
+            PathQuery::Exists => self.system.path_exists(raw),
+            PathQuery::IsDir => self.system.is_dir(raw),
+            PathQuery::IsFile => self.system.path_exists(raw) && !self.system.is_dir(raw),
+        })
+    }
+
+    /// `FILE_ATTRIBUTE_*` bits of a path; 0 unless the scenario uses real paths.
+    fn attributes(&self, path: &str) -> u32 {
+        if !self.scenario.use_real_paths || path.is_empty() {
+            return 0;
+        }
+        self.system.attributes(path).unwrap_or(0)
     }
 
     // ---- sel --------------------------------------------------------------------------------
@@ -314,9 +445,7 @@ impl ScenarioCtx<'_> {
 
     /// A `FILE_ATTRIBUTE_*` bit of a scenario path, only when the scenario uses real paths.
     fn attribute(&self, path: &str, bit: u32) -> bool {
-        self.scenario.use_real_paths
-            && !path.is_empty()
-            && self.system.attributes(path).is_some_and(|a| a & bit != 0)
+        self.attributes(path) & bit != 0
     }
 
     fn sel_mode(&self, ev: &mut Evaluator) -> Result<&'static str, EvalError> {
@@ -489,6 +618,8 @@ impl ScenarioCtx<'_> {
             }
             ["var", name] => self.env_var(name),
             ["datetime"] => undetermined("time"),
+            // `sys.appdata` is the machine-wide one; `user.appdata` is the roaming profile.
+            ["appdata"] => self.folder("programdata", "sys.appdata"),
             [f] if SYS_FOLDERS.contains(f) => self.folder(f, &format!("sys.{f}")),
             _ => {
                 let mut full = vec!["sys"];
@@ -518,7 +649,7 @@ impl ScenarioCtx<'_> {
         }
     }
 
-    fn app(&self, rest: &[&str]) -> R {
+    fn app(&self, ev: &mut Evaluator, rest: &[&str]) -> R {
         let dir = self.scenario.install_dir.trim_end_matches('\\');
         match rest {
             ["dir"] => text(self.scenario.install_dir.clone()),
@@ -528,9 +659,11 @@ impl ScenarioCtx<'_> {
             ["name"] => text("Shell"),
             ["ver"] => text("1.9.18"),
             ["is64"] => boolean(true),
-            ["reload" | "unload" | "about"] => {
-                undetermined(format!("system query: app.{}", rest[0]))
+            ["reload" | "unload"] => {
+                ev.mark_side_effect();
+                Ok(Value::Null)
             }
+            ["about"] => undetermined("system query: app.about"),
             _ => {
                 let mut full = vec!["app"];
                 full.extend_from_slice(rest);

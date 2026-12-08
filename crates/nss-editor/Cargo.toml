@@ -11,12 +11,16 @@ name = "nss-editor"
 [dependencies]
 nss-syntax = { path = "../nss-syntax" }
 nss-model = { path = "../nss-model" }
+nss-eval = { path = "../nss-eval" }
 eframe = "0.38"
 rowan = "0.16"
 notify = "9"
 rfd = "0.18"
 similar = "3"
 serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Registry"] }
 
 [dev-dependencies]
 tempfile = "3"
