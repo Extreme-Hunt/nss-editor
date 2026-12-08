@@ -134,7 +134,12 @@ fn key_entry(p: &mut Parser) {
     match p.current() {
         Some(L_BRACE) => {
             p.start_node_at(cp, SECTION);
-            block(p);
+            if p.enter() {
+                block(p);
+                p.leave();
+            } else {
+                p.skip_deep(true);
+            }
         }
         Some(EQ | COLON) => {
             p.start_node_at(cp, ASSIGN);
@@ -203,6 +208,10 @@ fn menu_body(p: &mut Parser) {
         p.error("expected `{` to open the menu body");
         return;
     }
+    if !p.enter() {
+        p.skip_deep(true);
+        return;
+    }
     p.start_node(MENU_BODY);
     p.bump();
     entries(p, true);
@@ -212,4 +221,5 @@ fn menu_body(p: &mut Parser) {
         p.error("expected `}`");
     }
     p.finish_node();
+    p.leave();
 }

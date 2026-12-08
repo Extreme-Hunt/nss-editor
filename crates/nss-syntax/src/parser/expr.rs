@@ -5,7 +5,7 @@
 //! property value a following `=` ends the expression so that the next
 //! property can start.
 
-use super::Parser;
+use super::{MAX_DEPTH, Parser};
 use crate::SyntaxKind::{self, *};
 
 const ASSIGN_BP: u8 = 1;
@@ -46,6 +46,10 @@ pub(crate) fn block_expr(p: &mut Parser) {
 /// A block statement: an expression, where a call may be followed by a block
 /// and an `else` clause (`if(c){…} else {…}`).
 fn statement(p: &mut Parser) {
+    if !p.enter() {
+        p.skip_deep(false);
+        return;
+    }
     let before = p.position();
     let top = expr_bp(p, 0, true);
     if top == Some(CALL_EXPR) && p.at(L_BRACE) {
@@ -64,6 +68,7 @@ fn statement(p: &mut Parser) {
         }
     }
     debug_assert!(p.position() > before, "statement made no progress");
+    p.leave();
 }
 
 /// Binding power of the binary operator at the current token, if any.
@@ -92,19 +97,44 @@ fn binary_bp(p: &Parser) -> Option<u8> {
 /// Pratt loop. Returns the kind of the outermost node produced, or `None` if
 /// nothing was parsed (an error has been recorded in that case).
 fn expr_bp(p: &mut Parser, min_bp: u8, allow_assign: bool) -> Option<SyntaxKind> {
+    if !p.enter() {
+        return p.skip_deep(false);
+    }
+    let r = expr_loop(p, min_bp, allow_assign);
+    p.leave();
+    r
+}
+
+/// True when the current token continues the expression at `min_bp` with some operator.
+fn at_operator(p: &Parser, min_bp: u8, allow_assign: bool) -> bool {
+    binary_bp(p).is_some_and(|bp| bp >= min_bp)
+        || (p.at(QUESTION) && TERNARY_BP >= min_bp)
+        || (allow_assign
+            && matches!(p.current(), Some(EQ | PLUS_EQ | MINUS_EQ))
+            && ASSIGN_BP >= min_bp)
+}
+
+fn expr_loop(p: &mut Parser, min_bp: u8, allow_assign: bool) -> Option<SyntaxKind> {
     let cp = p.checkpoint();
     let mut top = unary(p)?;
-    loop {
+    // Each wrap of the left operand nests the tree one level deeper, so wraps draw on the
+    // same depth budget as recursion and are returned to it when the loop ends.
+    let mut wraps = 0usize;
+    while at_operator(p, min_bp, allow_assign) {
+        if p.depth >= MAX_DEPTH {
+            p.error("nesting too deep");
+            p.start_node_at(cp, ERROR);
+            p.skip_balanced(false);
+            p.finish_node();
+            top = ERROR;
+            break;
+        }
         if let Some(bp) = binary_bp(p) {
-            if bp < min_bp {
-                break;
-            }
             p.bump();
             expr_bp(p, bp + 1, allow_assign);
             p.start_node_at(cp, BIN_EXPR);
-            p.finish_node();
             top = BIN_EXPR;
-        } else if p.at(QUESTION) && TERNARY_BP >= min_bp {
+        } else if p.at(QUESTION) {
             p.bump();
             expr_bp(p, TERNARY_BP, allow_assign);
             if p.at(COLON) {
@@ -114,31 +144,33 @@ fn expr_bp(p: &mut Parser, min_bp: u8, allow_assign: bool) -> Option<SyntaxKind>
             }
             expr_bp(p, TERNARY_BP, allow_assign);
             p.start_node_at(cp, TERNARY_EXPR);
-            p.finish_node();
             top = TERNARY_EXPR;
-        } else if allow_assign
-            && matches!(p.current(), Some(EQ | PLUS_EQ | MINUS_EQ))
-            && ASSIGN_BP >= min_bp
-        {
+        } else {
             p.bump();
             expr_bp(p, ASSIGN_BP, allow_assign);
             p.start_node_at(cp, ASSIGN_EXPR);
-            p.finish_node();
             top = ASSIGN_EXPR;
-        } else {
-            break;
         }
+        p.finish_node();
+        p.depth += 1;
+        wraps += 1;
     }
+    p.depth -= wraps;
     Some(top)
 }
 
-/// Prefix operators, then a postfix expression.
+/// Prefix operators, then a postfix expression. Prefix chains recurse, so they are
+/// depth-limited.
 fn unary(p: &mut Parser) -> Option<SyntaxKind> {
     if matches!(p.current(), Some(BANG | TILDE | MINUS | PLUS)) || p.at_ident("not") {
+        if !p.enter() {
+            return p.skip_deep(false);
+        }
         p.start_node(PREFIX_EXPR);
         p.bump();
         unary(p);
         p.finish_node();
+        p.leave();
         return Some(PREFIX_EXPR);
     }
     postfix(p)

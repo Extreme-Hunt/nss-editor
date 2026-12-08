@@ -67,6 +67,13 @@ fn unterminated(kind: SyntaxKind, text: &str) -> Option<&'static str> {
     }
 }
 
+fn is_closer(k: SyntaxKind) -> bool {
+    matches!(
+        k,
+        SyntaxKind::R_PAREN | SyntaxKind::R_BRACE | SyntaxKind::R_BRACK
+    )
+}
+
 pub(crate) struct Parser<'t> {
     text: &'t str,
     kinds: Vec<SyntaxKind>,
@@ -75,7 +82,15 @@ pub(crate) struct Parser<'t> {
     pos: usize,
     builder: GreenNodeBuilder<'static>,
     errors: Vec<SyntaxError>,
+    /// Current nesting budget in use; see `MAX_DEPTH`.
+    depth: usize,
 }
+
+/// Maximum nesting depth (and left-assoc chain length) the parser follows. Beyond it the
+/// remainder is wrapped flat in an `ERROR` node, which bounds both the parser's recursion
+/// and the depth of the tree (rowan drops, debug-prints and walks trees recursively).
+/// No real config nests anywhere near this.
+pub(crate) const MAX_DEPTH: usize = 128;
 
 impl<'t> Parser<'t> {
     fn new(text: &'t str) -> Self {
@@ -94,13 +109,70 @@ impl<'t> Parser<'t> {
             pos: 0,
             builder: GreenNodeBuilder::new(),
             errors: Vec::new(),
+            depth: 0,
         }
     }
 
     fn finish(self) -> Parse {
+        let mut errors = self.errors;
+        // Unterminated-token errors are recorded when emitted, so order by position.
+        errors.sort_by_key(|e| e.range.start());
         Parse {
             green: self.builder.finish(),
-            errors: self.errors,
+            errors,
+        }
+    }
+
+    /// Enters one nesting level. Returns `false` (and enters nothing) at the limit.
+    pub(crate) fn enter(&mut self) -> bool {
+        if self.depth >= MAX_DEPTH {
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    /// Reports excessive nesting and wraps the remainder in one `ERROR` node, consuming
+    /// tokens iteratively. With `group`, the current token is an opener and only its
+    /// balanced group is consumed; otherwise everything up to an unmatched closer or EOF.
+    /// Returns `None` (consuming nothing) when at a closer or end of input.
+    pub(crate) fn skip_deep(&mut self, group: bool) -> Option<SyntaxKind> {
+        self.error("nesting too deep");
+        if self.current().is_none_or(is_closer) {
+            return None;
+        }
+        self.start_node(SyntaxKind::ERROR);
+        self.skip_balanced(group);
+        self.finish_node();
+        Some(SyntaxKind::ERROR)
+    }
+
+    /// Bumps tokens with a bracket counter; see `skip_deep`.
+    pub(crate) fn skip_balanced(&mut self, group: bool) {
+        let mut open = 0usize;
+        while let Some(k) = self.current() {
+            if is_closer(k) {
+                if open == 0 {
+                    break;
+                }
+                open -= 1;
+                self.bump();
+                if open == 0 && group {
+                    break;
+                }
+                continue;
+            }
+            if matches!(
+                k,
+                SyntaxKind::L_PAREN | SyntaxKind::L_BRACE | SyntaxKind::L_BRACK
+            ) {
+                open += 1;
+            }
+            self.bump();
         }
     }
 

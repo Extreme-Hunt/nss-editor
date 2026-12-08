@@ -26,6 +26,10 @@ pub fn lex(text: &str) -> Vec<Token> {
     tokens
 }
 
+/// Maximum string/interpolation nesting; deeper input is treated as unterminated (runs to
+/// EOF), which bounds the lexer's recursion.
+const MAX_NESTING: usize = 128;
+
 fn is_ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{FEFF}')
 }
@@ -54,8 +58,8 @@ fn next_token(s: &str) -> (SyntaxKind, usize) {
             let len = s[2..].find("*/").map_or(s.len(), |i| i + 4);
             (BLOCK_COMMENT, len)
         }
-        '\'' => (SQ_STRING, quoted(s, '\'')),
-        '`' => (BT_STRING, quoted(s, '`')),
+        '\'' => (SQ_STRING, quoted(s, '\'', 0)),
+        '`' => (BT_STRING, quoted(s, '`', 0)),
         '"' => (DQ_STRING, dq_string(s)),
         '0' if matches!(next, Some('x' | 'X')) => {
             let hex = run(&rest[1..], |c| c.is_ascii_hexdigit());
@@ -91,14 +95,17 @@ fn next_token(s: &str) -> (SyntaxKind, usize) {
 /// Length of a `'...'` / backtick string (no escapes) starting at `s`; runs to EOF if
 /// unterminated. Like Shell's lexer, each `@` starts an interpolation that is scanned as a
 /// unit, so it may contain the quote character (`'@if(a,'b')'`).
-fn quoted(s: &str, quote: char) -> usize {
+fn quoted(s: &str, quote: char, depth: usize) -> usize {
+    if depth >= MAX_NESTING {
+        return s.len();
+    }
     let mut i = 1;
     while let Some(c) = s[i..].chars().next() {
         if c == quote {
             return i + 1;
         }
         i += match c {
-            '@' => interpolation_len(&s[i..]),
+            '@' => interpolation_len(&s[i..], depth + 1),
             _ => c.len_utf8(),
         };
     }
@@ -110,7 +117,7 @@ fn quoted(s: &str, quote: char) -> usize {
 /// groups; `@name` may continue with `[...]`, `(...)` and `.name` pieces. A group that never
 /// closes consumes the rest of `s`, like an unterminated quote. Linear: every scan either
 /// consumes what it looked at or reaches the end.
-fn interpolation_len(s: &str) -> usize {
+fn interpolation_len(s: &str, depth: usize) -> usize {
     let after = &s[1..];
     let Some(c) = after.chars().next() else {
         return 1;
@@ -118,14 +125,14 @@ fn interpolation_len(s: &str) -> usize {
     match c {
         '@' => 2,
         '"' => 1 + dq_string(after),
-        '(' | '{' => 1 + group_len(after),
+        '(' | '{' => 1 + group_len(after, depth),
         c if is_ident_start(c) => {
             let word = |s: &str| run(s, |c| c.is_ascii_alphanumeric() || c == '_');
             let mut len = word(after);
             loop {
                 let rest = &after[len..];
                 if rest.starts_with(['(', '[']) {
-                    len += group_len(rest);
+                    len += group_len(rest, depth);
                 } else if let Some(name) = rest
                     .strip_prefix('.')
                     .filter(|n| n.starts_with(is_ident_start))
@@ -143,7 +150,10 @@ fn interpolation_len(s: &str) -> usize {
 
 /// Length of the balanced group starting at the opening bracket of `s`, skipping nested
 /// strings; the whole of `s` if it never closes.
-fn group_len(s: &str) -> usize {
+fn group_len(s: &str, nesting: usize) -> usize {
+    if nesting >= MAX_NESTING {
+        return s.len();
+    }
     let open = s.chars().next().expect("group_len on empty input");
     let close = match open {
         '(' => ')',
@@ -174,7 +184,7 @@ fn group_len(s: &str) -> usize {
             step = if c == '"' {
                 dq_string(&s[i..])
             } else {
-                quoted(&s[i..], c)
+                quoted(&s[i..], c, nesting + 1)
             };
         }
         i += step;
