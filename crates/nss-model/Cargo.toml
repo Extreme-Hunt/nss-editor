@@ -6,3 +6,7 @@ edition.workspace = true
 [dependencies]
 nss-syntax = { path = "../nss-syntax" }
 rowan = "0.16"
+encoding_rs = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
