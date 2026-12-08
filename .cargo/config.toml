@@ -1,4 +1,11 @@
 # The x86_64-w64-mingw32-gcc on PATH is llvm-mingw (no libgcc/libgcc_eh);
 # link with the CRT objects and libs bundled in the Rust GNU toolchain instead.
+#
+# Link with the toolchain's bundled rust-lld, not its bundled GNU ld 2.44: GNU ld
+# mis-links rustc's raw-dylib imports (windows-link) when two rlibs import from the
+# same DLL (e.g. `windows` + `windows-sys`, both pulled in by eframe/winit). The
+# second set of IAT slots is never bound and the exe crashes with 0xc0000005 at load,
+# before main. Don't set RUSTFLAGS: it replaces these rustflags entirely.
 [target.x86_64-pc-windows-gnu]
-rustflags = ["-C", "link-self-contained=yes"]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes", "-C", "linker-flavor=ld.lld"]

@@ -13,7 +13,7 @@ document is written when the previous plan is done, so it can build on the real 
     loading.
   - **Delivers:** all 21 fixtures round-trip byte-for-byte with zero errors, and form-style edits
     stay local.
-- [ ] **Plan 2: App shell, text editor, diagnostics**
+- [ ] **Plan 2: App shell, text editor, diagnostics** ([plan](plans/2026-12-08-plan-2-app-shell-and-diagnostics.md))
   - **Opens with the items deferred from Plan 1's final review:**
     - A `literal_value()` decoder, plus a property test that `string_literal` round-trips through
       it.
@@ -69,7 +69,10 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plan 1 is **done** (2026-12-08). The Plan 2 document is next.
+Plan 1 is **done** (2026-12-08).
+- **Plan 2:** the plan is written and **awaiting review** before implementation starts.
+- **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
+  binary crash at load; see `.cargo/config.toml`.
 
 ## Review: Plan 1
 
