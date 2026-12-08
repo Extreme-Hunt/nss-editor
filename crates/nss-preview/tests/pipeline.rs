@@ -472,6 +472,30 @@ fn every_builtin_scenario_builds_fast_over_the_user_fixture() {
     );
 }
 
+#[test]
+fn one_build_has_an_overall_time_budget() {
+    // Each `where` runs to the per-expression cap; without a shared budget 60 of them take
+    // seconds.
+    let shell: String = (0..60)
+        .map(|i| format!("item(title='i{i}' where=for(n=0, 1, n+=1))\n"))
+        .collect();
+    let (_td, project) = tmp_project(&shell, &[]);
+    let started = Instant::now();
+    let t = build_with(&project, &scenario("File"));
+    let took = started.elapsed();
+    assert!(took.as_secs_f64() < 1.0, "took {took:?}");
+    // Every item is shown (undetermined never hides), and the late ones ran out of budget.
+    assert_eq!(user_titles(&t).len(), 60, "{:?}", t.hidden);
+    let last = t.root.iter().find(|n| n.title == "i59").expect("i59 shown");
+    assert!(
+        last.undetermined
+            .iter()
+            .any(|r| r.contains("preview time budget")),
+        "{:?}",
+        last.undetermined
+    );
+}
+
 fn assert_clean_separators(nodes: &[MenuNode]) {
     for pair in nodes.windows(2) {
         assert!(

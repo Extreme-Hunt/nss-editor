@@ -18,6 +18,7 @@ use rowan::TextRange;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Everything the pipeline reads besides the project.
 pub struct PreviewEnv<'a> {
@@ -581,7 +582,7 @@ impl<'a> Builder<'a> {
         let text = match out.undetermined {
             Some(r) => {
                 b.n.undetermined.push(format!("title: {r}"));
-                raw(n)
+                literal_text(n).unwrap_or_else(|| raw(n))
             }
             // A title that only had a side effect shows its source, so the item is not dropped.
             None if out.side_effect && out.value.to_text().is_empty() => raw(n),
@@ -1453,6 +1454,10 @@ fn find_menu(root: &[B], name: &str) -> Option<Vec<usize>> {
 
 // ---- entry point ----------------------------------------------------------------------------
 
+/// The time one [`build_menu`] may spend evaluating. Past it every remaining expression is
+/// undetermined ("preview time budget"), so its entries are shown dashed, never hidden.
+pub const BUILD_BUDGET: Duration = Duration::from_millis(250);
+
 /// Builds the simulated menu for `env.scenario` from `project`'s in-memory text.
 pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
     let mut flat: Flat = Vec::new();
@@ -1476,6 +1481,7 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         next_uid: 0,
         next_seq: 0,
     };
+    b.ev.set_overall_deadline(Some(Instant::now() + BUILD_BUDGET));
 
     let (image_decls, global_decls) = b.globals(&flat);
     let decls = nest(&mut flat.into_iter().peekable(), 0);

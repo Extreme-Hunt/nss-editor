@@ -16,6 +16,7 @@ const MAX_UNITS: u64 = 1_000_000;
 /// The deadline is checked every this many steps.
 const DEADLINE_STRIDE: u32 = 64;
 const LIMIT_REASON: &str = "evaluation limit";
+const BUDGET_REASON: &str = "preview time budget";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
@@ -49,6 +50,8 @@ pub struct Evaluator<'c> {
     steps: u32,
     depth: u32,
     deadline: Instant,
+    /// A deadline shared by every evaluation (see [`Evaluator::set_overall_deadline`]).
+    overall: Option<Instant>,
     side_effect: bool,
     /// Value units still available to this evaluation.
     budget: u64,
@@ -170,6 +173,7 @@ impl<'c> Evaluator<'c> {
             steps: 0,
             depth: 0,
             deadline: Instant::now() + TIME_LIMIT,
+            overall: None,
             side_effect: false,
             budget: MAX_UNITS,
             running: false,
@@ -216,6 +220,17 @@ impl<'c> Evaluator<'c> {
         Ok(())
     }
 
+    /// Bounds the total time of every evaluation from now on: each one also stops at `at`, and
+    /// once `at` has passed every evaluation is undetermined ("preview time budget") without
+    /// running. `None` leaves only the per-evaluation caps.
+    pub fn set_overall_deadline(&mut self, at: Option<Instant>) {
+        self.overall = at;
+    }
+
+    fn budget_spent(&self) -> bool {
+        self.overall.is_some_and(|at| Instant::now() >= at)
+    }
+
     pub fn var(&self, name: &str) -> Option<&Value> {
         self.vars.get(&name.to_lowercase())
     }
@@ -229,10 +244,18 @@ impl<'c> Evaluator<'c> {
     pub fn eval(&mut self, node: &SyntaxNode) -> Outcome {
         let outermost = !self.running;
         if outermost {
+            if self.budget_spent() {
+                return Outcome {
+                    value: Value::Null,
+                    undetermined: Some(BUDGET_REASON.to_string()),
+                    side_effect: false,
+                };
+            }
             self.running = true;
             self.steps = 0;
             self.depth = 0;
-            self.deadline = Instant::now() + TIME_LIMIT;
+            let own = Instant::now() + TIME_LIMIT;
+            self.deadline = self.overall.map_or(own, |at| at.min(own));
             self.side_effect = false;
             self.budget = MAX_UNITS;
         }
@@ -248,6 +271,9 @@ impl<'c> Evaluator<'c> {
         let (value, undetermined) = match result {
             Ok(v) => (v, None),
             Err(EvalError::Undetermined(r)) => (Value::Null, Some(r)),
+            Err(EvalError::Limit) if self.budget_spent() => {
+                (Value::Null, Some(BUDGET_REASON.to_string()))
+            }
             Err(EvalError::Limit) => (Value::Null, Some(LIMIT_REASON.to_string())),
         };
         if outermost {

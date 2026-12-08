@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nss_eval::{Scenario, System, Value, load_scenarios, save_scenarios};
+use nss_eval::{MemoSystem, Scenario, System, Value, load_scenarios, save_scenarios};
 use nss_model::flatten_project;
 use nss_model::literal::{LiteralValue, literal_value};
 use nss_preview::{
@@ -267,6 +267,9 @@ impl PreviewState {
         let started = Instant::now();
         let project = ws.preview_project();
         let scenario = self.scenario().clone();
+        // One build asks the real system each distinct question once.
+        let memo = MemoSystem::new(system);
+        let system: &dyn System = &memo;
         let theme = resolve_theme(&project, &scenario, system);
         let env = PreviewEnv {
             scenario: &scenario,

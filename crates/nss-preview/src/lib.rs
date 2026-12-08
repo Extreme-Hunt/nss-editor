@@ -15,7 +15,7 @@ pub use layout::{
     TEXT_GAP, TextMeasure, hit, layout, layout_with_icons,
 };
 pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
-pub use pipeline::{PreviewEnv, build_menu};
+pub use pipeline::{BUILD_BUDGET, PreviewEnv, build_menu};
 pub use system_items::{SysItem, system_items};
 pub use theme::{
     Border, Metrics, ResolvedTheme, SeparatorStyle, Shadow, Sides, StateColors, TipColors,

@@ -366,3 +366,26 @@ fn for_counter_assigned_in_body_is_not_incremented() {
     assert_eq!(ev.var("n"), Some(&Value::Number(3.0)));
     assert_eq!(ev.var("i"), Some(&Value::Number(0.0)));
 }
+
+#[test]
+fn an_overall_deadline_bounds_every_evaluation() {
+    let ctx = NoCtx;
+    let mut ev = Evaluator::new(&ctx);
+    // Within the budget, evaluation is normal.
+    ev.set_overall_deadline(Some(Instant::now() + Duration::from_secs(60)));
+    assert_eq!(ev.eval_text("1+1").value, Value::Number(2.0));
+    // A loop that outlives the budget stops at it, with the budget as the reason.
+    ev.set_overall_deadline(Some(Instant::now() + Duration::from_millis(5)));
+    let started = Instant::now();
+    let o = ev.eval_text("for(i=0, 1, i+=1)");
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(40), "{took:?}");
+    assert_eq!(o.undetermined.as_deref(), Some("preview time budget"));
+    // Once it has passed, even a constant is undetermined.
+    let o = ev.eval_text("1+1");
+    assert_eq!(o.undetermined.as_deref(), Some("preview time budget"));
+    assert_eq!(o.value, Value::Null);
+    // Clearing it leaves only the per-expression caps.
+    ev.set_overall_deadline(None);
+    assert_eq!(ev.eval_text("1+1").value, Value::Number(2.0));
+}
