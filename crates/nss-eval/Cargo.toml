@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 nss-syntax = { path = "../nss-syntax" }
 nss-model = { path = "../nss-model" }
+regex = "1"

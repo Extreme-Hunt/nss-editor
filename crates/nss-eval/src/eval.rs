@@ -1,5 +1,6 @@
 //! The expression evaluator: a recursive walk over the CST with step, time and depth caps.
 
+use crate::interp::interpolate;
 use crate::value::{Rgba, Value};
 use nss_model::{LiteralValue, literal_value};
 use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, parse_expression};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 pub const MAX_STEPS: u32 = 100_000;
 pub const TIME_LIMIT: Duration = Duration::from_millis(50);
 pub const MAX_DEPTH: u32 = 128;
-const MAX_STRING_BYTES: usize = 1 << 20;
+pub(crate) const MAX_STRING_BYTES: usize = 1 << 20;
 /// Per-evaluation budget of value units created or cloned (see `cost`).
 const MAX_UNITS: u64 = 1_000_000;
 /// The deadline is checked every this many steps.
@@ -56,6 +57,8 @@ pub struct Evaluator<'c> {
     /// Assignment counter, and the counter value at each variable's latest assignment.
     generation: u64,
     var_gen: HashMap<String, u64>,
+    /// State of the deterministic `random` generator (see `builtins::random`).
+    rng: u64,
 }
 
 const CONSTANT_WORDS: &[&str] = &[
@@ -147,7 +150,7 @@ fn assign_target(node: &SyntaxNode) -> Option<String> {
 
 /// What cloning or building a value costs against the budget: one unit per value node (arrays
 /// recursively) plus one per KiB of string.
-fn cost(v: &Value) -> u64 {
+pub(crate) fn cost(v: &Value) -> u64 {
     match v {
         Value::Array(items) => 1 + items.iter().map(cost).sum::<u64>(),
         Value::Str(s) | Value::Id(s) => 1 + s.len() as u64 / 1024,
@@ -172,7 +175,16 @@ impl<'c> Evaluator<'c> {
             running: false,
             generation: 0,
             var_gen: HashMap::new(),
+            rng: 0,
         }
+    }
+
+    pub(crate) fn context(&self) -> &'c dyn Context {
+        self.ctx
+    }
+
+    pub(crate) fn rng_mut(&mut self) -> &mut u64 {
+        &mut self.rng
     }
 
     pub fn set_var(&mut self, name: &str, v: Value) {
@@ -185,7 +197,7 @@ impl<'c> Evaluator<'c> {
         self.vars.insert(name, v);
     }
 
-    fn charge(&mut self, units: u64) -> Result<(), EvalError> {
+    pub(crate) fn charge(&mut self, units: u64) -> Result<(), EvalError> {
         self.budget = self.budget.checked_sub(units).ok_or(EvalError::Limit)?;
         Ok(())
     }
@@ -310,9 +322,9 @@ impl<'c> Evaluator<'c> {
             Some(LiteralValue::Str(s)) => Ok(Value::Str(s)),
             Some(LiteralValue::Color(c)) => Ok(Rgba::parse(&c).map_or(Value::Str(c), Value::Color)),
             Some(LiteralValue::Glyph(g)) => Ok(Value::Glyph(g)),
-            None => match tokens(node).next().map(|t| t.kind()) {
-                Some(SyntaxKind::SQ_STRING | SyntaxKind::BT_STRING | SyntaxKind::DQ_STRING) => {
-                    undetermined("interpolation")
+            None => match tokens(node).next() {
+                Some(t) if matches!(t.kind(), SyntaxKind::SQ_STRING | SyntaxKind::BT_STRING) => {
+                    interpolate(self, t.text())
                 }
                 _ => undetermined("syntax"),
             },
@@ -707,7 +719,11 @@ fn member_length(v: &Value) -> Result<f64, EvalError> {
 }
 
 /// Members the language itself defines: colour methods and string/array length.
-fn apply_member(v: &Value, name: &str, args: Option<&[Value]>) -> Result<Value, EvalError> {
+pub(crate) fn apply_member(
+    v: &Value,
+    name: &str,
+    args: Option<&[Value]>,
+) -> Result<Value, EvalError> {
     let percent = || {
         args.and_then(|a| a.first())
             .and_then(Value::as_number)
@@ -752,7 +768,7 @@ fn apply_member(v: &Value, name: &str, args: Option<&[Value]>) -> Result<Value, 
     }
 }
 
-fn values_equal(a: &Value, b: &Value) -> bool {
+pub(crate) fn values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Null, Value::Null) => true,
         (Value::Null, _) | (_, Value::Null) => false,
