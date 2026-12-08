@@ -1,0 +1,346 @@
+//! Minimal text edits for properties, plus string-literal quoting.
+//!
+//! Every function returns [`TextEdit`]s against the original text; only the
+//! bytes an edit touches change.
+
+use crate::aliases::canonical_prop;
+use crate::ast::{AstNode, HasProps, Property, Root};
+use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use rowan::{TextRange, TextSize};
+
+/// Replace `range` with `insert` (pure insertion when the range is empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    pub range: TextRange,
+    pub insert: String,
+}
+
+impl TextEdit {
+    fn new(start: TextSize, end: TextSize, insert: impl Into<String>) -> Self {
+        TextEdit {
+            range: TextRange::new(start, end),
+            insert: insert.into(),
+        }
+    }
+
+    fn insert_at(at: TextSize, insert: impl Into<String>) -> Self {
+        Self::new(at, at, insert)
+    }
+}
+
+/// Apply non-overlapping edits, last position first so offsets stay valid.
+pub fn apply_edits(text: &str, edits: &[TextEdit]) -> String {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.range.start()));
+    let mut out = text.to_string();
+    for e in sorted {
+        out.replace_range(
+            usize::from(e.range.start())..usize::from(e.range.end()),
+            &e.insert,
+        );
+    }
+    out
+}
+
+/// The value to write for a property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewValue {
+    /// A bare flag: `name`.
+    Bare,
+    /// Expression source text, inserted verbatim: `name=<text>`.
+    Raw(String),
+}
+
+fn token_of(node: &SyntaxNode, kinds: &[SyntaxKind]) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| kinds.contains(&t.kind()))
+}
+
+fn child_node(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
+    node.children().find(|c| c.kind() == kind)
+}
+
+fn full_text(node: &SyntaxNode) -> String {
+    node.ancestors()
+        .last()
+        .unwrap_or_else(|| node.clone())
+        .text()
+        .to_string()
+}
+
+/// Set (or add) a property. See the module rules: an existing property keeps
+/// its written name and only its value span changes; a missing one is appended
+/// under the canonical name.
+pub fn set_property(entry: &impl HasProps, canonical: &str, value: NewValue) -> Vec<TextEdit> {
+    match entry.prop(canonical) {
+        Some(p) => set_existing(&p, value),
+        None => add_property(entry, &canonical_prop(canonical), value),
+    }
+}
+
+fn set_existing(p: &Property, value: NewValue) -> Vec<TextEdit> {
+    let node = p.syntax();
+    let Some(name) = child_node(node, SyntaxKind::PROP_NAME) else {
+        return Vec::new();
+    };
+    let name_end = name.text_range().end();
+    let assign = token_of(node, &[SyntaxKind::EQ, SyntaxKind::COLON]);
+    let value_node = node.children().find(|c| {
+        !matches!(
+            c.kind(),
+            SyntaxKind::PROP_NAME | SyntaxKind::ERROR | SyntaxKind::KEY_PATH
+        )
+    });
+    match (value, assign, value_node) {
+        // name=old -> name=new
+        (NewValue::Raw(text), _, Some(v)) => vec![TextEdit::new(
+            v.text_range().start(),
+            v.text_range().end(),
+            text,
+        )],
+        // name= (broken) -> name=new; never a second `=`
+        (NewValue::Raw(text), Some(a), None) => {
+            vec![TextEdit::insert_at(a.text_range().end(), text)]
+        }
+        // name -> name=new
+        (NewValue::Raw(text), None, None) => {
+            vec![TextEdit::insert_at(name_end, format!("={text}"))]
+        }
+        // name=old -> name
+        (NewValue::Bare, Some(_), Some(v)) => {
+            vec![TextEdit::new(name_end, v.text_range().end(), "")]
+        }
+        // name= (broken) -> name
+        (NewValue::Bare, Some(a), None) => vec![TextEdit::new(name_end, a.text_range().end(), "")],
+        (NewValue::Bare, None, _) => Vec::new(),
+    }
+}
+
+fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextEdit> {
+    let text = match value {
+        NewValue::Bare => name.to_string(),
+        NewValue::Raw(v) => format!("{name}={v}"),
+    };
+    let node = entry.syntax();
+    let Some(list) = child_node(node, SyntaxKind::PROP_LIST) else {
+        // `separator` -> `separator(name=value)`
+        return match node.first_token() {
+            Some(head) => vec![TextEdit::insert_at(
+                head.text_range().end(),
+                format!("({text})"),
+            )],
+            None => Vec::new(),
+        };
+    };
+    let last = list
+        .children()
+        .filter(|c| c.kind() == SyntaxKind::PROPERTY)
+        .last();
+    let Some(last) = last else {
+        let at = token_of(&list, &[SyntaxKind::L_PAREN])
+            .map_or(list.text_range().start(), |t| t.text_range().end());
+        return vec![TextEdit::insert_at(at, text)];
+    };
+    let src = full_text(node);
+    let open_end = token_of(&list, &[SyntaxKind::L_PAREN])
+        .map_or(list.text_range().start(), |t| t.text_range().end());
+    let last_end = last.text_range().end();
+    let multiline = src[usize::from(open_end)..usize::from(last_end)].contains('\n');
+    if !multiline {
+        return vec![TextEdit::insert_at(last_end, format!(" {text}"))];
+    }
+    let before = &src[..usize::from(last.text_range().start())];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let indent: String = src[line_start..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+    vec![TextEdit::insert_at(last_end, format!("\n{indent}{text}"))]
+}
+
+/// Remove every property matching `canonical` (alias-aware). Returns no edits
+/// when none match.
+pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> {
+    let want = canonical_prop(canonical);
+    let all = entry.props();
+    let matched: Vec<&Property> = all.iter().filter(|p| p.canonical() == want).collect();
+    if matched.is_empty() {
+        return Vec::new();
+    }
+    let node = entry.syntax();
+    let src = full_text(node);
+
+    if let Some(list) = child_node(node, SyntaxKind::PROP_LIST)
+        && matched.len() == all.len()
+        && list_holds_only(&list, &matched)
+    {
+        // Nothing else lives in `( ... )`: drop the list, and the gap before it.
+        let mut start = list.text_range().start();
+        let mut prev = list.prev_sibling_or_token();
+        while let Some(p) = prev {
+            if p.kind() != SyntaxKind::WHITESPACE {
+                break;
+            }
+            start = p.text_range().start();
+            prev = p.prev_sibling_or_token();
+        }
+        return vec![TextEdit::new(start, list.text_range().end(), "")];
+    }
+
+    let mut ranges: Vec<(usize, usize)> = matched
+        .iter()
+        .map(|p| removal_range(&src, p.syntax().text_range()))
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize, bool)> = Vec::new();
+    for (s, e) in ranges {
+        match merged.last_mut() {
+            Some(last) if s <= last.1 => {
+                last.1 = last.1.max(e);
+                last.2 = true;
+            }
+            _ => merged.push((s, e, false)),
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(s, mut e, joined)| {
+            // A merged run that starts the list/line must also drop the gap after it.
+            if joined && matches!(src[..s].chars().next_back(), Some('\n' | '(')) {
+                e += src[e..]
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
+            }
+            TextEdit::new(
+                TextSize::try_from(s).unwrap(),
+                TextSize::try_from(e).unwrap(),
+                "",
+            )
+        })
+        .collect()
+}
+
+fn list_holds_only(list: &SyntaxNode, matched: &[&Property]) -> bool {
+    list.children_with_tokens().all(|el| match el.kind() {
+        SyntaxKind::L_PAREN | SyntaxKind::R_PAREN | SyntaxKind::WHITESPACE => true,
+        SyntaxKind::PROPERTY => el
+            .as_node()
+            .is_some_and(|n| matched.iter().any(|p| p.syntax() == n)),
+        _ => false,
+    })
+}
+
+/// Byte range to delete for one property.
+fn removal_range(src: &str, range: TextRange) -> (usize, usize) {
+    let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+    let is_blank = |c: char| c == ' ' || c == '\t' || c == '\r';
+    let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = src[end..].find('\n').map_or(src.len(), |i| end + i);
+    if src[line_start..start].chars().all(is_blank) && src[end..line_end].chars().all(is_blank) {
+        // Alone on its line: take the whole line, newline included.
+        return (line_start, (line_end + 1).min(src.len()));
+    }
+    let gap = src[..start]
+        .chars()
+        .rev()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .count();
+    let before = src[..start - gap].chars().next_back();
+    if matches!(before, Some('\n' | '(')) {
+        // First on its line or in the list: drop the gap after it instead.
+        let trail = src[end..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .count();
+        (start, end + trail)
+    } else {
+        (start - gap, end)
+    }
+}
+
+/// Which quote character delimits a string literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuoteStyle {
+    Single,
+    Backtick,
+    Double,
+}
+
+/// Quote `s` as an `.nss` string literal, preferring `'`, then backtick, then `"`.
+pub fn string_literal(s: &str) -> String {
+    string_literal_styled(s, QuoteStyle::Single)
+}
+
+/// Quote `s` with `preferred` when it can represent the text, otherwise fall
+/// back to the first style that can (`'`, backtick, `"`).
+pub fn string_literal_styled(s: &str, preferred: QuoteStyle) -> String {
+    let fits = |q: QuoteStyle| match q {
+        QuoteStyle::Single => !s.contains('\''),
+        QuoteStyle::Backtick => !s.contains('`'),
+        QuoteStyle::Double => true,
+    };
+    let style = [
+        preferred,
+        QuoteStyle::Single,
+        QuoteStyle::Backtick,
+        QuoteStyle::Double,
+    ]
+    .into_iter()
+    .find(|q| fits(*q))
+    .unwrap_or(QuoteStyle::Double);
+    match style {
+        QuoteStyle::Single => format!("'{}'", s.replace('@', "@@")),
+        QuoteStyle::Backtick => format!("`{}`", s.replace('@', "@@")),
+        // Double-quoted strings do not interpolate, so `@` stays as is.
+        QuoteStyle::Double => {
+            let mut out = String::with_capacity(s.len() + 2);
+            out.push('"');
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        }
+    }
+}
+
+/// The quote style most used for string values of `canonical` in the file
+/// (aliases count). `Single` when there are none; ties favour `'`, then backtick.
+pub fn preferred_quote(root: &Root, canonical: &str) -> QuoteStyle {
+    let want = canonical_prop(canonical);
+    let mut counts = [0usize; 3];
+    for p in root
+        .syntax()
+        .descendants()
+        .filter_map(Property::cast)
+        .filter(|p| p.canonical() == want)
+    {
+        let Some(lit) = p
+            .syntax()
+            .children()
+            .find(|c| c.kind() == SyntaxKind::LITERAL)
+        else {
+            continue;
+        };
+        match lit.first_token().map(|t| t.kind()) {
+            Some(SyntaxKind::SQ_STRING) => counts[0] += 1,
+            Some(SyntaxKind::BT_STRING) => counts[1] += 1,
+            Some(SyntaxKind::DQ_STRING) => counts[2] += 1,
+            _ => {}
+        }
+    }
+    let mut best = 0;
+    for i in 1..3 {
+        if counts[i] > counts[best] {
+            best = i;
+        }
+    }
+    [QuoteStyle::Single, QuoteStyle::Backtick, QuoteStyle::Double][best]
+}

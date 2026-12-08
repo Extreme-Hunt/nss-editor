@@ -1,0 +1,204 @@
+use nss_model::edit::*;
+use nss_model::*;
+
+fn first_item(src: &str) -> Item {
+    let (root, _) = Root::parse(src);
+    root.entries()
+        .find_map(|e| match e {
+            Entry::Item(i) => Some(i),
+            _ => None,
+        })
+        .expect("an item")
+}
+
+fn raw(s: &str) -> NewValue {
+    NewValue::Raw(s.into())
+}
+
+#[test]
+fn replace_value_keeps_everything_else() {
+    let src = "// c\nitem(title='a'  image=\\uE115 /* keep */ cmd='x') // tail\n";
+    let out = apply_edits(src, &set_property(&first_item(src), "title", raw("'b'")));
+    assert_eq!(
+        out,
+        "// c\nitem(title='b'  image=\\uE115 /* keep */ cmd='x') // tail\n"
+    );
+}
+
+#[test]
+fn alias_name_preserved() {
+    let src = "item(text='a')";
+    assert_eq!(
+        apply_edits(src, &set_property(&first_item(src), "title", raw("'b'"))),
+        "item(text='b')"
+    );
+}
+
+#[test]
+fn bare_to_valued_and_back() {
+    let src = "item(title='a' admin)";
+    let s1 = apply_edits(
+        src,
+        &set_property(&first_item(src), "admin", raw("key.shift()")),
+    );
+    assert_eq!(s1, "item(title='a' admin=key.shift())");
+    assert_eq!(
+        apply_edits(
+            &s1,
+            &set_property(&first_item(&s1), "admin", NewValue::Bare)
+        ),
+        src
+    );
+}
+
+#[test]
+fn broken_value_gets_single_assign() {
+    for (src, name, want) in [
+        ("item(title=)", "title", "item(title='b')"),
+        ("item(title= )", "title", "item(title='b' )"),
+        ("item(title='a' tip=)", "tip", "item(title='a' tip='b')"),
+    ] {
+        let out = apply_edits(src, &set_property(&first_item(src), name, raw("'b'")));
+        assert_eq!(out, want);
+    }
+}
+
+#[test]
+fn add_to_single_line() {
+    let src = "item(title='a')";
+    assert_eq!(
+        apply_edits(src, &set_property(&first_item(src), "tip", raw("'t'"))),
+        "item(title='a' tip='t')"
+    );
+}
+
+#[test]
+fn add_to_multiline_matches_indent() {
+    let src = "item(title='a'\n\t\tcmd='x')";
+    assert_eq!(
+        apply_edits(
+            src,
+            &set_property(&first_item(src), "admin", NewValue::Bare)
+        ),
+        "item(title='a'\n\t\tcmd='x'\n\t\tadmin)"
+    );
+}
+
+#[test]
+fn add_to_empty_and_bare_separator() {
+    let src = "item()";
+    assert_eq!(
+        apply_edits(src, &set_property(&first_item(src), "title", raw("'a'"))),
+        "item(title='a')"
+    );
+    let src = "separator\nitem(title='a')";
+    let (root, _) = Root::parse(src);
+    let Some(Entry::Separator(s)) = root.entries().next() else {
+        panic!()
+    };
+    assert_eq!(
+        apply_edits(src, &set_property(&s, "vis", raw("1"))),
+        "separator(vis=1)\nitem(title='a')"
+    );
+}
+
+#[test]
+fn remove_own_line_and_inline() {
+    let src = "item(title='a'\n\tcmd='x'\n\tadmin)";
+    assert_eq!(
+        apply_edits(src, &remove_property(&first_item(src), "cmd")),
+        "item(title='a'\n\tadmin)"
+    );
+    let src2 = "item(title='a' admin cmd='x')";
+    assert_eq!(
+        apply_edits(src2, &remove_property(&first_item(src2), "admin")),
+        "item(title='a' cmd='x')"
+    );
+}
+
+#[test]
+fn remove_first_and_last_and_only() {
+    let src = "item(title='a' admin)";
+    assert_eq!(
+        apply_edits(src, &remove_property(&first_item(src), "title")),
+        "item(admin)"
+    );
+    assert_eq!(
+        apply_edits(src, &remove_property(&first_item(src), "admin")),
+        "item(title='a')"
+    );
+    let src = "item(title='a')";
+    assert_eq!(
+        apply_edits(src, &remove_property(&first_item(src), "text")),
+        "item"
+    );
+    assert!(remove_property(&first_item(src), "tip").is_empty());
+}
+
+#[test]
+fn remove_duplicates() {
+    let src = "item(title='a' title='b' tip='t')";
+    assert_eq!(
+        apply_edits(src, &remove_property(&first_item(src), "title")),
+        "item(tip='t')"
+    );
+}
+
+#[test]
+fn multibyte_before_edit_point() {
+    let src = "item(title='héllo ✓' tip='a')";
+    assert_eq!(
+        apply_edits(src, &set_property(&first_item(src), "tip", raw("'b'"))),
+        "item(title='héllo ✓' tip='b')"
+    );
+    assert_eq!(
+        apply_edits(src, &remove_property(&first_item(src), "tip")),
+        "item(title='héllo ✓')"
+    );
+    assert_eq!(
+        apply_edits(src, &set_property(&first_item(src), "cmd", raw("'c'"))),
+        "item(title='héllo ✓' tip='a' cmd='c')"
+    );
+}
+
+#[test]
+fn literal_quoting() {
+    assert_eq!(string_literal("Open"), "'Open'");
+    assert_eq!(string_literal("me@home"), "'me@@home'");
+    assert_eq!(string_literal("it's"), "`it's`");
+    assert_eq!(string_literal("it's `x` @y"), r#""it's `x` @y""#);
+    assert_eq!(string_literal(r#"C:\a "b""#), r#"'C:\a "b"'"#);
+    assert_eq!(string_literal("it's `x`\nz"), r#""it's `x`\nz""#);
+}
+
+#[test]
+fn literal_round_trips_through_parser() {
+    for s in [
+        "a",
+        "it's @home",
+        "x'y`z\"w\\",
+        "l1\nl2",
+        "it's\nx",
+        "it's `\nx",
+    ] {
+        let src = format!("item(title={})", string_literal(s));
+        assert!(nss_syntax::parse(&src).errors().is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn styled_and_preferred_quote() {
+    assert_eq!(
+        string_literal_styled("Open", QuoteStyle::Backtick),
+        "`Open`"
+    );
+    assert_eq!(
+        string_literal_styled("Open", QuoteStyle::Double),
+        "\"Open\""
+    );
+    assert_eq!(string_literal_styled("it's", QuoteStyle::Single), "`it's`");
+    let (root, _) = Root::parse("item(title=\"a\" tip='x')\nitem(title=\"b\")\nitem(title='c')");
+    assert_eq!(preferred_quote(&root, "title"), QuoteStyle::Double);
+    assert_eq!(preferred_quote(&root, "text"), QuoteStyle::Double);
+    assert_eq!(preferred_quote(&root, "nothing"), QuoteStyle::Single);
+}

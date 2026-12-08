@@ -2,6 +2,7 @@
 
 pub mod aliases;
 pub mod ast;
+pub mod edit;
 pub mod flatten;
 
 pub use ast::*;
