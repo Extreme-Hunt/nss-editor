@@ -82,15 +82,22 @@ pub(crate) struct Parser<'t> {
     pos: usize,
     builder: GreenNodeBuilder<'static>,
     errors: Vec<SyntaxError>,
-    /// Current nesting budget in use; see `MAX_DEPTH`.
+    /// Current recursion depth; see `MAX_DEPTH`.
     depth: usize,
+    /// Left-operand wraps (chain links) currently open; see `MAX_TREE_DEPTH`.
+    wraps: usize,
 }
 
-/// Maximum nesting depth (and left-assoc chain length) the parser follows. Beyond it the
-/// remainder is wrapped flat in an `ERROR` node, which bounds both the parser's recursion
-/// and the depth of the tree (rowan drops, debug-prints and walks trees recursively).
-/// No real config nests anywhere near this.
+/// Maximum recursion depth the parser follows. Beyond it the remainder is wrapped flat in
+/// an `ERROR` node. No real config nests anywhere near this.
 pub(crate) const MAX_DEPTH: usize = 128;
+
+/// Maximum tree depth: recursion levels plus chain links (`a||b||…`, `f()()…`, `a.b.c…`),
+/// each of which nests the left operand one level deeper. Chains are iterative in the
+/// parser but rowan drops, debug-prints and walks trees recursively, so the tree depth is
+/// bounded too; past it the rest of a chain is wrapped flat in an `ERROR` node. Larger than
+/// `MAX_DEPTH` so long generated chains (e.g. a `where` over hundreds of extensions) parse.
+pub(crate) const MAX_TREE_DEPTH: usize = 1024;
 
 impl<'t> Parser<'t> {
     fn new(text: &'t str) -> Self {
@@ -110,6 +117,7 @@ impl<'t> Parser<'t> {
             builder: GreenNodeBuilder::new(),
             errors: Vec::new(),
             depth: 0,
+            wraps: 0,
         }
     }
 
@@ -125,7 +133,7 @@ impl<'t> Parser<'t> {
 
     /// Enters one nesting level. Returns `false` (and enters nothing) at the limit.
     pub(crate) fn enter(&mut self) -> bool {
-        if self.depth >= MAX_DEPTH {
+        if self.depth >= MAX_DEPTH || !self.can_wrap() {
             return false;
         }
         self.depth += 1;
@@ -134,6 +142,39 @@ impl<'t> Parser<'t> {
 
     pub(crate) fn leave(&mut self) {
         self.depth -= 1;
+    }
+
+    /// True while one more level of tree depth is within `MAX_TREE_DEPTH`.
+    pub(crate) fn can_wrap(&self) -> bool {
+        self.depth + self.wraps < MAX_TREE_DEPTH
+    }
+
+    /// Wraps the chain so far (from `cp`) in a `kind` node, then runs `link` inside it.
+    /// Callers must have checked `can_wrap`; the link stays open until `unwrap_chain`.
+    pub(crate) fn wrap_chain(
+        &mut self,
+        cp: Checkpoint,
+        kind: SyntaxKind,
+        link: impl FnOnce(&mut Self),
+    ) {
+        self.start_node_at(cp, kind);
+        link(self);
+        self.finish_node();
+        self.wraps += 1;
+    }
+
+    /// Returns `n` chain links to the budget when a chain ends.
+    pub(crate) fn unwrap_chain(&mut self, n: usize) {
+        self.wraps -= n;
+    }
+
+    /// The chain from `cp` is too deep: reports it and wraps the chain plus the rest of the
+    /// input (up to an unmatched closer or EOF) flat in one `ERROR` node.
+    pub(crate) fn chain_too_deep(&mut self, cp: Checkpoint) {
+        self.error("nesting too deep");
+        self.start_node_at(cp, SyntaxKind::ERROR);
+        self.skip_balanced(false);
+        self.finish_node();
     }
 
     /// Reports excessive nesting and wraps the remainder in one `ERROR` node, consuming

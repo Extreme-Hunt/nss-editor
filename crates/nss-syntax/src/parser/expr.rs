@@ -5,7 +5,7 @@
 //! property value a following `=` ends the expression so that the next
 //! property can start.
 
-use super::{MAX_DEPTH, Parser};
+use super::Parser;
 use crate::SyntaxKind::{self, *};
 
 const ASSIGN_BP: u8 = 1;
@@ -117,45 +117,42 @@ fn at_operator(p: &Parser, min_bp: u8, allow_assign: bool) -> bool {
 fn expr_loop(p: &mut Parser, min_bp: u8, allow_assign: bool) -> Option<SyntaxKind> {
     let cp = p.checkpoint();
     let mut top = unary(p)?;
-    // Each wrap of the left operand nests the tree one level deeper, so wraps draw on the
-    // same depth budget as recursion and are returned to it when the loop ends.
-    let mut wraps = 0usize;
+    // Each link wraps the left operand one level deeper; see `MAX_TREE_DEPTH`.
+    let mut links = 0usize;
     while at_operator(p, min_bp, allow_assign) {
-        if p.depth >= MAX_DEPTH {
-            p.error("nesting too deep");
-            p.start_node_at(cp, ERROR);
-            p.skip_balanced(false);
-            p.finish_node();
+        if !p.can_wrap() {
+            p.chain_too_deep(cp);
             top = ERROR;
             break;
         }
         if let Some(bp) = binary_bp(p) {
-            p.bump();
-            expr_bp(p, bp + 1, allow_assign);
-            p.start_node_at(cp, BIN_EXPR);
+            p.wrap_chain(cp, BIN_EXPR, |p| {
+                p.bump();
+                expr_bp(p, bp + 1, allow_assign);
+            });
             top = BIN_EXPR;
         } else if p.at(QUESTION) {
-            p.bump();
-            expr_bp(p, TERNARY_BP, allow_assign);
-            if p.at(COLON) {
+            p.wrap_chain(cp, TERNARY_EXPR, |p| {
                 p.bump();
-            } else {
-                p.error("expected `:` in conditional expression");
-            }
-            expr_bp(p, TERNARY_BP, allow_assign);
-            p.start_node_at(cp, TERNARY_EXPR);
+                expr_bp(p, TERNARY_BP, allow_assign);
+                if p.at(COLON) {
+                    p.bump();
+                } else {
+                    p.error("expected `:` in conditional expression");
+                }
+                expr_bp(p, TERNARY_BP, allow_assign);
+            });
             top = TERNARY_EXPR;
         } else {
-            p.bump();
-            expr_bp(p, ASSIGN_BP, allow_assign);
-            p.start_node_at(cp, ASSIGN_EXPR);
+            p.wrap_chain(cp, ASSIGN_EXPR, |p| {
+                p.bump();
+                expr_bp(p, ASSIGN_BP, allow_assign);
+            });
             top = ASSIGN_EXPR;
         }
-        p.finish_node();
-        p.depth += 1;
-        wraps += 1;
+        links += 1;
     }
-    p.depth -= wraps;
+    p.unwrap_chain(links);
     Some(top)
 }
 
@@ -179,29 +176,39 @@ fn unary(p: &mut Parser) -> Option<SyntaxKind> {
 fn postfix(p: &mut Parser) -> Option<SyntaxKind> {
     let cp = p.checkpoint();
     let mut top = primary(p)?;
+    // Each link wraps the left operand one level deeper; see `MAX_TREE_DEPTH`.
+    let mut links = 0usize;
     loop {
-        if p.at(L_PAREN) && p.adjacent() {
-            p.start_node_at(cp, CALL_EXPR);
-            arg_list(p);
-            p.finish_node();
-            top = CALL_EXPR;
+        let kind = if p.at(L_PAREN) && p.adjacent() {
+            CALL_EXPR
         } else if p.at(L_BRACK) && p.adjacent() {
-            p.start_node_at(cp, INDEX_EXPR);
-            p.bump();
-            expr_allow_assign(p);
-            expect(p, R_BRACK, "expected `]`");
-            p.finish_node();
-            top = INDEX_EXPR;
+            INDEX_EXPR
         } else if p.at_joined_ident(&[DOT]) {
-            p.start_node_at(cp, MEMBER_EXPR);
-            p.bump();
-            p.bump();
-            p.finish_node();
-            top = MEMBER_EXPR;
+            MEMBER_EXPR
         } else {
             break;
+        };
+        if !p.can_wrap() {
+            p.chain_too_deep(cp);
+            top = ERROR;
+            break;
         }
+        p.wrap_chain(cp, kind, |p| match kind {
+            CALL_EXPR => arg_list(p),
+            INDEX_EXPR => {
+                p.bump();
+                expr_allow_assign(p);
+                expect(p, R_BRACK, "expected `]`");
+            }
+            _ => {
+                p.bump();
+                p.bump();
+            }
+        });
+        top = kind;
+        links += 1;
     }
+    p.unwrap_chain(links);
     Some(top)
 }
 

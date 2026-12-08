@@ -105,6 +105,29 @@ fn deep_mixed_garbage() {
 }
 
 #[test]
+fn deep_postfix_chains() {
+    check("postfix-call", format!("x=f{}", "()".repeat(N)), true);
+    check("postfix-index", format!("x=a{}", "[0]".repeat(N)), true);
+    // A dotted name is one flat NAME_REF: long but not deep, so no error.
+    check("postfix-member", format!("x=a{}", ".b".repeat(N)), false);
+    check("postfix-mixed", format!("x=a{}", "()[0].b".repeat(N)), true);
+}
+
+#[test]
+fn long_flat_chains_are_not_nesting() {
+    // A generated `where` clause over many extensions is a long chain, not deep nesting.
+    let alts: Vec<_> = (0..300).map(|i| format!("sel.file.ext=='.e{i}'")).collect();
+    let src = format!("item(title='t' where={})", alts.join("||"));
+    assert!(
+        parse(&src).errors().is_empty(),
+        "{:?}",
+        parse(&src).errors()
+    );
+    let calls = format!("x=f{}", "()".repeat(300));
+    assert!(parse(&calls).errors().is_empty());
+}
+
+#[test]
 fn errors_are_sorted_by_position() {
     let p = parse("theme{ /*");
     let starts: Vec<_> = p.errors().iter().map(|e| e.range.start()).collect();
