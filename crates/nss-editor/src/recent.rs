@@ -20,7 +20,7 @@ pub fn load_recent(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn same(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    nss_model::project::key_of(a) == nss_model::project::key_of(b)
 }
 
 /// Moves `project` to the front (deduplicated case-insensitively), keeps at

@@ -44,14 +44,9 @@ pub enum Resolution {
     KeepMine,
 }
 
-/// Comparison key: Windows paths are case-insensitive.
+/// [`key_of`](nss_model::project::key_of) as a string, for map keys.
 pub(crate) fn norm(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    if cfg!(windows) {
-        s.to_lowercase()
-    } else {
-        s.into_owned()
-    }
+    nss_model::project::key_of(p).to_string_lossy().into_owned()
 }
 
 /// One file's parse and outline, cached until its project text changes.

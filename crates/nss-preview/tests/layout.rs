@@ -2,8 +2,18 @@ use nss_eval::{FakeSystem, builtin_scenarios};
 use nss_model::project::Project;
 use nss_preview::{
     CHEVRON_W, DrawList, FontSpec, MIN_PANEL_WIDTH, MenuNode, MenuTree, NodeKind, NodePath,
-    ResolvedTheme, SUBMENU_OVERLAP, TEXT_GAP, TextMeasure, hit, layout, resolve_theme,
+    ResolvedTheme, SUBMENU_OVERLAP, TEXT_GAP, TextMeasure, layout_with_icons, resolve_theme,
 };
+
+fn layout(
+    t: &MenuTree,
+    th: &ResolvedTheme,
+    open: &[NodePath],
+    origin: (f32, f32),
+    measure: &dyn TextMeasure,
+) -> DrawList {
+    layout_with_icons(t, th, open, origin, measure, &mut |_| None)
+}
 
 struct MonoMeasure;
 impl TextMeasure for MonoMeasure {
@@ -162,22 +172,6 @@ fn expanded_menu_is_spliced() {
     assert_eq!(r.len(), 3);
     assert_eq!(r[2].path, NodePath(vec![1, 1]));
     assert!(!r[2].chevron);
-}
-
-#[test]
-fn hit_finds_row() {
-    let th = theme();
-    let mut m = MenuNode::new(NodeKind::Menu, "Sub");
-    m.children = vec![item("Child")];
-    let t = tree(vec![item("A"), m]);
-    let l = lay(&t, &th, &[NodePath(vec![1])]);
-    let r0 = &l.panels[0].rows[0];
-    let h = hit(&l, r0.rect.x + 1.0, r0.rect.y + 1.0).unwrap();
-    assert_eq!(h.path, NodePath(vec![0]));
-    let c = &l.panels[1].rows[0];
-    let h = hit(&l, c.rect.x + 1.0, c.rect.y + 1.0).unwrap();
-    assert_eq!(h.path, NodePath(vec![1, 0]));
-    assert!(hit(&l, -50.0, -50.0).is_none());
 }
 
 #[test]

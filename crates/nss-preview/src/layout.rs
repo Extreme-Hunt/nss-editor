@@ -328,7 +328,7 @@ fn build_panel(
                 // A null image (a side effect, an undetermined value) draws nothing.
                 let icon = match &node.image {
                     Some(Value::Null) | None => None,
-                    Some(v) => Some(icon_source(v, images, cx.theme)),
+                    Some(v) => Some(icon_source(v, images)),
                 };
                 let mut row = row_of(p, rect, icon_rect, chevron);
                 row.icon = icon;
@@ -385,18 +385,8 @@ fn children_at<'a>(tree: &'a MenuTree, path: &[usize]) -> Option<&'a [MenuNode]>
     Some(nodes)
 }
 
-pub fn layout(
-    tree: &MenuTree,
-    theme: &ResolvedTheme,
-    open: &[NodePath],
-    origin: (f32, f32),
-    measure: &dyn TextMeasure,
-) -> DrawList {
-    layout_with_icons(tree, theme, open, origin, measure, &mut |_| None)
-}
-
-/// [`layout`] that also fills each row's `icon`. `images` looks up a project `@name` image
-/// declaration (typically `|n| tree.image_decl(n, &env)`).
+/// Lays out the root panel and the open submenus, filling each row's `icon`. `images` looks up
+/// a project `@name` image declaration (typically `|n| tree.image_decl(n, &env)`).
 pub fn layout_with_icons(
     tree: &MenuTree,
     theme: &ResolvedTheme,
@@ -481,11 +471,4 @@ fn shift_x(panel: &mut Panel, dx: f32) {
             i.x += dx;
         }
     }
-}
-
-/// The row under a point. The topmost (last) panel wins; a point inside a panel but outside any
-/// row (padding, margins) hits nothing rather than falling through to a panel underneath.
-pub fn hit(list: &DrawList, x: f32, y: f32) -> Option<&Row> {
-    let panel = list.panels.iter().rev().find(|p| p.rect.contains(x, y))?;
-    panel.rows.iter().find(|r| r.rect.contains(x, y))
 }

@@ -1,7 +1,6 @@
 //! What an item's icon is. Layout carries it on each row, [`icon_source`] maps an evaluated `image`
 //! value to an [`IconSource`], and painting is the panel's job.
 
-use crate::theme::ResolvedTheme;
 use nss_eval::{Rgba, Value};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,13 +32,8 @@ const FILE_EXTS: [&str; 5] = [".exe", ".dll", ".ico", ".png", ".bmp"];
 /// What an evaluated `image` value draws.
 ///
 /// `images` looks up a project `@name` declaration by (lowercase) name; the caller evaluates it
-/// lazily. `_theme` is accepted for the panel's convenience and is not needed by the mapping.
-/// Layered glyph arrays draw their first layer only.
-pub fn icon_source(
-    value: &Value,
-    images: &mut dyn FnMut(&str) -> Option<Value>,
-    _theme: &ResolvedTheme,
-) -> IconSource {
+/// lazily. Layered glyph arrays draw their first layer only.
+pub fn icon_source(value: &Value, images: &mut dyn FnMut(&str) -> Option<Value>) -> IconSource {
     map(value, images, 0)
 }
 

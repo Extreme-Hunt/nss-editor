@@ -99,7 +99,7 @@ fn declared_svg(name: &str) -> String {
         name: name.into(),
         args: vec![],
     });
-    match icon_source(&icon, &mut |n| tree.image_decl(n, &env), &th) {
+    match icon_source(&icon, &mut |n| tree.image_decl(n, &env)) {
         IconSource::Svg(s) => s,
         other => panic!("{other:?}"),
     }
@@ -121,9 +121,7 @@ fn svg_rasterises() {
 
     let mut cache = IconCache::default();
     let ctx = egui::Context::default();
-    let tex = cache
-        .get(&ctx, &IconSource::Svg(svg), 16, FontIndex::scan())
-        .expect("texture");
+    let tex = cache.get(&ctx, &IconSource::Svg(svg), 16).expect("texture");
     assert_eq!(tex.resolution(), [16, 16]);
 }
 
@@ -149,9 +147,7 @@ fn swatch_and_placeholder_textures() {
     let mut cache = IconCache::default();
     let ctx = egui::Context::default();
     let red = Rgba::parse("#f00").unwrap();
-    let tex = cache
-        .get(&ctx, &IconSource::Swatch(red), 12, FontIndex::scan())
-        .unwrap();
+    let tex = cache.get(&ctx, &IconSource::Swatch(red), 12).unwrap();
     assert_eq!(tex.resolution(), [12, 12]);
     let img = cache.rasterise(&IconSource::Swatch(red), 12).unwrap();
     assert!(img.pixels().iter().all(|p| p.r() == 255 && p.a() == 255));
@@ -163,36 +159,21 @@ fn swatch_and_placeholder_textures() {
         size: None,
         font: None,
     };
-    assert!(cache.get(&ctx, &glyph, 16, FontIndex::scan()).is_none());
+    assert!(cache.get(&ctx, &glyph, 16).is_none());
     assert!(
         cache
-            .get(
-                &ctx,
-                &IconSource::Builtin("copy".into()),
-                16,
-                FontIndex::scan()
-            )
+            .get(&ctx, &IconSource::Builtin("copy".into()), 16)
             .is_none()
     );
     // An unknown id and a placeholder get a square.
     assert!(
         cache
-            .get(
-                &ctx,
-                &IconSource::Builtin("no_such_id_zz".into()),
-                16,
-                FontIndex::scan()
-            )
+            .get(&ctx, &IconSource::Builtin("no_such_id_zz".into()), 16)
             .is_some()
     );
     assert!(
         cache
-            .get(
-                &ctx,
-                &IconSource::Placeholder("x".into()),
-                16,
-                FontIndex::scan()
-            )
+            .get(&ctx, &IconSource::Placeholder("x".into()), 16)
             .is_some()
     );
 }
@@ -201,7 +182,6 @@ fn swatch_and_placeholder_textures() {
 fn bad_icon_is_none_and_cached() {
     let mut cache = IconCache::default();
     let ctx = egui::Context::default();
-    let index = FontIndex::scan();
     let bad = [
         IconSource::Svg("<svg this is not xml".into()),
         IconSource::Svg("<svg><g></svg>".into()),
@@ -219,21 +199,21 @@ fn bad_icon_is_none_and_cached() {
         },
     ];
     for src in &bad {
-        assert!(cache.get(&ctx, src, 16, index).is_none(), "{src:?}");
+        assert!(cache.get(&ctx, src, 16).is_none(), "{src:?}");
     }
     let tried = cache.raster_attempts();
     assert_eq!(tried, bad.len());
     for src in &bad {
-        assert!(cache.get(&ctx, src, 16, index).is_none());
+        assert!(cache.get(&ctx, src, 16).is_none());
     }
     assert_eq!(cache.raster_attempts(), tried, "failures are not retried");
     // A different size is a different key.
-    assert!(cache.get(&ctx, &bad[0], 20, index).is_none());
+    assert!(cache.get(&ctx, &bad[0], 20).is_none());
     assert_eq!(cache.raster_attempts(), tried + 1);
 
     // `clear` forgets failures too.
     cache.clear();
-    assert!(cache.get(&ctx, &bad[0], 20, index).is_none());
+    assert!(cache.get(&ctx, &bad[0], 20).is_none());
     assert_eq!(cache.raster_attempts(), tried + 2);
 }
 
@@ -272,11 +252,7 @@ fn icon_files_on_network_or_device_paths_are_never_read() {
         r"//unreachable-host-x/share/x.svg",
         r"\\?\UNC\unreachable-host-x\share\x.dll",
     ] {
-        assert!(
-            cache
-                .get(&ctx, &file(p.into()), 16, FontIndex::scan())
-                .is_none()
-        );
+        assert!(cache.get(&ctx, &file(p.into()), 16).is_none());
     }
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }

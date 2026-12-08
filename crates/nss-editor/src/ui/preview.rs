@@ -717,8 +717,7 @@ fn paint_icon(
     }
     let ppp = painter.ctx().pixels_per_point();
     let px = (ir.width() * ppp).round().clamp(1.0, 256.0) as u32;
-    let index = FontIndex::ready().unwrap_or_else(FontIndex::empty);
-    if let Some(tex) = icons.get(painter.ctx(), icon, px, index) {
+    if let Some(tex) = icons.get(painter.ctx(), icon, px) {
         painter.image(
             tex.id(),
             ir,

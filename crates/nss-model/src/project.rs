@@ -154,8 +154,9 @@ impl Clone for Project {
     }
 }
 
-/// Comparison key: case-insensitive on Windows (NTFS), exact elsewhere.
-pub(crate) fn key_of(p: &Path) -> OsString {
+/// The one comparison key for file paths: case-insensitive (full Unicode lowercase) on Windows
+/// (NTFS), exact elsewhere. Every place that asks "same file?" uses it.
+pub fn key_of(p: &Path) -> OsString {
     if cfg!(windows) {
         p.to_string_lossy().to_lowercase().into()
     } else {

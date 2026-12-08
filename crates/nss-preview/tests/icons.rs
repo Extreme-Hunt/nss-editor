@@ -1,8 +1,7 @@
 use nss_eval::{FakeSystem, IconRef, Rgba, Scenario, Value, builtin_scenarios};
 use nss_model::project::Project;
 use nss_preview::{
-    IconSource, PreviewEnv, ResolvedTheme, build_menu, icon_source, resolve_theme,
-    substitute_svg_colors,
+    IconSource, PreviewEnv, build_menu, icon_source, resolve_theme, substitute_svg_colors,
 };
 use std::path::Path;
 
@@ -20,12 +19,8 @@ fn user_project() -> Project {
         .unwrap()
 }
 
-fn theme() -> ResolvedTheme {
-    resolve_theme(&user_project(), &scenario(), &FakeSystem::new())
-}
-
 fn src(v: &Value) -> IconSource {
-    icon_source(v, &mut |_| None, &theme())
+    icon_source(v, &mut |_| None)
 }
 
 fn hex(s: &str) -> Rgba {
@@ -147,21 +142,15 @@ fn colors_strings_and_placeholders() {
 fn icon_ids_use_declarations_or_builtin() {
     assert_eq!(src(&icon("copy")), IconSource::Builtin("copy".into()));
     let svg = "<svg viewBox='0 0 16 16'><path d='M0 0h16v16z'/></svg>";
-    let got = icon_source(
-        &icon("Copy"),
-        &mut |n| (n == "copy").then(|| Value::Str(svg.into())),
-        &theme(),
-    );
+    let got = icon_source(&icon("Copy"), &mut |n| {
+        (n == "copy").then(|| Value::Str(svg.into()))
+    });
     assert_eq!(got, IconSource::Svg(svg.into()));
     // A declaration that is itself an icon id never loops.
-    let got = icon_source(&icon("a"), &mut |_| Some(icon("a")), &theme());
+    let got = icon_source(&icon("a"), &mut |_| Some(icon("a")));
     assert_eq!(got, IconSource::Builtin("a".into()));
     // `@copy = icon.paste` follows the hop to the built-in.
-    let got = icon_source(
-        &icon("copy"),
-        &mut |n| (n == "copy").then(|| icon("paste")),
-        &theme(),
-    );
+    let got = icon_source(&icon("copy"), &mut |n| (n == "copy").then(|| icon("paste")));
     assert_eq!(got, IconSource::Builtin("paste".into()));
 }
 
@@ -240,7 +229,7 @@ fn project_icon_settings_is_declared_svg_with_theme_colors() {
     };
     let tree = build_menu(&project, &env);
     let v = tree.image_decl("settings", &env).expect("declared");
-    let got = icon_source(&icon("settings"), &mut |n| tree.image_decl(n, &env), &th);
+    let got = icon_source(&icon("settings"), &mut |n| tree.image_decl(n, &env));
     let IconSource::Svg(svg) = got else {
         panic!("not svg: {got:?} from {v:?}")
     };

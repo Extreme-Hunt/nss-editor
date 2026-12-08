@@ -465,10 +465,7 @@ fn find_source(tree: &MenuTree, sel: &Selection) -> Option<NodePath> {
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || (cfg!(windows)
-            && a.to_string_lossy()
-                .eq_ignore_ascii_case(b.to_string_lossy().as_ref()))
+    a == b || nss_model::project::key_of(a) == nss_model::project::key_of(b)
 }
 
 /// A [`System`] for builds while the font index is still loading: font checks answer false

@@ -472,6 +472,22 @@ fn every_builtin_scenario_builds_fast_over_the_user_fixture() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn explain_matches_files_case_insensitively_beyond_ascii() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path().join("Ünï");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("shell.nss"), "item(title='a')").unwrap();
+    let project = Project::open(&dir).unwrap();
+    let t = build_with(&project, &scenario("File"));
+    let a = t.root.iter().find(|n| n.title == "a").expect("a shown");
+    let mut source = a.source.clone().unwrap();
+    let swapped = source.file.to_string_lossy().replace("Ünï", "üNÏ");
+    source.file = PathBuf::from(swapped);
+    assert!(nss_preview::explain(&t, &source).is_some_and(|e| e.shown));
+}
+
 #[test]
 fn find_on_new_items_matches_the_selected_paths() {
     let project = user_project();

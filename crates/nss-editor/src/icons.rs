@@ -2,7 +2,6 @@
 //! stay with the painter; everything that can fail fails to `None`, is remembered, and is never
 //! retried while the cache lives.
 
-use crate::fonts::FontIndex;
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use nss_eval::Rgba;
 use nss_preview::{IconSource, substitute_svg_colors};
@@ -33,13 +32,7 @@ pub struct IconCache {
 impl IconCache {
     /// The texture for `src` at `size_px`. `None` when the painter draws it as text (glyphs and
     /// built-in ids that have a glyph) and when it cannot be drawn at all.
-    pub fn get(
-        &mut self,
-        ctx: &Context,
-        src: &IconSource,
-        size_px: u32,
-        _fonts: &FontIndex,
-    ) -> Option<TextureHandle> {
+    pub fn get(&mut self, ctx: &Context, src: &IconSource, size_px: u32) -> Option<TextureHandle> {
         match src {
             IconSource::Glyph { .. } => return None,
             IconSource::Builtin(name) if builtin_glyph(name).is_some() => return None,
