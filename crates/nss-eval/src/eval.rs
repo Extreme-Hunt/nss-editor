@@ -10,6 +10,10 @@ pub const MAX_STEPS: u32 = 100_000;
 pub const TIME_LIMIT: Duration = Duration::from_millis(50);
 pub const MAX_DEPTH: u32 = 128;
 const MAX_STRING_BYTES: usize = 1 << 20;
+/// Per-evaluation budget of value units created or cloned (see `cost`).
+const MAX_UNITS: u64 = 1_000_000;
+/// The deadline is checked every this many steps.
+const DEADLINE_STRIDE: u32 = 64;
 const LIMIT_REASON: &str = "evaluation limit";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +49,13 @@ pub struct Evaluator<'c> {
     depth: u32,
     deadline: Instant,
     side_effect: bool,
+    /// Value units still available to this evaluation.
+    budget: u64,
+    /// True while an outermost `eval` is running; re-entrant calls keep its caps.
+    running: bool,
+    /// Assignment counter, and the counter value at each variable's latest assignment.
+    generation: u64,
+    var_gen: HashMap<String, u64>,
 }
 
 const CONSTANT_WORDS: &[&str] = &[
@@ -122,6 +133,28 @@ fn lazy_name(node: &SyntaxNode) -> Option<String> {
         .map(|(_, mut parts)| parts.remove(0))
 }
 
+/// The variable an assignment target names: `x`, `$x` or `var.x`.
+fn assign_target(node: &SyntaxNode) -> Option<String> {
+    if node.kind() != SyntaxKind::NAME_REF {
+        return None;
+    }
+    let (_, mut parts) = name_parts(node);
+    if parts.len() > 1 && parts[0] == "var" {
+        parts.remove(0);
+    }
+    (parts.len() == 1).then(|| parts.remove(0))
+}
+
+/// What cloning or building a value costs against the budget: one unit per value node (arrays
+/// recursively) plus one per KiB of string.
+fn cost(v: &Value) -> u64 {
+    match v {
+        Value::Array(items) => 1 + items.iter().map(cost).sum::<u64>(),
+        Value::Str(s) | Value::Id(s) => 1 + s.len() as u64 / 1024,
+        _ => 1,
+    }
+}
+
 fn to_int(n: f64) -> i64 {
     n as i64
 }
@@ -135,11 +168,33 @@ impl<'c> Evaluator<'c> {
             depth: 0,
             deadline: Instant::now() + TIME_LIMIT,
             side_effect: false,
+            budget: MAX_UNITS,
+            running: false,
+            generation: 0,
+            var_gen: HashMap::new(),
         }
     }
 
     pub fn set_var(&mut self, name: &str, v: Value) {
-        self.vars.insert(name.to_lowercase(), v);
+        self.store_var(name.to_lowercase(), v);
+    }
+
+    fn store_var(&mut self, name: String, v: Value) {
+        self.generation += 1;
+        self.var_gen.insert(name.clone(), self.generation);
+        self.vars.insert(name, v);
+    }
+
+    fn charge(&mut self, units: u64) -> Result<(), EvalError> {
+        self.budget = self.budget.checked_sub(units).ok_or(EvalError::Limit)?;
+        Ok(())
+    }
+
+    fn check_deadline(&self) -> Result<(), EvalError> {
+        if Instant::now() >= self.deadline {
+            return Err(EvalError::Limit);
+        }
+        Ok(())
     }
 
     pub fn var(&self, name: &str) -> Option<&Value> {
@@ -150,12 +205,18 @@ impl<'c> Evaluator<'c> {
         self.side_effect = true;
     }
 
-    /// Evaluates an expression (or a `ROOT` wrapping one), resetting the caps.
+    /// Evaluates an expression (or a `ROOT` wrapping one). The outermost call resets the caps
+    /// and the side-effect flag; a call made from inside a `Context` shares them.
     pub fn eval(&mut self, node: &SyntaxNode) -> Outcome {
-        self.steps = 0;
-        self.depth = 0;
-        self.deadline = Instant::now() + TIME_LIMIT;
-        self.side_effect = false;
+        let outermost = !self.running;
+        if outermost {
+            self.running = true;
+            self.steps = 0;
+            self.depth = 0;
+            self.deadline = Instant::now() + TIME_LIMIT;
+            self.side_effect = false;
+            self.budget = MAX_UNITS;
+        }
         let target = if node.kind() == SyntaxKind::ROOT {
             node.first_child()
         } else {
@@ -170,6 +231,9 @@ impl<'c> Evaluator<'c> {
             Err(EvalError::Undetermined(r)) => (Value::Null, Some(r)),
             Err(EvalError::Limit) => (Value::Null, Some(LIMIT_REASON.to_string())),
         };
+        if outermost {
+            self.running = false;
+        }
         Outcome {
             value,
             undetermined,
@@ -185,7 +249,7 @@ impl<'c> Evaluator<'c> {
             Outcome {
                 value: Value::Null,
                 undetermined: Some("syntax".to_string()),
-                side_effect: false,
+                side_effect: self.side_effect && self.running,
             }
         }
     }
@@ -193,7 +257,7 @@ impl<'c> Evaluator<'c> {
     fn tick(&mut self) -> Result<(), EvalError> {
         self.steps += 1;
         if self.steps > MAX_STEPS
-            || (self.steps.is_multiple_of(1024) && Instant::now() >= self.deadline)
+            || (self.steps.is_multiple_of(DEADLINE_STRIDE) && Instant::now() >= self.deadline)
         {
             return Err(EvalError::Limit);
         }
@@ -255,11 +319,14 @@ impl<'c> Evaluator<'c> {
         }
     }
 
-    fn read_var(&self, name: &str) -> Result<Value, EvalError> {
-        match self.vars.get(name) {
-            Some(v) => Ok(v.clone()),
-            None => undetermined(format!("unknown: {name}")),
-        }
+    fn read_var(&mut self, name: &str) -> Result<Value, EvalError> {
+        let Some(v) = self.vars.get(name) else {
+            return undetermined(format!("unknown: {name}"));
+        };
+        let units = cost(v);
+        let v = v.clone();
+        self.charge(units)?;
+        Ok(v)
     }
 
     fn name_ref(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
@@ -274,8 +341,8 @@ impl<'c> Evaluator<'c> {
             if let Some(c) = constant(first) {
                 return Ok(c);
             }
-            if let Some(v) = self.vars.get(first) {
-                return Ok(v.clone());
+            if self.vars.contains_key(first) {
+                return self.read_var(first);
             }
             let ctx = self.ctx;
             return ctx.member(self, &parts);
@@ -338,6 +405,9 @@ impl<'c> Evaluator<'c> {
                 if sigil == Some(SyntaxKind::DOLLAR) {
                     return self.var_chain(&parts, 0, Some(&args));
                 }
+                if parts.len() > 1 && parts[0] == "var" {
+                    return self.var_chain(&parts, 1, Some(&args));
+                }
                 let ctx = self.ctx;
                 match ctx.call(self, &parts, &args) {
                     Err(EvalError::Undetermined(_))
@@ -390,15 +460,17 @@ impl<'c> Evaluator<'c> {
         let counter = Some(init)
             .filter(|n| n.kind() == SyntaxKind::ASSIGN_EXPR)
             .and_then(|n| n.first_child())
-            .and_then(|lhs| lazy_name(&lhs));
+            .and_then(|lhs| assign_target(&lhs));
         let mut last = Value::Null;
         while self.value(cond)?.truthy() {
-            let before = counter.as_ref().and_then(|c| self.vars.get(c)).cloned();
+            let before = counter.as_ref().and_then(|c| self.var_gen.get(c)).copied();
             last = self.value(body)?;
-            if let (Some(c), Some(Value::Number(n))) = (&counter, before)
-                && self.vars.get(c) == Some(&Value::Number(n))
+            if let Some(c) = &counter
+                && self.var_gen.get(c).copied() == before
+                && let Some(Value::Number(n)) = self.vars.get(c)
             {
-                self.vars.insert(c.clone(), Value::Number(n + 1.0));
+                let next = Value::Number(n + 1.0);
+                self.vars.insert(c.clone(), next);
             }
         }
         Ok(last)
@@ -419,7 +491,7 @@ impl<'c> Evaluator<'c> {
         };
         let mut last = Value::Null;
         for item in items {
-            self.vars.insert(name.clone(), item);
+            self.store_var(name.clone(), item);
             last = self.value(body)?;
         }
         Ok(last)
@@ -446,7 +518,9 @@ impl<'c> Evaluator<'c> {
             return undetermined("syntax");
         };
         let text = self.value(arg)?.to_text();
+        self.charge(text.len() as u64 / 1024)?;
         let (root, errors) = parse_expression(&text);
+        self.check_deadline()?;
         if !errors.is_empty() {
             return undetermined("syntax");
         }
@@ -477,10 +551,14 @@ impl<'c> Evaluator<'c> {
         };
         let at = usize::try_from(to_int(i)).ok();
         match base {
-            Value::Array(items) => Ok(at
-                .and_then(|i| items.get(i))
-                .cloned()
-                .unwrap_or(Value::Null)),
+            Value::Array(items) => {
+                let item = at
+                    .and_then(|i| items.get(i))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                self.charge(cost(&item))?;
+                Ok(item)
+            }
             Value::Str(s) => Ok(at
                 .and_then(|i| s.chars().nth(i))
                 .map_or(Value::Null, |c| Value::Str(c.to_string()))),
@@ -549,16 +627,10 @@ impl<'c> Evaluator<'c> {
         else {
             return undetermined("syntax");
         };
-        if lhs.kind() != SyntaxKind::NAME_REF {
-            return undetermined("assignment target");
-        }
-        let (_, mut parts) = name_parts(lhs);
-        if parts.len() > 1 && parts[0] == "var" {
-            parts.remove(0);
-        }
-        let [name] = parts.as_slice() else {
+        let Some(name) = assign_target(lhs) else {
             return undetermined("assignment target");
         };
+        let name = &name;
         let r = self.value(rhs)?;
         let new = match op.kind() {
             SyntaxKind::EQ => r,
@@ -566,7 +638,8 @@ impl<'c> Evaluator<'c> {
             SyntaxKind::MINUS_EQ => binary(SyntaxKind::MINUS, &self.read_var(name)?, &r)?,
             _ => return undetermined("syntax"),
         };
-        self.vars.insert(name.clone(), new.clone());
+        self.charge(cost(&new))?;
+        self.store_var(name.clone(), new.clone());
         Ok(new)
     }
 

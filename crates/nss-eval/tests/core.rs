@@ -158,3 +158,211 @@ fn recursion_depth_is_capped() {
 fn syntax_errors_are_undetermined() {
     assert_eq!(run("1+").undetermined.as_deref(), Some("syntax"));
 }
+
+// ---- review fixes ----------------------------------------------------------------------
+
+use std::cell::Cell;
+
+/// Knows `thing` (an Id), `foo` (a string), `ping()` (a side effect) and `probe()` (re-enters the
+/// evaluator).
+struct TestCtx {
+    probes: Cell<u32>,
+}
+
+impl TestCtx {
+    fn new() -> Self {
+        TestCtx {
+            probes: Cell::new(0),
+        }
+    }
+}
+
+impl Context for TestCtx {
+    fn call(&self, ev: &mut Evaluator, name: &[String], _: &[Value]) -> Result<Value, EvalError> {
+        match name.join(".").as_str() {
+            "ping" => {
+                ev.mark_side_effect();
+                Ok(Value::Null)
+            }
+            "probe" => {
+                self.probes.set(self.probes.get() + 1);
+                if self.probes.get() > 200_000 {
+                    return Err(EvalError::Undetermined("hung".into()));
+                }
+                ev.mark_side_effect();
+                let _ = ev.eval_text("1");
+                Ok(Value::Null)
+            }
+            other => Err(EvalError::Undetermined(format!("unknown: {other}"))),
+        }
+    }
+    fn member(&self, _: &mut Evaluator, name: &[String]) -> Result<Value, EvalError> {
+        match name.join(".").as_str() {
+            "thing" => Ok(Value::Id("copy".into())),
+            "foo" => Ok(Value::Str("ctx".into())),
+            other => Err(EvalError::Undetermined(format!("unknown: {other}"))),
+        }
+    }
+}
+
+fn run_with(ctx: &TestCtx, text: &str) -> Outcome {
+    Evaluator::new(ctx).eval_text(text)
+}
+
+fn assert_limit_fast(o: &Outcome, start: Instant) {
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "took {:?}",
+        start.elapsed()
+    );
+    assert_eq!(o.undetermined.as_deref(), Some("evaluation limit"));
+}
+
+#[test]
+fn array_doubling_is_capped() {
+    let start = Instant::now();
+    let o = run("for(a=[1], 1, a=[a,a])");
+    assert_limit_fast(&o, start);
+}
+
+#[test]
+fn array_nesting_is_capped() {
+    let start = Instant::now();
+    let o = run("for(a=[1], 1, a=[a])");
+    assert_limit_fast(&o, start);
+}
+
+#[test]
+fn growth_of_a_host_array_is_capped() {
+    let ctx = NoCtx;
+    let mut ev = Evaluator::new(&ctx);
+    ev.set_var("a", Value::Array(vec![Value::Number(1.0)]));
+    let start = Instant::now();
+    let o = ev.eval_text("for(i=0, 1, a=[a,a])");
+    assert_limit_fast(&o, start);
+}
+
+#[test]
+fn large_eval_in_a_loop_is_capped() {
+    let ctx = NoCtx;
+    let mut ev = Evaluator::new(&ctx);
+    ev.set_var("s", Value::Str("1".repeat(1_000_000)));
+    let start = Instant::now();
+    let o = ev.eval_text("for(i=0, 1, eval(s))");
+    assert_limit_fast(&o, start);
+}
+
+#[test]
+fn string_growth_is_capped_on_its_own() {
+    let ctx = NoCtx;
+    let mut ev = Evaluator::new(&ctx);
+    ev.set_var("s", Value::Str("a".repeat(600_000)));
+    assert_eq!(
+        ev.eval_text("s + s").undetermined.as_deref(),
+        Some("evaluation limit")
+    );
+    assert_eq!(ev.eval_text("s + 'b'").undetermined, None);
+}
+
+#[test]
+fn reentrant_eval_does_not_reset_caps_or_side_effect() {
+    let ctx = TestCtx::new();
+    let start = Instant::now();
+    let o = run_with(&ctx, "for(i=0, 1, probe())");
+    assert_limit_fast(&o, start);
+    let o = run_with(&ctx, "probe()");
+    assert!(o.side_effect);
+    assert_eq!(o.undetermined, None);
+}
+
+#[test]
+fn or_short_circuits() {
+    assert_eq!(val("true || unknown.fn()"), Value::Bool(true));
+    assert_eq!(val("true or unknown.fn()"), Value::Bool(true));
+    assert_eq!(val("0 or 2"), Value::Bool(true));
+    assert_eq!(val("1 and 0"), Value::Bool(false));
+}
+
+#[test]
+fn side_effect_flag_comes_through_context() {
+    let ctx = TestCtx::new();
+    assert!(run_with(&ctx, "ping()").side_effect);
+    assert!(!run_with(&ctx, "1+1").side_effect);
+}
+
+#[test]
+fn id_equals_str_by_name() {
+    let ctx = TestCtx::new();
+    assert_eq!(run_with(&ctx, "thing == 'COPY'").value, Value::Bool(true));
+    assert_eq!(run_with(&ctx, "thing != 'copy'").value, Value::Bool(false));
+    assert_eq!(run_with(&ctx, "thing == 'cut'").value, Value::Bool(false));
+}
+
+#[test]
+fn light_and_invert() {
+    let rgba = |r, g, b, a| Value::Color(Rgba { r, g, b, a });
+    assert_eq!(val("#000.light(100)"), rgba(255, 255, 255, 255));
+    assert_eq!(val("#000.light(50)"), rgba(128, 128, 128, 255));
+    assert_eq!(val("#f00.invert"), rgba(0, 255, 255, 255));
+    assert_eq!(val("#f008.invert"), rgba(0, 255, 255, 136));
+}
+
+#[test]
+fn name_resolution_order() {
+    let ctx = TestCtx::new();
+    let mut ev = Evaluator::new(&ctx);
+    // ctx.member is last for a single segment.
+    assert_eq!(ev.eval_text("foo").value, Value::Str("ctx".into()));
+    // A variable beats ctx.
+    ev.set_var("foo", Value::Number(1.0));
+    assert_eq!(ev.eval_text("foo").value, Value::Number(1.0));
+    // A constant beats a variable.
+    ev.set_var("true", Value::Number(5.0));
+    assert_eq!(ev.eval_text("true").value, Value::Bool(true));
+    ev.set_var("x", Value::Number(7.0));
+    assert_eq!(ev.eval_text("$x").value, Value::Number(7.0));
+    assert_eq!(ev.eval_text("var.x").value, Value::Number(7.0));
+    assert_eq!(ev.eval_text("var('X')").value, Value::Number(7.0));
+    ev.set_var(
+        "c",
+        Value::Color(Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        }),
+    );
+    let white = Value::Color(Rgba {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: 255,
+    });
+    assert_eq!(ev.eval_text("var.c.light(100)").value, white);
+    assert_eq!(ev.eval_text("$c.light(100)").value, white);
+    assert_eq!(ev.eval_text("c.light(100)").value, white);
+}
+
+#[test]
+fn for_counter_accepts_sigil_and_var_prefix() {
+    for text in ["for($i=0, $i<5, s+=$i)", "for(var.i=0, var.i<5, s+=var.i)"] {
+        let ctx = NoCtx;
+        let mut ev = Evaluator::new(&ctx);
+        ev.set_var("s", Value::Number(0.0));
+        let o = ev.eval_text(text);
+        assert_eq!(o.undetermined, None, "{text}");
+        assert_eq!(ev.var("s"), Some(&Value::Number(10.0)), "{text}");
+    }
+}
+
+#[test]
+fn for_counter_assigned_in_body_is_not_incremented() {
+    // The body assigns i (to the value it already has), so there is no implicit increment.
+    let ctx = NoCtx;
+    let mut ev = Evaluator::new(&ctx);
+    ev.set_var("n", Value::Number(0.0));
+    let o = ev.eval_text("for(i=0, n<3, { i = 0\n n += 1 })");
+    assert_eq!(o.undetermined, None);
+    assert_eq!(ev.var("n"), Some(&Value::Number(3.0)));
+    assert_eq!(ev.var("i"), Some(&Value::Number(0.0)));
+}
