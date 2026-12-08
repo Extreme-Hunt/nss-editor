@@ -352,11 +352,17 @@ fn format_text(ev: &mut Evaluator, fmt: &str, args: &[Value]) -> R {
                     continue;
                 }
                 chars.next();
-                let index = digits.parse::<usize>().unwrap_or_else(|_| {
+                let index = if digits.is_empty() {
                     next += 1;
-                    next - 1
-                });
-                out.push_str(&arg(args, index).to_text());
+                    Some(next - 1)
+                } else {
+                    digits.parse::<usize>().ok()
+                };
+                match index {
+                    Some(i) => out.push_str(&arg(args, i).to_text()),
+                    // A number too large for an index is not a placeholder.
+                    None => out.push_str(&format!("{{{digits}}}")),
+                }
             }
             c => out.push(c),
         }
@@ -499,6 +505,51 @@ fn build_regex(pattern: &str) -> Result<Regex, EvalError> {
         .or_else(|_| undetermined("invalid regex"))
 }
 
+enum TemplateRef {
+    Index(usize),
+    Name(String),
+}
+
+/// Splits a replacement template (`$1`, `$name`, `${name}`, `$$`) into its literal byte count
+/// and its group references, mirroring `regex::Captures::expand`.
+fn parse_template(t: &str) -> (usize, Vec<TemplateRef>) {
+    let b = t.as_bytes();
+    let (mut literal, mut refs, mut i) = (0, Vec::new(), 0);
+    let name_char = |c: u8| c == b'_' || c.is_ascii_alphanumeric();
+    while i < b.len() {
+        if b[i] != b'$' {
+            literal += 1;
+            i += 1;
+            continue;
+        }
+        let rest = &t[i + 1..];
+        if rest.starts_with('$') {
+            literal += 1;
+            i += 2;
+            continue;
+        }
+        let (name, used) = match rest.strip_prefix('{').and_then(|r| r.split_once('}')) {
+            Some((inner, _)) => (inner, inner.len() + 2),
+            None => {
+                let n = rest.bytes().take_while(|c| name_char(*c)).count();
+                (&rest[..n], n)
+            }
+        };
+        if name.is_empty() || !name.bytes().all(name_char) {
+            // Not a reference: the `$` stays literal text.
+            literal += 1;
+            i += 1;
+            continue;
+        }
+        refs.push(match name.parse::<usize>() {
+            Ok(n) => TemplateRef::Index(n),
+            Err(_) => TemplateRef::Name(name.to_string()),
+        });
+        i += 1 + used;
+    }
+    (literal, refs)
+}
+
 fn regex_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
     if !matches!(f, "match" | "matches" | "replace" | "split") {
         return Ok(None);
@@ -510,16 +561,32 @@ fn regex_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
         "split" => str_array(ev, re.split(&s).map(str::to_string)),
         _ => {
             let template = text(a, 2);
+            let (literal_len, refs) = parse_template(&template);
             let mut out = String::new();
             let mut last = 0;
             for caps in re.captures_iter(&s) {
                 let Some(whole) = caps.get(0) else { continue };
                 out.push_str(&s[last..whole.start()]);
-                caps.expand(&template, &mut out);
-                last = whole.end();
-                if out.len() > MAX_STRING_BYTES {
+                // Bound the expansion before allocating it: the template's literal bytes plus
+                // the length of every group it references. Each reference also costs one budget
+                // unit, so many references over many (even empty) matches stay bounded.
+                ev.charge(refs.len() as u64)?;
+                let group_len = |g: &TemplateRef| {
+                    match g {
+                        TemplateRef::Index(i) => caps.get(*i),
+                        TemplateRef::Name(n) => caps.name(n),
+                    }
+                    .map_or(0, |m| m.len())
+                };
+                let grown = refs
+                    .iter()
+                    .map(group_len)
+                    .fold(literal_len, usize::saturating_add);
+                if out.len().saturating_add(grown) > MAX_STRING_BYTES {
                     return Err(EvalError::Limit);
                 }
+                caps.expand(&template, &mut out);
+                last = whole.end();
             }
             out.push_str(&s[last..]);
             made(ev, out)
@@ -765,25 +832,23 @@ fn glyph_array(a: &[Value], font: Option<&str>) -> Result<Value, EvalError> {
     let Some(glyph) = as_glyph(arg(a, 0)) else {
         return undetermined("not a glyph");
     };
-    let mut items = vec![
+    let font = match font {
+        Some(f) => Value::Str(f.to_string()),
+        None if a.len() > 3 => Value::Str(text(a, 3)),
+        None => Value::Null,
+    };
+    Ok(Value::Array(vec![
         Value::Glyph(glyph),
         image_color(arg(a, 1)),
         image_size(arg(a, 2)),
-        match font {
-            Some(f) => Value::Str(f.to_string()),
-            None => Value::Str(text(a, 3)),
-        },
-    ];
-    if font.is_none() {
-        items.truncate(a.len().clamp(1, 4));
-    }
-    Ok(Value::Array(items))
+        font,
+    ]))
 }
 
 fn image_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
     match f {
         "glyph" => done(ev, glyph_array(a, None)?),
-        "segoe" => done(ev, glyph_array(a, Some("Segoe UI Symbol"))?),
+        "segoe" => done(ev, glyph_array(a, Some("Segoe Fluent Icons"))?),
         "fluent" => done(ev, glyph_array(a, Some("Segoe Fluent Icons"))?),
         "mdl" => done(ev, glyph_array(a, Some("Segoe MDL2 Assets"))?),
         "svg" => made(ev, text(a, 0)),

@@ -293,7 +293,7 @@ fn image_functions() {
     let Value::Array(items) = val("image.segoe(\\uE001)") else {
         panic!("not an array")
     };
-    assert_eq!(items[3], s("Segoe UI Symbol"));
+    assert_eq!(items[3], s("Segoe Fluent Icons"));
 }
 
 #[test]
@@ -372,6 +372,59 @@ fn user_fixture_interpolations_never_hit_syntax_or_interpolation() {
         }
     }
     assert!(strings > 20, "only {strings} strings checked");
+}
+
+#[test]
+fn at_string_segments_decode_dq_escapes() {
+    assert_eq!(val(r#"'x@"a\nb"y'"#), s("xa\nby"));
+    assert_eq!(val(r#"'@"say \"hi\""'"#), s("say \"hi\""));
+}
+
+#[test]
+fn block_syntax_errors_are_undetermined() {
+    assert_eq!(run("'a@{1+}b'").undetermined.as_deref(), Some("syntax"));
+}
+
+#[test]
+fn glyph_always_has_four_elements() {
+    assert_eq!(
+        val("image.glyph(\\uE0F3)"),
+        Value::Array(vec![
+            Value::Glyph('\u{E0F3}'),
+            Value::Null,
+            Value::Null,
+            Value::Null
+        ])
+    );
+    let Value::Array(items) = val("image.segoe(\\uE001)") else {
+        panic!()
+    };
+    assert_eq!(items.len(), 4);
+}
+
+#[test]
+fn format_oversized_index_stays_literal() {
+    assert_eq!(
+        val("str.format('{99999999999999999999999}-{}', 'a')"),
+        s("{99999999999999999999999}-a")
+    );
+}
+
+#[test]
+fn regex_replace_expansion_is_bounded_before_allocating() {
+    let start = std::time::Instant::now();
+    let ctx = TestCtx::new();
+    let mut ev = Evaluator::new(&ctx);
+    ev.set_var("t", Value::Str("$0".repeat(500_000)));
+    ev.set_var("b", Value::Str("a".repeat(900_000)));
+    let o = ev.eval_text("regex.replace(b, 'a+', t)");
+    assert_eq!(o.undetermined.as_deref(), Some("evaluation limit"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    // Normal group references still work.
+    assert_eq!(
+        val(r"regex.replace('ab', '(a)(?<x>b)', '$2$x-$$-${1}')"),
+        s("bb-$-a")
+    );
 }
 
 fn fixture_root() -> PathBuf {

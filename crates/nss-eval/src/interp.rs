@@ -2,6 +2,7 @@
 
 use crate::eval::{EvalError, Evaluator, MAX_STRING_BYTES, cost};
 use crate::value::Value;
+use nss_model::string_value;
 use nss_syntax::lexer::{InterpSegment, interp_segments};
 use nss_syntax::{parse_expression, parse_statements};
 
@@ -29,12 +30,19 @@ pub(crate) fn interpolate(ev: &mut Evaluator, token_text: &str) -> Result<Value,
                 }
             }
             InterpSegment::Block(r) => {
-                let (root, _) = parse_statements(token_text.get(r).unwrap_or_default());
+                let (root, errors) = parse_statements(token_text.get(r).unwrap_or_default());
+                if !errors.is_empty() {
+                    return Err(EvalError::Undetermined("syntax".into()));
+                }
                 if let Some(node) = root.first_child() {
                     out.push_str(&ev.value(&node)?.to_text());
                 }
             }
-            InterpSegment::Str(r) => out.push_str(token_text.get(r).unwrap_or_default()),
+            InterpSegment::Str(r) => {
+                // Decoded like a `"…"` literal, escapes included.
+                let inner = token_text.get(r).unwrap_or_default();
+                out.push_str(&string_value(&format!("\"{inner}\"")).unwrap_or_default());
+            }
         }
         if out.len() > MAX_STRING_BYTES {
             return Err(EvalError::Limit);
