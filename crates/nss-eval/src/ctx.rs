@@ -133,9 +133,31 @@ enum PathQuery {
     IsFile,
 }
 
-/// Trims, lowercases and drops trailing separators, so scenario paths compare reliably.
-fn normal(p: &str) -> String {
-    p.trim().trim_end_matches(['\\', '/']).to_lowercase()
+/// Where a path sits relative to the fake selection when `use_real_paths` is off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// One of `scenario.paths` (true when its target is a directory).
+    Own(bool),
+    /// The folder holding a scenario path.
+    Folder,
+    /// Anything else under a scenario path or its folder: it does not exist.
+    Fake,
+    /// Unrelated to the selection: a real query.
+    Outside,
+}
+
+/// Lowercased path components, with `\` and `/` alike and empty parts dropped.
+fn components(p: &str) -> Vec<String> {
+    p.trim()
+        .split(['\\', '/'])
+        .filter(|c| !c.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// True when `path` is `base` or below it, comparing whole components.
+fn is_under(path: &[String], base: &[String]) -> bool {
+    !base.is_empty() && path.starts_with(base)
 }
 
 const SYS_FOLDERS: &[&str] = &[
@@ -274,10 +296,10 @@ impl ScenarioCtx<'_> {
                     ["io", "file", "exists"] => PathQuery::IsFile,
                     _ => PathQuery::Exists,
                 };
-                boolean(self.path_query(ev, &first, q)?)
+                boolean(self.path_query(&first, q))
             }
-            ["path", "isdir"] => boolean(self.path_query(ev, &first, PathQuery::IsDir)?),
-            ["path", "isfile"] => boolean(self.path_query(ev, &first, PathQuery::IsFile)?),
+            ["path", "isdir"] => boolean(self.path_query(&first, PathQuery::IsDir)),
+            ["path", "isfile"] => boolean(self.path_query(&first, PathQuery::IsFile)),
             ["io", "attributes"] => number(self.attributes(&first)),
             [
                 "io",
@@ -313,47 +335,60 @@ impl ScenarioCtx<'_> {
         }
     }
 
-    /// Whether `raw` is one of the scenario's paths or derived from one: `Some(is_dir)`.
-    fn scenario_path_kind(&self, ev: &mut Evaluator, raw: &str) -> Result<Option<bool>, EvalError> {
-        let want = normal(raw);
+    /// Where `raw` sits relative to the fake selection (see [`Scope`]).
+    fn scope(&self, raw: &str) -> Scope {
+        let want = components(raw);
+        let mut scope = Scope::Outside;
         for sp in &self.scenario.paths {
-            if normal(sp) == want {
-                return Ok(Some(self.scenario.target != Target::File));
+            let own = components(sp);
+            if own == want {
+                return Scope::Own(self.scenario.target != Target::File);
             }
-            for f in ["parent", "root"] {
-                if normal(&path_part(ev, f, sp)?) == want {
-                    return Ok(Some(true));
+            if is_under(&want, &own) {
+                scope = Scope::Fake;
+            }
+            let folder = &own[..own.len().saturating_sub(1)];
+            if !folder.is_empty() {
+                if folder == want.as_slice() {
+                    return Scope::Folder;
+                }
+                if is_under(&want, folder) {
+                    scope = Scope::Fake;
                 }
             }
         }
-        Ok(None)
+        scope
     }
 
-    /// `path.exists` and friends. Without `use_real_paths` the scenario answers and `System` is
-    /// never asked; with it the real machine does.
-    fn path_query(&self, ev: &mut Evaluator, raw: &str, q: PathQuery) -> Result<bool, EvalError> {
+    /// `path.exists` and friends. Without `use_real_paths` the fake selection is answered from
+    /// the scenario and never reaches `System`; every other path is a real, read-only query.
+    fn path_query(&self, raw: &str, q: PathQuery) -> bool {
         if raw.trim().is_empty() {
-            return Ok(false);
+            return false;
         }
         if !self.scenario.use_real_paths {
-            let kind = self.scenario_path_kind(ev, raw)?;
-            return Ok(match (q, kind) {
-                (_, None) => false,
-                (PathQuery::Exists, Some(_)) => true,
-                (PathQuery::IsDir, Some(d)) => d,
-                (PathQuery::IsFile, Some(d)) => !d,
-            });
+            match (self.scope(raw), q) {
+                (Scope::Outside, _) => {}
+                (Scope::Fake, _) => return false,
+                (Scope::Folder, PathQuery::IsFile) => return false,
+                (Scope::Folder, _) => return true,
+                (Scope::Own(_), PathQuery::Exists) => return true,
+                (Scope::Own(dir), PathQuery::IsDir) => return dir,
+                (Scope::Own(dir), PathQuery::IsFile) => return !dir,
+            }
         }
-        Ok(match q {
+        match q {
             PathQuery::Exists => self.system.path_exists(raw),
             PathQuery::IsDir => self.system.is_dir(raw),
             PathQuery::IsFile => self.system.path_exists(raw) && !self.system.is_dir(raw),
-        })
+        }
     }
 
-    /// `FILE_ATTRIBUTE_*` bits of a path; 0 unless the scenario uses real paths.
+    /// `FILE_ATTRIBUTE_*` bits of a path; 0 for the fake selection unless the scenario uses
+    /// real paths.
     fn attributes(&self, path: &str) -> u32 {
-        if !self.scenario.use_real_paths || path.is_empty() {
+        if path.is_empty() || (!self.scenario.use_real_paths && self.scope(path) != Scope::Outside)
+        {
             return 0;
         }
         self.system.attributes(path).unwrap_or(0)

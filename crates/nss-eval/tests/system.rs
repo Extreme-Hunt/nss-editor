@@ -85,6 +85,68 @@ fn fake_paths_never_reach_system() {
 }
 
 #[test]
+fn unrelated_paths_reach_system() {
+    let sys = FakeSystem::new()
+        .with_path(r"C:\Windows", true)
+        .with_attributes(r"C:\Windows", 0x10);
+    let sc = scenario(false);
+    assert_eq!(
+        val(&sys, &sc, r"path.exists('C:\Windows')"),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        val(&sys, &sc, r"path.isdir('c:\windows')"),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        val(&sys, &sc, r"io.attributes('C:\Windows')"),
+        Value::Number(16.0)
+    );
+    assert_eq!(
+        val(&sys, &sc, r"path.exists('C:\Nope')"),
+        Value::Bool(false)
+    );
+    let log = sys.calls();
+    assert!(
+        log.iter().any(|c| c == r"path_exists:C:\Windows"),
+        "{log:?}"
+    );
+    assert!(log.iter().any(|c| c.starts_with("attributes:")), "{log:?}");
+    assert!(log.iter().any(|c| c == r"path_exists:C:\Nope"), "{log:?}");
+}
+
+#[test]
+fn sibling_prefix_is_not_under_the_scenario_folder() {
+    let sys = FakeSystem::new().with_path(r"C:\Users\Public\Documents2\x", false);
+    let sc = Scenario {
+        paths: vec![r"C:\Users\Public\Documents\report.txt".into()],
+        ..scenario(false)
+    };
+    assert_eq!(
+        val(&sys, &sc, r"path.exists('C:\Users\Public\Documents2\x')"),
+        Value::Bool(true)
+    );
+    assert_eq!(sys.calls().len(), 1);
+    assert_eq!(
+        val(
+            &sys,
+            &sc,
+            r"path.exists('C:/users/public/documents/other.txt')"
+        ),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        val(
+            &sys,
+            &sc,
+            r"path.exists('C:\Users\Public\Documents\report.txt')"
+        ),
+        Value::Bool(true)
+    );
+    assert_eq!(sys.calls().len(), 1, "scenario folder never reaches System");
+}
+
+#[test]
 fn side_effects_return_null_and_never_touch_system() {
     let sys = FakeSystem::new();
     let sc = scenario(true);
