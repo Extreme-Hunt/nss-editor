@@ -368,6 +368,8 @@ struct Builder<'a> {
     notes: Vec<String>,
     next_uid: u32,
     next_seq: u32,
+    /// `settings.modify.remove.separator`: collapse again on the final tree.
+    collapse_final: bool,
 }
 
 /// One `modify` or `remove` rule, with its filters read.
@@ -726,6 +728,7 @@ impl<'a> Builder<'a> {
             }
         }
         if flags.get("separator").is_some_and(|(on, _)| *on) {
+            self.collapse_final = true;
             collapse_separators(roots);
         }
     }
@@ -935,7 +938,8 @@ impl<'a> Builder<'a> {
         }
         let info = Info {
             pos: out.len(),
-            count: out.len(),
+            // R8: Shell-added entries placed inside `this`; its body is added after the filters run.
+            count: 0,
             level,
             parent_title: parent_title.map(str::to_string),
         };
@@ -1208,6 +1212,7 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         notes: Vec::new(),
         next_uid: 0,
         next_seq: 0,
+        collapse_final: false,
     };
 
     let image_decls = b.globals(&flat);
@@ -1227,6 +1232,9 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
     b.add_decls(&decls, &mut roots, None, 0);
 
     b.place_all(&mut roots);
+    if b.collapse_final {
+        collapse_separators(&mut roots);
+    }
     let root = b.finish(roots);
 
     MenuTree {

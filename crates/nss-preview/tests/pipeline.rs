@@ -473,3 +473,59 @@ fn every_builtin_scenario_builds_fast_over_the_user_fixture() {
         started.elapsed()
     );
 }
+
+fn assert_clean_separators(nodes: &[MenuNode]) {
+    for pair in nodes.windows(2) {
+        assert!(
+            !(pair[0].kind == NodeKind::Separator && pair[1].kind == NodeKind::Separator),
+            "doubled separator in {:?}",
+            titles(nodes)
+        );
+    }
+    if let Some(first) = nodes.first() {
+        assert_ne!(first.kind, NodeKind::Separator, "{:?}", titles(nodes));
+    }
+    if let Some(last) = nodes.last() {
+        assert_ne!(last.kind, NodeKind::Separator, "{:?}", titles(nodes));
+    }
+    for n in nodes {
+        assert_clean_separators(&n.children);
+    }
+}
+
+#[test]
+fn separator_cleanup_runs_on_the_final_tree() {
+    // Hiding Cut, Copy and Copy as path leaves two separators side by side, and the menu below
+    // gets leading and trailing separators from its own body and from `sep=both` placement.
+    let rules = "modify(find='\"cut\"|\"copy\"|\"copy as path\"' vis=remove)\n";
+    let body = "menu(title='M' sep=both){ separator\n item(title='k')\n separator }\nitem(title='last' pos=top sep=both)";
+    let on = build(
+        &format!("settings{{ modify.remove.separator=1 }}\n{rules}{body}"),
+        "File",
+    );
+    assert_clean_separators(&on.root);
+    let off = build(&format!("{rules}{body}"), "File");
+    assert!(
+        off.root
+            .windows(2)
+            .any(|p| p[0].kind == NodeKind::Separator && p[1].kind == NodeKind::Separator)
+    );
+}
+
+#[test]
+fn taskbar_settings_menu_shows_with_dynamic_count() {
+    let t = build_with(&user_project(), &scenario("Taskbar"));
+    // taskbar.nss: where=@(this.count == 0) counts only Shell-added entries (R8). expanded=true
+    // stays a flag on a top-level node; layout splices it inline.
+    let m = t
+        .root
+        .iter()
+        .find(|n| {
+            n.kind == NodeKind::Menu
+                && n.expanded
+                && matches!(&n.image, Some(nss_eval::Value::Icon(i)) if i.name == "settings")
+        })
+        .expect("taskbar settings menu shown");
+    assert!(titles(&m.children).contains(&"Apps"));
+    assert!(m.source.is_some());
+}
