@@ -247,7 +247,12 @@ fn successful_save_clears_save_error() {
     type_in_editor(&mut harness, "x");
     let mine = active_text(&harness);
     change_on_disk(&mut harness, &develop(&td), "changed elsewhere\n");
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    // Ctrl+S is ignored behind the conflict prompt; Save all from the
+    // unsaved-changes prompt is refused (R12) and reports it.
+    let other = other_project();
+    harness.state_mut().open_project(other.path()).unwrap();
+    harness.run();
+    harness.get_by_label("Save all").click();
     harness.run();
     let status = status_text(&harness);
     assert!(status.contains("Could not save"), "{status}");
@@ -259,4 +264,66 @@ fn successful_save_clears_save_error() {
     let status = status_text(&harness);
     assert!(!status.contains("Could not save"), "{status}");
     assert_eq!(disk(&td), mine);
+}
+
+/// No `"\n"` without a `"\r"` before it, and no `"\r"` without a `"\n"` after it.
+fn all_crlf(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.iter().enumerate().all(|(i, &c)| match c {
+        b'\n' => i > 0 && b[i - 1] == b'\r',
+        b'\r' => b.get(i + 1) == Some(&b'\n'),
+        _ => true,
+    })
+}
+
+#[test]
+fn enter_and_backspace_keep_crlf_line_endings() {
+    let (td, mut harness) = project(&[("shell.nss", b"a\r\nb\r\n")]);
+    open_in_tree(&mut harness, "shell.nss");
+    harness.state_mut().set_cursor_byte(1);
+    harness.run();
+
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(active_text(&harness), "a\r\n\r\nb\r\n");
+    assert_eq!(
+        harness.state().cursor_byte(),
+        Some(3),
+        "after the inserted CRLF"
+    );
+
+    harness.key_press(Key::Backspace);
+    harness.run();
+    assert_eq!(active_text(&harness), "a\r\nb\r\n");
+    assert_eq!(harness.state().cursor_byte(), Some(1));
+
+    // Backspace at the start of "b" joins the lines.
+    harness.state_mut().set_cursor_byte(3);
+    harness.run();
+    harness.key_press(Key::Backspace);
+    harness.run();
+    assert_eq!(active_text(&harness), "ab\r\n");
+    assert_eq!(harness.state().cursor_byte(), Some(1), "at the join point");
+
+    harness.key_press(Key::Enter);
+    harness.run();
+    let text = active_text(&harness);
+    assert_eq!(text, "a\r\nb\r\n");
+    assert!(all_crlf(&text), "{text:?}");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    let saved = std::fs::read_to_string(td.path().join("shell.nss")).unwrap();
+    assert_eq!(saved, "a\r\nb\r\n");
+    assert!(all_crlf(&saved), "{saved:?}");
+}
+
+#[test]
+fn enter_in_lf_file_stays_lf() {
+    let (_td, mut harness) = project(&[("shell.nss", b"a\nb\n")]);
+    open_in_tree(&mut harness, "shell.nss");
+    harness.state_mut().set_cursor_byte(1);
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(active_text(&harness), "a\n\nb\n");
 }

@@ -9,7 +9,7 @@ use nss_model::diagnostics::{Diagnostic, Severity};
 use rowan::{TextRange, TextSize};
 
 use crate::app::App;
-use crate::document::EditKind;
+use crate::document::{EditKind, keep_crlf};
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
 use crate::ui::problems::describe;
 
@@ -106,13 +106,30 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         }
     }
 
-    app.cursor = output
-        .cursor_range
-        .map(|r| (path.clone(), char_to_byte(&buf, r.primary.index.0)));
+    let mut cursor = output.cursor_range.map(|r| r.primary.index.0);
+    let mut edited = false;
     if output.response.changed()
-        && let Some(doc) = ws.doc_mut(&path)
+        && let Some(doc) = ws.doc(&path)
         && doc.text() != buf
     {
+        // A CRLF file keeps CRLF: the buffer is repaired in place, so it stays
+        // byte-identical to the document and needs no offset mapping.
+        let (fixed, at) = keep_crlf(doc.text(), &buf, cursor.unwrap_or(0));
+        if fixed != buf {
+            buf = fixed;
+            if cursor.is_some() {
+                let mut state = output.state;
+                state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+                state.store(ui.ctx(), id);
+                cursor = Some(at);
+            }
+        }
+        edited = doc.text() != buf;
+    }
+    app.cursor = cursor.map(|c| (path.clone(), char_to_byte(&buf, c)));
+    if edited && let Some(doc) = ws.doc_mut(&path) {
         doc.set_text(buf, EditKind::Typing, now);
         ws.edited(now);
     }

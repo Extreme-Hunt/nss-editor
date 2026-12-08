@@ -393,6 +393,15 @@ impl App {
         }
     }
 
+    /// Whether the unsaved-changes or the conflict prompt is up.
+    fn modal_open(&self) -> bool {
+        self.dialogs.unsaved.is_some()
+            || self
+                .ws
+                .as_ref()
+                .is_some_and(|ws| !ws.conflicts().is_empty())
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context, now: Instant) {
         // Most specific first: `consume_shortcut` ignores extra Shift.
         let (redo, undo, save_all, save) = ctx.input_mut(|i| {
@@ -402,6 +411,11 @@ impl App {
             let save = i.consume_shortcut(&SAVE);
             (redo, undo, save_all, save)
         });
+        // Behind a modal prompt the keys are swallowed: the document must not
+        // change, or be saved, while the prompt asks about it.
+        if self.modal_open() {
+            return;
+        }
         if undo {
             self.undo(now);
         }

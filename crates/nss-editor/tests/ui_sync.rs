@@ -289,6 +289,23 @@ fn conflict_prompt_reload_keep_diff() {
 }
 
 #[test]
+fn shortcuts_do_nothing_behind_the_conflict_prompt() {
+    let (td, mut harness) = fixture();
+    let mine = conflict_on_develop(&td, &mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(active_text(&harness), mine);
+    harness.get_by_label("Keep mine");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert!(!status_text(&harness).contains("Could not save"));
+    assert_eq!(
+        std::fs::read_to_string(develop(&td)).unwrap(),
+        "a line from the other editor\n"
+    );
+}
+
+#[test]
 fn conflict_reload_takes_disk_text_and_is_undoable() {
     let (td, mut harness) = fixture();
     let mine = conflict_on_develop(&td, &mut harness);

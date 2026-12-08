@@ -301,6 +301,41 @@ fn save_is_refused_while_modified_conflict_pending() {
 }
 
 #[test]
+fn keep_mine_then_undo_to_old_baseline_stays_dirty() {
+    let (_td, mut ws) = fixture();
+    let p = shell(&ws);
+    let base = ws.doc(&p).unwrap().text().to_string();
+    dirty_with_external(&mut ws, &p, "// theirs\n");
+    ws.resolve(&p, Resolution::KeepMine);
+    assert!(ws.doc_mut(&p).unwrap().undo());
+    assert_eq!(ws.doc(&p).unwrap().text(), base);
+    assert!(ws.doc(&p).unwrap().is_dirty(), "the disk holds theirs");
+    assert!(ws.dirty_files().contains(&p));
+    assert!(ws.save_all().is_empty());
+    let saved = std::fs::read_to_string(&p).unwrap();
+    assert_eq!(saved.trim_start_matches('\u{feff}'), base);
+    assert!(!ws.doc(&p).unwrap().is_dirty());
+}
+
+#[test]
+fn keep_mine_on_deleted_then_undo_stays_dirty_and_save_recreates() {
+    let (_td, mut ws) = fixture();
+    let q = ws.root().join("imports").join("theme.nss");
+    let base = ws.doc(&q).unwrap().text().to_string();
+    type_at_end(&mut ws, &q, "\n// mine\n", Instant::now());
+    std::fs::remove_file(&q).unwrap();
+    ws.handle_fs_change(FsChange::Removed(q.clone()));
+    ws.resolve(&q, Resolution::KeepMine);
+    assert!(ws.doc_mut(&q).unwrap().undo());
+    assert_eq!(ws.doc(&q).unwrap().text(), base);
+    assert!(ws.doc(&q).unwrap().is_dirty(), "nothing is on disk");
+    assert!(ws.dirty_files().contains(&q));
+    ws.save(&q).unwrap();
+    assert!(q.exists());
+    assert!(!ws.doc(&q).unwrap().is_dirty());
+}
+
+#[test]
 fn removed_event_for_existing_path_is_a_modification() {
     let (_td, mut ws) = fixture();
     let p = shell(&ws);

@@ -70,8 +70,6 @@ pub struct Workspace {
     /// Time of the last edit, while a refresh is owed.
     pending: Option<Instant>,
     conflicts: Vec<(PathBuf, ConflictKind)>,
-    /// Disk text the user chose to ignore (`KeepMine`), per file.
-    acked: BTreeMap<PathBuf, String>,
     /// Parses of the project's text, made on demand and dropped when it changes.
     parsed: BTreeMap<PathBuf, Parsed>,
 }
@@ -95,7 +93,6 @@ impl Workspace {
             reachable: BTreeSet::new(),
             pending: None,
             conflicts: Vec::new(),
-            acked: BTreeMap::new(),
             parsed: BTreeMap::new(),
         };
         ws.refresh();
@@ -219,7 +216,6 @@ impl Workspace {
         if let Some(doc) = self.docs.get_mut(&key) {
             doc.save()?;
         }
-        self.acked.remove(&key);
         self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
         Ok(())
     }
@@ -252,7 +248,6 @@ impl Workspace {
     fn close(&mut self, key: &Path) {
         self.docs.remove(key);
         self.synced.remove(key);
-        self.acked.remove(key);
         self.parsed.remove(key);
         self.project.remove_file(key);
         self.conflicts.retain(|(p, _)| norm(p) != norm(key));
@@ -287,11 +282,6 @@ impl Workspace {
         };
         self.conflicts
             .retain(|(p, k)| !(norm(p) == norm(&key) && *k == ConflictKind::Deleted));
-        // The user already chose to keep their text over exactly this disk text.
-        if self.acked.get(&key) == Some(&sf.text) {
-            return;
-        }
-        self.acked.remove(&key);
         let Some(doc) = self.docs.get_mut(&key) else {
             return;
         };
@@ -303,7 +293,8 @@ impl Workspace {
     }
 
     /// Settles a queued conflict. `Reload` takes the disk's state (a deleted
-    /// file is closed); `KeepMine` keeps the text, which stays dirty.
+    /// file is closed); `KeepMine` keeps the text, which stays dirty against
+    /// the disk's state (so a later event for the same disk text is an echo).
     pub fn resolve(&mut self, path: &Path, r: Resolution) {
         let Some(key) = self.key(path) else {
             return;
@@ -313,10 +304,13 @@ impl Workspace {
         };
         match (r, kind) {
             (Resolution::KeepMine, kind) => {
-                if kind == ConflictKind::Modified
-                    && let Ok(sf) = SourceFile::load(&key)
-                {
-                    self.acked.insert(key.clone(), sf.text);
+                // Unreadable counts as gone: the text then stays dirty.
+                let disk = match kind {
+                    ConflictKind::Modified => SourceFile::load(&key).ok().map(|sf| sf.text),
+                    ConflictKind::Deleted => None,
+                };
+                if let Some(doc) = self.docs.get_mut(&key) {
+                    doc.acknowledge_disk(disk);
                 }
                 self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
             }
@@ -328,7 +322,6 @@ impl Workspace {
                 if let Some(doc) = self.docs.get_mut(&key) {
                     doc.reload(sf.text);
                 }
-                self.acked.remove(&key);
                 self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
                 self.pending = Some(Instant::now());
             }

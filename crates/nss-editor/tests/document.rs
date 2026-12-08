@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nss_editor::document::{DiskChange, Document, EditKind};
+use nss_editor::document::{DiskChange, Document, EditKind, keep_crlf};
 use nss_model::edit::TextEdit;
 use nss_model::project::{Encoding, SourceFile};
 use rowan::TextRange;
@@ -153,4 +153,90 @@ fn history_is_bounded() {
     }
     assert!(n <= 500, "{n}");
     assert!(n > 0);
+}
+
+#[test]
+fn save_ends_the_typing_burst() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = bom_copy(dir.path());
+    let mut d = Document::from_source(&SourceFile::load(&path).unwrap());
+    let t0 = Instant::now();
+    let typed = format!("{}a", d.text());
+    d.set_text(typed, EditKind::Typing, ms(t0, 0));
+    d.save().unwrap();
+    let saved = d.text().to_string();
+    d.set_text(format!("{saved}b"), EditKind::Typing, ms(t0, 100));
+    assert!(d.undo());
+    assert_eq!(d.text(), saved, "the save split the burst");
+}
+
+#[test]
+fn acknowledged_disk_text_is_the_new_baseline() {
+    let t0 = Instant::now();
+    let mut d = doc("base");
+    d.set_text("mine".into(), EditKind::Other, t0);
+    d.acknowledge_disk(Some("theirs".into()));
+    assert!(d.is_dirty());
+    assert!(d.undo());
+    assert_eq!(d.text(), "base");
+    assert!(d.is_dirty(), "the disk holds theirs, not the old baseline");
+    // The trailing watcher event for the acknowledged text is an echo.
+    assert_eq!(d.on_disk_change("theirs".into()), DiskChange::Unchanged);
+    assert_eq!(d.on_disk_change("v2".into()), DiskChange::Conflict);
+}
+
+#[test]
+fn acknowledged_deletion_is_always_dirty() {
+    let t0 = Instant::now();
+    let mut d = doc("base");
+    d.set_text("mine".into(), EditKind::Other, t0);
+    d.acknowledge_disk(None);
+    assert!(d.is_dirty());
+    assert!(d.undo());
+    assert_eq!(d.text(), "base");
+    assert!(d.is_dirty(), "nothing is on disk");
+}
+
+#[test]
+fn keep_crlf_converts_inserted_newline_and_moves_cursor() {
+    // Enter after "a": egui inserts a bare "\n" and puts the cursor after it.
+    let (text, cursor) = keep_crlf("a\r\nb", "a\n\r\nb", 2);
+    assert_eq!(text, "a\r\n\r\nb");
+    assert_eq!(cursor, 3);
+    // Enter at the start of "b".
+    let (text, cursor) = keep_crlf("a\r\nb", "a\r\n\nb", 4);
+    assert_eq!(text, "a\r\n\r\nb");
+    assert_eq!(cursor, 5);
+    // A pasted LF block.
+    let (text, cursor) = keep_crlf("a\r\nb", "ax\ny\r\nb", 4);
+    assert_eq!(text, "ax\r\ny\r\nb");
+    assert_eq!(cursor, 5);
+}
+
+#[test]
+fn keep_crlf_backspace_and_delete_join_lines() {
+    // Backspace at the start of "b" deletes only the "\n".
+    let (text, cursor) = keep_crlf("a\r\nb", "a\rb", 2);
+    assert_eq!(text, "ab");
+    assert_eq!(cursor, 1);
+    // Delete at the end of "a" deletes only the "\r".
+    let (text, cursor) = keep_crlf("a\r\nb", "a\nb", 1);
+    assert_eq!(text, "ab");
+    assert_eq!(cursor, 1);
+    // Typing over a selection that starts between "\r" and "\n".
+    let (text, cursor) = keep_crlf("a\r\nb", "a\rx", 3);
+    assert_eq!(text, "ax");
+    assert_eq!(cursor, 2);
+}
+
+#[test]
+fn keep_crlf_leaves_lf_files_and_untouched_text_alone() {
+    assert_eq!(keep_crlf("a\nb", "a\n\nb", 2), ("a\n\nb".to_string(), 2));
+    assert_eq!(keep_crlf("a\nb", "ab", 1), ("ab".to_string(), 1));
+    // A lone CR and a bare LF elsewhere in a CRLF file are not the edit's.
+    let old = "a\r\nb\rc\nd";
+    assert_eq!(
+        keep_crlf(old, "a\r\nb\rc\ndx", 9),
+        ("a\r\nb\rc\ndx".to_string(), 9)
+    );
 }

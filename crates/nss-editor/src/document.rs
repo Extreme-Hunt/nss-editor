@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use nss_model::Root;
 use nss_model::edit::{EditError, TextEdit, apply_edits};
+use nss_model::edit_entries::newline_style;
 use nss_model::project::{Encoding, SourceFile};
 use nss_syntax::SyntaxError;
 
@@ -40,7 +41,9 @@ pub struct Document {
     path: PathBuf,
     encoding: Encoding,
     text: String,
-    saved: String,
+    /// The text on disk as far as the editor knows; `None` when the file was
+    /// deleted and the user kept their text.
+    saved: Option<String>,
     undo: VecDeque<String>,
     redo: Vec<String>,
     /// Time of the last `Typing` edit, while it can still absorb the next one.
@@ -55,7 +58,7 @@ impl Document {
             path: sf.path.clone(),
             encoding: sf.encoding,
             text: sf.text.clone(),
-            saved: sf.text.clone(),
+            saved: Some(sf.text.clone()),
             undo: VecDeque::new(),
             redo: Vec::new(),
             last_typing: None,
@@ -78,7 +81,7 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.text != self.saved
+        self.saved.as_deref() != Some(self.text.as_str())
     }
 
     pub fn set_text(&mut self, new: String, kind: EditKind, now: Instant) {
@@ -131,17 +134,26 @@ impl Document {
             encoding: self.encoding,
         }
         .save()?;
-        self.saved = self.text.clone();
+        self.saved = Some(self.text.clone());
+        // The next keystroke starts a new undo step.
+        self.last_typing = None;
         Ok(())
+    }
+
+    /// Take `disk` as what the file holds without adopting it as the text
+    /// (the user kept theirs over an external change). `None`: the file is
+    /// gone, so every text is unsaved.
+    pub fn acknowledge_disk(&mut self, disk: Option<String>) {
+        self.saved = disk;
     }
 
     /// Classify new on-disk content. Our own save echoes back as `Unchanged`.
     pub fn on_disk_change(&mut self, disk: String) -> DiskChange {
-        if disk == self.saved {
+        if self.saved.as_ref() == Some(&disk) {
             return DiskChange::Unchanged;
         }
         if disk == self.text {
-            self.saved = disk;
+            self.saved = Some(disk);
             return DiskChange::Unchanged;
         }
         if !self.is_dirty() {
@@ -159,7 +171,7 @@ impl Document {
             self.last_typing = None;
             self.replace_text(disk.clone());
         }
-        self.saved = disk;
+        self.saved = Some(disk);
     }
 
     /// The parse of the current text, recomputed only when the version changed.
@@ -188,4 +200,71 @@ impl Document {
         self.version += 1;
         self.parsed = None;
     }
+}
+
+/// Keeps a CRLF file's line endings whole across one text edit from `old` to
+/// `new`: egui's `TextEdit` inserts a bare `"\n"` on Enter and deletes a
+/// `"\r\n"` one char at a time. Inside the edited span an inserted `"\n"`
+/// becomes `"\r\n"` and a `"\r"` without its `"\n"` is dropped; a `"\r\n"` the
+/// edit cut in half at its border loses the other half too, so Backspace and
+/// Delete join the lines. Text outside the edit, and files whose first newline
+/// is LF, are left alone. `cursor`, a char index into `new`, moves with the
+/// text. Returns the repaired text and cursor.
+pub fn keep_crlf(old: &str, new: &str, cursor: usize) -> (String, usize) {
+    if newline_style(old) != "\r\n" {
+        return (new.to_string(), cursor);
+    }
+    let (o, n) = (old.as_bytes(), new.as_bytes());
+    // The edited span: `new[start..end]` replaced `old[start..old_end]`.
+    let mut start = o.iter().zip(n).take_while(|(a, b)| a == b).count();
+    while !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut suffix = o
+        .iter()
+        .rev()
+        .zip(n.iter().rev())
+        .take(o.len().min(n.len()) - start)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !new.is_char_boundary(n.len() - suffix) {
+        suffix -= 1;
+    }
+    let end = n.len() - suffix;
+    let old_end = o.len() - suffix;
+    // The edit took the "\n" after the "\r" just before it ...
+    let lone_cr_before = start > 0
+        && n[start - 1] == b'\r'
+        && o.get(start) == Some(&b'\n')
+        && n.get(start) != Some(&b'\n');
+    // ... or the "\r" before the "\n" just after it.
+    let lone_lf_after = n.get(end) == Some(&b'\n')
+        && old_end > 0
+        && o[old_end - 1] == b'\r'
+        && (end == 0 || n[end - 1] != b'\r');
+
+    let mut out = String::with_capacity(new.len() + 2);
+    let mut out_chars = 0;
+    let mut out_cursor = None;
+    for (i, (b, ch)) in new.char_indices().enumerate() {
+        if i == cursor {
+            out_cursor = Some(out_chars);
+        }
+        let edited = (start..end).contains(&b);
+        let drop = match ch {
+            '\r' => (lone_cr_before && b + 1 == start) || (edited && n.get(b + 1) != Some(&b'\n')),
+            '\n' => lone_lf_after && b == end,
+            _ => false,
+        };
+        if drop {
+            continue;
+        }
+        if edited && ch == '\n' && (b == 0 || n[b - 1] != b'\r') {
+            out.push('\r');
+            out_chars += 1;
+        }
+        out.push(ch);
+        out_chars += 1;
+    }
+    (out, out_cursor.unwrap_or(out_chars))
 }
