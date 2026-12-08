@@ -1,0 +1,556 @@
+//! `ScenarioCtx`: the `Context` the preview evaluates against for a simulated right-click.
+
+use crate::builtins::call_builtin;
+use crate::eval::{Context, EvalError, Evaluator};
+use crate::ids::id_info;
+use crate::scenario::{BackOf, Scenario, Target};
+use crate::system::System;
+use crate::value::{IconRef, Rgba, Value};
+use std::collections::HashMap;
+
+/// The menu item under evaluation (`this`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThisItem {
+    pub id: Option<String>,
+    pub title: String,
+    /// 0 item, 1 menu, 2 separator.
+    pub kind: u8,
+    pub pos: i32,
+    pub count: usize,
+    pub level: u32,
+    pub parent_title: Option<String>,
+    pub sys: bool,
+}
+
+pub struct ScenarioCtx<'a> {
+    pub scenario: &'a Scenario,
+    pub system: &'a dyn System,
+    pub this: Option<ThisItem>,
+    pub loc: &'a HashMap<String, String>,
+    pub theme_dark: bool,
+    pub image_colors: [Rgba; 3],
+}
+
+type R = Result<Value, EvalError>;
+
+fn undetermined<T>(reason: impl Into<String>) -> Result<T, EvalError> {
+    Err(EvalError::Undetermined(reason.into()))
+}
+
+fn unknown(name: &[&str]) -> R {
+    undetermined(format!("unknown: {}", name.join(".")))
+}
+
+fn text(s: impl Into<String>) -> R {
+    Ok(Value::Str(s.into()))
+}
+
+fn boolean(b: bool) -> R {
+    Ok(Value::Bool(b))
+}
+
+fn number(n: impl Into<f64>) -> R {
+    Ok(Value::Number(n.into()))
+}
+
+fn count_value(n: usize) -> R {
+    Ok(Value::Number(n as f64))
+}
+
+/// One of the `path.*` string functions applied to `p` (empty stays empty).
+fn path_part(ev: &mut Evaluator, f: &str, p: &str) -> Result<String, EvalError> {
+    if p.is_empty() {
+        return Ok(String::new());
+    }
+    let name = ["path".to_string(), f.to_string()];
+    match call_builtin(ev, &name, &[Value::Str(p.to_string())]) {
+        Some(r) => r.map(|v| v.to_text()),
+        None => undetermined(format!("unknown: path.{f}")),
+    }
+}
+
+fn quoted(p: &str) -> String {
+    format!("\"{p}\"")
+}
+
+/// Namespaces that need the real machine or have side effects; they arrive with `System`.
+const SYSTEM_NAMESPACES: &[&str] = &[
+    "path",
+    "io",
+    "reg",
+    "package",
+    "appx",
+    "uwp",
+    "font",
+    "msg",
+    "command",
+    "cmd",
+    "clipboard",
+    "input",
+    "ini",
+];
+
+const WIN_THRESHOLDS: &[(f64, u32)] = &[
+    (7.0, 7600),
+    (8.0, 9200),
+    (8.1, 9600),
+    (10.0, 10240),
+    (11.0, 22000),
+];
+
+const SYS_FOLDERS: &[&str] = &[
+    "root",
+    "dir",
+    "bin",
+    "bin32",
+    "bin64",
+    "prog",
+    "prog32",
+    "programdata",
+    "appdata",
+    "temp",
+    "users",
+    "templates",
+];
+
+const USER_FOLDERS: &[&str] = &[
+    "home",
+    "desktop",
+    "documents",
+    "downloads",
+    "pictures",
+    "music",
+    "videos",
+    "appdata",
+    "localappdata",
+    "temp",
+    "profile",
+    "sendto",
+    "startmenu",
+];
+
+impl ScenarioCtx<'_> {
+    fn first_path(&self) -> &str {
+        self.scenario.paths.first().map_or("", String::as_str)
+    }
+
+    fn is_back(&self) -> bool {
+        matches!(self.scenario.target, Target::Back(_))
+    }
+
+    fn is_dir_like(&self) -> bool {
+        matches!(
+            self.scenario.target,
+            Target::Dir | Target::Drive(_) | Target::Back(_) | Target::Desktop
+        )
+    }
+
+    fn dispatch(&self, ev: &mut Evaluator, name: &[String], args: Option<&[Value]>) -> R {
+        // `.len` / `.length` work on any string member.
+        if args.is_none()
+            && let [prefix @ .., last] = name
+            && !prefix.is_empty()
+            && matches!(last.as_str(), "len" | "length")
+        {
+            match self.dispatch(ev, prefix, None) {
+                Ok(Value::Str(s)) => return count_value(s.chars().count()),
+                Err(EvalError::Undetermined(r)) if !r.starts_with("unknown") => {
+                    return undetermined(r);
+                }
+                _ => {}
+            }
+        }
+        let p: Vec<&str> = name.iter().map(String::as_str).collect();
+        match p.as_slice() {
+            ["sel", rest @ ..] => self.sel(ev, rest, args),
+            ["this", rest @ ..] => self.this_member(rest, args),
+            ["id", x] => Ok(Value::Id((*x).to_string())),
+            ["id", x, "title"] | ["title", x] => match id_info(x) {
+                Some(info) => text(info.title.clone()),
+                None => undetermined("unknown id"),
+            },
+            ["id", x, "icon"] | ["icon", x] => Ok(Value::Icon(IconRef {
+                name: (*x).to_string(),
+                args: args.map(<[Value]>::to_vec).unwrap_or_default(),
+            })),
+            ["window" | "wnd", rest @ ..] => self.window(rest),
+            ["process", rest @ ..] => self.process(rest),
+            ["key" | "keys"] => match args {
+                Some(a) => boolean(a.iter().all(|k| self.key_held(&k.to_text()))),
+                None => unknown(&p),
+            },
+            ["key", k] if args.is_none() => text(*k),
+            ["key" | "keys", k] => boolean(self.key_held(k)),
+            ["sys", rest @ ..] => self.sys(rest, args),
+            ["user", rest @ ..] => self.user(rest),
+            ["app", rest @ ..] => self.app(rest),
+            ["theme", rest @ ..] => self.theme(rest),
+            ["loc", rest @ ..] if !rest.is_empty() => {
+                let key = rest.join(".");
+                match self.loc.get(&key) {
+                    Some(t) => text(t.clone()),
+                    None => text(key.replace('_', " ")),
+                }
+            }
+            ["sep", "top"] => text("before"),
+            ["sep", "bottom"] => text("after"),
+            [
+                "mode" | "vis" | "sep" | "pos" | "view" | "tip" | "type",
+                rest @ ..,
+            ] if !rest.is_empty() => text(rest.join(".")),
+            ["effect", e] => match *e {
+                "none" => number(0),
+                "transparent" => number(1),
+                "blur" => number(2),
+                "acrylic" => number(3),
+                "mica" => number(4),
+                "tabbed" => number(5),
+                _ => unknown(&p),
+            },
+            ["image", "color1"] => Ok(Value::Color(self.image_colors[0])),
+            ["image", "color2"] => Ok(Value::Color(self.image_colors[1])),
+            ["image", "color3"] => Ok(Value::Color(self.image_colors[2])),
+            [ns, ..] if SYSTEM_NAMESPACES.contains(ns) => {
+                undetermined(format!("system query: {}", p.join(".")))
+            }
+            _ => unknown(&p),
+        }
+    }
+
+    // ---- sel --------------------------------------------------------------------------------
+
+    fn sel(&self, ev: &mut Evaluator, rest: &[&str], args: Option<&[Value]>) -> R {
+        let path = self.first_path();
+        let file_name = |ev: &mut Evaluator| {
+            if self.scenario.target == Target::File {
+                path_part(ev, "name", path)
+            } else {
+                Ok(String::new())
+            }
+        };
+        match rest {
+            [] => {
+                let a = args.unwrap_or_default();
+                let quote = a.first().is_none_or(Value::truthy);
+                let sep = a.get(1).map_or_else(|| " ".to_string(), Value::to_text);
+                let parts: Vec<String> = self
+                    .scenario
+                    .paths
+                    .iter()
+                    .map(|p| if quote { quoted(p) } else { p.clone() })
+                    .collect();
+                text(parts.join(&sep))
+            }
+            ["path", f @ ("name" | "title" | "quote" | "raw")] => self.sel(ev, &[f], None),
+            ["path" | "raw" | "short"] => text(path),
+            ["quote"] => text(quoted(path)),
+            ["name"] => text(path_part(ev, "name", path)?),
+            ["title"] => text(path_part(ev, "title", path)?),
+            ["dir"] if self.is_dir_like() => text(path),
+            ["dir" | "parent" | "location"] => text(path_part(ev, "parent", path)?),
+            ["curdir"] if self.is_back() => text(path),
+            ["curdir"] => text(path_part(ev, "parent", path)?),
+            ["root"] => text(path_part(ev, "root", path)?),
+            ["count"] => count_value(self.scenario.sel_count()),
+            ["paths"] => Ok(Value::Array(
+                self.scenario
+                    .paths
+                    .iter()
+                    .map(|p| Value::Str(p.clone()))
+                    .collect(),
+            )),
+            ["path", "get"] | ["get"] => {
+                let i = args
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_number)
+                    .filter(|n| *n >= 0.0)
+                    .map_or(usize::MAX, |n| n as usize);
+                text(self.scenario.paths.get(i).cloned().unwrap_or_default())
+            }
+            ["type"] => text(self.scenario.target.type_names()[0]),
+            ["mode"] => text(self.sel_mode(ev)?),
+            ["back"] => boolean(self.is_back()),
+            ["file"] | ["file", "name"] => text(file_name(ev)?),
+            ["file", "title"] => {
+                let n = file_name(ev)?;
+                text(path_part(ev, "title", &n)?)
+            }
+            ["file", "ext"] => {
+                let n = file_name(ev)?;
+                text(path_part(ev, "ext", &n)?)
+            }
+            ["file", "quote"] => text(quoted(&file_name(ev)?)),
+            ["lnk"] => {
+                let is_lnk = path_part(ev, "ext", path)?.eq_ignore_ascii_case(".lnk");
+                boolean(is_lnk && self.scenario.use_real_paths && self.system.path_exists(path))
+            }
+            ["readonly"] => boolean(self.attribute(path, 0x1)),
+            ["hidden"] => boolean(self.attribute(path, 0x2)),
+            _ => {
+                let mut full = vec!["sel"];
+                full.extend_from_slice(rest);
+                unknown(&full)
+            }
+        }
+    }
+
+    /// A `FILE_ATTRIBUTE_*` bit of a scenario path, only when the scenario uses real paths.
+    fn attribute(&self, path: &str, bit: u32) -> bool {
+        self.scenario.use_real_paths
+            && !path.is_empty()
+            && self.system.attributes(path).is_some_and(|a| a & bit != 0)
+    }
+
+    fn sel_mode(&self, ev: &mut Evaluator) -> Result<&'static str, EvalError> {
+        let paths = &self.scenario.paths;
+        match self.scenario.sel_count() {
+            0 => Ok("none"),
+            1 => Ok("single"),
+            _ => {
+                let mut exts = Vec::new();
+                for p in paths {
+                    let name = path_part(ev, "name", p)?;
+                    exts.push(path_part(ev, "ext", &name)?.to_lowercase());
+                }
+                let same_type =
+                    self.scenario.target == Target::File && exts.windows(2).all(|w| w[0] == w[1]);
+                Ok(if same_type {
+                    "multi_unique"
+                } else {
+                    "multi_single"
+                })
+            }
+        }
+    }
+
+    // ---- this -------------------------------------------------------------------------------
+
+    fn this_member(&self, rest: &[&str], args: Option<&[Value]>) -> R {
+        let full = || {
+            let mut f = vec!["this"];
+            f.extend_from_slice(rest);
+            f
+        };
+        let Some(this) = &self.this else {
+            return undetermined("no item context");
+        };
+        match rest {
+            ["id"] => match args {
+                Some(a) => {
+                    let mine = this.id.as_deref().unwrap_or_default();
+                    boolean(
+                        !mine.is_empty()
+                            && a.iter().any(|v| v.to_text().eq_ignore_ascii_case(mine)),
+                    )
+                }
+                None => Ok(Value::Id(this.id.clone().unwrap_or_default())),
+            },
+            ["title"] => text(this.title.clone()),
+            ["name"] => text(this.title.replace('&', "")),
+            ["type"] => number(this.kind),
+            ["pos"] => number(this.pos),
+            ["count"] => count_value(this.count),
+            ["level"] => number(this.level),
+            ["parent"] | ["parent", "title" | "name"] => {
+                text(this.parent_title.clone().unwrap_or_default())
+            }
+            ["sys"] => boolean(this.sys),
+            ["disabled"] => boolean(false),
+            _ => unknown(&full()),
+        }
+    }
+
+    // ---- window, process, key ---------------------------------------------------------------
+
+    fn window(&self, rest: &[&str]) -> R {
+        let t = self.scenario.target;
+        match rest {
+            ["is_taskbar"] => boolean(t == Target::Taskbar),
+            ["is_desktop"] => boolean(matches!(t, Target::Desktop | Target::Back(BackOf::Desktop))),
+            ["is_explorer"] => boolean(matches!(
+                t,
+                Target::File | Target::Dir | Target::Drive(_) | Target::Back(_)
+            )),
+            ["is_edit"] => boolean(t == Target::Edit),
+            ["is_start"] => boolean(t == Target::Start),
+            ["is_titlebar"] => boolean(t == Target::TitleBar),
+            ["is_tree" | "is_side" | "is_nav"] => boolean(false),
+            ["name"] => text(if t == Target::Taskbar {
+                "Shell_TrayWnd"
+            } else {
+                "CabinetWClass"
+            }),
+            _ => {
+                let mut full = vec!["window"];
+                full.extend_from_slice(rest);
+                unknown(&full)
+            }
+        }
+    }
+
+    fn process(&self, rest: &[&str]) -> R {
+        let name = &self.scenario.process;
+        match rest {
+            ["name"] => text(name.clone()),
+            ["is_explorer"] => boolean(name.eq_ignore_ascii_case("explorer")),
+            ["id"] => number(0),
+            ["path"] => text(format!(r"C:\Windows\{name}.exe")),
+            _ => {
+                let mut full = vec!["process"];
+                full.extend_from_slice(rest);
+                unknown(&full)
+            }
+        }
+    }
+
+    fn key_held(&self, key: &str) -> bool {
+        let k = &self.scenario.keys;
+        match key {
+            "shift" | "lshift" | "rshift" => k.shift,
+            "ctrl" | "control" | "lctrl" | "rctrl" | "lcontrol" | "rcontrol" => k.ctrl,
+            "alt" | "lalt" | "ralt" => k.alt,
+            "win" | "lwin" | "rwin" => k.win,
+            "lbutton" => k.lbutton,
+            "rbutton" => k.rbutton,
+            _ => false,
+        }
+    }
+
+    // ---- sys, user, app, theme --------------------------------------------------------------
+
+    fn folder(&self, key: &str, full: &str) -> R {
+        match self.system.known_folder(key) {
+            Some(p) => text(p),
+            None => undetermined(format!("system query: {full}")),
+        }
+    }
+
+    fn sys(&self, rest: &[&str], args: Option<&[Value]>) -> R {
+        let build = self.scenario.windows_build;
+        let at_least = |version: f64| {
+            WIN_THRESHOLDS
+                .iter()
+                .find(|(v, _)| (*v - version).abs() < 1e-9)
+                .map(|(_, b)| build >= *b)
+        };
+        match rest {
+            [v @ ("is7" | "is8" | "is81" | "is10" | "is11")] => {
+                let version = match *v {
+                    "is7" => 7.0,
+                    "is8" => 8.0,
+                    "is81" => 8.1,
+                    "is10" => 10.0,
+                    _ => 11.0,
+                };
+                boolean(at_least(version).unwrap_or(false))
+            }
+            ["isorgreater"] => {
+                let Some(v) = args.and_then(|a| a.first()).and_then(Value::as_number) else {
+                    return undetermined("not a number");
+                };
+                match at_least(v) {
+                    Some(b) => boolean(b),
+                    None if v >= 1000.0 => boolean(f64::from(build) >= v),
+                    None => undetermined("unknown windows version"),
+                }
+            }
+            ["ver"] => text(format!("10.0.{build}")),
+            ["ver", "major"] => number(10),
+            ["ver", "minor"] => number(0),
+            ["ver", "build"] => number(build),
+            ["dark"] => boolean(self.scenario.dark),
+            ["lang"] => text("en-US"),
+            ["is64"] => boolean(true),
+            ["name"] => match self.system.env("COMPUTERNAME") {
+                Some(n) => text(n),
+                None => undetermined("system query: sys.name"),
+            },
+            ["var"] => {
+                let name = args
+                    .and_then(|a| a.first())
+                    .map(Value::to_text)
+                    .unwrap_or_default();
+                self.env_var(&name)
+            }
+            ["var", name] => self.env_var(name),
+            ["datetime"] => undetermined("time"),
+            [f] if SYS_FOLDERS.contains(f) => self.folder(f, &format!("sys.{f}")),
+            _ => {
+                let mut full = vec!["sys"];
+                full.extend_from_slice(rest);
+                unknown(&full)
+            }
+        }
+    }
+
+    fn env_var(&self, name: &str) -> R {
+        Ok(self.system.env(name).map_or(Value::Null, Value::Str))
+    }
+
+    fn user(&self, rest: &[&str]) -> R {
+        match rest {
+            ["name"] => match self.system.env("USERNAME") {
+                Some(n) => text(n),
+                None => undetermined("system query: user.name"),
+            },
+            ["dir"] => self.folder("profile", "user.dir"),
+            [f] if USER_FOLDERS.contains(f) => self.folder(f, &format!("user.{f}")),
+            _ => {
+                let mut full = vec!["user"];
+                full.extend_from_slice(rest);
+                unknown(&full)
+            }
+        }
+    }
+
+    fn app(&self, rest: &[&str]) -> R {
+        let dir = self.scenario.install_dir.trim_end_matches('\\');
+        match rest {
+            ["dir"] => text(self.scenario.install_dir.clone()),
+            ["cfg"] => text(format!(r"{dir}\shell.nss")),
+            ["exe"] => text(format!(r"{dir}\shell.exe")),
+            ["dll"] => text(format!(r"{dir}\shell.dll")),
+            ["name"] => text("Shell"),
+            ["ver"] => text("1.9.18"),
+            ["is64"] => boolean(true),
+            ["reload" | "unload" | "about"] => {
+                undetermined(format!("system query: app.{}", rest[0]))
+            }
+            _ => {
+                let mut full = vec!["app"];
+                full.extend_from_slice(rest);
+                unknown(&full)
+            }
+        }
+    }
+
+    fn theme(&self, rest: &[&str]) -> R {
+        match rest {
+            ["isdark"] => boolean(self.theme_dark),
+            ["islight"] => boolean(!self.theme_dark),
+            ["dpi"] => number(96),
+            ["ishighcontrast"] => boolean(false),
+            _ => {
+                let mut full = vec!["theme"];
+                full.extend_from_slice(rest);
+                unknown(&full)
+            }
+        }
+    }
+}
+
+impl Context for ScenarioCtx<'_> {
+    fn call(&self, ev: &mut Evaluator, name: &[String], args: &[Value]) -> R {
+        if let Some(r) = call_builtin(ev, name, args) {
+            return r;
+        }
+        self.dispatch(ev, name, Some(args))
+    }
+
+    fn member(&self, ev: &mut Evaluator, name: &[String]) -> R {
+        if let Some(r) = call_builtin(ev, name, &[]) {
+            return r;
+        }
+        self.dispatch(ev, name, None)
+    }
+}

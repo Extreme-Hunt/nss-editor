@@ -7,3 +7,5 @@ edition.workspace = true
 nss-syntax = { path = "../nss-syntax" }
 nss-model = { path = "../nss-model" }
 regex = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"

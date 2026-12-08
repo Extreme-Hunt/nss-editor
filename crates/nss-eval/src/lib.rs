@@ -1,10 +1,18 @@
 //! Evaluator for Nilesoft Shell expressions over the `nss-syntax` CST.
 
 mod builtins;
+mod ctx;
 mod eval;
+mod ids;
 mod interp;
+mod scenario;
+mod system;
 mod value;
 
 pub use builtins::call_builtin;
+pub use ctx::{ScenarioCtx, ThisItem};
 pub use eval::{Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIME_LIMIT};
+pub use ids::{IdInfo, id_info};
+pub use scenario::{BackOf, DriveKind, Keys, Scenario, Target, builtin_scenarios};
+pub use system::{NoSystem, System};
 pub use value::{IconRef, Rgba, Value};

@@ -1,0 +1,357 @@
+# Built-in id table: English Windows 11 titles and Segoe Fluent Icons code points (the built-in
+# icon fallback). Where a glyph was uncertain a generic one is used.
+
+[[id]]
+name = "more_options"
+title = "Show more options"
+glyph = "E712"
+
+[[id]]
+name = "pin"
+title = "Pin"
+glyph = "E718"
+
+[[id]]
+name = "unpin"
+title = "Unpin"
+glyph = "E77A"
+
+[[id]]
+name = "settings"
+title = "Settings"
+glyph = "E713"
+
+[[id]]
+name = "task_manager"
+title = "Task Manager"
+glyph = "E9D9"
+
+[[id]]
+name = "copy_path"
+title = "Copy path"
+glyph = "E8C8"
+
+[[id]]
+name = "copy_as_path"
+title = "Copy as path"
+glyph = "E8C8"
+
+[[id]]
+name = "properties"
+title = "Properties"
+glyph = "E946"
+
+[[id]]
+name = "show_hidden_files"
+title = "Show hidden files"
+glyph = "E7B3"
+
+[[id]]
+name = "show_file_extensions"
+title = "File name extensions"
+glyph = "E8A5"
+
+[[id]]
+name = "run_with_powershell"
+title = "Run with PowerShell"
+glyph = "E756"
+
+[[id]]
+name = "go_to"
+title = "Go to"
+glyph = "E72A"
+
+[[id]]
+name = "control_panel"
+title = "Control Panel"
+glyph = "E713"
+
+[[id]]
+name = "terminal"
+title = "Terminal"
+glyph = "E756"
+
+[[id]]
+name = "command_prompt"
+title = "Command Prompt"
+glyph = "E756"
+
+[[id]]
+name = "windows_powershell"
+title = "Windows PowerShell"
+glyph = "E756"
+
+[[id]]
+name = "windows_terminal"
+title = "Windows Terminal"
+glyph = "E756"
+
+[[id]]
+name = "taskbar_settings"
+title = "Taskbar settings"
+glyph = "E713"
+
+[[id]]
+name = "exit_explorer"
+title = "Exit Explorer"
+glyph = "E711"
+
+[[id]]
+name = "select_all"
+title = "Select all"
+glyph = "E8B3"
+
+[[id]]
+name = "invert_selection"
+title = "Invert selection"
+glyph = "E8B3"
+
+[[id]]
+name = "select_none"
+title = "Select none"
+glyph = "E8E6"
+
+[[id]]
+name = "new_folder"
+title = "New folder"
+glyph = "E8F4"
+
+[[id]]
+name = "new_file"
+title = "New file"
+glyph = "E7C3"
+
+[[id]]
+name = "folder_options"
+title = "Folder Options"
+glyph = "E713"
+
+[[id]]
+name = "desktop"
+title = "Desktop"
+glyph = "E7F4"
+
+[[id]]
+name = "select"
+title = "Select"
+glyph = "E762"
+
+[[id]]
+name = "run"
+title = "Run"
+glyph = "E768"
+
+[[id]]
+name = "open"
+title = "Open"
+glyph = "E8E5"
+
+[[id]]
+name = "open_with"
+title = "Open with"
+glyph = "E7AC"
+
+[[id]]
+name = "edit"
+title = "Edit"
+glyph = "E70F"
+
+[[id]]
+name = "print"
+title = "Print"
+glyph = "E749"
+
+[[id]]
+name = "cast_to_device"
+title = "Cast to Device"
+glyph = "E7F4"
+
+[[id]]
+name = "share"
+title = "Share"
+glyph = "E72D"
+
+[[id]]
+name = "give_access_to"
+title = "Give access to"
+glyph = "E716"
+
+[[id]]
+name = "restore_previous_versions"
+title = "Restore previous versions"
+glyph = "E81C"
+
+[[id]]
+name = "send_to"
+title = "Send to"
+glyph = "E724"
+
+[[id]]
+name = "cut"
+title = "Cut"
+glyph = "E8C6"
+
+[[id]]
+name = "copy"
+title = "Copy"
+glyph = "E8C8"
+
+[[id]]
+name = "create_shortcut"
+title = "Create shortcut"
+glyph = "E71B"
+
+[[id]]
+name = "delete"
+title = "Delete"
+glyph = "E74D"
+
+[[id]]
+name = "rename"
+title = "Rename"
+glyph = "E8AC"
+
+[[id]]
+name = "pin_to_start"
+title = "Pin to Start"
+glyph = "E718"
+
+[[id]]
+name = "pin_to_taskbar"
+title = "Pin to taskbar"
+glyph = "E718"
+
+[[id]]
+name = "pin_to_quick_access"
+title = "Pin to Quick access"
+glyph = "E718"
+
+[[id]]
+name = "set_as_desktop_background"
+title = "Set as desktop background"
+glyph = "E91B"
+
+[[id]]
+name = "rotate_left"
+title = "Rotate left"
+glyph = "E7AD"
+
+[[id]]
+name = "rotate_right"
+title = "Rotate right"
+glyph = "E7AD"
+
+[[id]]
+name = "open_powershell_window_here"
+title = "Open PowerShell window here"
+glyph = "E756"
+
+[[id]]
+name = "open_in_new_window"
+title = "Open in new window"
+glyph = "E8A7"
+
+[[id]]
+name = "include_in_library"
+title = "Include in library"
+glyph = "E8F1"
+
+[[id]]
+name = "map_network_drive"
+title = "Map network drive..."
+glyph = "E8CE"
+
+[[id]]
+name = "disconnect_network_drive"
+title = "Disconnect network drive..."
+glyph = "E8CE"
+
+[[id]]
+name = "format"
+title = "Format..."
+glyph = "EDA2"
+
+[[id]]
+name = "eject"
+title = "Eject"
+glyph = "F847"
+
+[[id]]
+name = "view"
+title = "View"
+glyph = "E890"
+
+[[id]]
+name = "sort_by"
+title = "Sort by"
+glyph = "E8CB"
+
+[[id]]
+name = "group_by"
+title = "Group by"
+glyph = "E8FD"
+
+[[id]]
+name = "refresh"
+title = "Refresh"
+glyph = "E72C"
+
+[[id]]
+name = "customize_this_folder"
+title = "Customize this folder..."
+glyph = "E8B7"
+
+[[id]]
+name = "paste"
+title = "Paste"
+glyph = "E77F"
+
+[[id]]
+name = "undo"
+title = "Undo"
+glyph = "E7A7"
+
+[[id]]
+name = "open_in_terminal"
+title = "Open in Terminal"
+glyph = "E756"
+
+[[id]]
+name = "new"
+title = "New"
+glyph = "E710"
+
+[[id]]
+name = "display_settings"
+title = "Display settings"
+glyph = "E7F4"
+
+[[id]]
+name = "personalize"
+title = "Personalize"
+glyph = "E771"
+
+[[id]]
+name = "toolbars"
+title = "Toolbars"
+glyph = "E700"
+
+[[id]]
+name = "search"
+title = "Search"
+glyph = "E721"
+
+[[id]]
+name = "show_task_view_button"
+title = "Show Task View button"
+glyph = "E7C4"
+
+[[id]]
+name = "lock_all_taskbars"
+title = "Lock all taskbars"
+glyph = "E72E"
+
+[[id]]
+name = "empty_recycle_bin"
+title = "Empty Recycle Bin"
+glyph = "E74D"
