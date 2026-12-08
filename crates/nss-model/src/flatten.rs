@@ -36,6 +36,17 @@ pub(crate) type Resolver<'a> = dyn FnMut(&Path, &Import) -> Option<(PathBuf, Roo
 /// key). Sections and imports are reported before the walk descends into them.
 pub(crate) type Visitor<'a> = dyn FnMut(&Path, &Entry, &[String]) + 'a;
 
+/// Marks where the walk goes into (`Enter`) and comes back out of (`Leave`) the
+/// children of an entry: a section block, a menu body, or a followed import's
+/// top-level entries. Both carry the entry whose children they bracket.
+pub(crate) enum Scope<'e> {
+    Enter(&'e Entry),
+    Leave(&'e Entry),
+}
+
+/// Receives [`Scope`] events; only [`walk_tree`] reports them.
+pub(crate) type ScopeHook<'a> = dyn FnMut(Scope) + 'a;
+
 /// The one import walk shared by `flatten_project` and the outline.
 ///
 /// Visits `root` (written in `file`) in source order. An import is followed
@@ -45,23 +56,56 @@ pub(crate) type Visitor<'a> = dyn FnMut(&Path, &Entry, &[String]) + 'a;
 /// guard), and the stack never exceeds [`MAX_IMPORT_DEPTH`] files. Language
 /// imports are reported but never followed.
 pub(crate) fn walk_imports(file: &Path, root: &Root, resolve: &mut Resolver, visit: &mut Visitor) {
-    let mut walk = ImportWalk {
+    ImportWalk {
         stack: vec![key_of(file)],
         prefix: Vec::new(),
         resolve,
         visit,
-    };
-    walk.entries(file, root.entries());
+        scope: None,
+    }
+    .entries(file, root.entries());
 }
 
-struct ImportWalk<'a, 'r, 'v> {
+/// [`walk_imports`] that also descends into menu bodies and reports [`Scope`]
+/// events, so a caller can rebuild the tree: the entries of a followed import
+/// are bracketed by the import entry's `Enter`/`Leave`.
+pub(crate) fn walk_tree(
+    file: &Path,
+    root: &Root,
+    resolve: &mut Resolver,
+    visit: &mut Visitor,
+    scope: &mut ScopeHook,
+) {
+    ImportWalk {
+        stack: vec![key_of(file)],
+        prefix: Vec::new(),
+        resolve,
+        visit,
+        scope: Some(scope),
+    }
+    .entries(file, root.entries());
+}
+
+struct ImportWalk<'a, 'r, 'v, 's> {
     stack: Vec<std::ffi::OsString>,
     prefix: Vec<String>,
     resolve: &'a mut Resolver<'r>,
     visit: &'a mut Visitor<'v>,
+    /// `Some` only for [`walk_tree`], which also enters menu bodies.
+    scope: Option<&'a mut ScopeHook<'s>>,
 }
 
-impl ImportWalk<'_, '_, '_> {
+impl ImportWalk<'_, '_, '_, '_> {
+    fn scoped(&mut self, entry: &Entry, file: &Path, children: Vec<Entry>) {
+        if let Some(s) = self.scope.as_mut() {
+            s(Scope::Enter(entry));
+        }
+        self.entries(file, children.into_iter());
+        if let Some(s) = self.scope.as_mut() {
+            s(Scope::Leave(entry));
+        }
+    }
+
     fn entries(&mut self, file: &Path, entries: impl Iterator<Item = Entry>) {
         for entry in entries {
             (self.visit)(file, &entry, &self.prefix);
@@ -69,16 +113,19 @@ impl ImportWalk<'_, '_, '_> {
                 Entry::Section(s) => {
                     let n = self.prefix.len();
                     self.prefix.extend(s.key());
-                    self.entries(file, s.children().into_iter());
+                    self.scoped(&entry, file, s.children());
                     self.prefix.truncate(n);
                 }
-                Entry::Import(imp) if !imp.is_lang() => self.follow(file, imp),
+                Entry::Menu(m) if self.scope.is_some() => {
+                    self.scoped(&entry, file, m.body());
+                }
+                Entry::Import(imp) if !imp.is_lang() => self.follow(file, imp, &entry),
                 _ => {}
             }
         }
     }
 
-    fn follow(&mut self, file: &Path, imp: &Import) {
+    fn follow(&mut self, file: &Path, imp: &Import, entry: &Entry) {
         if self.stack.len() >= MAX_IMPORT_DEPTH {
             return;
         }
@@ -90,7 +137,7 @@ impl ImportWalk<'_, '_, '_> {
             return;
         }
         self.stack.push(key);
-        self.entries(&target, root.entries());
+        self.scoped(entry, &target, root.entries().collect());
         self.stack.pop();
     }
 }
@@ -120,12 +167,7 @@ pub fn flatten_project(project: &Project, section: &str) -> Vec<ProjectAssign> {
     walk_imports(
         &shell.path,
         &Root::parse(&shell.text).0,
-        &mut |from, imp| {
-            let literal = imp.path_literal()?;
-            let to = resolve_import(from.parent()?, &literal)?;
-            let sf = project.file(&to)?;
-            Some((sf.path.clone(), Root::parse(&sf.text).0))
-        },
+        &mut project_resolver(project),
         &mut |file, entry, prefix| {
             let mut flat = Vec::new();
             collect(entry, prefix, section, &mut flat);
@@ -136,6 +178,18 @@ pub fn flatten_project(project: &Project, section: &str) -> Vec<ProjectAssign> {
         },
     );
     out
+}
+
+/// Resolves imports against the project's in-memory files.
+pub(crate) fn project_resolver(
+    project: &Project,
+) -> impl FnMut(&Path, &Import) -> Option<(PathBuf, Root)> + '_ {
+    |from, imp| {
+        let literal = imp.path_literal()?;
+        let to = resolve_import(from.parent()?, &literal)?;
+        let sf = project.file(&to)?;
+        Some((sf.path.clone(), Root::parse(&sf.text).0))
+    }
 }
 
 fn collect(entry: &Entry, prefix: &[String], section: &str, out: &mut Vec<FlatAssign>) {

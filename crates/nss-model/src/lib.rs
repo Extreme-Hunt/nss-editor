@@ -7,6 +7,7 @@ pub mod edit;
 pub mod edit_entries;
 pub mod flatten;
 pub mod literal;
+pub mod outline;
 pub mod project;
 pub mod schema;
 

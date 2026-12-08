@@ -1,0 +1,166 @@
+use nss_model::Root;
+use nss_model::outline::*;
+use nss_model::project::Project;
+use std::path::{Path, PathBuf};
+
+fn outline(text: &str) -> Vec<OutlineNode> {
+    file_outline(Path::new("a.nss"), &Root::parse(text).0)
+}
+
+fn label_of(text: &str) -> String {
+    outline(text).remove(0).label
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dst = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dst);
+        } else {
+            std::fs::copy(e.path(), dst).unwrap();
+        }
+    }
+}
+
+#[test]
+fn labels() {
+    assert_eq!(label_of("item(title='&Copy')"), "&Copy");
+    assert_eq!(
+        label_of("item(title=title.more_options)"),
+        "title.more_options"
+    );
+    assert_eq!(label_of("item(image=\\uE10F)"), "\\uE10F");
+    assert_eq!(label_of("item(title='T' image=\\uE10F)"), "T");
+    assert_eq!(label_of("separator"), "separator");
+    assert_eq!(
+        label_of("modify(find='send to' menu=title.more_options)"),
+        "modify: send to"
+    );
+    assert_eq!(label_of("remove(where=sel.count>1)"), "remove: sel.count>1");
+    assert_eq!(
+        label_of("remove(where=sel.count  >\n 1)"),
+        "remove: sel.count > 1"
+    );
+    assert_eq!(label_of("$x = 1"), "$x");
+    assert_eq!(label_of("@a, b = 'x'"), "@a, b");
+    assert_eq!(label_of("theme{ name='x' }"), "theme");
+    assert_eq!(label_of("settings.tip.enabled = 1"), "settings.tip.enabled");
+    assert_eq!(label_of("import 'imports/x.nss'"), "import imports/x.nss");
+    let long = "x".repeat(80);
+    let l = label_of(&format!("item(title='{long}')"));
+    assert_eq!(l.chars().count(), 60);
+    assert!(l.ends_with('…'));
+}
+
+#[test]
+fn kinds() {
+    let o = outline(
+        "item(title='a')\nmenu(title='m'){}\nseparator\nmodify(find='f')\nremove(where=1)\ntheme{}\nx = 1\n$v = 1\n@i = 'p'\nimport 'a'\n",
+    );
+    let kinds: Vec<_> = o.iter().map(|n| n.kind).collect();
+    use OutlineKind::*;
+    assert_eq!(
+        kinds,
+        [
+            Item, Menu, Separator, Modify, Remove, Section, Assign, Variable, Image, Import
+        ]
+    );
+}
+
+#[test]
+fn menu_children_and_ranges() {
+    let text = "// c\nmenu(title='M'){\n  // inner\n  item(title='A')\n  separator\n  menu(title='N'){ item(title='B') }\n}\n";
+    let o = outline(text);
+    assert_eq!(o.len(), 1);
+    let m = &o[0];
+    assert_eq!(m.kind, OutlineKind::Menu);
+    assert_eq!(
+        &text[m.range],
+        "menu(title='M'){\n  // inner\n  item(title='A')\n  separator\n  menu(title='N'){ item(title='B') }\n}"
+    );
+    let labels: Vec<_> = m.children.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["A", "separator", "N"]);
+    assert_eq!(&text[m.children[0].range], "item(title='A')");
+    assert_eq!(m.children[2].children[0].label, "B");
+}
+
+#[test]
+fn section_children() {
+    let o = outline("theme{ a=1 b{ c=2 } }");
+    let labels: Vec<_> = o[0].children.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["a", "b"]);
+    assert_eq!(o[0].children[1].children[0].label, "c");
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    std::fs::write(dir.join(name), text).unwrap();
+}
+
+#[test]
+fn project_splices_imports_in_place_and_in_menus() {
+    let td = tempfile::tempdir().unwrap();
+    write(
+        td.path(),
+        "part.nss",
+        "item(title='P1')\nitem(title='P2')\n",
+    );
+    write(td.path(), "top.nss", "menu(title='T'){}\n");
+    write(
+        td.path(),
+        "cyc.nss",
+        "import 'shell.nss'\nitem(title='C')\n",
+    );
+    write(
+        td.path(),
+        "shell.nss",
+        "item(title='first')\nimport 'top.nss'\nmenu(title='M'){\n item(title='in')\n import 'part.nss'\n item(title='after')\n}\nimport 'cyc.nss'\nimport 'missing.nss'\n$v = 1\n",
+    );
+    let p = Project::open(td.path()).unwrap();
+    let o = project_outline(&p);
+    let top: Vec<_> = o.menus.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(top, ["first", "T", "M", "C"]);
+    let m = &o.menus[2];
+    let kids: Vec<_> = m.children.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(kids, ["in", "P1", "P2", "after"]);
+    assert!(m.children[1].file.ends_with("part.nss"));
+    assert_eq!(o.variables.len(), 1);
+}
+
+#[test]
+fn project_outline_on_user_fixture() {
+    let td = tempfile::tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user"),
+        td.path(),
+    );
+    let p = Project::open(td.path()).unwrap();
+    let o = project_outline(&p);
+    let dev = o
+        .menus
+        .iter()
+        .find(|n| n.label == "&Develop")
+        .expect("&Develop menu");
+    assert!(dev.file.ends_with("develop.nss"));
+    let kids: Vec<_> = dev.children.iter().map(|c| c.label.as_str()).collect();
+    assert!(
+        kids.contains(&"editors") && kids.contains(&"git"),
+        "{kids:?}"
+    );
+    assert!(!o.rules.is_empty());
+    assert!(o.rules.iter().all(|r| r.file.ends_with("modify.nss")));
+    let theme: Vec<PathBuf> = o.theme.iter().map(|n| n.file.clone()).collect();
+    assert!(theme.iter().any(|f| f.ends_with("theme.nss")));
+    assert!(
+        theme
+            .iter()
+            .any(|f| f.ends_with("catppuccin-macchiato-blue.nss"))
+    );
+    assert!(
+        !theme
+            .iter()
+            .any(|f| f.ends_with("catppuccin-mocha-blue.nss"))
+    );
+    assert!(!o.settings.is_empty());
+}

@@ -1,0 +1,205 @@
+//! Outline trees for the editor's left panel: one per file, and one for the
+//! whole project with imports spliced in where they are written.
+
+use crate::ast::{Entry, PropValue, Root};
+use crate::flatten::{Resolver, Scope, project_resolver, walk_tree};
+use crate::literal::{LiteralValue, literal_value};
+use crate::project::Project;
+use rowan::TextRange;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlineKind {
+    Item,
+    Menu,
+    Separator,
+    Modify,
+    Remove,
+    Section,
+    Assign,
+    Variable,
+    Image,
+    Import,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutlineNode {
+    pub kind: OutlineKind,
+    pub label: String,
+    pub file: PathBuf,
+    /// The entry's syntax range, without attached comments.
+    pub range: TextRange,
+    pub children: Vec<OutlineNode>,
+}
+
+/// The project outline, grouped by what the user is looking for.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectOutline {
+    /// Menus, items and separators, in import order.
+    pub menus: Vec<OutlineNode>,
+    /// `modify` and `remove` rules.
+    pub rules: Vec<OutlineNode>,
+    pub variables: Vec<OutlineNode>,
+    pub images: Vec<OutlineNode>,
+    /// `theme` sections and assignments.
+    pub theme: Vec<OutlineNode>,
+    /// `settings` and every other section, assignment or stray syntax error.
+    /// Imports are spliced away, so they never appear here.
+    pub settings: Vec<OutlineNode>,
+}
+
+const MAX_LABEL_CHARS: usize = 60;
+
+/// Outline of one file. Imports are shown as nodes, not followed.
+pub fn file_outline(path: &Path, root: &Root) -> Vec<OutlineNode> {
+    build(path, root, &mut |_, _| None)
+}
+
+/// Outline of everything reachable from `shell.nss`, using the project's
+/// in-memory text. An import splices the target's nodes in its place, as
+/// children of the enclosing menu or section when it sits inside one.
+pub fn project_outline(project: &Project) -> ProjectOutline {
+    let start = project.root.join("shell.nss");
+    let Some(shell) = project.file(&start) else {
+        return ProjectOutline::default();
+    };
+    let nodes = build(
+        &shell.path,
+        &Root::parse(&shell.text).0,
+        &mut project_resolver(project),
+    );
+    let mut out = ProjectOutline::default();
+    for node in nodes {
+        let bucket = match node.kind {
+            OutlineKind::Item | OutlineKind::Menu | OutlineKind::Separator => &mut out.menus,
+            OutlineKind::Modify | OutlineKind::Remove => &mut out.rules,
+            OutlineKind::Variable => &mut out.variables,
+            OutlineKind::Image => &mut out.images,
+            OutlineKind::Section | OutlineKind::Assign if first_key(&node) == "theme" => {
+                &mut out.theme
+            }
+            OutlineKind::Section | OutlineKind::Assign | OutlineKind::Error => &mut out.settings,
+            // Followed imports are already spliced; the rest (language files,
+            // unresolved paths) are diagnostics' business.
+            OutlineKind::Import => continue,
+        };
+        bucket.push(node);
+    }
+    out
+}
+
+fn first_key(node: &OutlineNode) -> &str {
+    node.label.split('.').next().unwrap_or_default()
+}
+
+/// Rebuilds the tree from the shared walk's events. `frames` holds the node
+/// lists being filled, innermost last.
+fn build(file: &Path, root: &Root, resolve: &mut Resolver) -> Vec<OutlineNode> {
+    let frames: RefCell<Vec<Vec<OutlineNode>>> = RefCell::new(vec![Vec::new()]);
+    walk_tree(
+        file,
+        root,
+        resolve,
+        &mut |file, entry, _| {
+            let node = node_of(file, entry);
+            frames.borrow_mut().last_mut().unwrap().push(node);
+        },
+        &mut |scope| {
+            let mut frames = frames.borrow_mut();
+            match scope {
+                Scope::Enter(Entry::Import(_)) => {
+                    // The import node was just pushed; its contents replace it.
+                    frames.last_mut().unwrap().pop();
+                    frames.push(Vec::new());
+                }
+                Scope::Enter(_) => frames.push(Vec::new()),
+                Scope::Leave(entry) => {
+                    let children = frames.pop().unwrap();
+                    let parent = frames.last_mut().unwrap();
+                    match entry {
+                        Entry::Import(_) => parent.extend(children),
+                        _ => parent.last_mut().unwrap().children = children,
+                    }
+                }
+            }
+        },
+    );
+    frames.into_inner().pop().unwrap_or_default()
+}
+
+fn node_of(file: &Path, entry: &Entry) -> OutlineNode {
+    let (kind, label) = match entry {
+        Entry::Item(_) => (
+            OutlineKind::Item,
+            first_text(entry, &["title", "image"]).unwrap_or_else(|| "item".into()),
+        ),
+        Entry::Menu(_) => (
+            OutlineKind::Menu,
+            first_text(entry, &["title", "image"]).unwrap_or_else(|| "menu".into()),
+        ),
+        Entry::Separator(_) => (OutlineKind::Separator, "separator".into()),
+        Entry::Modify(_) => (
+            OutlineKind::Modify,
+            tagged("modify", first_text(entry, &["find", "where"])),
+        ),
+        Entry::Remove(_) => (
+            OutlineKind::Remove,
+            tagged("remove", first_text(entry, &["where", "find"])),
+        ),
+        Entry::Section(s) => (OutlineKind::Section, s.key().join(".")),
+        Entry::Assign(a) => (OutlineKind::Assign, a.key().join(".")),
+        Entry::VarDecl(v) => (OutlineKind::Variable, format!("${}", v.name())),
+        Entry::ImageDecl(i) => (OutlineKind::Image, format!("@{}", i.names().join(", "))),
+        Entry::Import(i) => (
+            OutlineKind::Import,
+            i.path_literal()
+                .map_or_else(|| "import".into(), |p| format!("import {p}")),
+        ),
+        Entry::Error(n) => (OutlineKind::Error, collapse(&n.text().to_string())),
+    };
+    OutlineNode {
+        kind,
+        label: truncate(label),
+        file: file.to_path_buf(),
+        range: entry.syntax().text_range(),
+        children: Vec::new(),
+    }
+}
+
+fn tagged(tag: &str, text: Option<String>) -> String {
+    match text {
+        Some(t) => format!("{tag}: {t}"),
+        None => tag.to_string(),
+    }
+}
+
+/// The first of `props` (canonical names) that is present with a value: a
+/// string literal's content, else the value as written with whitespace collapsed.
+fn first_text(entry: &Entry, props: &[&str]) -> Option<String> {
+    props.iter().find_map(|name| {
+        let prop = entry.prop(name)?;
+        let text = prop.value_text()?;
+        match prop.value() {
+            PropValue::Expr(n) => match literal_value(&n) {
+                Some(LiteralValue::Str(s)) => Some(s),
+                _ => Some(collapse(&text)),
+            },
+            _ => Some(collapse(&text)),
+        }
+    })
+}
+
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn truncate(label: String) -> String {
+    if label.chars().count() <= MAX_LABEL_CHARS {
+        return label;
+    }
+    let mut out: String = label.chars().take(MAX_LABEL_CHARS - 1).collect();
+    out.push('…');
+    out
+}
