@@ -12,6 +12,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_system_font_provider::SystemFontProvider;
 use nss_editor::app::App;
 use nss_editor::workspace::FsChange;
+use nss_eval::FakeSystem;
 
 pub type H = Harness<'static, App>;
 
@@ -28,11 +29,16 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// A harness running `App::show` for a project folder.
+/// A harness running `App::show` for a project folder. The preview evaluates against an
+/// empty `FakeSystem`, never the real machine.
 pub fn harness(root: &Path) -> H {
-    let app = App::new(Some(root.to_path_buf()), None);
+    let mut app = App::new(Some(root.to_path_buf()), None);
+    app.set_system(Box::new(FakeSystem::new()));
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
+        // A refresh now also rebuilds the preview (~100 ms in a debug build), so the frame
+        // after one can outlast the refresh debounce and `run` needs a few more steps to settle.
+        .with_max_steps(8)
         .with_context_setup(|ctx| {
             // eframe's default font fallback; egui's bundled font has no `●`.
             ctx.add_font_provider(Arc::new(SystemFontProvider::new()));

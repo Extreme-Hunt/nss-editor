@@ -1,0 +1,729 @@
+//! The live menu preview: the scenario bar, then the simulated context menu painted from a
+//! [`DrawList`] with egui shapes, then the preview's notes.
+//!
+//! Each frame: the row under the pointer is found on last frame's draw list (so a hover acts in
+//! the same frame), the open submenu chain follows it after `settings.showdelay`, the chain is
+//! laid out again only when it (or the build, fonts or visible area) changed, and every row gets
+//! a labelled `Response` for clicks, tooltips and accessibility.
+
+use std::time::Instant;
+
+use eframe::egui::accesskit::Role;
+use eframe::egui::text::CCursor;
+use eframe::egui::{
+    self, Color32, Context, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Sense, Shape,
+    Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo,
+};
+use nss_eval::{Rgba, System};
+use nss_preview::{
+    CHEVRON_W, DrawList, FontSpec, IconSource, NodeKind, NodePath, PRect, Row, SUBMENU_OVERLAP,
+    TextMeasure, VisState, layout_with_icons,
+};
+use nss_preview::{PreviewEnv, ResolvedTheme};
+
+use crate::app::{App, Selection};
+use crate::fonts::{FontIndex, ensure_font};
+use crate::icons::{IconCache, builtin_glyph};
+use crate::preview_state::{FontsPending, LayoutKey, PreviewState, node_at};
+use crate::ui::scenario_bar;
+
+/// Space around the root panel inside the preview area.
+const MARGIN: f32 = 16.0;
+const CHEVRON: char = '\u{E76C}';
+const CHECKMARK: char = '\u{E73E}';
+const RADIO: char = '\u{E915}';
+const MAX_NOTES_SHOWN: usize = 4;
+
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    scenario_bar::show(app, ui);
+    ui.separator();
+    if app.preview.tree.is_none() {
+        ui.weak("No project open");
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let delay = app.show_delay.unwrap_or(app.preview.show_delay);
+    let pending = FontsPending(app.system.as_ref());
+    let system: &dyn System = if app.preview.is_provisional() {
+        &pending
+    } else {
+        app.system.as_ref()
+    };
+    let p = &mut app.preview;
+    let fonts = resolve_fonts(&ctx, p);
+    // Bottom-up, so the notes take what they need and the menu fills exactly the rest: the
+    // panel's size never depends on an estimate of the notes' height.
+    let click = ui
+        .with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            notes(ui, &p.notes);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.scope_builder(UiBuilder::new().accessibility_label("Preview"), |ui| {
+                    egui::ScrollArea::both()
+                        .id_salt("nss_preview_scroll")
+                        .auto_shrink(false)
+                        .show_viewport(ui, |ui, viewport| {
+                            let input = FrameInput {
+                                viewport,
+                                delay,
+                                now: Instant::now(),
+                            };
+                            paint_menu(ui, p, &mut app.icons, system, &fonts, &input)
+                        })
+                        .inner
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner;
+    if let Some(path) = click {
+        clicked(app, &path);
+    }
+}
+
+/// The preview's notes, small, under the menu (called in a bottom-up layout); past
+/// [`MAX_NOTES_SHOWN`] the rest are behind a hover.
+fn notes(ui: &mut egui::Ui, notes: &[String]) {
+    if notes.len() > MAX_NOTES_SHOWN {
+        let more = notes.len() - MAX_NOTES_SHOWN;
+        ui.small(format!("… and {more} more"))
+            .on_hover_text(notes[MAX_NOTES_SHOWN..].join("\n"));
+    }
+    for note in notes.iter().take(MAX_NOTES_SHOWN).rev() {
+        ui.small(note);
+    }
+}
+
+/// Click-to-select: an entry selects its source; a system item selects the last rule that
+/// modified it, or names itself in the status bar.
+fn clicked(app: &mut App, path: &NodePath) {
+    let Some(tree) = &app.preview.tree else {
+        return;
+    };
+    let Some(node) = node_at(tree, path) else {
+        return;
+    };
+    let target = node
+        .source
+        .clone()
+        .or_else(|| node.modified_by.last().cloned());
+    match target {
+        Some(src) => {
+            app.status_note = None;
+            app.select(Selection {
+                file: src.file,
+                range: src.range,
+            });
+        }
+        None => {
+            let id = node.sys_id.clone().unwrap_or_else(|| node.title.clone());
+            app.status_note = Some(format!("system item: {id}"));
+        }
+    }
+}
+
+struct FrameInput {
+    /// The visible part of the scroll content, in content coordinates.
+    viewport: Rect,
+    delay: std::time::Duration,
+    now: Instant,
+}
+
+/// The egui families the preview draws with.
+struct Fonts {
+    text: FontFamily,
+    /// Segoe Fluent Icons or MDL2 (or the theme's `image.glyph`), when installed and loaded.
+    glyph: Option<FontFamily>,
+}
+
+/// The theme's font and the glyph font, once the font index is ready and egui has them;
+/// until then (and in tests, which never scan) the default proportional font.
+fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
+    let fallback = Fonts {
+        text: FontFamily::Proportional,
+        glyph: None,
+    };
+    let (Some(index), Some(theme)) = (FontIndex::ready(), p.theme.as_ref()) else {
+        return fallback;
+    };
+    let (text, note) = ensure_font(ctx, index, &theme.font_name);
+    let text = usable(ctx, text).unwrap_or(FontFamily::Proportional);
+    let mut glyph_names: Vec<String> = theme.glyph_font.iter().cloned().collect();
+    glyph_names.extend(["Segoe Fluent Icons".into(), "Segoe MDL2 Assets".into()]);
+    let glyph = index.glyph_font().and_then(|_| {
+        glyph_names
+            .iter()
+            .filter(|n| index.find(n).is_some())
+            .find_map(|n| match ensure_font(ctx, index, n) {
+                (f, None) => usable(ctx, f),
+                _ => None,
+            })
+    });
+    if let Some(note) = note {
+        p.add_note(note);
+    }
+    Fonts { text, glyph }
+}
+
+/// `family` once egui has it (a font registered this frame becomes active next frame).
+fn usable(ctx: &Context, family: FontFamily) -> Option<FontFamily> {
+    if !matches!(family, FontFamily::Name(_)) || ctx.fonts(|f| f.families().contains(&family)) {
+        return Some(family);
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    None
+}
+
+/// [`TextMeasure`] with egui's fonts, in points.
+struct EguiMeasure {
+    ctx: Context,
+    family: FontFamily,
+}
+
+impl EguiMeasure {
+    fn id(&self, font: &FontSpec) -> FontId {
+        FontId::new(font.size, self.family.clone())
+    }
+}
+
+impl TextMeasure for EguiMeasure {
+    fn width(&self, text: &str, font: &FontSpec) -> f32 {
+        let id = self.id(font);
+        self.ctx.fonts_mut(|f| {
+            f.layout_no_wrap(text.to_owned(), id, Color32::WHITE)
+                .size()
+                .x
+        })
+    }
+
+    fn line_height(&self, font: &FontSpec) -> f32 {
+        let id = self.id(font);
+        self.ctx.fonts_mut(|f| f.row_height(&id))
+    }
+}
+
+fn color(c: Rgba) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+fn rect(r: PRect, offset: Vec2) -> Rect {
+    Rect::from_min_size(Pos2::new(r.x, r.y) + offset, Vec2::new(r.w, r.h))
+}
+
+fn radius(px: f32) -> CornerRadius {
+    CornerRadius::same(px.clamp(0.0, 64.0) as u8)
+}
+
+/// Rows the user can act on: never separators, labels or disabled rows.
+fn actionable(row: &Row) -> bool {
+    row.kind != NodeKind::Separator && row.state == VisState::Normal
+}
+
+/// The topmost panel under `pos` and the actionable row there.
+fn hit_row(list: &DrawList, pos: Pos2) -> Option<(usize, &Row)> {
+    let pi = list
+        .panels
+        .iter()
+        .rposition(|p| p.rect.contains(pos.x, pos.y))?;
+    let row = list.panels[pi]
+        .rows
+        .iter()
+        .find(|r| r.rect.contains(pos.x, pos.y))?;
+    actionable(row).then_some((pi, row))
+}
+
+/// Hover → open chain: the row under the pointer, held for the show delay, opens its submenu
+/// (or, for an item, closes the panels deeper than its own). The selection's pinned chain
+/// stays open when the new chain leads into it.
+fn update_hover(p: &mut PreviewState, pointer: Option<Pos2>, input: &FrameInput, ctx: &Context) {
+    let under = p
+        .drawn
+        .as_ref()
+        .zip(pointer)
+        .and_then(|((_, list), pos)| hit_row(list, pos))
+        .map(|(pi, row)| (pi, row.path.clone(), row.kind));
+    let path = under.as_ref().map(|u| u.1.clone());
+    if path != p.hover {
+        p.hover = path;
+        p.hover_since = Some(input.now);
+        p.hover_applied = false;
+    }
+    let Some((panel, path, kind)) = under else {
+        return;
+    };
+    if p.hover_applied {
+        return;
+    }
+    let since = p.hover_since.unwrap_or(input.now);
+    let elapsed = input.now.saturating_duration_since(since);
+    if elapsed < input.delay {
+        ctx.request_repaint_after(input.delay - elapsed);
+        return;
+    }
+    let mut chain: Vec<NodePath> = p.open.iter().take(panel).cloned().collect();
+    if kind == NodeKind::Menu {
+        chain.push(path);
+    }
+    if p.pinned.starts_with(&chain) {
+        chain = p.pinned.clone();
+    }
+    p.open = chain;
+    p.hover_applied = true;
+}
+
+/// Keeps submenu panels inside `view`: a panel that would leave it opens on the other side of
+/// its parent, or is clamped; one that would run off the bottom moves up.
+fn place(list: &mut DrawList, view: Rect) {
+    let mut went_left = list.theme.rtl;
+    let mut parent_dy = 0.0;
+    for i in 1..list.panels.len() {
+        let parent = list.panels[i - 1].rect;
+        let panel = &list.panels[i];
+        let (w, h) = (panel.rect.w, panel.rect.h);
+        let right = parent.x + parent.w - SUBMENU_OVERLAP;
+        let left = parent.x - w + SUBMENU_OVERLAP;
+        let fits = |x: f32| x >= view.min.x && x + w <= view.max.x;
+        let (first, second) = if went_left {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let x = if fits(first) {
+            first
+        } else if fits(second) {
+            second
+        } else {
+            first.clamp(view.min.x, (view.max.x - w).max(view.min.x))
+        };
+        let mut y = panel.rect.y + parent_dy;
+        if y + h > view.max.y {
+            y = (view.max.y - h).max(view.min.y);
+        }
+        let (dx, dy) = (x - panel.rect.x, y - panel.rect.y);
+        let panel = &mut list.panels[i];
+        panel.rect.x += dx;
+        panel.rect.y += dy;
+        for r in &mut panel.rows {
+            r.rect.x += dx;
+            r.rect.y += dy;
+            if let Some(ir) = &mut r.icon_rect {
+                ir.x += dx;
+                ir.y += dy;
+            }
+        }
+        went_left = x < parent.x;
+        parent_dy = dy;
+    }
+}
+
+/// Lays out (when needed), paints and wires up the menu; returns the clicked row's path.
+fn paint_menu(
+    ui: &mut egui::Ui,
+    p: &mut PreviewState,
+    icons: &mut IconCache,
+    system: &dyn System,
+    fonts: &Fonts,
+    input: &FrameInput,
+) -> Option<NodePath> {
+    let ctx = ui.ctx().clone();
+    let origin = ui.min_rect().min.to_vec2();
+    let pointer = ctx
+        .pointer_hover_pos()
+        .filter(|_| ui.rect_contains_pointer(ui.clip_rect()))
+        .map(|pos| pos - origin);
+    update_hover(p, pointer, input, &ctx);
+
+    let view = input.viewport;
+    let key = LayoutKey {
+        rebuilds: p.rebuild_count(),
+        open: p.open.clone(),
+        font: format!("{:?}", fonts.text),
+        view: [view.min.x, view.min.y, view.max.x, view.max.y].map(|v| v.round() as i32),
+    };
+    if p.drawn.as_ref().is_none_or(|(k, _)| *k != key) {
+        let (Some(tree), Some(theme)) = (&p.tree, &p.theme) else {
+            return None;
+        };
+        let env = PreviewEnv {
+            scenario: p.scenario(),
+            system,
+            theme_dark: theme.dark,
+            image_colors: theme.image_colors,
+        };
+        let measure = EguiMeasure {
+            ctx: ctx.clone(),
+            family: fonts.text.clone(),
+        };
+        let mut list =
+            layout_with_icons(tree, theme, &p.open, (MARGIN, MARGIN), &measure, &mut |n| {
+                tree.image_decl(n, &env)
+            });
+        place(&mut list, view);
+        // A chain that no longer leads through the menus is cut where it breaks.
+        let shown = list.panels.len().saturating_sub(1);
+        let mut key = key;
+        if p.open.len() > shown {
+            p.open.truncate(shown);
+            key.open.truncate(shown);
+        }
+        p.drawn = Some((key, list));
+    }
+    let (_, list) = p.drawn.as_ref()?;
+    let theme = &list.theme;
+
+    // The scroll content: every panel plus its shadow and the margin.
+    let mut extent = Vec2::ZERO;
+    for panel in &list.panels {
+        let pad = theme.shadow.map_or(0.0, |s| s.size + s.offset) + MARGIN;
+        extent = extent.max(Vec2::new(
+            panel.rect.x + panel.rect.w + pad,
+            panel.rect.y + panel.rect.h + pad,
+        ));
+    }
+    ui.expand_to_include_rect(Rect::from_min_size(origin.to_pos2(), extent));
+
+    let painter = ui.painter().clone();
+    let desk = if theme.dark {
+        Color32::from_gray(40)
+    } else {
+        Color32::from_gray(225)
+    };
+    painter.rect_filled(ui.clip_rect(), 0.0, desk);
+
+    let tree = p.tree.as_ref()?;
+    let font_size = list_font_size(theme);
+    let ring = ui.visuals().selection.stroke.color;
+    let mut click = None;
+    for panel in &list.panels {
+        let prect = rect(panel.rect, origin);
+        paint_panel(&painter, prect, theme);
+        for row in &panel.rows {
+            let r = rect(row.rect, origin);
+            if row.kind == NodeKind::Separator {
+                painter.rect_filled(r, 0.0, color(theme.separator.color));
+                continue;
+            }
+            let active = actionable(row)
+                && (p.hover.as_ref() == Some(&row.path) || p.open.contains(&row.path));
+            let selected = p.selected.as_ref() == Some(&row.path);
+            let style = RowStyle {
+                theme,
+                fonts,
+                font_size,
+                active: active || selected,
+                ring: selected.then_some(ring),
+            };
+            paint_row(&painter, r, row, &style, icons, origin);
+
+            let ok = actionable(row);
+            let label = if row.text.is_empty() {
+                "(untitled)".to_string()
+            } else {
+                row.text.clone()
+            };
+            let id = egui::Id::unique(("nss-preview-row", &row.path.0));
+            let sense = if ok { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(r, id, sense);
+            resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ok, &label));
+            let node = node_at(tree, &row.path);
+            let tip = node
+                .and_then(|n| n.tip.clone())
+                .filter(|_| theme.tip.enabled);
+            let reasons = node.map(|n| n.undetermined.clone()).unwrap_or_default();
+            let resp = if tip.is_some() || !reasons.is_empty() {
+                resp.on_hover_ui(|ui| {
+                    if let Some(tip) = &tip {
+                        let c = theme.tip.default;
+                        egui::Frame::new()
+                            .fill(color(c.back))
+                            .inner_margin(4.0)
+                            .show(ui, |ui| ui.colored_label(color(c.text), tip));
+                    }
+                    for why in &reasons {
+                        ui.weak(format!("undetermined: {why}"));
+                    }
+                })
+            } else {
+                resp
+            };
+            if ok && resp.clicked() {
+                click = Some(row.path.clone());
+            }
+            if row.side_effect {
+                let fx = side_effect_rect(r);
+                let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
+                let resp = ui.interact(fx, id, Sense::hover());
+                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "side effect skipped"));
+                resp.on_hover_text("side effect skipped");
+            }
+        }
+    }
+    click
+}
+
+fn list_font_size(theme: &ResolvedTheme) -> f32 {
+    if theme.font_size.is_finite() {
+        theme.font_size.clamp(1.0, 200.0)
+    } else {
+        12.0
+    }
+}
+
+/// Shadow, background (over a checker sample when it is translucent with an effect) and border.
+fn paint_panel(painter: &Painter, r: Rect, theme: &ResolvedTheme) {
+    let rad = theme.border.map_or(0.0, |b| b.radius);
+    if let Some(s) = theme.shadow.filter(|s| s.size > 0.0 && s.color.a > 0) {
+        let base = r.translate(Vec2::splat(s.offset));
+        for i in (1..=3).rev() {
+            let grow = s.size * i as f32 / 3.0;
+            let a = (f32::from(s.color.a) / (i as f32 + 1.0)) as u8;
+            let c = Color32::from_rgba_unmultiplied(s.color.r, s.color.g, s.color.b, a);
+            painter.rect_filled(base.expand(grow), radius(rad + grow), c);
+        }
+    }
+    if theme.background_effect > 0 && theme.background.a < 255 {
+        let checker = painter.with_clip_rect(r.intersect(painter.clip_rect()));
+        const CELL: f32 = 8.0;
+        let (cols, rows) = (
+            (r.width() / CELL).ceil() as i32,
+            (r.height() / CELL).ceil() as i32,
+        );
+        for y in 0..rows.min(512) {
+            for x in 0..cols.min(512) {
+                let gray = if (x + y) % 2 == 0 { 200 } else { 150 };
+                let cell = Rect::from_min_size(
+                    r.min + Vec2::new(x as f32 * CELL, y as f32 * CELL),
+                    Vec2::splat(CELL),
+                );
+                checker.rect_filled(cell, 0.0, Color32::from_gray(gray));
+            }
+        }
+    }
+    painter.rect_filled(r, radius(rad), color(theme.background));
+    if let Some(b) = theme.border.filter(|b| b.size > 0.0) {
+        painter.rect_stroke(
+            r,
+            radius(rad),
+            Stroke::new(b.size, color(b.color)),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+struct RowStyle<'a> {
+    theme: &'a ResolvedTheme,
+    fonts: &'a Fonts,
+    font_size: f32,
+    /// Hovered, the parent of an open submenu, or the selected entry.
+    active: bool,
+    /// The focus ring colour of the selected entry.
+    ring: Option<Color32>,
+}
+
+fn side_effect_rect(r: Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(r.max.x - 14.0, r.center().y - 7.0),
+        Vec2::splat(14.0),
+    )
+}
+
+/// A glyph in the glyph font, or `fallback` in the text font when there is none.
+fn glyph_text(fonts: &Fonts, ch: char, fallback: &str, size: f32) -> (String, FontId) {
+    match &fonts.glyph {
+        Some(f) => (ch.to_string(), FontId::new(size, f.clone())),
+        None => (fallback.to_string(), FontId::new(size, fonts.text.clone())),
+    }
+}
+
+fn paint_row(
+    painter: &Painter,
+    r: Rect,
+    row: &Row,
+    s: &RowStyle,
+    icons: &mut IconCache,
+    origin: Vec2,
+) {
+    let t = s.theme;
+    let rad = radius(t.item_radius);
+    let pick = |c: &nss_preview::StateColors| match (row.state, s.active) {
+        (VisState::Disabled, true) => c.select_disabled,
+        (VisState::Disabled, false) => c.normal_disabled,
+        (_, true) => c.select,
+        (_, false) => c.normal,
+    };
+    let back = color(pick(&t.item_back));
+    if back.a() > 0 {
+        painter.rect_filled(r, rad, back);
+    }
+    let border = color(pick(&t.item_border));
+    if border.a() > 0 {
+        painter.rect_stroke(r, rad, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+    let text_color = color(pick(&t.item_text));
+    let pad = t.item_padding;
+    let font = FontId::new(s.font_size, s.fonts.text.clone());
+
+    // Icon, or the check mark in the icon slot.
+    if let (Some(ir), Some(icon)) = (row.icon_rect, &row.icon) {
+        paint_icon(
+            painter,
+            rect(ir, origin),
+            icon,
+            s,
+            icons,
+            color(pick(&t.symbol)),
+        );
+    }
+    if row.check != 0 {
+        let slot = Rect::from_min_size(
+            Pos2::new(r.min.x + pad.left, r.min.y),
+            Vec2::new(t.image_size.max(12.0), r.height()),
+        );
+        let (ch, fallback) = if row.check == 2 {
+            (RADIO, "●")
+        } else {
+            (CHECKMARK, "✔")
+        };
+        let (text, id) = glyph_text(s.fonts, ch, fallback, s.font_size);
+        let c = color(pick(if row.check == 2 {
+            &t.bullet
+        } else {
+            &t.checkmark
+        }));
+        painter.text(slot.center(), egui::Align2::CENTER_CENTER, text, id, c);
+    }
+
+    // Title, with the mnemonic underlined.
+    let slot = if t.image_enabled {
+        t.image_size + t.image_gap
+    } else {
+        0.0
+    };
+    let text_pos = Pos2::new(r.min.x + pad.left + slot, r.center().y);
+    let galley = painter.layout_no_wrap(row.text.clone(), font.clone(), text_color);
+    let top_left = Pos2::new(text_pos.x, text_pos.y - galley.size().y / 2.0);
+    if let Some(m) = row.mnemonic {
+        let a = galley.pos_from_cursor(CCursor::new(m));
+        let b = galley.pos_from_cursor(CCursor::new(m + 1));
+        if b.min.x > a.min.x {
+            let y = top_left.y + a.max.y - 1.0;
+            painter.line_segment(
+                [
+                    Pos2::new(top_left.x + a.min.x, y),
+                    Pos2::new(top_left.x + b.min.x, y),
+                ],
+                Stroke::new(1.0, text_color),
+            );
+        }
+    }
+    painter.galley(top_left, galley, text_color);
+
+    // Keys, right-aligned before the chevron.
+    let chevron_w = if row.chevron { CHEVRON_W } else { 0.0 };
+    if let Some(keys) = &row.keys {
+        painter.text(
+            Pos2::new(r.max.x - pad.right - chevron_w, r.center().y),
+            egui::Align2::RIGHT_CENTER,
+            keys,
+            font.clone(),
+            text_color,
+        );
+    }
+    if row.chevron {
+        let (text, id) = glyph_text(s.fonts, CHEVRON, "›", s.font_size * 0.8);
+        painter.text(
+            Pos2::new(r.max.x - pad.right - CHEVRON_W / 2.0, r.center().y),
+            egui::Align2::CENTER_CENTER,
+            text,
+            id,
+            color(pick(&t.chevron)),
+        );
+    }
+    if row.dashed {
+        let r = r.shrink(0.5);
+        let path = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+            r.left_top(),
+        ];
+        painter.extend(Shape::dashed_line(
+            &path,
+            Stroke::new(1.0, text_color),
+            3.0,
+            2.0,
+        ));
+    }
+    if row.side_effect {
+        painter.text(
+            side_effect_rect(r).center(),
+            egui::Align2::CENTER_CENTER,
+            "⚠",
+            FontId::proportional(11.0),
+            Color32::from_rgb(230, 160, 0),
+        );
+    }
+    if let Some(ring) = s.ring {
+        painter.rect_stroke(r, rad, Stroke::new(2.0, ring), StrokeKind::Outside);
+    }
+}
+
+fn paint_icon(
+    painter: &Painter,
+    ir: Rect,
+    icon: &IconSource,
+    s: &RowStyle,
+    icons: &mut IconCache,
+    symbol: Color32,
+) {
+    let glyph = match icon {
+        IconSource::Glyph {
+            ch, color: c, font, ..
+        } => Some((*ch, c.map_or(symbol, color), font.as_deref())),
+        IconSource::Builtin(name) => builtin_glyph(name).map(|ch| (ch, symbol, None)),
+        _ => None,
+    };
+    if let Some((ch, c, font)) = glyph {
+        let ctx = painter.ctx();
+        let family = font
+            .zip(FontIndex::ready())
+            .and_then(|(name, index)| match ensure_font(ctx, index, name) {
+                (f, None) => usable(ctx, f),
+                _ => None,
+            })
+            .or_else(|| s.fonts.glyph.clone());
+        match family {
+            Some(f) => {
+                painter.text(
+                    ir.center(),
+                    egui::Align2::CENTER_CENTER,
+                    ch,
+                    FontId::new(ir.height().max(1.0), f),
+                    c,
+                );
+            }
+            None => {
+                // No icon font: a muted box keeps the slot visible.
+                painter.rect_stroke(
+                    ir.shrink(2.0),
+                    2.0,
+                    Stroke::new(1.0, c.gamma_multiply(0.5)),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+        return;
+    }
+    let ppp = painter.ctx().pixels_per_point();
+    let px = (ir.width() * ppp).round().clamp(1.0, 256.0) as u32;
+    let index = FontIndex::ready().unwrap_or_else(FontIndex::empty);
+    if let Some(tex) = icons.get(painter.ctx(), icon, px, index) {
+        painter.image(
+            tex.id(),
+            ir,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+}

@@ -1,0 +1,183 @@
+//! The scenario bar above the preview: which simulated right-click the preview evaluates.
+//! Edits change the current scenario in memory; "Save scenario as…" writes the list.
+
+use eframe::egui::{self, UiBuilder};
+use nss_eval::{BackOf, DriveKind, Scenario, Target};
+
+use crate::app::App;
+
+const TARGETS: [(Target, &str); 19] = [
+    (Target::File, "File"),
+    (Target::Dir, "Folder"),
+    (Target::Drive(DriveKind::Fixed), "Drive (fixed)"),
+    (Target::Drive(DriveKind::Usb), "Drive (USB)"),
+    (Target::Drive(DriveKind::Dvd), "Drive (DVD)"),
+    (Target::Drive(DriveKind::Vhd), "Drive (VHD)"),
+    (Target::Drive(DriveKind::Removable), "Drive (removable)"),
+    (Target::Drive(DriveKind::Remote), "Drive (network)"),
+    (Target::Back(BackOf::Dir), "Folder background"),
+    (Target::Back(BackOf::Drive), "Drive background"),
+    (Target::Back(BackOf::Desktop), "Desktop background"),
+    (Target::Back(BackOf::Namespace), "Namespace background"),
+    (Target::Desktop, "Desktop"),
+    (Target::Taskbar, "Taskbar"),
+    (Target::RecycleBin, "Recycle bin"),
+    (Target::Namespace, "Namespace"),
+    (Target::Computer, "This PC"),
+    (Target::TitleBar, "Title bar"),
+    (Target::Edit, "Text box"),
+];
+
+fn target_name(t: Target) -> &'static str {
+    TARGETS
+        .iter()
+        .find(|(x, _)| *x == t)
+        .map_or("Start", |(_, n)| n)
+}
+
+/// `count` selected paths: the first as typed, the rest named after it.
+fn resize_paths(paths: &mut Vec<String>, count: usize) {
+    if count <= paths.len() {
+        paths.truncate(count);
+        return;
+    }
+    let first = paths.first().cloned().unwrap_or_default();
+    let (dir, name) = match first.rfind(['\\', '/']) {
+        Some(i) => (&first[..=i], &first[i + 1..]),
+        None => ("", first.as_str()),
+    };
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    while paths.len() < count {
+        let n = paths.len() + 1;
+        paths.push(if first.is_empty() {
+            format!(r"C:\item {n}")
+        } else {
+            format!("{dir}{stem} ({n}){ext}")
+        });
+    }
+}
+
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    let root = app.ws.as_ref().map(|ws| ws.root().to_path_buf());
+    let p = &mut app.preview;
+    let mut error = None;
+    ui.scope_builder(UiBuilder::new().accessibility_label("Scenario"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut current = p.current;
+            let label = ui.label("Scenarios");
+            egui::ComboBox::from_id_salt("nss_scenario_pick")
+                .selected_text(p.scenario().name.clone())
+                .show_ui(ui, |ui| {
+                    for (i, s) in p.scenarios.iter().enumerate() {
+                        ui.selectable_value(&mut current, i, &s.name);
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            p.select_scenario(current);
+
+            let mut sc: Scenario = p.scenario().clone();
+            let label = ui.label("Target");
+            egui::ComboBox::from_id_salt("nss_scenario_target")
+                .selected_text(target_name(sc.target))
+                .show_ui(ui, |ui| {
+                    for (t, name) in TARGETS {
+                        ui.selectable_value(&mut sc.target, t, name);
+                    }
+                    ui.selectable_value(&mut sc.target, Target::Start, "Start");
+                })
+                .response
+                .labelled_by(label.id);
+
+            let path_label = ui.label("Path");
+            let mut first = sc.paths.first().cloned().unwrap_or_default();
+            let edit = ui
+                .add(egui::TextEdit::singleline(&mut first).desired_width(220.0))
+                .labelled_by(path_label.id);
+            if edit.changed() {
+                match sc.paths.first_mut() {
+                    Some(slot) => *slot = first,
+                    None if !first.is_empty() => sc.paths.push(first),
+                    None => {}
+                }
+            }
+            let count_label = ui.label("Count");
+            let mut count = sc.paths.len();
+            ui.add(egui::DragValue::new(&mut count).range(0..=64))
+                .labelled_by(count_label.id);
+            resize_paths(&mut sc.paths, count);
+
+            ui.checkbox(&mut sc.keys.shift, "Shift");
+            ui.checkbox(&mut sc.keys.ctrl, "Ctrl");
+            ui.checkbox(&mut sc.keys.alt, "Alt");
+            ui.checkbox(&mut sc.keys.win, "Win");
+            let mode = if sc.dark { "Dark" } else { "Light" };
+            if ui
+                .button(mode)
+                .on_hover_text("Switch the simulated Windows theme")
+                .clicked()
+            {
+                sc.dark = !sc.dark;
+            }
+            ui.checkbox(&mut sc.use_real_paths, "use real paths")
+                .on_hover_text("Answer path checks for the selection from the real disk");
+            p.edit_scenario(sc);
+
+            match &mut p.save_name {
+                None => {
+                    if ui
+                        .add_enabled(root.is_some(), egui::Button::new("Save scenario as…"))
+                        .clicked()
+                    {
+                        p.save_name = Some(p.scenario().name.clone());
+                    }
+                }
+                Some(name) => {
+                    let name_label = ui.label("Name");
+                    let field = ui
+                        .add(egui::TextEdit::singleline(name).desired_width(140.0))
+                        .labelled_by(name_label.id);
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let save = ui.button("Save").clicked() || enter;
+                    let cancel = ui.button("Cancel").clicked();
+                    if save && let Some(root) = &root {
+                        let name = name.clone();
+                        match p.save_as(root, &name) {
+                            Ok(()) => p.save_name = None,
+                            Err(e) => error = Some(e),
+                        }
+                    } else if cancel {
+                        p.save_name = None;
+                    }
+                }
+            }
+        });
+    });
+    if let Some(e) = error {
+        app.status_error = Some(e);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resize_paths;
+
+    #[test]
+    fn extra_paths_are_named_after_the_first() {
+        let mut paths = vec![r"C:\docs\report.txt".to_string()];
+        resize_paths(&mut paths, 3);
+        assert_eq!(
+            paths,
+            [
+                r"C:\docs\report.txt",
+                r"C:\docs\report (2).txt",
+                r"C:\docs\report (3).txt"
+            ]
+        );
+        resize_paths(&mut paths, 1);
+        assert_eq!(paths, [r"C:\docs\report.txt"]);
+    }
+}

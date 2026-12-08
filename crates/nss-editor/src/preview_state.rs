@@ -1,0 +1,411 @@
+//! The live preview's state: the scenarios, the menu tree and theme built for the current one,
+//! and which submenus are open. Building is gated on the workspace's refresh generation, so it
+//! happens after a refresh or a scenario change, never per frame.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use nss_eval::{Scenario, System, Value, load_scenarios, save_scenarios};
+use nss_model::flatten_project;
+use nss_model::literal::{LiteralValue, literal_value};
+use nss_preview::{
+    DrawList, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, ResolvedTheme, build_menu,
+    resolve_theme,
+};
+
+use crate::app::Selection;
+use crate::workspace::Workspace;
+
+/// Submenu hover delay when the project sets no `settings.showdelay`.
+pub const DEFAULT_SHOW_DELAY: Duration = Duration::from_millis(200);
+/// `settings.showdelay`'s schema range, in milliseconds.
+const MAX_SHOW_DELAY_MS: f64 = 4000.0;
+
+pub struct PreviewState {
+    pub scenarios: Vec<Scenario>,
+    pub current: usize,
+    pub tree: Option<MenuTree>,
+    pub theme: Option<ResolvedTheme>,
+    /// The open submenus, outermost first; each is the path of a `Menu` node.
+    pub open: Vec<NodePath>,
+    /// The actionable row under the pointer.
+    pub hover: Option<NodePath>,
+    pub notes: Vec<String>,
+    /// The workspace refresh generation the tree was built from.
+    pub built_for: u64,
+    /// How many times the tree was built.
+    rebuilds: u64,
+    build_time: Duration,
+    /// The scenarios as loaded or last saved, without unsaved edits.
+    pristine: Vec<Scenario>,
+    /// Why `scenarios.toml` could not be loaded; while set, saving moves it aside first.
+    load_error: Option<String>,
+    /// The scenario changed since the last build.
+    dirty: bool,
+    /// Built while the font index was still loading (font checks answered false).
+    provisional: bool,
+    /// `settings.showdelay` of the last build.
+    pub(crate) show_delay: Duration,
+    /// When `hover` last changed, and whether its open chain has been applied.
+    pub(crate) hover_since: Option<Instant>,
+    pub(crate) hover_applied: bool,
+    /// What was last painted, in content coordinates, and what it was laid out for.
+    pub(crate) drawn: Option<(LayoutKey, DrawList)>,
+    /// The selection (and build) the pinned chain was derived from.
+    pinned_for: Option<(Option<Selection>, u64)>,
+    /// The open chain of the selected entry: it stays open while the user hovers elsewhere.
+    pub(crate) pinned: Vec<NodePath>,
+    /// The row of the selected entry.
+    pub(crate) selected: Option<NodePath>,
+    /// Notes the painter adds (fonts); kept across rebuilds.
+    extra_notes: Vec<String>,
+    /// The "Save scenario as…" name prompt, while shown.
+    pub(crate) save_name: Option<String>,
+}
+
+/// What a laid-out [`DrawList`] depends on besides the tree.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LayoutKey {
+    pub rebuilds: u64,
+    pub open: Vec<NodePath>,
+    pub font: String,
+    /// The visible area in content coordinates, rounded to whole points.
+    pub view: [i32; 4],
+}
+
+impl PreviewState {
+    /// The built-in and saved scenarios of the project at `root` (built-ins only without one).
+    pub fn new(root: Option<&Path>) -> PreviewState {
+        let (mut scenarios, load_error) = match root {
+            Some(r) => load_scenarios(r),
+            None => (nss_eval::builtin_scenarios(), None),
+        };
+        if scenarios.is_empty() {
+            scenarios.push(Scenario {
+                name: "File".into(),
+                ..Scenario::default()
+            });
+        }
+        PreviewState {
+            pristine: scenarios.clone(),
+            scenarios,
+            current: 0,
+            tree: None,
+            theme: None,
+            open: Vec::new(),
+            hover: None,
+            notes: Vec::new(),
+            built_for: 0,
+            rebuilds: 0,
+            build_time: Duration::ZERO,
+            load_error,
+            dirty: true,
+            provisional: false,
+            show_delay: DEFAULT_SHOW_DELAY,
+            hover_since: None,
+            hover_applied: false,
+            drawn: None,
+            pinned_for: None,
+            pinned: Vec::new(),
+            selected: None,
+            extra_notes: Vec::new(),
+            save_name: None,
+        }
+    }
+
+    /// How many times the tree has been built.
+    pub fn rebuild_count(&self) -> u64 {
+        self.rebuilds
+    }
+
+    /// How long the last build took (theme and menu).
+    pub fn last_build_time(&self) -> Duration {
+        self.build_time
+    }
+
+    /// The current scenario.
+    pub fn scenario(&self) -> &Scenario {
+        let i = self.current.min(self.scenarios.len().saturating_sub(1));
+        &self.scenarios[i]
+    }
+
+    /// Makes scenario `i` current; out of range is ignored.
+    pub fn select_scenario(&mut self, i: usize) {
+        if i < self.scenarios.len() && i != self.current {
+            self.current = i;
+            self.dirty = true;
+        }
+    }
+
+    /// Makes the scenario named `name` current. False when there is none.
+    pub fn select_scenario_named(&mut self, name: &str) -> bool {
+        match self.scenarios.iter().position(|s| s.name == name) {
+            Some(i) => {
+                self.select_scenario(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Replaces the current scenario's settings (an unsaved edit).
+    pub fn edit_scenario(&mut self, scenario: Scenario) {
+        let i = self.current.min(self.scenarios.len().saturating_sub(1));
+        if let Some(slot) = self.scenarios.get_mut(i)
+            && *slot != scenario
+        {
+            *slot = scenario;
+            self.dirty = true;
+        }
+    }
+
+    /// Forces the next frame to build again (e.g. the system changed).
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn is_provisional(&self) -> bool {
+        self.provisional
+    }
+
+    /// Whether the tree is missing or older than the workspace's text or the scenario.
+    pub fn needs_rebuild(&self, ws: &Workspace) -> bool {
+        self.tree.is_none() || self.dirty || self.built_for != ws.generation()
+    }
+
+    /// Builds the theme and menu tree for the current scenario from the workspace's preview
+    /// project (files with parse errors shown from their last good text).
+    pub fn rebuild(&mut self, ws: &Workspace, system: &dyn System) {
+        let started = Instant::now();
+        let project = ws.preview_project();
+        let scenario = self.scenario().clone();
+        let theme = resolve_theme(&project, &scenario, system);
+        let env = PreviewEnv {
+            scenario: &scenario,
+            system,
+            theme_dark: theme.dark,
+            image_colors: theme.image_colors,
+        };
+        let tree = build_menu(&project, &env);
+        self.show_delay = show_delay(&project);
+        self.build_time = started.elapsed();
+
+        let mut notes = Vec::new();
+        if let Some(e) = &self.load_error {
+            notes.push(format!("scenarios: {e}"));
+        }
+        for path in ws.stale_files() {
+            let shown = path.strip_prefix(ws.root()).unwrap_or(&path);
+            notes.push(format!(
+                "showing last good version of {} (it has parse errors)",
+                shown.display()
+            ));
+        }
+        notes.extend(tree.notes.iter().cloned());
+        notes.extend(self.extra_notes.iter().cloned());
+        self.notes = notes;
+
+        // Keep the open chain where it still leads through menus.
+        let valid = self
+            .open
+            .iter()
+            .take_while(|p| node_at(&tree, p).is_some_and(|n| n.kind == NodeKind::Menu))
+            .count();
+        self.open.truncate(valid);
+        self.hover = None;
+        self.hover_since = None;
+        self.drawn = None;
+        self.pinned_for = None;
+        self.tree = Some(tree);
+        self.theme = Some(theme);
+        self.built_for = ws.generation();
+        self.rebuilds += 1;
+        self.dirty = false;
+        self.provisional = false;
+    }
+
+    pub(crate) fn set_provisional(&mut self, provisional: bool) {
+        self.provisional = provisional;
+    }
+
+    /// Adds a note (once) that survives rebuilds, e.g. a missing font.
+    pub(crate) fn add_note(&mut self, note: String) {
+        if !self.extra_notes.contains(&note) {
+            self.extra_notes.push(note.clone());
+        }
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
+    }
+
+    /// App selection → preview: the row whose source contains the selection's start becomes
+    /// the selected row, and its chain opens (and stays pinned open).
+    pub(crate) fn sync_selection(&mut self, sel: Option<&Selection>) {
+        let Some(tree) = &self.tree else { return };
+        let key = (sel.cloned(), self.rebuilds);
+        if self.pinned_for.as_ref() == Some(&key) {
+            return;
+        }
+        let selection_changed = self.pinned_for.as_ref().map(|(s, _)| s) != Some(&key.0);
+        self.selected = sel.and_then(|s| find_source(tree, s));
+        self.pinned = self
+            .selected
+            .as_ref()
+            .map(|p| chain_to(tree, p))
+            .unwrap_or_default();
+        if selection_changed {
+            if !self.pinned.is_empty() {
+                self.open = self.pinned.clone();
+            }
+        } else if self.pinned.starts_with(&self.open) {
+            self.open = self.pinned.clone();
+        }
+        self.pinned_for = Some(key);
+    }
+
+    /// Saves the current scenario under `name` (replacing a saved one of that name) and makes
+    /// it current. When the scenarios file could not be loaded, it is first moved to
+    /// `scenarios.toml.bad`, so the broken file is never overwritten; if that fails, nothing is
+    /// saved.
+    pub fn save_as(&mut self, root: &Path, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a scenario needs a name".into());
+        }
+        if self.load_error.is_some() {
+            let dir = root.join(".nss-editor");
+            let file = dir.join("scenarios.toml");
+            if file.exists() {
+                std::fs::rename(&file, dir.join("scenarios.toml.bad")).map_err(|e| {
+                    format!("scenario not saved: could not move the unreadable scenarios.toml aside: {e}")
+                })?;
+                self.add_note("moved the unreadable scenarios.toml to scenarios.toml.bad".into());
+            }
+            self.load_error = None;
+        }
+        let mut scenario = self.scenario().clone();
+        scenario.name = name.to_string();
+        let mut list = self.pristine.clone();
+        let index = match list.iter().position(|s| s.name == scenario.name) {
+            Some(i) => {
+                list[i] = scenario;
+                i
+            }
+            None => {
+                list.push(scenario);
+                list.len() - 1
+            }
+        };
+        save_scenarios(root, &list).map_err(|e| format!("could not save scenarios: {e}"))?;
+        self.pristine = list.clone();
+        self.scenarios = list;
+        self.current = index;
+        self.dirty = true;
+        Ok(())
+    }
+}
+
+/// `settings.showdelay` (milliseconds, the last literal value wins), else the default.
+fn show_delay(project: &nss_model::project::Project) -> Duration {
+    flatten_project(project, "settings")
+        .into_iter()
+        .filter(|a| a.assign.path == ["showdelay"])
+        .filter_map(|a| match literal_value(&a.assign.value) {
+            Some(LiteralValue::Number(n)) if n.is_finite() => Some(n),
+            _ => None,
+        })
+        .next_back()
+        .map_or(DEFAULT_SHOW_DELAY, |ms| {
+            Duration::from_millis(ms.clamp(0.0, MAX_SHOW_DELAY_MS) as u64)
+        })
+}
+
+/// The node at `path` (empty: none).
+pub(crate) fn node_at<'a>(tree: &'a MenuTree, path: &NodePath) -> Option<&'a MenuNode> {
+    let (last, parents) = path.0.split_last()?;
+    let mut nodes = &tree.root;
+    for &i in parents {
+        nodes = &nodes.get(i)?.children;
+    }
+    nodes.get(*last)
+}
+
+/// The submenus to open to show the node at `path`: every enclosing menu that is not spliced
+/// inline (`expanded`), plus the node itself when it is a menu.
+pub(crate) fn chain_to(tree: &MenuTree, path: &NodePath) -> Vec<NodePath> {
+    let mut chain = Vec::new();
+    let mut nodes = &tree.root;
+    for (depth, &i) in path.0.iter().enumerate() {
+        let Some(node) = nodes.get(i) else { break };
+        if node.kind != NodeKind::Menu {
+            break;
+        }
+        if !node.expanded {
+            chain.push(NodePath(path.0[..=depth].to_vec()));
+        }
+        nodes = &node.children;
+    }
+    chain
+}
+
+/// The deepest node whose source contains the selection's start.
+fn find_source(tree: &MenuTree, sel: &Selection) -> Option<NodePath> {
+    fn walk(nodes: &[MenuNode], sel: &Selection, prefix: &mut Vec<usize>) -> Option<NodePath> {
+        for (i, node) in nodes.iter().enumerate() {
+            let hit = node.source.as_ref().is_some_and(|s| {
+                same_file(&s.file, &sel.file) && s.range.contains_inclusive(sel.range.start())
+            });
+            prefix.push(i);
+            if let Some(deeper) = walk(&node.children, sel, prefix) {
+                prefix.pop();
+                return Some(deeper);
+            }
+            if hit {
+                let found = NodePath(prefix.clone());
+                prefix.pop();
+                return Some(found);
+            }
+            prefix.pop();
+        }
+        None
+    }
+    walk(&tree.root, sel, &mut Vec::new())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || (cfg!(windows)
+            && a.to_string_lossy()
+                .eq_ignore_ascii_case(b.to_string_lossy().as_ref()))
+}
+
+/// A [`System`] for builds while the font index is still loading: font checks answer false
+/// instead of blocking the UI thread on the scan. Everything else goes to `inner`.
+pub(crate) struct FontsPending<'a>(pub &'a dyn System);
+
+impl System for FontsPending<'_> {
+    fn path_exists(&self, p: &str) -> bool {
+        self.0.path_exists(p)
+    }
+    fn is_dir(&self, p: &str) -> bool {
+        self.0.is_dir(p)
+    }
+    fn attributes(&self, p: &str) -> Option<u32> {
+        self.0.attributes(p)
+    }
+    fn package_path(&self, name: &str) -> Option<String> {
+        self.0.package_path(name)
+    }
+    fn reg_get(&self, key: &str, value: &str) -> Option<Value> {
+        self.0.reg_get(key, value)
+    }
+    fn font_exists(&self, _family: &str) -> bool {
+        false
+    }
+    fn env(&self, name: &str) -> Option<String> {
+        self.0.env(name)
+    }
+    fn known_folder(&self, name: &str) -> Option<String> {
+        self.0.known_folder(name)
+    }
+}

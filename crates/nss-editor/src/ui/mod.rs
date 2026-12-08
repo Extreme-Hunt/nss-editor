@@ -6,7 +6,9 @@ pub(crate) mod file_tree;
 pub(crate) mod inspector;
 pub(crate) mod menu_bar;
 pub(crate) mod outline;
+pub(crate) mod preview;
 pub(crate) mod problems;
+pub(crate) mod scenario_bar;
 pub(crate) mod status;
 pub(crate) mod tabs;
 

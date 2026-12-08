@@ -1,13 +1,14 @@
 //! The non-GUI state the app drives every frame: open documents, a debounced
 //! refresh of diagnostics and outline, and external-change handling.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nss_model::Root;
-use nss_model::diagnostics::{Diagnostic, check_project};
+use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
 use nss_model::outline::{OutlineNode, ProjectOutline, file_outline, project_outline};
 use nss_model::project::{Project, SourceFile};
 
@@ -72,6 +73,12 @@ pub struct Workspace {
     conflicts: Vec<(PathBuf, ConflictKind)>,
     /// Parses of the project's text, made on demand and dropped when it changes.
     parsed: BTreeMap<PathBuf, Parsed>,
+    /// Per file, its last text without parse errors (as of a refresh).
+    last_good: BTreeMap<PathBuf, String>,
+    /// Files whose current text has parse errors and that have a last good text.
+    stale: Vec<PathBuf>,
+    /// Counts refreshes: what the preview was built from.
+    generation: u64,
 }
 
 impl Workspace {
@@ -94,6 +101,9 @@ impl Workspace {
             pending: None,
             conflicts: Vec::new(),
             parsed: BTreeMap::new(),
+            last_good: BTreeMap::new(),
+            stale: Vec::new(),
+            generation: 0,
         };
         ws.refresh();
         Ok(ws)
@@ -101,6 +111,38 @@ impl Workspace {
 
     pub fn root(&self) -> &Path {
         &self.project.root
+    }
+
+    /// The project as of the last refresh.
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// The project the preview evaluates: [`Self::project`], except that every file that
+    /// currently has parse errors is replaced by its last error-free text (see
+    /// [`Self::stale_files`]). Borrowed when no file is stale.
+    pub fn preview_project(&self) -> Cow<'_, Project> {
+        if self.stale.is_empty() {
+            return Cow::Borrowed(&self.project);
+        }
+        let mut project = self.project.clone();
+        for path in &self.stale {
+            if let Some(text) = self.last_good.get(path) {
+                project.set_text(path, text.clone());
+            }
+        }
+        Cow::Owned(project)
+    }
+
+    /// The files [`Self::preview_project`] shows from their last good text.
+    pub fn stale_files(&self) -> Vec<PathBuf> {
+        self.stale.clone()
+    }
+
+    /// How many refreshes have run; changes whenever the project text, diagnostics or
+    /// outline may have changed.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn files(&self) -> impl Iterator<Item = &Path> {
@@ -162,7 +204,32 @@ impl Workspace {
         self.diagnostics = check_project(&self.project);
         self.outline = project_outline(&self.project);
         self.reachable = self.project.reachable().iter().map(|p| norm(p)).collect();
+        self.track_last_good();
         self.pending = None;
+        self.generation += 1;
+    }
+
+    /// Records each error-free file's text as its last good one, and lists the files with
+    /// parse errors that have one.
+    fn track_last_good(&mut self) {
+        let broken: BTreeSet<&Path> = self
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == DiagCode::Parse)
+            .map(|d| d.file.as_path())
+            .collect();
+        let files = &self.project.files;
+        self.last_good.retain(|p, _| files.contains_key(p));
+        self.stale.clear();
+        for (path, sf) in files {
+            if broken.contains(path.as_path()) {
+                if self.last_good.contains_key(path) {
+                    self.stale.push(path.clone());
+                }
+            } else if self.last_good.get(path) != Some(&sf.text) {
+                self.last_good.insert(path.clone(), sf.text.clone());
+            }
+        }
     }
 
     pub fn diagnostics(&self) -> &[Diagnostic] {

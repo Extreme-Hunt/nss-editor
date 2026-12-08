@@ -137,6 +137,23 @@ pub struct Project {
     pub errors: Vec<(PathBuf, io::Error)>,
 }
 
+impl Clone for Project {
+    /// A deep copy. `io::Error` is not `Clone`: each error is copied as its kind and message.
+    fn clone(&self) -> Project {
+        Project {
+            root: self.root.clone(),
+            files: self.files.clone(),
+            imports: self.imports.clone(),
+            unresolved: self.unresolved.clone(),
+            errors: self
+                .errors
+                .iter()
+                .map(|(p, e)| (p.clone(), io::Error::new(e.kind(), e.to_string())))
+                .collect(),
+        }
+    }
+}
+
 /// Comparison key: case-insensitive on Windows (NTFS), exact elsewhere.
 pub(crate) fn key_of(p: &Path) -> OsString {
     if cfg!(windows) {

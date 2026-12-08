@@ -20,6 +20,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.separator();
                         ui.label(format!("● {dirty} unsaved"));
                     }
+                    if let Some(note) = &app.status_note {
+                        ui.separator();
+                        ui.label(note);
+                    }
                     for err in [&app.save_error, &app.status_error].into_iter().flatten() {
                         ui.separator();
                         ui.colored_label(ui.visuals().error_fg_color, err);

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use ttf_parser::name_id;
 
 /// Name table size beyond which a file is not a sane font.
@@ -150,6 +150,33 @@ impl FontIndex {
     /// first call happen on the UI thread or inside the paint path. Later calls are free.
     pub fn scan() -> &'static FontIndex {
         INDEX.get_or_init(|| FontIndex::from_dirs(&default_dirs()))
+    }
+
+    /// The process-wide index if [`Self::scan`] has finished; never blocks.
+    pub fn ready() -> Option<&'static FontIndex> {
+        INDEX.get()
+    }
+
+    /// Starts [`Self::scan`] on a background thread (once per process) and calls `on_ready`
+    /// there when it has finished. Later calls do nothing.
+    pub fn warm_in_background(on_ready: impl FnOnce() + Send + 'static) {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            let spawned = std::thread::Builder::new()
+                .name("font-index".into())
+                .spawn(move || {
+                    FontIndex::scan();
+                    on_ready();
+                });
+            // Without a thread the index stays unready; the preview keeps its fallback fonts.
+            drop(spawned);
+        });
+    }
+
+    /// An index of no fonts.
+    pub fn empty() -> &'static FontIndex {
+        static EMPTY: FontIndex = FontIndex { faces: Vec::new() };
+        &EMPTY
     }
 
     /// Indexes the font files directly inside `dirs`; unreadable folders and files are skipped.

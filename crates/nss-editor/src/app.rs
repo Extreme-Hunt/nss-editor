@@ -4,13 +4,17 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use nss_eval::System;
 use nss_model::ast::entry_at;
 use rowan::{TextRange, TextSize};
 
+use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
+use crate::icons::IconCache;
+use crate::preview_state::{FontsPending, PreviewState};
 use crate::recent::{load_recent, push_recent};
 use crate::ui;
 use crate::watcher::{Watcher, watch_dirs};
@@ -29,6 +33,7 @@ pub(crate) struct Panels {
     pub left: bool,
     pub right: bool,
     pub bottom: bool,
+    pub preview: bool,
 }
 
 /// What the "unsaved changes" prompt is asked before.
@@ -99,12 +104,35 @@ pub struct App {
     pub(crate) status_error: Option<String>,
     /// The last failed save, shown in the status bar until a save succeeds.
     pub(crate) save_error: Option<String>,
+    /// A passing remark in the status bar (e.g. which system item was clicked).
+    pub(crate) status_note: Option<String>,
+    pub(crate) preview: PreviewState,
+    /// What the preview's evaluation asks about the machine.
+    pub(crate) system: Box<dyn System>,
+    /// `system` is the real machine: its font checks need the font index.
+    real_system: bool,
+    pub(crate) icons: IconCache,
+    /// Overrides `settings.showdelay` for the preview's submenus (tests).
+    pub(crate) show_delay: Option<Duration>,
+}
+
+/// The machine the app evaluates against.
+fn default_system() -> (Box<dyn System>, bool) {
+    #[cfg(windows)]
+    {
+        (Box::new(crate::real_system::RealSystem), true)
+    }
+    #[cfg(not(windows))]
+    {
+        (Box::new(nss_eval::NoSystem), false)
+    }
 }
 
 impl App {
     /// `config_dir` holds the recent list; `None` keeps no list.
     pub fn new(project: Option<PathBuf>, config_dir: Option<PathBuf>) -> App {
         let recent = config_dir.as_deref().map(load_recent).unwrap_or_default();
+        let (system, real_system) = default_system();
         let mut app = App {
             ws: None,
             watcher: None,
@@ -125,9 +153,16 @@ impl App {
                 left: true,
                 right: true,
                 bottom: true,
+                preview: true,
             },
             status_error: None,
             save_error: None,
+            status_note: None,
+            preview: PreviewState::new(None),
+            system,
+            real_system,
+            icons: IconCache::default(),
+            show_delay: None,
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -167,6 +202,9 @@ impl App {
                 Err(e) => self.status_error = Some(format!("Could not save the recent list: {e}")),
             }
         }
+        self.preview = PreviewState::new(Some(ws.root()));
+        self.icons.clear();
+        self.status_note = None;
         self.ws = Some(ws);
         self.watcher = None;
         self.watched.clear();
@@ -221,6 +259,67 @@ impl App {
 
     pub fn selection(&self) -> Option<&Selection> {
         self.selection.as_ref()
+    }
+
+    pub fn preview(&self) -> &PreviewState {
+        &self.preview
+    }
+
+    /// Evaluates the preview against `system` from now on (tests use a fake).
+    pub fn set_system(&mut self, system: Box<dyn System>) {
+        self.system = system;
+        self.real_system = false;
+        self.preview.invalidate();
+    }
+
+    /// Makes the scenario named `name` current; false when there is none.
+    pub fn set_scenario(&mut self, name: &str) -> bool {
+        self.preview.select_scenario_named(name)
+    }
+
+    /// Overrides the project's `settings.showdelay` for opening submenus on hover.
+    pub fn set_show_delay(&mut self, delay: Duration) {
+        self.show_delay = Some(delay);
+    }
+
+    /// Builds the preview when the text (a refresh) or the scenario changed since the last
+    /// build, or when it was built before the font index was ready. With the real system the
+    /// font index is warmed on a background thread first; until it is ready the build is
+    /// provisional (font checks answer false) and is redone once the scan finishes.
+    fn update_preview(&mut self, ctx: &egui::Context) {
+        if !self.panels.preview {
+            return;
+        }
+        let Some(ws) = self.ws.as_ref() else { return };
+        if self.real_system {
+            let wake = ctx.clone();
+            FontIndex::warm_in_background(move || wake.request_repaint());
+        }
+        let fonts_pending = self.real_system && FontIndex::ready().is_none();
+        let fonts_arrived = self.preview.is_provisional() && !fonts_pending;
+        if !self.preview.needs_rebuild(ws) && !fonts_arrived {
+            return;
+        }
+        let refreshed = self.preview.built_for != ws.generation();
+        if fonts_pending {
+            self.preview
+                .rebuild(ws, &FontsPending(self.system.as_ref()));
+        } else {
+            self.preview.rebuild(ws, self.system.as_ref());
+        }
+        self.preview.set_provisional(fonts_pending);
+        if fonts_pending {
+            self.preview
+                .notes
+                .push("the font list is still loading; font checks answer false for now".into());
+        }
+        if refreshed {
+            // Edited SVGs and image files must not pile up as stale textures.
+            self.icons.clear();
+        }
+        if let Some(theme) = &self.preview.theme {
+            self.icons.set_image_colors(theme.image_colors);
+        }
     }
 
     pub fn cursor_byte(&self) -> Option<usize> {
@@ -353,6 +452,8 @@ impl App {
         self.sync_external(&ctx, now);
         self.handle_close_request(&ctx);
         self.sync_selection();
+        self.update_preview(&ctx);
+        self.preview.sync_selection(self.selection.as_ref());
 
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);
@@ -378,6 +479,13 @@ impl App {
                 .show(ui, |ui| ui::inspector::show(self, ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.panels.preview && self.ws.is_some() {
+                egui::Panel::top("preview_panel")
+                    .resizable(true)
+                    .default_size(380.0)
+                    .min_size(120.0)
+                    .show(ui, |ui| ui::preview::show(self, ui));
+            }
             ui::tabs::show(self, ui);
             ui::editor::show(self, ui, now);
         });

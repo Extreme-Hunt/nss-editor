@@ -4,7 +4,8 @@
 
 use crate::fonts::FontIndex;
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
-use nss_preview::IconSource;
+use nss_eval::Rgba;
+use nss_preview::{IconSource, substitute_svg_colors};
 use resvg::usvg;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -25,6 +26,8 @@ const MAX_IMAGE_ALLOC: u64 = 64 << 20;
 pub struct IconCache {
     textures: HashMap<u64, Option<TextureHandle>>,
     attempts: usize,
+    /// `@image.color1`..`3` in `svgf:` files; `None` leaves them as written.
+    image_colors: Option<[Rgba; 3]>,
 }
 
 impl IconCache {
@@ -60,6 +63,15 @@ impl IconCache {
         self.textures.clear();
     }
 
+    /// The theme's image colours, substituted for `@image.color1`..`3` in SVG files (`svgf:`).
+    /// Changing them forgets every texture.
+    pub fn set_image_colors(&mut self, colors: [Rgba; 3]) {
+        if self.image_colors != Some(colors) {
+            self.image_colors = Some(colors);
+            self.clear();
+        }
+    }
+
     /// How many times a source was actually rasterised (cache misses).
     pub fn raster_attempts(&self) -> usize {
         self.attempts
@@ -70,7 +82,7 @@ impl IconCache {
         let size = size_px.clamp(1, MAX_SIZE);
         catch_unwind(AssertUnwindSafe(|| match src {
             IconSource::Svg(text) => svg_image(text, size),
-            IconSource::File { path, index } => file_image(path, *index, size),
+            IconSource::File { path, index } => file_image(path, *index, size, self.image_colors),
             IconSource::Swatch(c) => Some(ColorImage::filled(
                 [size as usize; 2],
                 Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a),
@@ -185,7 +197,7 @@ fn svg_image(text: &str, size: u32) -> Option<ColorImage> {
     ))
 }
 
-fn file_image(path: &str, index: i32, size: u32) -> Option<ColorImage> {
+fn file_image(path: &str, index: i32, size: u32, colors: Option<[Rgba; 3]>) -> Option<ColorImage> {
     if path.is_empty() || path.contains('\0') {
         return None;
     }
@@ -200,7 +212,11 @@ fn file_image(path: &str, index: i32, size: u32) -> Option<ColorImage> {
             if !readable(path) {
                 return None;
             }
-            svg_image(&std::fs::read_to_string(path).ok()?, size)
+            let text = std::fs::read_to_string(path).ok()?;
+            match colors {
+                Some(c) => svg_image(&substitute_svg_colors(&text, c), size),
+                None => svg_image(&text, size),
+            }
         }
         "png" | "ico" | "bmp" => {
             if !readable(path) {

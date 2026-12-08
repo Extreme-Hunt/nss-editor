@@ -1,0 +1,216 @@
+//! The live menu preview: scenario switching, hover submenus, click-to-select, the last-good
+//! preview while a file has parse errors, and rebuilding only on change.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use egui_kittest::kittest::Queryable;
+use nss_editor::app::Selection;
+use nss_model::ast::entry_at;
+use nss_model::outline::OutlineNode;
+use rowan::TextSize;
+
+fn find<'a>(nodes: &'a [OutlineNode], label: &str) -> Option<&'a OutlineNode> {
+    nodes.iter().find_map(|n| {
+        if n.label == label {
+            Some(n)
+        } else {
+            find(&n.children, label)
+        }
+    })
+}
+
+fn in_preview(harness: &H, label: &str) -> bool {
+    harness
+        .get_by_label("Preview")
+        .query_by_label(label)
+        .is_some()
+}
+
+/// Scrolls a preview row into view.
+fn reveal(harness: &mut H, label: &str) {
+    harness
+        .get_by_label("Preview")
+        .get_by_label(label)
+        .scroll_to_me();
+    harness.run();
+}
+
+#[test]
+fn preview_shows_user_menu() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    for label in ["Develop", "Terminal", "Show more options"] {
+        assert!(in_preview(&harness, label), "missing {label}");
+    }
+}
+
+#[test]
+fn hover_opens_submenu() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_show_delay(Duration::ZERO);
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    assert!(!in_preview(&harness, "git"));
+    reveal(&mut harness, "Develop");
+    harness
+        .get_by_label("Preview")
+        .get_by_label("Develop")
+        .hover();
+    harness.step();
+    assert!(in_preview(&harness, "git"));
+}
+
+#[test]
+fn click_selects_source() {
+    let (td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    reveal(&mut harness, "Develop");
+    harness
+        .get_by_label("Preview")
+        .get_by_label("Develop")
+        .click();
+    harness.run();
+
+    let sel = harness.state().selection().unwrap().clone();
+    assert!(sel.file.ends_with("develop.nss"), "{}", sel.file.display());
+    let text = active_text(&harness);
+    let start = text
+        .find("menu(mode=\"multiple\" title='&Develop'")
+        .unwrap();
+    let cursor = harness.state().cursor_byte().unwrap();
+    assert_eq!(cursor, start);
+    let root = harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .parsed(&develop(&td))
+        .unwrap();
+    let entry = entry_at(&root, TextSize::new(cursor as u32)).unwrap();
+    assert_eq!(entry.syntax().text_range(), sel.range);
+}
+
+#[test]
+fn selection_opens_preview_chain() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    assert!(!in_preview(&harness, "tig"));
+    let git = find(&harness.state().workspace().unwrap().outline().menus, "git")
+        .unwrap()
+        .clone();
+    harness.state_mut().select(Selection {
+        file: git.file.clone(),
+        range: git.range,
+    });
+    harness.run();
+
+    let app = harness.state();
+    let preview = app.preview();
+    let tree = preview.tree.as_ref().unwrap();
+    let last = preview.open.last().expect("a submenu is open");
+    let mut nodes = &tree.root;
+    let mut node = None;
+    for &i in &last.0 {
+        node = nodes.get(i);
+        nodes = &node.unwrap().children;
+    }
+    assert_eq!(node.unwrap().title, "git");
+    assert!(in_preview(&harness, "tig"));
+}
+
+#[test]
+fn scenario_switch_rebuilds() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    assert!(in_preview(&harness, "Develop"));
+    harness.state_mut().set_scenario("Taskbar");
+    harness.run();
+    assert!(!in_preview(&harness, "Develop"));
+}
+
+#[test]
+fn parse_error_keeps_last_good_preview() {
+    let (td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    open_develop(&mut harness);
+    let len = active_text(&harness).len();
+    harness.state_mut().set_cursor_byte(len);
+    harness.run();
+    type_in_editor(&mut harness, "item(");
+    assert!(active_text(&harness).ends_with("item("));
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run();
+
+    let ws = harness.state().workspace().unwrap();
+    assert_eq!(ws.stale_files(), vec![develop(&td)]);
+    // The preview evaluates the last error-free text, not the broken one.
+    let preview = ws.preview_project();
+    assert_eq!(preview.file(&develop(&td)).unwrap().text, disk(&td));
+    assert!(ws.refreshed_text(&develop(&td)).unwrap().ends_with("item("));
+    assert!(in_preview(&harness, "Develop"));
+    let notes = &harness.state().preview().notes;
+    assert!(
+        notes.iter().any(|n| n.contains("last good version")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn preview_rebuilds_only_on_change() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    let built_for = harness.state().preview().built_for;
+    let rebuilds = harness.state().preview().rebuild_count();
+    for _ in 0..10 {
+        harness.step();
+    }
+    assert_eq!(harness.state().preview().built_for, built_for);
+    assert_eq!(harness.state().preview().rebuild_count(), rebuilds);
+}
+
+/// A scenarios file that failed to load is moved to `scenarios.toml.bad` before a save.
+#[test]
+fn save_scenario_never_overwrites_a_broken_file() {
+    let td = tempfile::tempdir().unwrap();
+    copy_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user"),
+        td.path(),
+    );
+    let dir = td.path().join(".nss-editor");
+    std::fs::create_dir_all(&dir).unwrap();
+    let broken = "[[scenario]\nname = ";
+    std::fs::write(dir.join("scenarios.toml"), broken).unwrap();
+    let mut harness = harness(td.path());
+    let notes = &harness.state().preview().notes;
+    assert!(
+        notes.iter().any(|n| n.starts_with("scenarios:")),
+        "{notes:?}"
+    );
+
+    harness
+        .get_by_label("Scenario")
+        .get_by_label("Save scenario as…")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Scenario")
+        .get_by_label("Save")
+        .click();
+    harness.run();
+
+    assert_eq!(
+        std::fs::read_to_string(dir.join("scenarios.toml.bad")).unwrap(),
+        broken
+    );
+    let (list, error) = nss_eval::load_scenarios(td.path());
+    assert_eq!(error, None);
+    assert!(list.iter().any(|s| s.name == "File"));
+}

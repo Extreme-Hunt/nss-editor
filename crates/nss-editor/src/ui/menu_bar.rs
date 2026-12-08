@@ -15,6 +15,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.panels.left, "Project panel");
                 ui.checkbox(&mut app.panels.right, "Inspector panel");
                 ui.checkbox(&mut app.panels.bottom, "Problems panel");
+                ui.checkbox(&mut app.panels.preview, "Preview");
             });
         });
     });
