@@ -5,7 +5,9 @@ pub mod ast;
 pub mod edit;
 pub mod edit_entries;
 pub mod flatten;
+pub mod literal;
 pub mod project;
 
 pub use ast::*;
 pub use flatten::{FlatAssign, flatten};
+pub use literal::{LiteralValue, literal_value, string_value};

@@ -1,7 +1,9 @@
 //! Typed views over the syntax tree. Views never mutate the tree.
 
 use crate::aliases::canonical_prop;
-use nss_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, parse};
+use crate::literal::string_value;
+use nss_syntax::{SyntaxError, SyntaxKind, SyntaxNode, parse};
+use rowan::TextSize;
 use std::borrow::Cow;
 
 /// A typed wrapper around a [`SyntaxNode`] of a specific kind.
@@ -85,6 +87,75 @@ impl Entry {
             Entry::ImageDecl(n) => n.syntax(),
             Entry::Import(n) => n.syntax(),
             Entry::Error(n) => n,
+        }
+    }
+
+    /// Properties of entries that carry a property list; empty for every other kind.
+    pub fn props(&self) -> Vec<Property> {
+        match self {
+            Entry::Item(n) => n.props(),
+            Entry::Menu(n) => n.props(),
+            Entry::Separator(n) => n.props(),
+            Entry::Modify(n) => n.props(),
+            Entry::Remove(n) => n.props(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The last property whose canonical name matches (see `HasProps::prop`).
+    pub fn prop(&self, canonical: &str) -> Option<Property> {
+        match self {
+            Entry::Item(n) => n.prop(canonical),
+            Entry::Menu(n) => n.prop(canonical),
+            Entry::Separator(n) => n.prop(canonical),
+            Entry::Modify(n) => n.prop(canonical),
+            Entry::Remove(n) => n.prop(canonical),
+            _ => None,
+        }
+    }
+
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Entry::Item(_) => "item",
+            Entry::Menu(_) => "menu",
+            Entry::Separator(_) => "separator",
+            Entry::Modify(_) => "modify",
+            Entry::Remove(_) => "remove",
+            Entry::Section(_) => "section",
+            Entry::Assign(_) => "assign",
+            Entry::VarDecl(_) => "variable",
+            Entry::ImageDecl(_) => "image",
+            Entry::Import(_) => "import",
+            Entry::Error(_) => "error",
+        }
+    }
+}
+
+/// The deepest entry with `start <= offset <= end` (end inclusive), so a caret just after an
+/// entry still selects it. Where one sibling ends at `offset` and the next starts there, the
+/// one starting at `offset` wins.
+pub fn entry_at(root: &Root, offset: TextSize) -> Option<Entry> {
+    let mut found = None;
+    let mut node = root.0.clone();
+    loop {
+        let mut candidates = Vec::new();
+        collect_entries(&node, &mut candidates);
+        let hit = candidates
+            .into_iter()
+            .filter(|e| e.syntax().text_range().contains_inclusive(offset))
+            .max_by_key(|e| e.syntax().text_range().start() == offset);
+        let Some(hit) = hit else { return found };
+        node = hit.syntax().clone();
+        found = Some(hit);
+    }
+}
+
+/// The entries directly below `node`, looking through non-entry nodes (bodies, blocks, values).
+fn collect_entries(node: &SyntaxNode, out: &mut Vec<Entry>) {
+    for child in node.children() {
+        match Entry::cast(child.clone()) {
+            Some(e) => out.push(e),
+            None => collect_entries(&child, out),
         }
     }
 }
@@ -302,37 +373,6 @@ impl VarDecl {
     }
 }
 
-fn unquote(tok: &SyntaxToken) -> String {
-    let t = tok.text();
-    let quote = t.chars().next().unwrap_or('"');
-    let body = &t[quote.len_utf8().min(t.len())..];
-    // An unterminated literal has no closing quote to drop.
-    let inner = if t.len() > 1 {
-        body.strip_suffix(quote).unwrap_or(body)
-    } else {
-        body
-    };
-    if tok.kind() == SyntaxKind::DQ_STRING {
-        unescape_dq(inner)
-    } else {
-        inner.to_string()
-    }
-}
-
-/// Process the simple DQ escapes `\"` and `\\`; others are kept verbatim.
-fn unescape_dq(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && matches!(chars.peek(), Some('"' | '\\')) {
-            out.push(chars.next().unwrap());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 impl ImageDecl {
     /// Names with quotes stripped, lowercased, spaces replaced by `_`.
     pub fn names(&self) -> Vec<String> {
@@ -344,7 +384,7 @@ impl ImageDecl {
             .filter_map(|e| e.into_token())
             .filter_map(|t| match t.kind() {
                 SyntaxKind::IDENT => Some(t.text().to_string()),
-                SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => Some(unquote(&t)),
+                SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => string_value(t.text()),
                 _ => None,
             })
             .map(|n| n.to_lowercase().replace(' ', "_"))
@@ -368,16 +408,11 @@ impl Import {
             })
     }
 
-    /// Content of a plain string-literal path (DQ simple escapes processed;
-    /// SQ/BT raw). `None` for any other expression.
+    /// Content of a plain string-literal path (see `string_value`). `None` for any other
+    /// expression, including interpolated strings.
     pub fn path_literal(&self) -> Option<String> {
         let lit = child_of_kind(&self.0, SyntaxKind::LITERAL)?;
-        let tok = lit.first_token()?;
-        matches!(
-            tok.kind(),
-            SyntaxKind::SQ_STRING | SyntaxKind::BT_STRING | SyntaxKind::DQ_STRING
-        )
-        .then(|| unquote(&tok))
+        string_value(lit.first_token()?.text())
     }
 
     /// True when the import sits inside a `BLOCK` or `MENU_BODY`.

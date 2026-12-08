@@ -125,3 +125,59 @@ fn var_decl_and_import_non_literal() {
     };
     assert_eq!(i.path_literal(), None);
 }
+
+#[test]
+fn entry_props_and_kind_name() {
+    let src = "item(title='a')\nmenu(title='m'){}\nseparator\nmodify(find='x')\nremove(find='y')\nx=1\n$v=2\n@a='<svg/>'\nimport 'p.nss'\nsection{}\n";
+    let (root, _) = Root::parse(src);
+    let entries: Vec<Entry> = root.entries().collect();
+    let names: Vec<&str> = entries.iter().map(Entry::kind_name).collect();
+    assert_eq!(
+        names,
+        [
+            "item",
+            "menu",
+            "separator",
+            "modify",
+            "remove",
+            "assign",
+            "variable",
+            "image",
+            "import",
+            "section"
+        ]
+    );
+    assert_eq!(entries[0].prop("text").unwrap().canonical(), "title");
+    assert_eq!(entries[0].props().len(), 1);
+    assert!(entries[5].props().is_empty());
+    assert!(entries[5].prop("title").is_none());
+    let (bad, _) = Root::parse(")");
+    assert!(bad.entries().any(|e| e.kind_name() == "error"));
+}
+
+fn kind_at(root: &Root, text: &str, offset: usize) -> Option<&'static str> {
+    assert!(offset <= text.len());
+    entry_at(root, rowan::TextSize::from(offset as u32)).map(|e| e.kind_name())
+}
+
+#[test]
+fn entry_at_finds_deepest() {
+    let text = "menu(title='m'){\n  item(title='i')\n}\n";
+    let (root, _) = Root::parse(text);
+    let at_i = text.find("'i'").unwrap() + 1;
+    assert_eq!(kind_at(&root, text, at_i), Some("item"));
+    assert_eq!(kind_at(&root, text, 0), Some("menu"));
+    let after_item = text.find(")\n}").unwrap() + 1;
+    assert_eq!(kind_at(&root, text, after_item), Some("item"));
+    let last_nl = text.len() - 1;
+    assert_eq!(kind_at(&root, text, last_nl), Some("menu"));
+    assert_eq!(kind_at(&root, text, text.len()), None);
+}
+
+#[test]
+fn entry_at_prefers_sibling_starting_at_offset() {
+    let text = "item(a)item(b)";
+    let (root, _) = Root::parse(text);
+    let entry = entry_at(&root, rowan::TextSize::from(7)).unwrap();
+    assert_eq!(entry.syntax().text_range().start(), 7.into());
+}
