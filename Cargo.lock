@@ -2164,6 +2164,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nss-eval"
+version = "0.1.0"
+dependencies = [
+ "nss-model",
+ "nss-syntax",
+]
+
+[[package]]
 name = "nss-model"
 version = "0.1.0"
 dependencies = [

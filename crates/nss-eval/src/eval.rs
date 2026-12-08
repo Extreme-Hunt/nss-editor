@@ -1,0 +1,754 @@
+//! The expression evaluator: a recursive walk over the CST with step, time and depth caps.
+
+use crate::value::{Rgba, Value};
+use nss_model::{LiteralValue, literal_value};
+use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, parse_expression};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+pub const MAX_STEPS: u32 = 100_000;
+pub const TIME_LIMIT: Duration = Duration::from_millis(50);
+pub const MAX_DEPTH: u32 = 128;
+const MAX_STRING_BYTES: usize = 1 << 20;
+const LIMIT_REASON: &str = "evaluation limit";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub value: Value,
+    pub undetermined: Option<String>,
+    pub side_effect: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EvalError {
+    Undetermined(String),
+    Limit,
+}
+
+fn undetermined<T>(reason: impl Into<String>) -> Result<T, EvalError> {
+    Err(EvalError::Undetermined(reason.into()))
+}
+
+/// Resolves the names the language core does not know (namespaces and their functions).
+/// `name` holds lowercased segments, e.g. `["sel", "file", "ext"]`.
+pub trait Context {
+    fn call(&self, ev: &mut Evaluator, name: &[String], args: &[Value])
+    -> Result<Value, EvalError>;
+    /// A dotted name without arguments.
+    fn member(&self, ev: &mut Evaluator, name: &[String]) -> Result<Value, EvalError>;
+}
+
+pub struct Evaluator<'c> {
+    ctx: &'c dyn Context,
+    vars: HashMap<String, Value>,
+    steps: u32,
+    depth: u32,
+    deadline: Instant,
+    side_effect: bool,
+}
+
+const CONSTANT_WORDS: &[&str] = &[
+    "auto",
+    "none",
+    "default",
+    "inherit",
+    "parent",
+    "top",
+    "bottom",
+    "before",
+    "after",
+    "both",
+    "hidden",
+    "remove",
+    "disable",
+    "disabled",
+    "enable",
+    "enabled",
+    "normal",
+    "show",
+    "visible",
+    "minimized",
+    "maximized",
+    "static",
+    "label",
+];
+
+fn constant(word: &str) -> Option<Value> {
+    match word {
+        "true" | "yes" | "ok" => Some(Value::Bool(true)),
+        "false" | "no" => Some(Value::Bool(false)),
+        "null" | "nil" => Some(Value::Null),
+        w if CONSTANT_WORDS.contains(&w) => Some(Value::Str(w.to_string())),
+        _ => None,
+    }
+}
+
+fn is_trivia(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::WHITESPACE | SyntaxKind::LINE_COMMENT | SyntaxKind::BLOCK_COMMENT
+    )
+}
+
+/// The direct non-trivia tokens of a node.
+fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !is_trivia(t.kind()))
+}
+
+fn children(node: &SyntaxNode) -> Vec<SyntaxNode> {
+    node.children().collect()
+}
+
+/// `(sigil, lowercased segments)` of a `NAME_REF`.
+fn name_parts(node: &SyntaxNode) -> (Option<SyntaxKind>, Vec<String>) {
+    let mut sigil = None;
+    let mut parts = Vec::new();
+    for t in tokens(node) {
+        match t.kind() {
+            SyntaxKind::DOLLAR | SyntaxKind::AT => sigil = Some(t.kind()),
+            SyntaxKind::IDENT => parts.push(t.text().to_lowercase()),
+            _ => {}
+        }
+    }
+    (sigil, parts)
+}
+
+fn lazy_name(node: &SyntaxNode) -> Option<String> {
+    (node.kind() == SyntaxKind::NAME_REF)
+        .then(|| name_parts(node))
+        .filter(|(sigil, parts)| *sigil != Some(SyntaxKind::DOLLAR) && parts.len() == 1)
+        .map(|(_, mut parts)| parts.remove(0))
+}
+
+fn to_int(n: f64) -> i64 {
+    n as i64
+}
+
+impl<'c> Evaluator<'c> {
+    pub fn new(ctx: &'c dyn Context) -> Self {
+        Evaluator {
+            ctx,
+            vars: HashMap::new(),
+            steps: 0,
+            depth: 0,
+            deadline: Instant::now() + TIME_LIMIT,
+            side_effect: false,
+        }
+    }
+
+    pub fn set_var(&mut self, name: &str, v: Value) {
+        self.vars.insert(name.to_lowercase(), v);
+    }
+
+    pub fn var(&self, name: &str) -> Option<&Value> {
+        self.vars.get(&name.to_lowercase())
+    }
+
+    pub fn mark_side_effect(&mut self) {
+        self.side_effect = true;
+    }
+
+    /// Evaluates an expression (or a `ROOT` wrapping one), resetting the caps.
+    pub fn eval(&mut self, node: &SyntaxNode) -> Outcome {
+        self.steps = 0;
+        self.depth = 0;
+        self.deadline = Instant::now() + TIME_LIMIT;
+        self.side_effect = false;
+        let target = if node.kind() == SyntaxKind::ROOT {
+            node.first_child()
+        } else {
+            Some(node.clone())
+        };
+        let result = match target {
+            Some(n) => self.value(&n),
+            None => Ok(Value::Null),
+        };
+        let (value, undetermined) = match result {
+            Ok(v) => (v, None),
+            Err(EvalError::Undetermined(r)) => (Value::Null, Some(r)),
+            Err(EvalError::Limit) => (Value::Null, Some(LIMIT_REASON.to_string())),
+        };
+        Outcome {
+            value,
+            undetermined,
+            side_effect: self.side_effect,
+        }
+    }
+
+    pub fn eval_text(&mut self, text: &str) -> Outcome {
+        let (root, errors) = parse_expression(text);
+        if errors.is_empty() {
+            self.eval(&root)
+        } else {
+            Outcome {
+                value: Value::Null,
+                undetermined: Some("syntax".to_string()),
+                side_effect: false,
+            }
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), EvalError> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS
+            || (self.steps.is_multiple_of(1024) && Instant::now() >= self.deadline)
+        {
+            return Err(EvalError::Limit);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn value(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        self.tick()?;
+        if self.depth >= MAX_DEPTH {
+            return Err(EvalError::Limit);
+        }
+        self.depth += 1;
+        let result = self.node_value(node);
+        self.depth -= 1;
+        result
+    }
+
+    fn node_value(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        match node.kind() {
+            SyntaxKind::LITERAL => self.literal(node),
+            SyntaxKind::NAME_REF => self.name_ref(node),
+            SyntaxKind::CALL_EXPR => self.call_expr(node),
+            SyntaxKind::MEMBER_EXPR => self.member_expr(node),
+            SyntaxKind::INDEX_EXPR => self.index_expr(node),
+            SyntaxKind::PAREN_EXPR | SyntaxKind::INTERP_EXPR => match node.first_child() {
+                Some(inner) => self.value(&inner),
+                None => Ok(Value::Null),
+            },
+            SyntaxKind::ARRAY_EXPR => {
+                let items = children(node)
+                    .iter()
+                    .map(|c| self.value(c))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::Array(items))
+            }
+            SyntaxKind::PREFIX_EXPR => self.prefix_expr(node),
+            SyntaxKind::BIN_EXPR => self.bin_expr(node),
+            SyntaxKind::TERNARY_EXPR => self.ternary_expr(node),
+            SyntaxKind::ASSIGN_EXPR => self.assign_expr(node),
+            SyntaxKind::BLOCK_EXPR => self.statements(&children(node)),
+            _ => undetermined("syntax"),
+        }
+    }
+
+    // ---- literals and names -------------------------------------------------------------
+
+    fn literal(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        match literal_value(node) {
+            Some(LiteralValue::Number(n)) => Ok(Value::Number(n)),
+            Some(LiteralValue::Str(s)) => Ok(Value::Str(s)),
+            Some(LiteralValue::Color(c)) => Ok(Rgba::parse(&c).map_or(Value::Str(c), Value::Color)),
+            Some(LiteralValue::Glyph(g)) => Ok(Value::Glyph(g)),
+            None => match tokens(node).next().map(|t| t.kind()) {
+                Some(SyntaxKind::SQ_STRING | SyntaxKind::BT_STRING | SyntaxKind::DQ_STRING) => {
+                    undetermined("interpolation")
+                }
+                _ => undetermined("syntax"),
+            },
+        }
+    }
+
+    fn read_var(&self, name: &str) -> Result<Value, EvalError> {
+        match self.vars.get(name) {
+            Some(v) => Ok(v.clone()),
+            None => undetermined(format!("unknown: {name}")),
+        }
+    }
+
+    fn name_ref(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let (sigil, parts) = name_parts(node);
+        let Some(first) = parts.first() else {
+            return undetermined("syntax");
+        };
+        if sigil == Some(SyntaxKind::DOLLAR) {
+            return self.var_chain(&parts, 0, None);
+        }
+        if parts.len() == 1 {
+            if let Some(c) = constant(first) {
+                return Ok(c);
+            }
+            if let Some(v) = self.vars.get(first) {
+                return Ok(v.clone());
+            }
+            let ctx = self.ctx;
+            return ctx.member(self, &parts);
+        }
+        if first == "var" {
+            return self.var_chain(&parts, 1, None);
+        }
+        let ctx = self.ctx;
+        match ctx.member(self, &parts) {
+            Err(EvalError::Undetermined(_)) if self.vars.contains_key(first) => {
+                self.var_chain(&parts, 0, None)
+            }
+            other => other,
+        }
+    }
+
+    /// Reads the variable `parts[at]`, then applies the remaining segments as members; the last
+    /// one receives `args` when given.
+    fn var_chain(
+        &mut self,
+        parts: &[String],
+        at: usize,
+        args: Option<&[Value]>,
+    ) -> Result<Value, EvalError> {
+        let Some(name) = parts.get(at) else {
+            return undetermined("syntax");
+        };
+        let mut v = self.read_var(name)?;
+        let rest = &parts[at + 1..];
+        for (i, m) in rest.iter().enumerate() {
+            let a = if i + 1 == rest.len() { args } else { None };
+            v = apply_member(&v, m, a)?;
+        }
+        Ok(v)
+    }
+
+    // ---- calls ----------------------------------------------------------------------------
+
+    fn call_expr(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let kids = children(node);
+        let (Some(callee), Some(arg_list)) = (kids.first(), kids.get(1)) else {
+            return undetermined("syntax");
+        };
+        let arg_nodes = children(arg_list);
+        match callee.kind() {
+            SyntaxKind::NAME_REF => {
+                let (sigil, parts) = name_parts(callee);
+                if sigil != Some(SyntaxKind::DOLLAR) && parts.len() == 1 {
+                    match parts[0].as_str() {
+                        "if" => return self.if_call(&arg_nodes),
+                        "for" => return self.for_call(&arg_nodes),
+                        "foreach" => return self.foreach_call(&arg_nodes),
+                        "len" | "length" => return self.len_call(&arg_nodes),
+                        "var" => return self.var_call(&arg_nodes),
+                        "eval" => return self.eval_call(&arg_nodes),
+                        _ => {}
+                    }
+                }
+                let args = self.eval_args(&arg_nodes)?;
+                if sigil == Some(SyntaxKind::DOLLAR) {
+                    return self.var_chain(&parts, 0, Some(&args));
+                }
+                let ctx = self.ctx;
+                match ctx.call(self, &parts, &args) {
+                    Err(EvalError::Undetermined(_))
+                        if parts.len() > 1 && self.vars.contains_key(&parts[0]) =>
+                    {
+                        self.var_chain(&parts, 0, Some(&args))
+                    }
+                    other => other,
+                }
+            }
+            SyntaxKind::MEMBER_EXPR => {
+                let (Some(receiver), Some(name)) = (callee.first_child(), member_name(callee))
+                else {
+                    return undetermined("syntax");
+                };
+                let recv = self.value(&receiver)?;
+                let args = self.eval_args(&arg_nodes)?;
+                apply_member(&recv, &name, Some(&args))
+            }
+            _ => undetermined("unsupported call"),
+        }
+    }
+
+    fn eval_args(&mut self, nodes: &[SyntaxNode]) -> Result<Vec<Value>, EvalError> {
+        nodes.iter().map(|n| self.value(n)).collect()
+    }
+
+    fn if_call(&mut self, args: &[SyntaxNode]) -> Result<Value, EvalError> {
+        let Some(cond) = args.first() else {
+            return undetermined("syntax");
+        };
+        let branch = if self.value(cond)?.truthy() {
+            args.get(1)
+        } else {
+            args.get(2)
+        };
+        match branch {
+            Some(n) => self.value(n),
+            None => Ok(Value::Null),
+        }
+    }
+
+    fn for_call(&mut self, args: &[SyntaxNode]) -> Result<Value, EvalError> {
+        let [init, cond, body, ..] = args else {
+            return undetermined("syntax");
+        };
+        self.value(init)?;
+        // The loop variable is the one `init` assigns. When the body leaves it untouched it
+        // advances by one per iteration, so `for(i=0, i<5, s+=i)` terminates.
+        let counter = Some(init)
+            .filter(|n| n.kind() == SyntaxKind::ASSIGN_EXPR)
+            .and_then(|n| n.first_child())
+            .and_then(|lhs| lazy_name(&lhs));
+        let mut last = Value::Null;
+        while self.value(cond)?.truthy() {
+            let before = counter.as_ref().and_then(|c| self.vars.get(c)).cloned();
+            last = self.value(body)?;
+            if let (Some(c), Some(Value::Number(n))) = (&counter, before)
+                && self.vars.get(c) == Some(&Value::Number(n))
+            {
+                self.vars.insert(c.clone(), Value::Number(n + 1.0));
+            }
+        }
+        Ok(last)
+    }
+
+    fn foreach_call(&mut self, args: &[SyntaxNode]) -> Result<Value, EvalError> {
+        let [var, list, body, ..] = args else {
+            return undetermined("syntax");
+        };
+        let Some((_, mut parts)) = Some(name_parts(var)).filter(|(_, p)| !p.is_empty()) else {
+            return undetermined("syntax");
+        };
+        let name = parts.remove(parts.len() - 1);
+        let items = match self.value(list)? {
+            Value::Array(items) => items,
+            Value::Null => Vec::new(),
+            other => vec![other],
+        };
+        let mut last = Value::Null;
+        for item in items {
+            self.vars.insert(name.clone(), item);
+            last = self.value(body)?;
+        }
+        Ok(last)
+    }
+
+    fn len_call(&mut self, args: &[SyntaxNode]) -> Result<Value, EvalError> {
+        let Some(arg) = args.first() else {
+            return undetermined("syntax");
+        };
+        let v = self.value(arg)?;
+        member_length(&v).map(Value::Number)
+    }
+
+    fn var_call(&mut self, args: &[SyntaxNode]) -> Result<Value, EvalError> {
+        let Some(arg) = args.first() else {
+            return undetermined("syntax");
+        };
+        let name = self.value(arg)?.to_text().to_lowercase();
+        self.read_var(&name)
+    }
+
+    fn eval_call(&mut self, args: &[SyntaxNode]) -> Result<Value, EvalError> {
+        let Some(arg) = args.first() else {
+            return undetermined("syntax");
+        };
+        let text = self.value(arg)?.to_text();
+        let (root, errors) = parse_expression(&text);
+        if !errors.is_empty() {
+            return undetermined("syntax");
+        }
+        match root.first_child() {
+            Some(n) => self.value(&n),
+            None => Ok(Value::Null),
+        }
+    }
+
+    // ---- members and indexing -------------------------------------------------------------
+
+    fn member_expr(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let (Some(receiver), Some(name)) = (node.first_child(), member_name(node)) else {
+            return undetermined("syntax");
+        };
+        let v = self.value(&receiver)?;
+        apply_member(&v, &name, None)
+    }
+
+    fn index_expr(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let kids = children(node);
+        let (Some(base), Some(index)) = (kids.first(), kids.get(1)) else {
+            return undetermined("syntax");
+        };
+        let base = self.value(base)?;
+        let Some(i) = self.value(index)?.as_number() else {
+            return undetermined("index is not a number");
+        };
+        let at = usize::try_from(to_int(i)).ok();
+        match base {
+            Value::Array(items) => Ok(at
+                .and_then(|i| items.get(i))
+                .cloned()
+                .unwrap_or(Value::Null)),
+            Value::Str(s) => Ok(at
+                .and_then(|i| s.chars().nth(i))
+                .map_or(Value::Null, |c| Value::Str(c.to_string()))),
+            _ => undetermined("cannot index"),
+        }
+    }
+
+    // ---- operators ------------------------------------------------------------------------
+
+    fn prefix_expr(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let (Some(op), Some(operand)) = (tokens(node).next(), node.first_child()) else {
+            return undetermined("syntax");
+        };
+        let v = self.value(&operand)?;
+        let number = |v: &Value| {
+            v.as_number()
+                .ok_or(EvalError::Undetermined("not a number".into()))
+        };
+        match (op.kind(), op.text().to_lowercase().as_str()) {
+            (SyntaxKind::BANG, _) | (SyntaxKind::IDENT, "not") => Ok(Value::Bool(!v.truthy())),
+            (SyntaxKind::MINUS, _) => Ok(Value::Number(-number(&v)?)),
+            (SyntaxKind::PLUS, _) => Ok(Value::Number(number(&v)?)),
+            (SyntaxKind::TILDE, _) => Ok(Value::Number(!to_int(number(&v)?) as f64)),
+            _ => undetermined("syntax"),
+        }
+    }
+
+    fn bin_expr(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let kids = children(node);
+        let (Some(lhs), Some(rhs), Some(op)) = (kids.first(), kids.get(1), tokens(node).next())
+        else {
+            return undetermined("syntax");
+        };
+        let l = self.value(lhs)?;
+        let text = op.text().to_lowercase();
+        match (op.kind(), text.as_str()) {
+            (SyntaxKind::AMP2, _) | (SyntaxKind::IDENT, "and") => {
+                Ok(Value::Bool(l.truthy() && self.value(rhs)?.truthy()))
+            }
+            (SyntaxKind::PIPE2, _) | (SyntaxKind::IDENT, "or") => {
+                Ok(Value::Bool(l.truthy() || self.value(rhs)?.truthy()))
+            }
+            _ => {
+                let r = self.value(rhs)?;
+                binary(op.kind(), &l, &r)
+            }
+        }
+    }
+
+    fn ternary_expr(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let kids = children(node);
+        let [cond, then, otherwise] = kids.as_slice() else {
+            return undetermined("syntax");
+        };
+        let branch = if self.value(cond)?.truthy() {
+            then
+        } else {
+            otherwise
+        };
+        self.value(branch)
+    }
+
+    fn assign_expr(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        let kids = children(node);
+        let (Some(lhs), Some(rhs), Some(op)) = (kids.first(), kids.get(1), tokens(node).next())
+        else {
+            return undetermined("syntax");
+        };
+        if lhs.kind() != SyntaxKind::NAME_REF {
+            return undetermined("assignment target");
+        }
+        let (_, mut parts) = name_parts(lhs);
+        if parts.len() > 1 && parts[0] == "var" {
+            parts.remove(0);
+        }
+        let [name] = parts.as_slice() else {
+            return undetermined("assignment target");
+        };
+        let r = self.value(rhs)?;
+        let new = match op.kind() {
+            SyntaxKind::EQ => r,
+            SyntaxKind::PLUS_EQ => binary(SyntaxKind::PLUS, &self.read_var(name)?, &r)?,
+            SyntaxKind::MINUS_EQ => binary(SyntaxKind::MINUS, &self.read_var(name)?, &r)?,
+            _ => return undetermined("syntax"),
+        };
+        self.vars.insert(name.clone(), new.clone());
+        Ok(new)
+    }
+
+    // ---- statements -----------------------------------------------------------------------
+
+    /// Evaluates statements in order, returning the last value. A `CALL_EXPR` named `if` followed
+    /// by sibling `BLOCK_EXPR` and optional `ELSE_CLAUSE` nodes is an if-statement.
+    fn statements(&mut self, nodes: &[SyntaxNode]) -> Result<Value, EvalError> {
+        let mut last = Value::Null;
+        let mut i = 0;
+        while i < nodes.len() {
+            let node = &nodes[i];
+            i += 1;
+            let is_if = node.kind() == SyntaxKind::CALL_EXPR
+                && node.first_child().as_ref().and_then(lazy_name).as_deref() == Some("if")
+                && nodes
+                    .get(i)
+                    .is_some_and(|n| n.kind() == SyntaxKind::BLOCK_EXPR);
+            if !is_if {
+                last = self.value(node)?;
+                continue;
+            }
+            self.tick()?;
+            let args = node
+                .children()
+                .nth(1)
+                .map(|a| children(&a))
+                .unwrap_or_default();
+            let Some(cond) = args.first() else {
+                return undetermined("syntax");
+            };
+            let taken = self.value(cond)?.truthy();
+            let then_block = &nodes[i];
+            i += 1;
+            let else_clause = nodes.get(i).filter(|n| n.kind() == SyntaxKind::ELSE_CLAUSE);
+            if else_clause.is_some() {
+                i += 1;
+            }
+            last = if taken {
+                self.value(then_block)?
+            } else if let Some(clause) = else_clause {
+                self.statements(&children(clause))?
+            } else {
+                Value::Null
+            };
+        }
+        Ok(last)
+    }
+}
+
+fn member_name(node: &SyntaxNode) -> Option<String> {
+    tokens(node)
+        .filter(|t| t.kind() == SyntaxKind::IDENT)
+        .last()
+        .map(|t| t.text().to_lowercase())
+}
+
+fn member_length(v: &Value) -> Result<f64, EvalError> {
+    match v {
+        Value::Str(s) => Ok(s.chars().count() as f64),
+        Value::Array(a) => Ok(a.len() as f64),
+        Value::Null => Ok(0.0),
+        _ => undetermined("length of non-string"),
+    }
+}
+
+/// Members the language itself defines: colour methods and string/array length.
+fn apply_member(v: &Value, name: &str, args: Option<&[Value]>) -> Result<Value, EvalError> {
+    let percent = || {
+        args.and_then(|a| a.first())
+            .and_then(Value::as_number)
+            .map(|n| n.clamp(0.0, 100.0))
+            .ok_or(EvalError::Undetermined(format!(
+                "{name} needs a percentage"
+            )))
+    };
+    match (v, name) {
+        (Value::Color(c), "light") => {
+            let p = percent()?;
+            let mix = |x: u8| (f64::from(x) + (255.0 - f64::from(x)) * p / 100.0).round() as u8;
+            Ok(Value::Color(Rgba {
+                r: mix(c.r),
+                g: mix(c.g),
+                b: mix(c.b),
+                a: c.a,
+            }))
+        }
+        (Value::Color(c), "dark") => {
+            let p = percent()?;
+            let mix = |x: u8| (f64::from(x) * (100.0 - p) / 100.0).round() as u8;
+            Ok(Value::Color(Rgba {
+                r: mix(c.r),
+                g: mix(c.g),
+                b: mix(c.b),
+                a: c.a,
+            }))
+        }
+        (Value::Color(c), "invert") => Ok(Value::Color(Rgba {
+            r: 255 - c.r,
+            g: 255 - c.g,
+            b: 255 - c.b,
+            a: c.a,
+        })),
+        (Value::Color(c), "opacity") => {
+            let a = (255.0 * percent()? / 100.0).round() as u8;
+            Ok(Value::Color(Rgba { a, ..*c }))
+        }
+        (Value::Str(_), "length" | "len") => member_length(v).map(Value::Number),
+        _ => undetermined(format!("unknown member: {name}")),
+    }
+}
+
+fn values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Null, _) | (_, Value::Null) => false,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| values_equal(p, q))
+        }
+        (Value::Str(x) | Value::Id(x), Value::Str(y) | Value::Id(y)) => {
+            x.to_lowercase() == y.to_lowercase()
+        }
+        _ => match (a.as_number(), b.as_number()) {
+            (Some(x), Some(y)) => x == y,
+            _ => a.to_text().to_lowercase() == b.to_text().to_lowercase(),
+        },
+    }
+}
+
+/// The non-short-circuit binary operators.
+fn binary(op: SyntaxKind, l: &Value, r: &Value) -> Result<Value, EvalError> {
+    use SyntaxKind as K;
+    match op {
+        K::PLUS if matches!(l, Value::Str(_)) || matches!(r, Value::Str(_)) => {
+            let (a, b) = (l.to_text(), r.to_text());
+            if a.len() + b.len() > MAX_STRING_BYTES {
+                return Err(EvalError::Limit);
+            }
+            Ok(Value::Str(a + &b))
+        }
+        K::EQ2 => Ok(Value::Bool(values_equal(l, r))),
+        K::NEQ => Ok(Value::Bool(!values_equal(l, r))),
+        _ => {
+            let (Some(a), Some(b)) = (l.as_number(), r.as_number()) else {
+                return undetermined("not a number");
+            };
+            numeric(op, a, b)
+        }
+    }
+}
+
+fn numeric(op: SyntaxKind, a: f64, b: f64) -> Result<Value, EvalError> {
+    use SyntaxKind as K;
+    let (x, y) = (to_int(a), to_int(b));
+    let shift = |left: bool| {
+        let by = u32::try_from(y).ok();
+        let r = by.and_then(|s| {
+            if left {
+                x.checked_shl(s)
+            } else {
+                x.checked_shr(s)
+            }
+        });
+        r.map(|v| Value::Number(v as f64))
+            .ok_or(EvalError::Undetermined("shift out of range".into()))
+    };
+    match op {
+        K::PLUS => Ok(Value::Number(a + b)),
+        K::MINUS => Ok(Value::Number(a - b)),
+        K::STAR => Ok(Value::Number(a * b)),
+        K::SLASH | K::PERCENT if b == 0.0 => undetermined("division by zero"),
+        K::SLASH => Ok(Value::Number(a / b)),
+        K::PERCENT => Ok(Value::Number(a % b)),
+        K::LT => Ok(Value::Bool(a < b)),
+        K::LE => Ok(Value::Bool(a <= b)),
+        K::GT => Ok(Value::Bool(a > b)),
+        K::GE => Ok(Value::Bool(a >= b)),
+        K::AMP => Ok(Value::Number((x & y) as f64)),
+        K::PIPE => Ok(Value::Number((x | y) as f64)),
+        K::CARET => Ok(Value::Number((x ^ y) as f64)),
+        K::SHL => shift(true),
+        K::SHR => shift(false),
+        _ => undetermined("syntax"),
+    }
+}
