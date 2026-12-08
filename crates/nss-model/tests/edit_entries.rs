@@ -1,0 +1,331 @@
+use nss_model::edit::apply_edits;
+use nss_model::edit_entries::*;
+use nss_model::*;
+
+fn menu_container(src: &str) -> Container {
+    let (root, _) = Root::parse(src);
+    root.entries()
+        .find_map(|e| match e {
+            Entry::Menu(m) => Some(Container::Menu(m)),
+            _ => None,
+        })
+        .expect("a menu")
+}
+
+fn root_container(src: &str) -> Container {
+    Container::Root(Root::parse(src).0)
+}
+
+fn entry_at(src: &str, i: usize) -> Entry {
+    Root::parse(src).0.entries().nth(i).expect("entry")
+}
+
+#[test]
+fn insert_into_menu_matches_tabs() {
+    let src = "menu(title='m'){\n\titem(title='a')\n}\n";
+    let out = apply_edits(
+        src,
+        &insert_entry(&menu_container(src), 1, "item(title='b')"),
+    );
+    assert_eq!(
+        out,
+        "menu(title='m'){\n\titem(title='a')\n\titem(title='b')\n}\n"
+    );
+}
+
+#[test]
+fn insert_preserves_crlf() {
+    let src = "menu(title='m'){\r\n    item(title='a')\r\n}\r\n";
+    let out = apply_edits(src, &insert_entry(&menu_container(src), 0, "separator"));
+    assert_eq!(
+        out,
+        "menu(title='m'){\r\n    separator\r\n    item(title='a')\r\n}\r\n"
+    );
+}
+
+#[test]
+fn insert_into_empty_inline_body() {
+    let src = "menu(title='m'){ }\n";
+    let out = apply_edits(
+        src,
+        &insert_entry(&menu_container(src), 0, "item(title='a')"),
+    );
+    assert_eq!(out, "menu(title='m'){\n    item(title='a')\n}\n");
+}
+
+#[test]
+fn insert_into_empty_body_uses_file_tabs_and_parent_indent() {
+    let src = "menu(title='o'){\n\tmenu(title='m'){\n\t}\n\titem(title='z')\n}\n";
+    let (root, _) = Root::parse(src);
+    let Entry::Menu(outer) = root.entries().next().unwrap() else {
+        panic!()
+    };
+    let Entry::Menu(inner) = outer.body().remove(0) else {
+        panic!()
+    };
+    let out = apply_edits(
+        src,
+        &insert_entry(&Container::Menu(inner), 0, "item(title='a')"),
+    );
+    assert_eq!(
+        out,
+        "menu(title='o'){\n\tmenu(title='m'){\n\t\titem(title='a')\n\t}\n\titem(title='z')\n}\n"
+    );
+}
+
+#[test]
+fn insert_multiline_entry_indents_every_line() {
+    let src = "menu(title='m'){\n\titem(title='a')\n}\n";
+    let out = apply_edits(
+        src,
+        &insert_entry(&menu_container(src), 0, "item(title='b'\n\tcmd='c')"),
+    );
+    assert_eq!(
+        out,
+        "menu(title='m'){\n\titem(title='b'\n\t\tcmd='c')\n\titem(title='a')\n}\n"
+    );
+}
+
+#[test]
+fn insert_goes_on_the_entry_line_below_its_comment() {
+    let src = "item(title='a')\n// about b\nitem(title='b')\n";
+    let out = apply_edits(src, &insert_entry(&root_container(src), 1, "separator"));
+    assert_eq!(
+        out,
+        "item(title='a')\n// about b\nseparator\nitem(title='b')\n"
+    );
+}
+
+#[test]
+fn insert_append_to_root_and_without_trailing_newline() {
+    let src = "item(title='a')\n";
+    let out = apply_edits(src, &insert_entry(&root_container(src), 1, "separator"));
+    assert_eq!(out, "item(title='a')\nseparator\n");
+    let src = "item(title='a')";
+    let out = apply_edits(src, &insert_entry(&root_container(src), 9, "separator"));
+    assert_eq!(out, "item(title='a')\nseparator\n");
+    let out = apply_edits("", &insert_entry(&root_container(""), 0, "separator"));
+    assert_eq!(out, "separator\n");
+}
+
+#[test]
+fn insert_at_root_start_with_bom_stays_after_bom() {
+    let src = "\u{FEFF}item(title='a')\n";
+    let out = apply_edits(src, &insert_entry(&root_container(src), 0, "separator"));
+    assert_eq!(out, "\u{FEFF}separator\nitem(title='a')\n");
+}
+
+#[test]
+fn insert_after_inline_sibling_before_close_brace() {
+    let src = "menu(title='m'){ item(title='a') }\n";
+    let out = apply_edits(
+        src,
+        &insert_entry(&menu_container(src), 1, "item(title='b')"),
+    );
+    assert_eq!(
+        out,
+        "menu(title='m'){ item(title='a')\n    item(title='b')\n}\n"
+    );
+}
+
+#[test]
+fn delete_keeps_comment_above() {
+    let src = "// Git Bash\nitem(title='a') // gone\nitem(title='b')\n";
+    let first = entry_at(src, 0);
+    assert_eq!(
+        apply_edits(src, &delete_entry(&first)),
+        "// Git Bash\nitem(title='b')\n"
+    );
+}
+
+#[test]
+fn delete_multiline_entry_and_crlf() {
+    let src = "item(title='a'\r\n\tcmd='x')\r\nitem(title='b')\r\n";
+    assert_eq!(
+        apply_edits(src, &delete_entry(&entry_at(src, 0))),
+        "item(title='b')\r\n"
+    );
+}
+
+#[test]
+fn delete_last_entry_without_trailing_newline() {
+    let src = "item(title='a')\nitem(title='b')";
+    assert_eq!(
+        apply_edits(src, &delete_entry(&entry_at(src, 1))),
+        "item(title='a')\n"
+    );
+}
+
+#[test]
+fn delete_inline_entry_takes_one_space() {
+    let src = "menu(title='m'){ item(title='a') item(title='b') }\n";
+    let (root, _) = Root::parse(src);
+    let Entry::Menu(m) = root.entries().next().unwrap() else {
+        panic!()
+    };
+    let body = m.body();
+    assert_eq!(
+        apply_edits(src, &delete_entry(&body[0])),
+        "menu(title='m'){ item(title='b') }\n"
+    );
+    assert_eq!(
+        apply_edits(src, &delete_entry(&body[1])),
+        "menu(title='m'){ item(title='a') }\n"
+    );
+}
+
+#[test]
+fn move_into_submenu_reindents() {
+    let src = "item(title='x'\n\tcmd='y')\nmenu(title='m'){\n\titem(title='a')\n}\n";
+    let edits = move_entry(&entry_at(src, 0), &menu_container(src), 1);
+    assert_eq!(
+        apply_edits(src, &edits),
+        "menu(title='m'){\n\titem(title='a')\n\titem(title='x'\n\t\tcmd='y')\n}\n"
+    );
+}
+
+#[test]
+fn move_leaves_multiline_string_content_untouched() {
+    let src = "\titem(title='x' image='<svg>\n  <path/>\n</svg>')\nmenu(title='m'){\n\titem(title='a')\n}\n";
+    let entry = entry_at(src, 0);
+    let edits = move_entry(&entry, &menu_container(src), 0);
+    assert_eq!(
+        apply_edits(src, &edits),
+        "menu(title='m'){\n\titem(title='x' image='<svg>\n  <path/>\n</svg>')\n\titem(title='a')\n}\n"
+    );
+}
+
+#[test]
+fn move_carries_trailing_comment() {
+    let src = "item(title='x') // note\nmenu(title='m'){\n}\n";
+    let edits = move_entry(&entry_at(src, 0), &menu_container(src), 0);
+    assert_eq!(
+        apply_edits(src, &edits),
+        "menu(title='m'){\n    item(title='x') // note\n}\n"
+    );
+}
+
+#[test]
+fn move_within_root_reorders() {
+    let src = "item(title='a')\n// b\nitem(title='b')\nitem(title='c')\n";
+    let edits = move_entry(&entry_at(src, 0), &root_container(src), 2);
+    assert_eq!(
+        apply_edits(src, &edits),
+        "// b\nitem(title='b')\nitem(title='a')\nitem(title='c')\n"
+    );
+}
+
+#[test]
+fn move_next_to_itself_is_noop() {
+    for src in [
+        "item(title='a')\nitem(title='b') // t\nitem(title='c')\n",
+        "menu(title='m'){\n\titem(title='a')\n\titem(title='b')\n}\n",
+    ] {
+        let (root, _) = Root::parse(src);
+        let (c, e, own) = match root.entries().next().unwrap() {
+            Entry::Menu(m) => (Container::Menu(m.clone()), m.body().remove(1), 1),
+            _ => (root_container(src), entry_at(src, 1), 1),
+        };
+        for idx in [own, own + 1] {
+            let edits = move_entry(&e, &c, idx);
+            assert_eq!(apply_edits(src, &edits), src, "index {idx}");
+        }
+    }
+}
+
+#[test]
+fn move_next_to_itself_when_last_in_file() {
+    let src = "item(title='a')\nitem(title='b')\n";
+    let e = entry_at(src, 1);
+    assert_eq!(
+        apply_edits(src, &move_entry(&e, &root_container(src), 2)),
+        src
+    );
+}
+
+#[test]
+fn move_last_inline_entry_to_end_of_same_menu() {
+    let src = "menu(title='m'){ item(title='a') }\n";
+    let (root, _) = Root::parse(src);
+    let Entry::Menu(m) = root.entries().next().unwrap() else {
+        panic!()
+    };
+    let e = m.body().remove(0);
+    let out = apply_edits(src, &move_entry(&e, &Container::Menu(m), 1));
+    let (_, errs) = Root::parse(&out);
+    assert!(errs.is_empty(), "{out:?}");
+    assert_eq!(out.matches("item(title='a')").count(), 1);
+}
+
+#[test]
+fn move_into_itself_is_noop() {
+    let src = "menu(title='m'){\n\tmenu(title='n'){\n\t}\n}\n";
+    let (root, _) = Root::parse(src);
+    let Entry::Menu(outer) = root.entries().next().unwrap() else {
+        panic!()
+    };
+    let e = Entry::Menu(outer.clone());
+    assert!(move_entry(&e, &Container::Menu(outer.clone()), 0).is_empty());
+    let Entry::Menu(inner) = outer.body().remove(0) else {
+        panic!()
+    };
+    assert!(move_entry(&e, &Container::Menu(inner), 0).is_empty());
+}
+
+#[test]
+fn newline_style_detection() {
+    assert_eq!(newline_style("a\r\nb\n"), "\r\n");
+    assert_eq!(newline_style("a\nb\r\n"), "\n");
+    assert_eq!(newline_style("abc"), "\n");
+}
+
+#[test]
+fn indent_unit_detection() {
+    assert_eq!(indent_unit("menu{\n\titem\n}\n"), "\t");
+    assert_eq!(indent_unit("menu{\n  item\n    x\n}\n"), "  ");
+    assert_eq!(indent_unit("item\n"), "    ");
+    // Lines inside a multi-line string do not count.
+    assert_eq!(
+        indent_unit("item(a='x\n\ty\n  z')\nmenu{\n    item\n}\n"),
+        "    "
+    );
+}
+
+#[test]
+fn develop_fixture_edit_is_local() {
+    let src = include_str!("../../nss-syntax/tests/fixtures/user/imports/develop.nss");
+    let (root, _) = Root::parse(src);
+    let Entry::Menu(develop) = root
+        .entries()
+        .find(|e| matches!(e, Entry::Menu(_)))
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    let git = develop
+        .body()
+        .into_iter()
+        .find_map(|e| match e {
+            Entry::Menu(m)
+                if m.prop("title").and_then(|p| p.value_text()).as_deref() == Some("'git'") =>
+            {
+                Some(m)
+            }
+            _ => None,
+        })
+        .expect("git submenu");
+    let out = apply_edits(
+        src,
+        &insert_entry(&Container::Menu(git), 1, "item(title='zzz-new' cmd='x')"),
+    );
+    let old: Vec<&str> = src.lines().collect();
+    let new: Vec<&str> = out.lines().collect();
+    assert_eq!(new.len(), old.len() + 1);
+    let added = "\t\titem(title='zzz-new' cmd='x')";
+    let at = new.iter().position(|l| *l == added).expect("added line");
+    let mut rest = new.clone();
+    rest.remove(at);
+    assert_eq!(rest, old);
+    // The line right above is the 'init' item: inserted at index 1.
+    assert!(new[at - 1].contains("title='init'"));
+}
