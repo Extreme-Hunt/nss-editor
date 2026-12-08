@@ -46,6 +46,29 @@ pub fn parse(text: &str) -> Parse {
     p.finish()
 }
 
+/// Parses the text of a standalone expression, as found inside `@(…)` or a string
+/// interpolation: one expression with assignment allowed. Leftover tokens become an `ERROR`
+/// node plus an error. Lossless; never fails.
+pub fn parse_expression(text: &str) -> (SyntaxNode, Vec<SyntaxError>) {
+    parse_with(text, expr::standalone)
+}
+
+/// Parses the contents of an `@{…}` block as if wrapped in `{ }`: a `ROOT` whose single
+/// child is a brace-less `BLOCK_EXPR`. Lossless; never fails.
+pub fn parse_statements(text: &str) -> (SyntaxNode, Vec<SyntaxError>) {
+    parse_with(text, expr::bare_block)
+}
+
+fn parse_with(text: &str, body: impl FnOnce(&mut Parser)) -> (SyntaxNode, Vec<SyntaxError>) {
+    let mut p = Parser::new(text);
+    p.builder.start_node(SyntaxKind::ROOT.into());
+    body(&mut p);
+    p.eat_trivia();
+    p.finish_node();
+    let parse = p.finish();
+    (parse.syntax(), parse.errors)
+}
+
 /// The error message for a comment or string token that is missing its closer.
 fn unterminated(kind: SyntaxKind, text: &str) -> Option<&'static str> {
     match kind {

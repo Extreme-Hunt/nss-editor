@@ -35,12 +35,47 @@ pub(crate) fn block_expr(p: &mut Parser) {
                 p.error("expected `}`");
                 break;
             }
-            Some(COMMA) => p.bump(),
-            Some(_) if at_expr_start(p) => statement(p),
-            Some(_) => p.error_bump("expected an expression"),
+            _ => statement_or_error(p),
         }
     }
     p.finish_node();
+}
+
+/// The statements of an `@{…}` block without its braces, as one `BLOCK_EXPR`. A stray `}`
+/// is an error rather than a closer.
+pub(crate) fn bare_block(p: &mut Parser) {
+    p.start_node(BLOCK_EXPR);
+    while p.current().is_some() {
+        statement_or_error(p);
+    }
+    p.finish_node();
+}
+
+/// One item of a block body: a separator, a statement, or an error token.
+fn statement_or_error(p: &mut Parser) {
+    match p.current() {
+        Some(COMMA) => p.bump(),
+        Some(_) if at_expr_start(p) => statement(p),
+        _ => p.error_bump("expected an expression"),
+    }
+}
+
+/// A whole standalone expression (the text of an `@(…)` interpolation or a string-embedded
+/// expression), with assignment allowed. Anything left over is wrapped in an `ERROR` node.
+pub(crate) fn standalone(p: &mut Parser) {
+    if at_expr_start(p) {
+        expr_allow_assign(p);
+    } else {
+        p.error("expected an expression");
+    }
+    if p.current().is_some() {
+        p.error("unexpected tokens after the expression");
+        p.start_node(ERROR);
+        while p.current().is_some() {
+            p.bump();
+        }
+        p.finish_node();
+    }
 }
 
 /// A block statement: an expression, where a call may be followed by a block

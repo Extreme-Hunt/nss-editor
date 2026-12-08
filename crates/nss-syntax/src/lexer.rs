@@ -2,6 +2,7 @@
 
 use crate::SyntaxKind::{self, *};
 use rowan::TextSize;
+use std::ops::Range;
 
 /// A token kind and its length in bytes.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -96,36 +97,133 @@ fn next_token(s: &str) -> (SyntaxKind, usize) {
 /// unterminated. Like Shell's lexer, each `@` starts an interpolation that is scanned as a
 /// unit, so it may contain the quote character (`'@if(a,'b')'`).
 fn quoted(s: &str, quote: char, depth: usize) -> usize {
-    if depth >= MAX_NESTING {
-        return s.len();
+    scan_string(s, quote, depth, &mut |_, _, _| {}).unwrap_or(s.len())
+}
+
+/// One interpolation, with ranges relative to the `@` that starts it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Interp {
+    /// A lone `@` that starts nothing: literal text.
+    Lone,
+    /// `@@`.
+    At,
+    /// `@name...` (range excludes the `@`) or `@(expr)` (the inner `expr`).
+    Expr(Range<usize>),
+    /// `@{stmts}`: the inner range.
+    Block(Range<usize>),
+    /// `@"..."`: the inside of the string.
+    Str(Range<usize>),
+}
+
+/// A piece of a `'...'` / backtick string. Ranges are byte offsets into the token text,
+/// excluding the quotes and the `@` delimiters.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum InterpSegment {
+    /// A run of literal text (`/* */` comments included; the evaluator strips them).
+    Text(Range<usize>),
+    /// The escaped `@@`.
+    At,
+    /// `@name.chain(args)[i]` (without the `@`), or the inner expression of `@(expr)`.
+    Expr(Range<usize>),
+    /// The inner statements of `@{stmts}`.
+    Block(Range<usize>),
+    /// The inside of `@"..."`.
+    Str(Range<usize>),
+}
+
+/// Splits the text of an `SQ_STRING`/`BT_STRING` token into literal text and interpolations.
+/// It runs the lexer's own scan, so the boundaries cannot drift from the lexer's.
+pub fn interp_segments(token_text: &str) -> Vec<InterpSegment> {
+    let Some(quote) = token_text.chars().next() else {
+        return Vec::new();
+    };
+    let mut segments = Vec::new();
+    let mut text_start = quote.len_utf8();
+    let closed = scan_string(token_text, quote, 0, &mut |at, len, interp| {
+        let shift = |r: Range<usize>| at + r.start..at + r.end;
+        let seg = match interp {
+            Interp::Lone => return,
+            Interp::At => InterpSegment::At,
+            Interp::Expr(r) => InterpSegment::Expr(shift(r)),
+            Interp::Block(r) => InterpSegment::Block(shift(r)),
+            Interp::Str(r) => InterpSegment::Str(shift(r)),
+        };
+        if at > text_start {
+            segments.push(InterpSegment::Text(text_start..at));
+        }
+        segments.push(seg);
+        text_start = at + len;
+    });
+    let end = closed.map_or(token_text.len(), |n| n - quote.len_utf8());
+    if end > text_start {
+        segments.push(InterpSegment::Text(text_start..end));
     }
-    let mut i = 1;
+    segments
+}
+
+/// Scans a quoted string starting at `s`, calling `on_interp(offset, len, piece)` for each
+/// `@` interpolation. Returns the length through the closing quote, or `None` when the string
+/// never closes (it then runs to EOF). The one scanner behind the lexer and `interp_segments`.
+fn scan_string(
+    s: &str,
+    quote: char,
+    depth: usize,
+    on_interp: &mut impl FnMut(usize, usize, Interp),
+) -> Option<usize> {
+    if depth >= MAX_NESTING {
+        return None;
+    }
+    let mut i = quote.len_utf8();
     while let Some(c) = s[i..].chars().next() {
         if c == quote {
-            return i + 1;
+            return Some(i + c.len_utf8());
         }
         i += match c {
-            '@' => interpolation_len(&s[i..], depth + 1),
+            '@' => {
+                let (len, interp) = interpolation(&s[i..], depth + 1);
+                on_interp(i, len, interp);
+                len
+            }
             _ => c.len_utf8(),
         };
     }
-    s.len()
+    None
 }
 
-/// Length of the interpolation at the start of `s` (which begins with `@`), following Shell's
-/// dispatch: `@@` is a literal `@`; `@"..."` is a string; `@(...)` and `@{...}` are balanced
-/// groups; `@name` may continue with `[...]`, `(...)` and `.name` pieces. A group that never
-/// closes consumes the rest of `s`, like an unterminated quote. Linear: every scan either
-/// consumes what it looked at or reaches the end.
-fn interpolation_len(s: &str, depth: usize) -> usize {
+/// Length and shape of the interpolation at the start of `s` (which begins with `@`),
+/// following Shell's dispatch: `@@` is a literal `@`; `@"..."` is a string; `@(...)` and
+/// `@{...}` are balanced groups; `@name` may continue with `[...]`, `(...)` and `.name`
+/// pieces. A group that never closes consumes the rest of `s`, like an unterminated quote.
+/// Linear: every scan either consumes what it looked at or reaches the end.
+fn interpolation(s: &str, depth: usize) -> (usize, Interp) {
     let after = &s[1..];
     let Some(c) = after.chars().next() else {
-        return 1;
+        return (1, Interp::Lone);
     };
     match c {
-        '@' => 2,
-        '"' => 1 + dq_string(after),
-        '(' | '{' => 1 + group_len(after, depth),
+        '@' => (2, Interp::At),
+        '"' => {
+            let n = dq_string(after);
+            let body = &after[1..n];
+            // A closing quote preceded by an odd number of backslashes is escaped.
+            let escapes = body.len() - body.trim_end_matches('\\').len();
+            let closed = n >= 2 && body.ends_with('"') && escapes.is_multiple_of(2);
+            (1 + n, Interp::Str(2..1 + n - usize::from(closed)))
+        }
+        '(' | '{' => {
+            let n = group_len(after, depth);
+            let close = if c == '(' { ')' } else { '}' };
+            let closed = n >= 2 && after[..n].ends_with(close);
+            let inner = 2..1 + n - usize::from(closed);
+            (
+                1 + n,
+                if c == '(' {
+                    Interp::Expr(inner)
+                } else {
+                    Interp::Block(inner)
+                },
+            )
+        }
         c if is_ident_start(c) => {
             let word = |s: &str| run(s, |c| c.is_ascii_alphanumeric() || c == '_');
             let mut len = word(after);
@@ -142,9 +240,9 @@ fn interpolation_len(s: &str, depth: usize) -> usize {
                     break;
                 }
             }
-            1 + len
+            (1 + len, Interp::Expr(1..1 + len))
         }
-        _ => 1,
+        _ => (1, Interp::Lone),
     }
 }
 
