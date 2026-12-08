@@ -74,10 +74,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 fn preview_section(ui: &mut egui::Ui, explain: Option<&Explain>) {
     ui.strong("In the preview");
     let Some(e) = explain else {
-        ui.weak("Not in the preview for this scenario.");
+        ui.weak("No preview information for this entry");
         return;
     };
-    if e.shown {
+    if e.rule {
+        for r in &e.reasons {
+            ui.label(r);
+        }
+    } else if e.shown {
         ui.label("Shown");
         for r in &e.reasons {
             ui.weak(format!("Can't tell: {r}"));

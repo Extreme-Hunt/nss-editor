@@ -21,4 +21,6 @@ pub use theme::{
     Border, Metrics, ResolvedTheme, SeparatorStyle, Shadow, Sides, StateColors, TipColors,
     TipStyle, View, metrics, resolve_theme,
 };
-pub use tree::{Explain, Hidden, MenuNode, MenuTree, NodeKind, SourceRef, VisState, explain};
+pub use tree::{
+    Explain, Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState, explain,
+};

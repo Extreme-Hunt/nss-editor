@@ -83,29 +83,32 @@ fn mark_key(file: &Path, start: rowan::TextSize) -> (String, u32) {
     (norm(file), u32::from(start))
 }
 
+/// The same rule as [`nss_preview::explain`]: the first entry with a source, depth first, and a
+/// shown node wins over a hidden one, so the outline and the inspector agree.
 fn index_marks(tree: &MenuTree) -> HashMap<(String, u32), Mark> {
     fn walk(nodes: &[MenuNode], marks: &mut HashMap<(String, u32), Mark>) {
         for n in nodes {
-            if let Some(s) = &n.source
-                && !n.undetermined.is_empty()
-            {
+            if let Some(s) = &n.source {
                 marks
                     .entry(mark_key(&s.file, s.range.start()))
-                    .or_default()
-                    .undetermined = n.undetermined.clone();
+                    .or_insert_with(|| Mark {
+                        hidden: None,
+                        undetermined: n.undetermined.clone(),
+                    });
             }
             walk(&n.children, marks);
         }
     }
     let mut marks = HashMap::new();
     walk(&tree.root, &mut marks);
-    // A system item hidden by a rule is reported under the rule's source; the rule itself is
-    // not hidden.
+    // A system item hidden by a rule is counted under the rule; the rule itself is not hidden.
     for h in tree.hidden.iter().filter(|h| h.sys_id.is_none()) {
-        let mark = marks.entry(mark_key(&h.source.file, h.source.range.start()));
-        mark.or_default()
-            .hidden
-            .get_or_insert_with(|| h.reason.clone());
+        marks
+            .entry(mark_key(&h.source.file, h.source.range.start()))
+            .or_insert_with(|| Mark {
+                hidden: Some(h.reason.clone()),
+                undetermined: Vec::new(),
+            });
     }
     marks
 }

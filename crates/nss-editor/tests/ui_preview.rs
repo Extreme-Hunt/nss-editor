@@ -260,6 +260,92 @@ fn explain_unknown_fn() {
     );
 }
 
+fn rule_project(shell: &str) -> (tempfile::TempDir, H) {
+    let (td, mut harness) = project(&[("shell.nss", shell.as_bytes())]);
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    open_in_tree(&mut harness, "shell.nss");
+    (td, harness)
+}
+
+fn rule_node(harness: &H) -> OutlineNode {
+    harness.state().workspace().unwrap().outline().rules[0].clone()
+}
+
+fn select_node(harness: &mut H, node: &OutlineNode) {
+    harness.state_mut().select(Selection {
+        file: node.file.clone(),
+        range: node.range,
+    });
+    harness.run();
+}
+
+fn inspector_has(harness: &H, text: &str) -> bool {
+    harness
+        .get_by_label("Inspector")
+        .query_by_label_contains(text)
+        .is_some()
+}
+
+#[test]
+fn inspector_explains_applied_rule() {
+    let (_td, mut harness) = rule_project(
+        "remove(find='cut')
+",
+    );
+    let rule = rule_node(&harness);
+    select_node(&mut harness, &rule);
+    assert!(inspector_has(&harness, "Applied to"));
+    assert!(inspector_has(&harness, "find: matched"));
+}
+
+#[test]
+fn inspector_explains_skipped_rule() {
+    let (_td, mut harness) = rule_project(
+        "remove(type='dir' find='cut')
+",
+    );
+    let rule = rule_node(&harness);
+    select_node(&mut harness, &rule);
+    assert!(inspector_has(&harness, "Does not apply"));
+    assert!(inspector_has(&harness, "type doesn't match"));
+}
+
+#[test]
+fn inspector_explains_rule_where() {
+    let (_td, mut harness) = rule_project(
+        "modify(where=this.title=='copy' title='Kopie')
+",
+    );
+    let rule = rule_node(&harness);
+    select_node(&mut harness, &rule);
+    assert!(inspector_has(&harness, "Applied to"));
+    assert!(inspector_has(&harness, "where: ✓ for 1"));
+}
+
+#[test]
+fn inspector_says_when_it_has_nothing() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    let theme = harness.state().workspace().unwrap().outline().theme[0].clone();
+    select_node(&mut harness, &theme);
+    assert!(inspector_has(&harness, "No preview information"));
+}
+
+#[test]
+fn inspector_explains_entry_inside_hidden_menu() {
+    let (_td, mut harness) = rule_project(
+        "menu(type='dir' title='Hid'){ item(title='Kid') }
+",
+    );
+    let kid = find(&harness.state().workspace().unwrap().outline().menus, "Kid")
+        .unwrap()
+        .clone();
+    select_node(&mut harness, &kid);
+    assert!(inspector_has(&harness, "inside hidden menu 'Hid'"));
+}
+
 /// A scenarios file that failed to load is moved to `scenarios.toml.bad` before a save.
 #[test]
 fn save_scenario_never_overwrites_a_broken_file() {

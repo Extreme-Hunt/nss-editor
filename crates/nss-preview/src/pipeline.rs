@@ -7,7 +7,7 @@
 
 use crate::matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 use crate::system_items::{SysItem, system_items};
-use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, SourceRef, VisState};
+use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState};
 use nss_eval::{
     Context, EvalError, Evaluator, Rgba, Scenario, ScenarioCtx, System, Target, ThisItem, Value,
 };
@@ -368,6 +368,7 @@ struct Builder<'a> {
     ctx: &'a PreviewCtx<'a>,
     ev: Evaluator<'a>,
     hidden: Vec<Hidden>,
+    rules: Vec<RuleState>,
     notes: Vec<String>,
     next_uid: u32,
     next_seq: u32,
@@ -380,8 +381,39 @@ struct Inherit {
     mode: Option<String>,
 }
 
+/// A rule's log while the rules run, with the counts its filter outcomes are built from.
+struct RuleState {
+    log: RuleLog,
+    has_find: bool,
+    has_where: bool,
+    /// Entries the `find` matched.
+    find_hits: u32,
+    /// Entries the `where` was true, false and undetermined for.
+    where_counts: [u32; 3],
+}
+
+impl RuleState {
+    fn finish(mut self) -> RuleLog {
+        if self.has_find {
+            let text = format!("matched {}", self.find_hits);
+            self.log.evaluated.push(("find".into(), text));
+        }
+        if self.has_where {
+            let [yes, no, unknown] = self.where_counts;
+            let mut text = format!("✓ for {yes}, ✗ for {no}");
+            if unknown > 0 {
+                text.push_str(&format!(", can't evaluate for {unknown}"));
+            }
+            self.log.evaluated.push(("where".into(), text));
+        }
+        self.log
+    }
+}
+
 /// One `modify` or `remove` rule, with its filters read.
 struct Rule<'e> {
+    /// Index into `Builder::rules`.
+    log: usize,
     entry: &'e Entry,
     is_remove: bool,
     find: Option<FindPattern>,
@@ -450,6 +482,37 @@ impl<'a> Builder<'a> {
 
     fn clear_this(&self) {
         *self.ctx.this.borrow_mut() = None;
+    }
+
+    /// Starts the log of the rule at `source`; returns its index.
+    fn log_rule(&mut self, source: &SourceRef, skipped: Option<String>) -> usize {
+        self.rules.push(RuleState {
+            log: RuleLog {
+                source: source.clone(),
+                skipped,
+                applied: Vec::new(),
+                evaluated: Vec::new(),
+            },
+            has_find: false,
+            has_where: false,
+            find_hits: 0,
+            where_counts: [0; 3],
+        });
+        self.rules.len() - 1
+    }
+
+    /// Logs every rule in `decls` (and in the menus among them) as not run.
+    fn skip_rules(&mut self, decls: &[Decl], why: &str) {
+        for d in decls {
+            match &d.entry {
+                Entry::Modify(_) | Entry::Remove(_) => {
+                    let source = Self::source_of(&d.file, &d.entry);
+                    self.log_rule(&source, Some(why.to_string()));
+                }
+                Entry::Menu(_) => self.skip_rules(&d.kids, why),
+                _ => {}
+            }
+        }
     }
 
     fn hide(&mut self, source: SourceRef, reason: String, n: &MenuNode) {
@@ -868,6 +931,14 @@ impl<'a> Builder<'a> {
             self.notes.push(format!(
                 "rules inside the menu at {label} were skipped: the menu is filtered out"
             ));
+            let which = if !type_ok {
+                "type"
+            } else if !mode_ok {
+                "mode"
+            } else {
+                "where"
+            };
+            self.skip_rules(&d.kids, &format!("its menu is filtered out by {which}"));
             return;
         }
         self.rules_pass(&d.kids, roots, Some(&inherit));
@@ -892,6 +963,7 @@ impl<'a> Builder<'a> {
         self.clear_this();
         let source = Self::source_of(&d.file, entry);
         let label = self.label(&d.file, source.range);
+        let log = self.log_rule(&source, None);
         let kind = if matches!(entry, Entry::Remove(_)) {
             "remove"
         } else {
@@ -905,6 +977,8 @@ impl<'a> Builder<'a> {
                     self.notes.push(format!(
                         "`{kind}` at {label} was skipped: its `{name}` could not be evaluated"
                     ));
+                    self.rules[log].log.skipped =
+                        Some(format!("its {name} could not be evaluated"));
                     return;
                 }
             }
@@ -919,6 +993,7 @@ impl<'a> Builder<'a> {
             self.notes.push(format!(
                 "`{kind}` at {label} was skipped: it has neither `find` nor `where`"
             ));
+            self.rules[log].log.skipped = Some("it has neither find nor where".to_string());
             return;
         }
         let own_type = match prop_of(entry, "type") {
@@ -937,12 +1012,24 @@ impl<'a> Builder<'a> {
             .or_else(|| inherit.and_then(|i| i.type_text.clone()))
             .map_or_else(TypeFilter::default, |t| TypeFilter::parse(&t));
         let mode = mode.or_else(|| inherit.and_then(|i| i.mode.clone()));
-        if !type_filter.matches(&self.scenario.target)
-            || !mode_matches(mode.as_deref(), self.scenario)
-        {
+        if !type_filter.matches(&self.scenario.target) {
+            let why = format!("type doesn't match {}", target_label(self.scenario.target));
+            self.rules[log].log.skipped = Some(why);
             return;
         }
+        if !mode_matches(mode.as_deref(), self.scenario) {
+            let why = format!(
+                "mode '{}' doesn't match selection ({})",
+                mode.as_deref().unwrap_or_default(),
+                self.scenario.sel_mode()
+            );
+            self.rules[log].log.skipped = Some(why);
+            return;
+        }
+        self.rules[log].has_find = find.is_some();
+        self.rules[log].has_where = where_node.is_some();
         let rule = Rule {
+            log,
             entry,
             is_remove: matches!(entry, Entry::Remove(_)),
             find: find.map(|f| FindPattern::parse(&f)),
@@ -986,8 +1073,11 @@ impl<'a> Builder<'a> {
         if b.n.kind == NodeKind::Separator {
             return None;
         }
-        if rule.find.as_ref().is_some_and(|f| !f.matches(&b.n.title)) {
-            return None;
+        if let Some(f) = &rule.find {
+            if !f.matches(&b.n.title) {
+                return None;
+            }
+            self.rules[rule.log].find_hits += 1;
         }
         if !in_matches(&rule.in_pattern, info.parent_title.as_deref()) {
             return None;
@@ -995,18 +1085,25 @@ impl<'a> Builder<'a> {
         self.set_this(&b.n, info);
         if let Some(w) = &rule.where_node {
             match self.cond(w) {
-                Cond::Yes => {}
-                Cond::No => return None,
+                Cond::Yes => self.rules[rule.log].where_counts[0] += 1,
+                Cond::No => {
+                    self.rules[rule.log].where_counts[1] += 1;
+                    return None;
+                }
                 Cond::Unknown(r) => {
+                    self.rules[rule.log].where_counts[2] += 1;
                     b.n.undetermined.push(format!("where: {r}"));
                     return None;
                 }
                 Cond::SideEffect => {
+                    self.rules[rule.log].where_counts[2] += 1;
                     b.n.side_effect = true;
                     return None;
                 }
             }
         }
+        let title = b.n.title.replace('&', "");
+        self.rules[rule.log].log.applied.push(title);
         if rule.is_remove {
             return Some(format!("removed by `remove` ({})", rule.label));
         }
@@ -1374,6 +1471,7 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         ctx: &ctx,
         ev: Evaluator::new(&ctx),
         hidden: Vec::new(),
+        rules: Vec::new(),
         notes: Vec::new(),
         next_uid: 0,
         next_seq: 0,
@@ -1401,6 +1499,7 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
     MenuTree {
         root,
         hidden: b.hidden,
+        rules: b.rules.into_iter().map(RuleState::finish).collect(),
         notes: b.notes,
         image_decls,
         global_decls,
