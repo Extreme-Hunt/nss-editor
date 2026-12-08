@@ -146,3 +146,12 @@ fn odd_patterns_never_panic() {
     assert!(FindPattern::parse("*").matches("anything"));
     assert!(FindPattern::parse("öffnen*").matches("Öffnen mit Édit"));
 }
+
+#[test]
+fn mode_matches_agrees_with_sel_mode() {
+    let mut dirs = scenario("Folder");
+    dirs.paths = vec![r"C:\a".into(), r"C:\b".into()];
+    assert!(mode_matches(Some("multi_unique"), &dirs));
+    assert!(mode_matches(Some("multi_single"), &dirs));
+    assert!(!mode_matches(Some("single"), &dirs));
+}

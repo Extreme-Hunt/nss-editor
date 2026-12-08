@@ -575,3 +575,10 @@ fn percent_env_reaches_sys_var_and_stays_literal_without_a_value() {
     assert_eq!(val("File", r"'%USERNAME%\x'"), s(r"%USERNAME%\x"));
     assert_eq!(val("File", "key()"), Value::Bool(false));
 }
+
+#[test]
+fn two_dirs_are_multi_unique() {
+    let mut sc = scenario("Folder");
+    sc.paths = vec![r"C:\a".into(), r"C:\b".into()];
+    assert_eq!(eval_with(&sc, None, "sel.mode").value, s("multi_unique"));
+}

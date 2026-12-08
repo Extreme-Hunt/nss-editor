@@ -494,8 +494,11 @@ impl ScenarioCtx<'_> {
                     let name = path_part(ev, "name", p)?;
                     exts.push(path_part(ev, "ext", &name)?.to_lowercase());
                 }
-                let same_type =
-                    self.scenario.target == Target::File && exts.windows(2).all(|w| w[0] == w[1]);
+                let same_type = match self.scenario.target {
+                    Target::File => exts.windows(2).all(|w| w[0] == w[1]),
+                    Target::Dir => true,
+                    _ => false,
+                };
                 Ok(if same_type {
                     "multi_unique"
                 } else {
