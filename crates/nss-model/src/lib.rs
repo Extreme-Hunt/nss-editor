@@ -2,6 +2,7 @@
 
 pub mod aliases;
 pub mod ast;
+pub mod diagnostics;
 pub mod edit;
 pub mod edit_entries;
 pub mod flatten;
