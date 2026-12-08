@@ -13,7 +13,7 @@ document is written when the previous plan is done, so it can build on the real 
     loading.
   - **Delivers:** all 21 fixtures round-trip byte-for-byte with zero errors, and form-style edits
     stay local.
-- [ ] **Plan 2: App shell, text editor, diagnostics** ([plan](plans/2026-12-08-plan-2-app-shell-and-diagnostics.md))
+- [x] **Plan 2: App shell, text editor, diagnostics** ([plan](plans/2026-12-08-plan-2-app-shell-and-diagnostics.md))
   - **Opens with the items deferred from Plan 1's final review:**
     - A `literal_value()` decoder, plus a property test that `string_literal` round-trips through
       it.
@@ -69,8 +69,8 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plan 1 is **done** (2026-12-08).
-- **Plan 2:** the plan is written and **awaiting review** before implementation starts.
+Plans 1 and 2 are **done** (2026-12-08). Next: write Plan 3 (evaluator and preview).
+- **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
 
@@ -99,3 +99,29 @@ Plan 1 is **done** (2026-12-08).
   - Where an appended property goes after a `/* */ //` comment pair.
 - **Lessons:** none from the user (no corrections). Process note: the scoped re-review caught a
   case the fix wave missed (postfix chains), because it probed with real 100,000-deep inputs.
+
+## Review: Plan 2
+
+- **Result:**
+  - New `nss-editor` crate (eframe/egui 0.38): file tree, tabs, highlighted text editor, per-file
+    undo/redo shared with future forms, save, outline (project/file), problems panel, inspector
+    placeholder, two-way selection sync, diagnostic hover.
+  - External changes: a clean file reloads silently (undoable); a dirty file gets a
+    Reload / Keep mine / View diff prompt. Saving over an unresolved external change is refused. The
+    editor's own saves never prompt.
+  - `nss-model` gained diagnostics (schema of every settings/theme key and item property, typo
+    suggestions, legacy and missing-import flags) and outlines. All user configs check with no
+    errors or warnings.
+  - CRLF files stay CRLF while typing.
+- **Process:** 12 tasks, each reviewed; at most 1 fix round per task. Whole-branch review (Opus):
+  2 Important (CRLF typing mixed line endings; "Keep mine" could hide the dirty state) fixed in one
+  wave. That wave introduced a line-join regression at CRLF line ends, which got one extra narrow
+  fix (ruling R16). 317 tests.
+- **Plan 3 backlog (from reviews):**
+  - Per-file parse cache (a refresh parses each file ~5x); precompute problems rows per refresh.
+  - Same-frame End+key in a CRLF file can still leave an orphan CR (rare).
+  - New `.nss` files in a brand-new subfolder aren't watched (non-recursive watches).
+  - A late `Removed` event after "Keep mine" on a deleted file re-opens the prompt.
+  - Closing a dirty tab doesn't prompt (edits stay in the workspace; app close prompts).
+  - One shared case-insensitive path key (three copies today).
+- **Lessons:** none from the user (no corrections).
