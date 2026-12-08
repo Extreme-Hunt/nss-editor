@@ -3,10 +3,6 @@ use std::path::PathBuf;
 use eframe::egui;
 use nss_editor::app::App;
 use nss_editor::recent;
-// Not used yet (`similar`: Task 12's "View diff"; `serde`: nothing so far, the
-// recent list needs only serde_json). Keeps the unused-dependency lint quiet.
-use serde as _;
-use similar as _;
 
 fn main() -> eframe::Result {
     // The optional first argument is a project folder to open.

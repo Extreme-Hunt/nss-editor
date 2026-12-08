@@ -1,0 +1,109 @@
+//! The external-change prompt for the first queued conflict: a file with
+//! unsaved edits changed (or was deleted) on disk. Reload, Keep mine, or View
+//! diff (modified files only).
+
+use eframe::egui;
+use nss_model::project::SourceFile;
+
+use crate::app::App;
+use crate::workspace::{ConflictKind, Resolution};
+
+/// `mine` → `disk` as a unified diff.
+fn unified_diff(mine: &str, disk: &str) -> String {
+    similar::TextDiff::from_lines(mine, disk)
+        .unified_diff()
+        .header("mine", "disk")
+        .to_string()
+}
+
+pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
+    let Some((path, kind)) = app
+        .ws
+        .as_ref()
+        .and_then(|ws| ws.conflicts().first().cloned())
+    else {
+        app.dialogs.diff = None;
+        return;
+    };
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let mut choice = None;
+    let mut view_diff = false;
+    let diff = app
+        .dialogs
+        .diff
+        .as_ref()
+        .filter(|(p, _)| *p == path)
+        .map(|(_, d)| d.as_str());
+    // No backdrop or Esc dismissal: the conflict stays until it's settled.
+    egui::Modal::new(egui::Id::unique("conflict_prompt")).show(ctx, |ui| {
+        ui.set_max_width(640.0);
+        match kind {
+            ConflictKind::Modified => {
+                ui.heading(format!("{name} changed on disk"));
+                ui.label(format!(
+                    "{} was changed by another program, and has unsaved changes here.",
+                    path.display()
+                ));
+                ui.label("Reload takes the disk version (Undo brings yours back). Keep mine keeps your text; saving then overwrites the disk version.");
+            }
+            ConflictKind::Deleted => {
+                ui.heading(format!("{name} was deleted"));
+                ui.label(format!(
+                    "{} was deleted by another program, and has unsaved changes here.",
+                    path.display()
+                ));
+                ui.label("Reload closes the file and discards your changes; this can't be undone. Keep mine keeps your text; saving writes the file again.");
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Reload").clicked() {
+                choice = Some(Resolution::Reload);
+            }
+            if ui.button("Keep mine").clicked() {
+                choice = Some(Resolution::KeepMine);
+            }
+            if kind == ConflictKind::Modified && ui.button("View diff").clicked() {
+                view_diff = true;
+            }
+        });
+        if let Some(diff) = diff {
+            ui.separator();
+            egui::ScrollArea::both()
+                .id_salt("conflict_diff")
+                .max_height(400.0)
+                .show(ui, |ui| {
+                    for line in diff.lines() {
+                        let color = match line.chars().next() {
+                            Some('+') => ui.visuals().warn_fg_color,
+                            Some('-') => ui.visuals().error_fg_color,
+                            _ => ui.visuals().text_color(),
+                        };
+                        ui.label(egui::RichText::new(line).monospace().color(color));
+                    }
+                });
+        }
+    });
+
+    if view_diff {
+        let mine = app
+            .ws
+            .as_ref()
+            .and_then(|ws| ws.doc(&path))
+            .map(|d| d.text().to_string())
+            .unwrap_or_default();
+        let diff = match SourceFile::load(&path) {
+            Ok(sf) => unified_diff(&mine, &sf.text),
+            Err(e) => format!("Could not read {}: {e}", path.display()),
+        };
+        app.dialogs.diff = Some((path.clone(), diff));
+    }
+    if let Some(r) = choice
+        && let Some(ws) = app.ws.as_mut()
+    {
+        ws.resolve(&path, r);
+        app.dialogs.diff = None;
+    }
+}

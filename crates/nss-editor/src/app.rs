@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
-use rowan::TextRange;
+use nss_model::ast::entry_at;
+use rowan::{TextRange, TextSize};
 
 use crate::highlight::Highlighter;
 use crate::recent::{load_recent, push_recent};
@@ -15,7 +16,8 @@ use crate::ui;
 use crate::watcher::{Watcher, watch_dirs};
 use crate::workspace::{REFRESH_DELAY, Workspace};
 
-/// The entry selected in the outline, inspector or text (Task 12 syncs it).
+/// The entry selected in the outline, problems list or text: the outline,
+/// inspector and cursor all follow it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub file: PathBuf,
@@ -29,12 +31,30 @@ pub(crate) struct Panels {
     pub bottom: bool,
 }
 
+/// What the "unsaved changes" prompt is asked before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Pending {
+    /// Closing the window.
+    Close,
+    /// Opening another project folder.
+    Open(PathBuf),
+}
+
 #[derive(Default)]
 pub(crate) struct Dialogs {
-    /// The "unsaved changes" prompt shown on a window close request.
-    pub close_prompt: bool,
+    /// The "unsaved changes" prompt, and what runs after it.
+    pub unsaved: Option<Pending>,
     /// The user chose to close; the next close request is let through.
     pub closing: bool,
+    /// The conflict prompt's "View diff" text, for the file it was made for.
+    pub diff: Option<(PathBuf, String)>,
+}
+
+/// What the outline shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutlineMode {
+    Project,
+    File,
 }
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -52,11 +72,16 @@ pub struct App {
     watched: BTreeSet<PathBuf>,
     pub(crate) tabs: Vec<PathBuf>,
     pub(crate) active: Option<PathBuf>,
-    selection: Option<Selection>,
+    pub(crate) selection: Option<Selection>,
     /// A cursor move for a file's editor, applied when that editor is drawn.
     pub(crate) pending_cursor: Option<(PathBuf, usize)>,
     /// The active editor's cursor as of the last frame, as a byte offset.
     pub(crate) cursor: Option<(PathBuf, usize)>,
+    /// The cursor position the selection was last derived from (or moved to).
+    synced_cursor: Option<(PathBuf, usize)>,
+    /// The selection the outline last revealed (opened parents, scrolled to).
+    pub(crate) revealed: Option<Selection>,
+    pub(crate) outline_mode: OutlineMode,
     pub(crate) dialogs: Dialogs,
     pub(crate) recent: Vec<PathBuf>,
     config_dir: Option<PathBuf>,
@@ -64,6 +89,8 @@ pub struct App {
     pub(crate) panels: Panels,
     /// The last error, shown in the status bar.
     pub(crate) status_error: Option<String>,
+    /// The last failed save, shown in the status bar until a save succeeds.
+    pub(crate) save_error: Option<String>,
 }
 
 impl App {
@@ -79,6 +106,9 @@ impl App {
             selection: None,
             pending_cursor: None,
             cursor: None,
+            synced_cursor: None,
+            revealed: None,
+            outline_mode: OutlineMode::Project,
             dialogs: Dialogs::default(),
             recent,
             config_dir,
@@ -89,6 +119,7 @@ impl App {
                 bottom: true,
             },
             status_error: None,
+            save_error: None,
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -97,9 +128,20 @@ impl App {
         app
     }
 
-    /// Opens `root` as the project, replacing the current one. Refused while
-    /// the current project has unsaved changes. Errors also go to the status bar.
+    /// Opens `root` as the project, replacing the current one. While the
+    /// current project has unsaved changes it first asks (Save all, Discard,
+    /// Cancel) and opens after the answer; `Ok` then means the question is up.
+    /// Errors also go to the status bar.
     pub fn open_project(&mut self, root: &Path) -> io::Result<()> {
+        if self.dirty_count() > 0 {
+            self.dialogs.unsaved = Some(Pending::Open(root.to_path_buf()));
+            return Ok(());
+        }
+        self.open_project_now(root)
+    }
+
+    /// Opens `root`, dropping any unsaved changes of the current project.
+    fn open_project_now(&mut self, root: &Path) -> io::Result<()> {
         let result = self.try_open_project(root);
         if let Err(e) = &result {
             self.status_error = Some(format!("Could not open {}: {e}", root.display()));
@@ -108,15 +150,9 @@ impl App {
     }
 
     fn try_open_project(&mut self, root: &Path) -> io::Result<()> {
-        if self
-            .ws
-            .as_ref()
-            .is_some_and(|ws| !ws.dirty_files().is_empty())
-        {
-            return Err(io::Error::other("the current project has unsaved changes"));
-        }
         let ws = Workspace::open(root)?;
         self.status_error = None;
+        self.save_error = None;
         if let Some(dir) = &self.config_dir {
             match push_recent(dir, ws.root()) {
                 Ok(list) => self.recent = list,
@@ -131,6 +167,9 @@ impl App {
         self.selection = None;
         self.pending_cursor = None;
         self.cursor = None;
+        self.synced_cursor = None;
+        self.revealed = None;
+        self.dialogs.diff = None;
         Ok(())
     }
 
@@ -182,6 +221,46 @@ impl App {
         }
     }
 
+    /// Selects an entry (or any range, e.g. a problem's): opens its file and
+    /// moves the cursor to the range's start (clamped to the text), scrolled
+    /// into view.
+    pub fn select(&mut self, sel: Selection) {
+        let Some(file) = self
+            .ws
+            .as_ref()
+            .and_then(|ws| ws.doc(&sel.file))
+            .map(|d| d.path().to_path_buf())
+        else {
+            return;
+        };
+        self.open_file(&file);
+        let byte = usize::from(sel.range.start());
+        self.pending_cursor = Some((file.clone(), byte));
+        // The cursor arriving there must not re-derive the selection.
+        self.synced_cursor = Some((file.clone(), byte));
+        self.selection = Some(Selection { file, ..sel });
+    }
+
+    /// Text → selection: once the cursor has moved, the entry under it
+    /// becomes the selection. Waits out a pending refresh, so the parse
+    /// matches the text the cursor is in.
+    fn sync_selection(&mut self) {
+        let Some(ws) = self.ws.as_mut() else { return };
+        if self.cursor == self.synced_cursor || ws.refresh_pending() {
+            return;
+        }
+        let Some((file, byte)) = self.cursor.clone() else {
+            return;
+        };
+        let Some(root) = ws.parsed(&file) else { return };
+        let offset = TextSize::new(u32::try_from(byte).unwrap_or(u32::MAX));
+        self.selection = entry_at(&root, offset).map(|e| Selection {
+            file: file.clone(),
+            range: e.syntax().text_range(),
+        });
+        self.synced_cursor = Some((file, byte));
+    }
+
     pub fn set_cursor_byte(&mut self, byte: usize) {
         if let Some(active) = &self.active {
             self.pending_cursor = Some((active.clone(), byte));
@@ -192,9 +271,10 @@ impl App {
         let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
             return;
         };
-        if let Err(e) = ws.save(path) {
-            self.status_error = Some(format!("Could not save {}: {e}", path.display()));
-        }
+        self.save_error = ws
+            .save(path)
+            .err()
+            .map(|e| format!("Could not save {}: {e}", path.display()));
     }
 
     /// Saves every dirty file; true when all of them were saved.
@@ -204,13 +284,14 @@ impl App {
         };
         let failed = ws.save_all();
         if failed.is_empty() {
+            self.save_error = None;
             return true;
         }
         let list: Vec<String> = failed
             .iter()
             .map(|(p, e)| format!("{}: {e}", p.display()))
             .collect();
-        self.status_error = Some(format!("Could not save {}", list.join("; ")));
+        self.save_error = Some(format!("Could not save {}", list.join("; ")));
         false
     }
 
@@ -239,11 +320,19 @@ impl App {
         self.ws.as_ref().map_or(0, |ws| ws.dirty_files().len())
     }
 
-    /// Lets the window close: the next close request is not cancelled.
-    pub(crate) fn close_now(&mut self, ctx: &egui::Context) {
-        self.dialogs.close_prompt = false;
-        self.dialogs.closing = true;
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+    /// Runs what the "unsaved changes" prompt was asked before.
+    pub(crate) fn proceed(&mut self, ctx: &egui::Context, pending: Pending) {
+        match pending {
+            Pending::Close => {
+                // Let the window close: the next close request is not cancelled.
+                self.dialogs.closing = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Pending::Open(root) => {
+                // A failure is shown in the status bar.
+                let _ = self.open_project_now(&root);
+            }
+        }
     }
 
     /// The whole UI, one frame.
@@ -254,13 +343,14 @@ impl App {
         self.handle_shortcuts(&ctx, now);
         self.sync_external(&ctx, now);
         self.handle_close_request(&ctx);
+        self.sync_selection();
 
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);
         if self.panels.bottom {
             egui::Panel::bottom("problems_panel")
                 .resizable(true)
-                .show(ui, |ui| ui::problems_slot(self, ui));
+                .show(ui, |ui| ui::problems::show(self, ui));
         }
         if self.panels.left {
             egui::Panel::left("project_panel")
@@ -269,20 +359,25 @@ impl App {
                 .show(ui, |ui| {
                     ui::file_tree::show(self, ui);
                     ui.separator();
-                    ui::outline_slot(self, ui);
+                    ui::outline::show(self, ui);
                 });
         }
         if self.panels.right {
             egui::Panel::right("inspector_panel")
                 .resizable(true)
                 .default_size(260.0)
-                .show(ui, |ui| ui::inspector_slot(self, ui));
+                .show(ui, |ui| ui::inspector::show(self, ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
             ui::tabs::show(self, ui);
             ui::editor::show(self, ui, now);
         });
-        ui::close_prompt(self, &ctx);
+        // One modal at a time; a queued conflict waits for the unsaved prompt.
+        if self.dialogs.unsaved.is_some() {
+            ui::unsaved_prompt(self, &ctx);
+        } else {
+            ui::conflict::show(self, &ctx);
+        }
 
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
             ctx.request_repaint_after(REFRESH_DELAY);
@@ -354,7 +449,7 @@ impl App {
         }
         if self.dirty_count() > 0 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.dialogs.close_prompt = true;
+            self.dialogs.unsaved = Some(Pending::Close);
         }
     }
 }

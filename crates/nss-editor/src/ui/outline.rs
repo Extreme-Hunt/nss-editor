@@ -1,0 +1,126 @@
+//! The outline under the file tree: the whole project grouped by kind, or
+//! the active file. Clicking a row selects its entry; the selected entry's
+//! row is highlighted and its parents are opened when the selection changes.
+
+use eframe::egui::{self, collapsing_header::CollapsingState};
+use nss_model::outline::OutlineNode;
+
+use crate::app::{App, OutlineMode, Selection};
+
+struct Rows<'a> {
+    sel: Option<&'a Selection>,
+    /// The selection changed since the last frame: open its parents and
+    /// scroll to it.
+    reveal: bool,
+    clicked: Option<Selection>,
+}
+
+fn is_selected(n: &OutlineNode, sel: Option<&Selection>) -> bool {
+    sel.is_some_and(|s| s.file == n.file && s.range == n.range)
+}
+
+fn contains(nodes: &[OutlineNode], sel: Option<&Selection>) -> bool {
+    nodes
+        .iter()
+        .any(|n| is_selected(n, sel) || contains(&n.children, sel))
+}
+
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    let sel = app.selection.clone();
+    let mut rows = Rows {
+        sel: sel.as_ref(),
+        reveal: sel.is_some() && sel != app.revealed,
+        clicked: None,
+    };
+    app.revealed = sel.clone();
+    let active = app.active.clone();
+    let mode = &mut app.outline_mode;
+    let ws = app.ws.as_mut();
+    ui.scope_builder(
+        egui::UiBuilder::new().accessibility_label("Outline"),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("OUTLINE");
+                ui.selectable_value(mode, OutlineMode::Project, "Project");
+                ui.selectable_value(mode, OutlineMode::File, "File");
+            });
+            let Some(ws) = ws else { return };
+            egui::ScrollArea::vertical()
+                .id_salt("outline")
+                .auto_shrink(false)
+                .show(ui, |ui| match *mode {
+                    OutlineMode::Project => {
+                        let o = ws.outline();
+                        let groups = [
+                            ("menus", "menus".to_string(), &o.menus),
+                            (
+                                "rules",
+                                format!("modify rules ({})", o.rules.len()),
+                                &o.rules,
+                            ),
+                            (
+                                "vars",
+                                format!("variables ({})", o.variables.len()),
+                                &o.variables,
+                            ),
+                            ("images", format!("images ({})", o.images.len()), &o.images),
+                            ("theme", "theme".to_string(), &o.theme),
+                            ("settings", "settings".to_string(), &o.settings),
+                        ];
+                        for (salt, title, nodes) in groups {
+                            let reveal = rows.reveal && contains(nodes, rows.sel);
+                            egui::CollapsingHeader::new(title)
+                                .id_salt(("outline_group", salt))
+                                .default_open(salt == "menus")
+                                .open(reveal.then_some(true))
+                                .show(ui, |ui| node_rows(ui, nodes, &mut rows));
+                        }
+                    }
+                    OutlineMode::File => match active.as_deref().and_then(|p| ws.file_outline(p)) {
+                        Some(nodes) => node_rows(ui, nodes, &mut rows),
+                        None => {
+                            ui.weak("No file open.");
+                        }
+                    },
+                });
+        },
+    );
+    if let Some(sel) = rows.clicked {
+        app.select(sel);
+    }
+}
+
+fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
+    for (i, n) in nodes.iter().enumerate() {
+        if n.children.is_empty() {
+            row(ui, n, rows);
+            continue;
+        }
+        // The index keeps a file imported twice into one parent apart.
+        let id = ui.make_persistent_id(("outline_node", i, &n.file, n.range.start()));
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+        if rows.reveal && contains(&n.children, rows.sel) {
+            state.set_open(true);
+        }
+        state
+            .show_header(ui, |ui| row(ui, n, rows))
+            .body(|ui| node_rows(ui, &n.children, rows));
+    }
+}
+
+fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) {
+    let selected = is_selected(n, rows.sel);
+    let file = n.file.file_name().unwrap_or_default().to_string_lossy();
+    let response = ui
+        .selectable_label(selected, &n.label)
+        .on_hover_text(format!("{:?} in {file}", n.kind));
+    if selected && rows.reveal {
+        response.scroll_to_me(Some(egui::Align::Center));
+    }
+    if response.clicked() {
+        rows.clicked = Some(Selection {
+            file: n.file.clone(),
+            range: n.range,
+        });
+    }
+}

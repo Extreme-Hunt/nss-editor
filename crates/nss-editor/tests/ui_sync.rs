@@ -1,0 +1,342 @@
+//! Selection sync between outline, problems, inspector and the text cursor;
+//! diagnostic hover; the external-change prompt.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use eframe::egui::accesskit::Toggled;
+use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Selection;
+use nss_editor::document::EditKind;
+use nss_editor::workspace::FsChange;
+use nss_model::outline::OutlineNode;
+use rowan::{TextRange, TextSize};
+
+/// Scrolls a labelled row of a labelled region into view, then clicks it.
+fn click_row(harness: &mut H, region: &str, label: &str) {
+    harness
+        .get_by_label(region)
+        .get_by_label(label)
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label(region).get_by_label(label).click();
+    harness.run();
+}
+
+fn is_selected_row(harness: &H, region: &str, label: &str) -> bool {
+    let label = label.to_string();
+    harness
+        .get_by_label(region)
+        .query_by(move |n| {
+            n.label().as_deref() == Some(&label) && n.toggled() == Some(Toggled::True)
+        })
+        .is_some()
+}
+
+fn find<'a>(nodes: &'a [OutlineNode], label: &str) -> Option<&'a OutlineNode> {
+    nodes.iter().find_map(|n| {
+        if n.label == label {
+            Some(n)
+        } else {
+            find(&n.children, label)
+        }
+    })
+}
+
+fn outline_node(harness: &H, label: &str) -> OutlineNode {
+    let outline = harness.state().workspace().unwrap().outline();
+    find(&outline.menus, label).unwrap().clone()
+}
+
+fn at(byte: usize) -> TextSize {
+    TextSize::new(byte as u32)
+}
+
+#[test]
+fn outline_click_selects_and_moves_cursor() {
+    let (td, mut harness) = fixture();
+    let menu = outline_node(&harness, "&Develop");
+    click_row(&mut harness, "Outline", "&Develop");
+
+    let app = harness.state();
+    assert!(app.active().unwrap().ends_with("develop.nss"));
+    let sel = app.selection().unwrap();
+    assert_eq!(sel.file, develop(&td));
+    assert_eq!(sel.range, menu.range);
+    let text = active_text(&harness);
+    let start = text
+        .find("menu(mode=\"multiple\" title='&Develop'")
+        .unwrap();
+    assert_eq!(sel.range.start(), at(start));
+    assert_eq!(harness.state().cursor_byte(), Some(start));
+}
+
+#[test]
+fn cursor_selects_outline_entry() {
+    let (_td, mut harness) = fixture();
+    let develop_menu = outline_node(&harness, "&Develop");
+    let git = outline_node(&harness, "git");
+    harness.state_mut().select(Selection {
+        file: develop_menu.file.clone(),
+        range: develop_menu.range,
+    });
+    harness.run();
+    let text = active_text(&harness);
+    let g = text.find("title='git'").unwrap() + "title='".len();
+    harness.state_mut().set_cursor_byte(g);
+    harness.run();
+
+    assert_eq!(harness.state().cursor_byte(), Some(g));
+    assert_eq!(harness.state().selection().unwrap().range, git.range);
+    // The row is shown (its parent opened) and highlighted.
+    assert!(is_selected_row(&harness, "Outline", "git"));
+    assert!(!is_selected_row(&harness, "Outline", "&Develop"));
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("menu  \"git\"");
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("Forms arrive in Plan 4.");
+}
+
+#[test]
+fn inspector_lists_props_and_flags() {
+    let (_td, mut harness) =
+        project(&[("shell.nss", b"item(title='x' admin cmd='notepad.exe')\n")]);
+    click_row(&mut harness, "Outline", "x");
+    let inspector = harness.get_by_label("Inspector");
+    inspector.get_by_label("item  \"x\"");
+    inspector.get_by_label("title");
+    inspector.get_by_label("'x'");
+    inspector.get_by_label("admin");
+    inspector.get_by_label("(flag)");
+    inspector.get_by_label("cmd");
+    inspector.get_by_label("'notepad.exe'");
+}
+
+#[test]
+fn file_outline_shows_active_file() {
+    let (_td, mut harness) = fixture();
+    open_develop(&mut harness);
+    // Project mode: modify rules are grouped, with their count.
+    assert!(
+        harness
+            .get_by_label("Outline")
+            .query_by_label_contains("modify rules (")
+            .is_some()
+    );
+    harness.get_by_label("Outline").get_by_label("File").click();
+    harness.run();
+    let outline = harness.get_by_label("Outline");
+    assert!(outline.query_by_label_contains("modify rules (").is_none());
+    outline.get_by_label("Open with VS Code");
+    outline.get_by_label("&Develop");
+    // Pin/Unpin lives in shell.nss, not the active file.
+    assert!(outline.query_by_label("Pin/Unpin").is_none());
+}
+
+#[test]
+fn problem_click_jumps() {
+    let (td, mut harness) = fixture();
+    let shell = td.path().join("shell.nss");
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    let doc = ws.doc_mut(&shell).unwrap();
+    let text = format!("{}\nitem(titel='x')\n", doc.text());
+    let now = Instant::now();
+    doc.set_text(text.clone(), EditKind::Other, now);
+    ws.edited(now);
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run();
+
+    let row = "unknown property 'titel' (did you mean 'title'?)";
+    let label = harness
+        .get_by_label("Problems")
+        .get_by_label_contains(row)
+        .accesskit_node()
+        .label()
+        .unwrap();
+    assert!(label.contains("shell.nss:"), "{label}");
+    assert!(label.contains("warning"), "{label}");
+    click_row(&mut harness, "Problems", &label);
+
+    let app = harness.state();
+    assert_eq!(app.active(), Some(shell.as_path()));
+    assert_eq!(app.cursor_byte(), Some(text.find("titel='x'").unwrap()));
+}
+
+/// A BOM, CRLF line ends and multi-byte characters before the entries.
+const NON_ASCII: &[u8] =
+    "\u{feff}// äöü 😀\r\nitem(title='x')\r\n// ß 😀\r\nitem(title='y')\r\n".as_bytes();
+
+#[test]
+fn outline_click_places_cursor_after_non_ascii() {
+    let (_td, mut harness) = project(&[("shell.nss", NON_ASCII)]);
+    click_row(&mut harness, "Outline", "x");
+    let text = active_text(&harness);
+    assert!(!text.starts_with('\u{feff}'));
+    let i = text.find("item(title='x')").unwrap();
+    assert_eq!(harness.state().cursor_byte(), Some(i));
+    assert!(is_selected_row(&harness, "Outline", "x"));
+}
+
+#[test]
+fn cursor_after_non_ascii_selects_the_right_entry() {
+    let (_td, mut harness) = project(&[("shell.nss", NON_ASCII)]);
+    click_row(&mut harness, "Outline", "x");
+    let text = active_text(&harness);
+    let y = text.find("'y'").unwrap() + 1;
+    harness.state_mut().set_cursor_byte(y);
+    harness.run();
+    assert_eq!(harness.state().cursor_byte(), Some(y));
+    let start = text.find("item(title='y')").unwrap();
+    let end = start + "item(title='y')".len();
+    assert_eq!(
+        harness.state().selection().unwrap().range,
+        TextRange::new(at(start), at(end))
+    );
+    assert!(is_selected_row(&harness, "Outline", "y"));
+    assert!(!is_selected_row(&harness, "Outline", "x"));
+}
+
+#[test]
+fn problem_after_non_ascii_jumps_to_the_property() {
+    let src = "\u{feff}// äöü 😀\r\nitem(titel='x')\r\n";
+    let (_td, mut harness) = project(&[("shell.nss", src.as_bytes())]);
+    let label = harness
+        .get_by_label("Problems")
+        .get_by_label_contains("unknown property 'titel'")
+        .accesskit_node()
+        .label()
+        .unwrap();
+    // Line and column count characters, not bytes.
+    assert!(label.contains("shell.nss:2:6"), "{label}");
+    click_row(&mut harness, "Problems", &label);
+    let text = active_text(&harness);
+    assert_eq!(
+        harness.state().cursor_byte(),
+        Some(text.find("titel").unwrap())
+    );
+}
+
+#[test]
+fn stale_selection_range_is_clamped() {
+    let (td, mut harness) = project(&[("shell.nss", b"item(title='x')\n")]);
+    // A range far past the end of the text, e.g. from a diagnostic computed
+    // before the text shrank.
+    harness.state_mut().select(Selection {
+        file: td.path().join("shell.nss"),
+        range: TextRange::new(at(500), at(600)),
+    });
+    harness.run();
+    let len = active_text(&harness).len();
+    assert_eq!(harness.state().cursor_byte(), Some(len));
+}
+
+#[test]
+fn diagnostic_hover_shows_message() {
+    let (_td, mut harness) = project(&[(
+        "shell.nss",
+        b"item(titel='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')\n",
+    )]);
+    open_in_tree(&mut harness, "shell.nss");
+    let tip = "unknown property 'titel' (did you mean 'title'?)";
+    assert!(harness.query_by_label(tip).is_none());
+    let editor = harness
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .rect();
+    // Well inside the property on the first line.
+    harness.hover_at(editor.min + egui::vec2(150.0, 8.0));
+    harness.run();
+    harness.get_by_label(tip);
+
+    // Below the text: nothing to report.
+    harness.hover_at(editor.min + egui::vec2(150.0, 200.0));
+    harness.run();
+    assert!(harness.query_by_label(tip).is_none());
+}
+
+fn conflict_on_develop(td: &tempfile::TempDir, harness: &mut H) -> String {
+    open_develop(harness);
+    type_in_editor(harness, "x");
+    let mine = active_text(harness);
+    change_on_disk(harness, &develop(td), "a line from the other editor\n");
+    mine
+}
+
+#[test]
+fn conflict_prompt_reload_keep_diff() {
+    let (td, mut harness) = fixture();
+    let mine = conflict_on_develop(&td, &mut harness);
+    harness.get_by_label("Reload");
+    harness.get_by_label("Keep mine");
+    harness.get_by_label("View diff").click();
+    harness.run();
+    harness.get_by_label("+a line from the other editor");
+
+    harness.get_by_label("Keep mine").click();
+    harness.run();
+    assert!(harness.query_by_label("Keep mine").is_none());
+    assert!(
+        harness
+            .query_by_label("+a line from the other editor")
+            .is_none()
+    );
+    assert_eq!(active_text(&harness), mine);
+    assert!(harness.state().workspace().unwrap().conflicts().is_empty());
+}
+
+#[test]
+fn conflict_reload_takes_disk_text_and_is_undoable() {
+    let (td, mut harness) = fixture();
+    let mine = conflict_on_develop(&td, &mut harness);
+    harness.get_by_label("Reload").click();
+    harness.run();
+    assert!(harness.query_by_label("Keep mine").is_none());
+    assert_eq!(active_text(&harness), "a line from the other editor\n");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(active_text(&harness), mine);
+}
+
+#[test]
+fn deleted_conflict_warns_reload_cannot_be_undone() {
+    let (td, mut harness) = fixture();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    let path = develop(&td);
+    std::fs::remove_file(&path).unwrap();
+    harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .handle_fs_change(FsChange::Removed(path.clone()));
+    harness.run();
+    harness.get_by_label_contains("can't be undone");
+    assert!(harness.query_by_label("View diff").is_none());
+    harness.get_by_label("Reload").click();
+    harness.run();
+    assert!(harness.state().workspace().unwrap().doc(&path).is_none());
+    assert!(!has_tab(&harness, "develop.nss ●"));
+}
+
+#[test]
+fn own_save_raises_no_prompt() {
+    let (td, mut harness) = fixture();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    // The watcher reports our own write.
+    let path = develop(&td);
+    harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .handle_fs_change(FsChange::Modified(path));
+    harness.run();
+    assert!(harness.query_by_label("Keep mine").is_none());
+    assert!(harness.state().workspace().unwrap().conflicts().is_empty());
+}

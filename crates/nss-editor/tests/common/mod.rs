@@ -1,0 +1,156 @@
+//! Harness and fixture helpers shared by the UI test binaries. Each binary
+//! uses a different subset.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eframe::egui::accesskit::Role;
+use eframe::egui::{self, ViewportCommand, ViewportEvent, ViewportId};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_system_font_provider::SystemFontProvider;
+use nss_editor::app::App;
+use nss_editor::workspace::FsChange;
+
+pub type H = Harness<'static, App>;
+
+pub fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            std::fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
+
+/// A harness running `App::show` for a project folder.
+pub fn harness(root: &Path) -> H {
+    let app = App::new(Some(root.to_path_buf()), None);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .with_context_setup(|ctx| {
+            // eframe's default font fallback; egui's bundled font has no `●`.
+            ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
+            // Tooltips show at once, so a hover can be checked in one step.
+            ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+        })
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    harness
+}
+
+/// A copy of the user fixture, opened.
+pub fn fixture() -> (tempfile::TempDir, H) {
+    let td = tempfile::tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user"),
+        td.path(),
+    );
+    let harness = harness(td.path());
+    (td, harness)
+}
+
+/// A project of the given files (relative path, raw bytes), opened.
+pub fn project(files: &[(&str, &[u8])]) -> (tempfile::TempDir, H) {
+    let td = tempfile::tempdir().unwrap();
+    for (rel, bytes) in files {
+        let path = td.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let harness = harness(td.path());
+    (td, harness)
+}
+
+pub fn develop(td: &tempfile::TempDir) -> PathBuf {
+    td.path().join("imports").join("develop.nss")
+}
+
+/// develop.nss as the editor sees it: the file has a BOM, the text doesn't.
+pub fn disk(td: &tempfile::TempDir) -> String {
+    let bytes = std::fs::read(develop(td)).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    text.strip_prefix('\u{feff}').unwrap().to_string()
+}
+
+/// Clicks a file in the file tree.
+pub fn open_in_tree(harness: &mut H, name: &str) {
+    harness.get_by_label("Files").get_by_label(name).click();
+    harness.run();
+}
+
+pub fn open_develop(harness: &mut H) {
+    open_in_tree(harness, "develop.nss");
+}
+
+pub fn type_in_editor(harness: &mut H, text: &str) {
+    harness.get_by_role(Role::MultilineTextInput).focus();
+    harness.run();
+    harness
+        .get_by_role(Role::MultilineTextInput)
+        .type_text(text);
+    harness.run();
+}
+
+pub fn active_text(harness: &H) -> String {
+    let app = harness.state();
+    let path = app.active().unwrap();
+    app.workspace()
+        .unwrap()
+        .doc(path)
+        .unwrap()
+        .text()
+        .to_string()
+}
+
+pub fn has_tab(harness: &H, label: &str) -> bool {
+    harness.get_by_label("Tabs").query_by_label(label).is_some()
+}
+
+pub fn request_close(harness: &mut H) {
+    harness
+        .input_mut()
+        .viewports
+        .entry(ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(ViewportEvent::Close);
+    harness.step();
+}
+
+pub fn sent_commands(harness: &H) -> Vec<ViewportCommand> {
+    harness.output().viewport_output[&ViewportId::ROOT]
+        .commands
+        .clone()
+}
+
+/// Text in the status bar, joined.
+pub fn status_text(harness: &H) -> String {
+    harness
+        .get_by_label("Status bar")
+        .children_recursive()
+        .filter_map(|n| {
+            let n = n.accesskit_node();
+            // A `Role::Label` keeps its text in `value`.
+            n.label().or_else(|| n.value())
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// Writes `text` to `path` behind the editor's back and delivers the change
+/// as the watcher would.
+pub fn change_on_disk(harness: &mut H, path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .handle_fs_change(FsChange::Modified(path.to_path_buf()));
+    harness.run();
+}

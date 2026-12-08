@@ -1,8 +1,12 @@
 //! The app's panels. Each module draws one region from `&mut App`.
 
+pub(crate) mod conflict;
 pub(crate) mod editor;
 pub(crate) mod file_tree;
+pub(crate) mod inspector;
 pub(crate) mod menu_bar;
+pub(crate) mod outline;
+pub(crate) mod problems;
 pub(crate) mod status;
 pub(crate) mod tabs;
 
@@ -10,7 +14,7 @@ use std::path::Path;
 
 use eframe::egui;
 
-use crate::app::App;
+use crate::app::{App, Pending};
 
 /// The text shown for a file in the tree and on its tab: the file name, plus
 /// ` ●` while it has unsaved changes.
@@ -27,52 +31,40 @@ pub(crate) fn file_label(app: &App, path: &Path) -> String {
     if dirty { format!("{name} ●") } else { name }
 }
 
-/// Slot under the file tree; Task 12 puts the outline here.
-pub(crate) fn outline_slot(_app: &mut App, ui: &mut egui::Ui) {
-    ui.weak("Outline");
-}
-
-/// Right panel; Task 12 puts the inspector here.
-pub(crate) fn inspector_slot(_app: &mut App, ui: &mut egui::Ui) {
-    ui.weak("Inspector");
-}
-
-/// Bottom panel; Task 12 puts the problems list here.
-pub(crate) fn problems_slot(_app: &mut App, ui: &mut egui::Ui) {
-    ui.weak("Problems");
-}
-
-/// The "unsaved changes" prompt raised by a window close request. Task 12's
-/// external-change prompt goes next to it.
-pub(crate) fn close_prompt(app: &mut App, ctx: &egui::Context) {
-    if !app.dialogs.close_prompt {
+/// The "unsaved changes" prompt, raised by a window close request or by
+/// opening another project: Save all, Discard or Cancel.
+pub(crate) fn unsaved_prompt(app: &mut App, ctx: &egui::Context) {
+    let Some(pending) = app.dialogs.unsaved.clone() else {
         return;
-    }
+    };
     let count = app.dirty_count();
-    let modal = egui::Modal::new(egui::Id::unique("close_prompt")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("unsaved_prompt")).show(ctx, |ui| {
         ui.heading("Unsaved changes");
         ui.label(format!(
             "{count} file{} unsaved changes.",
             if count == 1 { " has" } else { "s have" }
         ));
+        if let Pending::Open(root) = &pending {
+            ui.label(format!("Save before opening {}?", root.display()));
+        }
         ui.horizontal(|ui| {
             if ui.button("Save all").clicked() {
+                app.dialogs.unsaved = None;
+                // On failure the errors are in the status bar; stay.
                 if app.save_all() {
-                    app.close_now(ctx);
-                } else {
-                    // The failures are in the status bar; stay open.
-                    app.dialogs.close_prompt = false;
+                    app.proceed(ctx, pending.clone());
                 }
             }
             if ui.button("Discard").clicked() {
-                app.close_now(ctx);
+                app.dialogs.unsaved = None;
+                app.proceed(ctx, pending.clone());
             }
             if ui.button("Cancel").clicked() {
-                app.dialogs.close_prompt = false;
+                app.dialogs.unsaved = None;
             }
         });
     });
     if modal.should_close() {
-        app.dialogs.close_prompt = false;
+        app.dialogs.unsaved = None;
     }
 }

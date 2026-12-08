@@ -198,3 +198,20 @@ fn title_labels_collapse_and_fall_back() {
     assert_eq!(label_of("item(title='')"), "item");
     assert_eq!(label_of("menu(title='  ')"), "menu");
 }
+
+#[test]
+fn entry_label_matches_outline_label() {
+    let text =
+        "menu(title='&Develop'){ item(title='git') separator }\nmodify(find='x' pos=0)\n$v = 1\n";
+    let root = Root::parse(text).0;
+    let nodes = outline(text);
+    let entries: Vec<_> = root.entries().collect();
+    assert_eq!(entries.len(), nodes.len());
+    for (e, n) in entries.iter().zip(&nodes) {
+        assert_eq!(entry_label(e), n.label);
+    }
+    // Nested: the item inside the menu.
+    let at = text.find("item").unwrap();
+    let item = nss_model::ast::entry_at(&root, (at as u32).into()).unwrap();
+    assert_eq!(entry_label(&item), "git");
+}

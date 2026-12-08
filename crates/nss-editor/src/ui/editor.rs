@@ -5,12 +5,13 @@ use std::time::Instant;
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, TextBuffer};
-use nss_model::diagnostics::Severity;
-use rowan::TextRange;
+use nss_model::diagnostics::{Diagnostic, Severity};
+use rowan::{TextRange, TextSize};
 
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
+use crate::ui::problems::describe;
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let Some(path) = app.active.clone() else {
@@ -20,12 +21,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let Some(ws) = app.ws.as_mut() else { return };
     let Some(doc) = ws.doc(&path) else { return };
     let mut buf = doc.text().to_string();
-    let diags: Vec<(TextRange, Severity)> = ws
-        .diagnostics()
-        .iter()
-        .filter(|d| d.file == path)
-        .map(|d| (d.range, d.severity))
-        .collect();
+    let file_diags: Vec<&Diagnostic> = ws.diagnostics().iter().filter(|d| d.file == path).collect();
+    let diags: Vec<(TextRange, Severity)> =
+        file_diags.iter().map(|d| (d.range, d.severity)).collect();
     let theme = if ui.visuals().dark_mode {
         HighlightTheme::dark()
     } else {
@@ -34,10 +32,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let id = egui::Id::unique(("nss_editor", &path));
 
-    // A requested cursor move (e.g. from the outline) for this file.
+    // A requested cursor move (e.g. from the outline) for this file. Not in a
+    // frame with a click: egui takes focus away from the editor on a click
+    // elsewhere, which is how the move was requested. The next frame does it.
+    let clicking = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
+    if clicking && app.pending_cursor.is_some() {
+        ui.ctx().request_repaint();
+    }
     let jump = app
         .pending_cursor
-        .take_if(|(file, _)| *file == path)
+        .take_if(|(file, _)| !clicking && *file == path)
         .map(|(_, byte)| CCursor::new(byte_to_char(&buf, byte)));
     if let Some(cursor) = jump {
         let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -77,6 +81,23 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         })
         .inner;
 
+    // Diagnostic hover: the messages of the diagnostics under the pointer.
+    if let Some(pos) = output.response.hover_pos() {
+        let ch = output
+            .galley
+            .cursor_from_pos(pos - output.galley_pos)
+            .index
+            .0;
+        let messages = messages_at(&file_diags, char_to_byte(&buf, ch));
+        if !messages.is_empty() {
+            output
+                .response
+                .response
+                .clone()
+                .on_hover_text(messages.join("\n"));
+        }
+    }
+
     app.cursor = output
         .cursor_range
         .map(|r| (path.clone(), char_to_byte(&buf, r.primary.index.0)));
@@ -87,4 +108,17 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         doc.set_text(buf, EditKind::Typing, now);
         ws.edited(now);
     }
+}
+
+/// The messages of the diagnostics covering `byte`. A range may be stale (from
+/// text before the latest edit); comparing offsets is safe either way.
+fn messages_at(diags: &[&Diagnostic], byte: usize) -> Vec<String> {
+    let Ok(at) = u32::try_from(byte).map(TextSize::new) else {
+        return Vec::new();
+    };
+    diags
+        .iter()
+        .filter(|d| d.range.contains(at) || (d.range.is_empty() && d.range.start() == at))
+        .map(|d| describe(d))
+        .collect()
 }

@@ -1,4 +1,5 @@
-//! The status bar: project path, unsaved-file count and the last error.
+//! The status bar: project path, unsaved-file count, the last failed save
+//! and the last other error.
 
 use eframe::egui;
 
@@ -19,7 +20,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.separator();
                         ui.label(format!("● {dirty} unsaved"));
                     }
-                    if let Some(err) = &app.status_error {
+                    for err in [&app.save_error, &app.status_error].into_iter().flatten() {
                         ui.separator();
                         ui.colored_label(ui.visuals().error_fg_color, err);
                     }

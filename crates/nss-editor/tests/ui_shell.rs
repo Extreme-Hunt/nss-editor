@@ -1,104 +1,10 @@
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use eframe::egui::accesskit::Role;
-use eframe::egui::{self, Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
-use egui_kittest::Harness;
+use common::*;
+use eframe::egui::{Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::Queryable;
-use egui_system_font_provider::SystemFontProvider;
-use nss_editor::app::App;
-
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let dest = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_dir(&e.path(), &dest);
-        } else {
-            std::fs::copy(e.path(), dest).unwrap();
-        }
-    }
-}
-
-fn fixture() -> (tempfile::TempDir, Harness<'static, App>) {
-    let td = tempfile::tempdir().unwrap();
-    copy_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user"),
-        td.path(),
-    );
-    let app = App::new(Some(td.path().to_path_buf()), None);
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(1200.0, 800.0))
-        // eframe's default font fallback; egui's bundled font has no `●`.
-        .with_context_setup(|ctx| {
-            ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
-        })
-        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
-    harness.run();
-    (td, harness)
-}
-
-fn develop(td: &tempfile::TempDir) -> PathBuf {
-    td.path().join("imports").join("develop.nss")
-}
-
-/// develop.nss as the editor sees it: the file has a BOM, the text doesn't.
-fn disk(td: &tempfile::TempDir) -> String {
-    let bytes = std::fs::read(develop(td)).unwrap();
-    let text = String::from_utf8(bytes).unwrap();
-    text.strip_prefix('\u{feff}').unwrap().to_string()
-}
-
-/// Clicks `develop.nss` in the file tree.
-fn open_develop(harness: &mut Harness<'static, App>) {
-    harness
-        .get_by_label("Files")
-        .get_by_label("develop.nss")
-        .click();
-    harness.run();
-}
-
-fn type_in_editor(harness: &mut Harness<'static, App>, text: &str) {
-    harness.get_by_role(Role::MultilineTextInput).focus();
-    harness.run();
-    harness
-        .get_by_role(Role::MultilineTextInput)
-        .type_text(text);
-    harness.run();
-}
-
-fn active_text(harness: &Harness<'static, App>) -> String {
-    let app = harness.state();
-    let path = app.active().unwrap();
-    app.workspace()
-        .unwrap()
-        .doc(path)
-        .unwrap()
-        .text()
-        .to_string()
-}
-
-fn has_tab(harness: &Harness<'static, App>, label: &str) -> bool {
-    harness.get_by_label("Tabs").query_by_label(label).is_some()
-}
-
-fn request_close(harness: &mut Harness<'static, App>) {
-    harness
-        .input_mut()
-        .viewports
-        .entry(ViewportId::ROOT)
-        .or_default()
-        .events
-        .push(ViewportEvent::Close);
-    harness.step();
-}
-
-fn sent_commands(harness: &Harness<'static, App>) -> Vec<ViewportCommand> {
-    harness.output().viewport_output[&ViewportId::ROOT]
-        .commands
-        .clone()
-}
 
 #[test]
 fn file_tree_opens_tab() {
@@ -255,4 +161,102 @@ fn unknown_folder_shows_error() {
     harness
         .get_by_label("Status bar")
         .get_by_label_contains(&err.to_string());
+}
+
+/// A second project to switch to.
+fn other_project() -> tempfile::TempDir {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), "item(title='other')\n").unwrap();
+    td
+}
+
+fn root(harness: &H) -> PathBuf {
+    harness.state().workspace().unwrap().root().to_path_buf()
+}
+
+#[test]
+fn open_project_while_dirty_asks_and_cancel_stays() {
+    let (td, mut harness) = fixture();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    let other = other_project();
+    harness.state_mut().open_project(other.path()).unwrap();
+    harness.run();
+    harness.get_by_label("Save all");
+    harness.get_by_label("Discard");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(harness.query_by_label("Discard").is_none());
+    assert_eq!(root(&harness), td.path());
+    assert!(has_tab(&harness, "develop.nss ●"));
+}
+
+#[test]
+fn open_project_while_dirty_discard_opens() {
+    let (td, mut harness) = fixture();
+    let original = disk(&td);
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    let other = other_project();
+    harness.state_mut().open_project(other.path()).unwrap();
+    harness.run();
+    harness.get_by_label("Discard").click();
+    harness.run();
+    assert_eq!(root(&harness), other.path());
+    assert!(harness.query_by_label("Discard").is_none());
+    assert_eq!(disk(&td), original);
+}
+
+#[test]
+fn open_project_while_dirty_save_all_saves_then_opens() {
+    let (td, mut harness) = fixture();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    let edited = active_text(&harness);
+    let other = other_project();
+    harness.state_mut().open_project(other.path()).unwrap();
+    harness.run();
+    harness.get_by_label("Save all").click();
+    harness.run();
+    assert_eq!(disk(&td), edited);
+    assert_eq!(root(&harness), other.path());
+}
+
+#[test]
+fn open_project_save_all_failure_stays_and_reports() {
+    let (td, mut harness) = fixture();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    // An unresolved external change makes the save refuse (R12).
+    change_on_disk(&mut harness, &develop(&td), "changed elsewhere\n");
+    let other = other_project();
+    harness.state_mut().open_project(other.path()).unwrap();
+    harness.run();
+    harness.get_by_label("Save all").click();
+    harness.run();
+    assert_eq!(root(&harness), td.path());
+    assert!(harness.query_by_label("Discard").is_none());
+    let status = status_text(&harness);
+    assert!(status.contains("unresolved external change"), "{status}");
+}
+
+#[test]
+fn successful_save_clears_save_error() {
+    let (td, mut harness) = fixture();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    let mine = active_text(&harness);
+    change_on_disk(&mut harness, &develop(&td), "changed elsewhere\n");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    let status = status_text(&harness);
+    assert!(status.contains("Could not save"), "{status}");
+
+    harness.get_by_label("Keep mine").click();
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    let status = status_text(&harness);
+    assert!(!status.contains("Could not save"), "{status}");
+    assert_eq!(disk(&td), mine);
 }

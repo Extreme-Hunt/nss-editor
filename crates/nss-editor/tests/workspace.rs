@@ -5,6 +5,7 @@ use nss_editor::document::EditKind;
 use nss_editor::recent::{load_recent, push_recent};
 use nss_editor::watcher::{Watcher, watch_dirs};
 use nss_editor::workspace::{ConflictKind, FsChange, Resolution, Workspace};
+use nss_model::AstNode;
 use nss_model::diagnostics::DiagCode;
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -325,4 +326,20 @@ fn watcher_skips_unwatchable_dir_and_poll_dedups() {
         .filter(|c| **c == FsChange::Modified(p.clone()))
         .count();
     assert_eq!(n, 1, "got {got:?}");
+}
+
+#[test]
+fn parsed_is_the_refreshed_parse() {
+    let (_td, mut ws) = fixture();
+    let path = shell(&ws);
+    let t0 = Instant::now();
+    let before = ws.parsed(&path).unwrap();
+    assert_eq!(before.syntax().to_string(), ws.doc(&path).unwrap().text());
+    type_at_end(&mut ws, &path, "item(title='new')", t0);
+    // Not refreshed yet: still the parse the diagnostics describe.
+    assert_eq!(ws.parsed(&path).unwrap(), before);
+    ws.tick(ms(t0, 200));
+    let after = ws.parsed(&path).unwrap();
+    assert_eq!(after.syntax().to_string(), ws.doc(&path).unwrap().text());
+    assert!(ws.parsed(&path.join("missing.nss")).is_none());
 }

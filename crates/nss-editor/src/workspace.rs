@@ -6,8 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use nss_model::Root;
 use nss_model::diagnostics::{Diagnostic, check_project};
-use nss_model::outline::{ProjectOutline, project_outline};
+use nss_model::outline::{OutlineNode, ProjectOutline, file_outline, project_outline};
 use nss_model::project::{Project, SourceFile};
 
 use crate::document::{DiskChange, Document};
@@ -52,6 +53,12 @@ fn norm(p: &Path) -> String {
     }
 }
 
+/// One file's parse and outline, cached until its project text changes.
+struct Parsed {
+    root: Root,
+    outline: Vec<OutlineNode>,
+}
+
 pub struct Workspace {
     project: Project,
     docs: BTreeMap<PathBuf, Document>,
@@ -65,6 +72,8 @@ pub struct Workspace {
     conflicts: Vec<(PathBuf, ConflictKind)>,
     /// Disk text the user chose to ignore (`KeepMine`), per file.
     acked: BTreeMap<PathBuf, String>,
+    /// Parses of the project's text, made on demand and dropped when it changes.
+    parsed: BTreeMap<PathBuf, Parsed>,
 }
 
 impl Workspace {
@@ -87,6 +96,7 @@ impl Workspace {
             pending: None,
             conflicts: Vec::new(),
             acked: BTreeMap::new(),
+            parsed: BTreeMap::new(),
         };
         ws.refresh();
         Ok(ws)
@@ -149,6 +159,7 @@ impl Workspace {
             if self.synced.get(path) != Some(&doc.version()) {
                 self.project.set_text(path, doc.text().to_string());
                 self.synced.insert(path.clone(), doc.version());
+                self.parsed.remove(path);
             }
         }
         self.diagnostics = check_project(&self.project);
@@ -163,6 +174,28 @@ impl Workspace {
 
     pub fn outline(&self) -> &ProjectOutline {
         &self.outline
+    }
+
+    /// The parse of a file's text as of the last refresh: the text the
+    /// diagnostics and outline describe. It equals the document's text
+    /// unless `refresh_pending()`.
+    pub fn parsed(&mut self, path: &Path) -> Option<Root> {
+        self.parsed_entry(path).map(|p| p.root.clone())
+    }
+
+    /// `file_outline` of the same text as `parsed`.
+    pub fn file_outline(&mut self, path: &Path) -> Option<&[OutlineNode]> {
+        self.parsed_entry(path).map(|p| p.outline.as_slice())
+    }
+
+    fn parsed_entry(&mut self, path: &Path) -> Option<&Parsed> {
+        let key = self.key(path)?;
+        if !self.parsed.contains_key(&key) {
+            let root = Root::parse(&self.project.file(&key)?.text).0;
+            let outline = file_outline(&key, &root);
+            self.parsed.insert(key.clone(), Parsed { root, outline });
+        }
+        self.parsed.get(&key)
     }
 
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
@@ -214,6 +247,7 @@ impl Workspace {
         self.docs.remove(key);
         self.synced.remove(key);
         self.acked.remove(key);
+        self.parsed.remove(key);
         self.project.remove_file(key);
         self.conflicts.retain(|(p, _)| norm(p) != norm(key));
         self.pending = Some(Instant::now());

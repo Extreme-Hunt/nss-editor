@@ -147,42 +147,47 @@ fn build(file: &Path, root: &Root, resolve: &mut Resolver) -> Vec<(OutlineNode, 
 }
 
 fn node_of(file: &Path, entry: &Entry) -> OutlineNode {
-    let (kind, label) = match entry {
-        Entry::Item(_) => (
-            OutlineKind::Item,
-            first_text(entry, &["title", "image"]).unwrap_or_else(|| "item".into()),
-        ),
-        Entry::Menu(_) => (
-            OutlineKind::Menu,
-            first_text(entry, &["title", "image"]).unwrap_or_else(|| "menu".into()),
-        ),
-        Entry::Separator(_) => (OutlineKind::Separator, "separator".into()),
-        Entry::Modify(_) => (
-            OutlineKind::Modify,
-            tagged("modify", first_text(entry, &["find", "where"])),
-        ),
-        Entry::Remove(_) => (
-            OutlineKind::Remove,
-            tagged("remove", first_text(entry, &["where", "find"])),
-        ),
-        Entry::Section(s) => (OutlineKind::Section, s.key().join(".")),
-        Entry::Assign(a) => (OutlineKind::Assign, a.key().join(".")),
-        Entry::VarDecl(v) => (OutlineKind::Variable, format!("${}", v.name())),
-        Entry::ImageDecl(i) => (OutlineKind::Image, format!("@{}", i.names().join(", "))),
-        Entry::Import(i) => (
-            OutlineKind::Import,
-            i.path_literal()
-                .map_or_else(|| "import".into(), |p| format!("import {p}")),
-        ),
-        Entry::Error(n) => (OutlineKind::Error, collapse(&n.text().to_string())),
+    let kind = match entry {
+        Entry::Item(_) => OutlineKind::Item,
+        Entry::Menu(_) => OutlineKind::Menu,
+        Entry::Separator(_) => OutlineKind::Separator,
+        Entry::Modify(_) => OutlineKind::Modify,
+        Entry::Remove(_) => OutlineKind::Remove,
+        Entry::Section(_) => OutlineKind::Section,
+        Entry::Assign(_) => OutlineKind::Assign,
+        Entry::VarDecl(_) => OutlineKind::Variable,
+        Entry::ImageDecl(_) => OutlineKind::Image,
+        Entry::Import(_) => OutlineKind::Import,
+        Entry::Error(_) => OutlineKind::Error,
     };
     OutlineNode {
         kind,
-        label: truncate(label),
+        label: entry_label(entry),
         file: file.to_path_buf(),
         range: entry.syntax().text_range(),
         children: Vec::new(),
     }
+}
+
+/// The label the outline shows for `entry` (title, rule target, key, name…),
+/// shortened to 60 characters.
+pub fn entry_label(entry: &Entry) -> String {
+    let label = match entry {
+        Entry::Item(_) => first_text(entry, &["title", "image"]).unwrap_or_else(|| "item".into()),
+        Entry::Menu(_) => first_text(entry, &["title", "image"]).unwrap_or_else(|| "menu".into()),
+        Entry::Separator(_) => "separator".into(),
+        Entry::Modify(_) => tagged("modify", first_text(entry, &["find", "where"])),
+        Entry::Remove(_) => tagged("remove", first_text(entry, &["where", "find"])),
+        Entry::Section(s) => s.key().join("."),
+        Entry::Assign(a) => a.key().join("."),
+        Entry::VarDecl(v) => format!("${}", v.name()),
+        Entry::ImageDecl(i) => format!("@{}", i.names().join(", ")),
+        Entry::Import(i) => i
+            .path_literal()
+            .map_or_else(|| "import".into(), |p| format!("import {p}")),
+        Entry::Error(n) => collapse(&n.text().to_string()),
+    };
+    truncate(label)
 }
 
 fn tagged(tag: &str, text: Option<String>) -> String {
