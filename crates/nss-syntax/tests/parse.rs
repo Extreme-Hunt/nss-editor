@@ -528,3 +528,28 @@ fn stray_tokens_become_error_and_parsing_resumes() {
         1
     );
 }
+
+fn top_kinds(src: &str) -> Vec<nss_syntax::SyntaxKind> {
+    let p = parse(src);
+    assert!(p.errors().is_empty(), "{src}: {:?}", p.errors());
+    assert_eq!(p.syntax().to_string(), src);
+    p.syntax().children().map(|n| n.kind()).collect()
+}
+
+#[test]
+fn entry_keywords_as_top_level_section_keys() {
+    assert_eq!(top_kinds("item.radius = 3"), [ASSIGN]);
+    assert_eq!(top_kinds("item{ opacity = 1 }"), [SECTION]);
+    assert_eq!(top_kinds("separator.size = 2"), [ASSIGN]);
+    assert_eq!(top_kinds("modify.remove.duplicate = 1"), [ASSIGN]);
+    assert_eq!(top_kinds("Item.Text.Normal = #fff"), [ASSIGN]);
+    assert_eq!(top_kinds("menu : 1"), [ASSIGN]);
+}
+
+#[test]
+fn entry_keywords_with_parens_stay_entries() {
+    assert_eq!(top_kinds("separator\nitem(title='x')"), [SEPARATOR, ITEM]);
+    assert_eq!(top_kinds("sep(where=1)"), [SEPARATOR]);
+    assert_eq!(top_kinds("modify(find='x' title='y')"), [MODIFY]);
+    assert_eq!(top_kinds("menu(title='m'){ item(title='i') }"), [MENU]);
+}

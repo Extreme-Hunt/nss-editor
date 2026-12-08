@@ -114,14 +114,14 @@ fn flatten_project_follows_imports_in_order() {
             "theme{ font.size=1 }\nimport 'a.nss'\ntheme{ import 'p.nss' }\n",
         ),
         ("a.nss", "theme.font.size = 2\n"),
-        ("p.nss", "border.radius = 3\n"),
+        ("p.nss", "item.radius = 3\n"),
     ]);
     assert_eq!(
         summary(&p, "theme"),
         vec![
             pair("shell.nss", "font.size"),
             pair("a.nss", "font.size"),
-            pair("p.nss", "border.radius"),
+            pair("p.nss", "item.radius"),
         ]
     );
     assert_eq!(flatten_project(&p, "theme")[2].file, p.root.join("p.nss"));

@@ -4,8 +4,13 @@ use super::{Parser, expr, props};
 use crate::SyntaxKind::{self, *};
 
 /// The entry node kind introduced by the current token, if it is an entry head.
-fn entry_head(p: &Parser) -> Option<SyntaxKind> {
+/// At top level, an entry keyword followed by `{`, `=`, `:` or `.` is a section
+/// key (`item.radius = 3`), not an entry: Shell entries need `(`.
+fn entry_head(p: &Parser, in_body: bool) -> Option<SyntaxKind> {
     if !p.at(IDENT) {
+        return None;
+    }
+    if !in_body && matches!(p.nth(1), Some(L_BRACE | EQ | COLON | DOT)) {
         return None;
     }
     let t = p.current_text();
@@ -27,7 +32,7 @@ fn entry_head(p: &Parser) -> Option<SyntaxKind> {
 
 /// True when the current token can begin an entry (including forms parsed later).
 fn at_entry_start(p: &Parser, in_body: bool) -> bool {
-    entry_head(p).is_some()
+    entry_head(p, in_body).is_some()
         || matches!(p.current(), Some(DOLLAR | AT))
         || p.at_ident("import")
         || (!in_body && p.at(IDENT) && matches!(p.nth(1), Some(L_BRACE | EQ | COLON | DOT)))
@@ -42,7 +47,7 @@ pub(crate) fn entries(p: &mut Parser, in_body: bool) {
             Some(R_BRACE) if in_body => break,
             _ => {}
         }
-        if let Some(kind) = entry_head(p) {
+        if let Some(kind) = entry_head(p, in_body) {
             entry(p, kind);
         } else if p.at(DOLLAR) && p.nth(1) == Some(IDENT) {
             var_decl(p);
