@@ -164,3 +164,37 @@ fn project_outline_on_user_fixture() {
     );
     assert!(!o.settings.is_empty());
 }
+
+#[test]
+fn project_omits_unfollowed_imports_errors_and_foreign_sections() {
+    let td = tempfile::tempdir().unwrap();
+    write(
+        td.path(),
+        "shell.nss",
+        "menu(title='M'){\n import 'nope.nss'\n import lang 'l.nss'\n item(title='k')\n}\nlang{ a=\"b\" }\n)\nsettings{ x=1 }\ntheme{ y=2 }\n",
+    );
+    let p = Project::open(td.path()).unwrap();
+    let o = project_outline(&p);
+    let kids: Vec<_> = o.menus[0]
+        .children
+        .iter()
+        .map(|n| n.label.as_str())
+        .collect();
+    assert_eq!(kids, ["k"]);
+    assert_eq!(o.settings.len(), 1);
+    assert_eq!(o.settings[0].label, "settings");
+    assert_eq!(o.theme.len(), 1);
+    let text = std::fs::read_to_string(td.path().join("shell.nss")).unwrap();
+    let f = file_outline(Path::new("shell.nss"), &Root::parse(&text).0);
+    assert!(f.iter().any(|n| n.label == "lang"));
+    assert!(f.iter().any(|n| n.kind == OutlineKind::Error));
+    assert_eq!(f[0].children.len(), 3);
+}
+
+#[test]
+fn title_labels_collapse_and_fall_back() {
+    assert_eq!(label_of("item(title='a   b\n c')"), "a b c");
+    assert_eq!(label_of("item(title='' image=\\uE10F)"), "\\uE10F");
+    assert_eq!(label_of("item(title='')"), "item");
+    assert_eq!(label_of("menu(title='  ')"), "menu");
+}

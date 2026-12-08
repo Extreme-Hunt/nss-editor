@@ -45,8 +45,7 @@ pub struct ProjectOutline {
     pub images: Vec<OutlineNode>,
     /// `theme` sections and assignments.
     pub theme: Vec<OutlineNode>,
-    /// `settings` and every other section, assignment or stray syntax error.
-    /// Imports are spliced away, so they never appear here.
+    /// `settings` sections and assignments.
     pub settings: Vec<OutlineNode>,
 }
 
@@ -55,11 +54,17 @@ const MAX_LABEL_CHARS: usize = 60;
 /// Outline of one file. Imports are shown as nodes, not followed.
 pub fn file_outline(path: &Path, root: &Root) -> Vec<OutlineNode> {
     build(path, root, &mut |_, _| None)
+        .into_iter()
+        .map(|(node, _)| node)
+        .collect()
 }
 
 /// Outline of everything reachable from `shell.nss`, using the project's
 /// in-memory text. An import splices the target's nodes in its place, as
 /// children of the enclosing menu or section when it sits inside one.
+/// Imports that are not followed (missing, unresolved, language files), stray
+/// syntax errors and sections other than `theme` and `settings` are omitted;
+/// `file_outline` shows them.
 pub fn project_outline(project: &Project) -> ProjectOutline {
     let start = project.root.join("shell.nss");
     let Some(shell) = project.file(&start) else {
@@ -71,40 +76,49 @@ pub fn project_outline(project: &Project) -> ProjectOutline {
         &mut project_resolver(project),
     );
     let mut out = ProjectOutline::default();
-    for node in nodes {
-        let bucket = match node.kind {
-            OutlineKind::Item | OutlineKind::Menu | OutlineKind::Separator => &mut out.menus,
-            OutlineKind::Modify | OutlineKind::Remove => &mut out.rules,
-            OutlineKind::Variable => &mut out.variables,
-            OutlineKind::Image => &mut out.images,
-            OutlineKind::Section | OutlineKind::Assign if first_key(&node) == "theme" => {
-                &mut out.theme
-            }
-            OutlineKind::Section | OutlineKind::Assign | OutlineKind::Error => &mut out.settings,
-            // Followed imports are already spliced; the rest (language files,
-            // unresolved paths) are diagnostics' business.
-            OutlineKind::Import => continue,
+    for (mut node, key) in nodes {
+        let bucket = match (node.kind, key.as_deref()) {
+            (OutlineKind::Item | OutlineKind::Menu | OutlineKind::Separator, _) => &mut out.menus,
+            (OutlineKind::Modify | OutlineKind::Remove, _) => &mut out.rules,
+            (OutlineKind::Variable, _) => &mut out.variables,
+            (OutlineKind::Image, _) => &mut out.images,
+            (OutlineKind::Section | OutlineKind::Assign, Some("theme")) => &mut out.theme,
+            (OutlineKind::Section | OutlineKind::Assign, Some("settings")) => &mut out.settings,
+            _ => continue,
         };
+        prune_imports(&mut node);
         bucket.push(node);
     }
     out
 }
 
-fn first_key(node: &OutlineNode) -> &str {
-    node.label.split('.').next().unwrap_or_default()
+/// Drops the imports that were not followed, at every depth.
+fn prune_imports(node: &mut OutlineNode) {
+    node.children.retain(|c| c.kind != OutlineKind::Import);
+    node.children.iter_mut().for_each(prune_imports);
 }
 
 /// Rebuilds the tree from the shared walk's events. `frames` holds the node
-/// lists being filled, innermost last.
-fn build(file: &Path, root: &Root, resolve: &mut Resolver) -> Vec<OutlineNode> {
-    let frames: RefCell<Vec<Vec<OutlineNode>>> = RefCell::new(vec![Vec::new()]);
+/// lists being filled, innermost last; each node carries the first key piece
+/// of a section or assignment, for bucketing.
+fn build(file: &Path, root: &Root, resolve: &mut Resolver) -> Vec<(OutlineNode, Option<String>)> {
+    type Frame = Vec<(OutlineNode, Option<String>)>;
+    let frames: RefCell<Vec<Frame>> = RefCell::new(vec![Vec::new()]);
     walk_tree(
         file,
         root,
         resolve,
         &mut |file, entry, _| {
-            let node = node_of(file, entry);
-            frames.borrow_mut().last_mut().unwrap().push(node);
+            let key = match entry {
+                Entry::Section(s) => s.key().into_iter().next(),
+                Entry::Assign(a) => a.key().into_iter().next(),
+                _ => None,
+            };
+            frames
+                .borrow_mut()
+                .last_mut()
+                .unwrap()
+                .push((node_of(file, entry), key));
         },
         &mut |scope| {
             let mut frames = frames.borrow_mut();
@@ -120,7 +134,10 @@ fn build(file: &Path, root: &Root, resolve: &mut Resolver) -> Vec<OutlineNode> {
                     let parent = frames.last_mut().unwrap();
                     match entry {
                         Entry::Import(_) => parent.extend(children),
-                        _ => parent.last_mut().unwrap().children = children,
+                        _ => {
+                            parent.last_mut().unwrap().0.children =
+                                children.into_iter().map(|(n, _)| n).collect();
+                        }
                     }
                 }
             }
@@ -181,13 +198,14 @@ fn first_text(entry: &Entry, props: &[&str]) -> Option<String> {
     props.iter().find_map(|name| {
         let prop = entry.prop(name)?;
         let text = prop.value_text()?;
-        match prop.value() {
+        let text = match prop.value() {
             PropValue::Expr(n) => match literal_value(&n) {
-                Some(LiteralValue::Str(s)) => Some(s),
-                _ => Some(collapse(&text)),
+                Some(LiteralValue::Str(s)) => s,
+                _ => text,
             },
-            _ => Some(collapse(&text)),
-        }
+            _ => text,
+        };
+        Some(collapse(&text)).filter(|t| !t.is_empty())
     })
 }
 
