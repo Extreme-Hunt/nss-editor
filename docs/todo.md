@@ -69,10 +69,10 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1 and 2 are **done** (2026-12-08).
-- **Plan 3:** the plan is written and **awaiting review** before implementation starts.
+Plans 1, 2 and 3 are **done** (2026-12-09). Next: write Plan 4 (inspector forms), opening with
+the Plan 3 backlog below.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
-- **Using the preview:** the right panel shows the menu for the scenario picked in the scenario bar
+- **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
   `.nss-editor/scenarios.toml`). Hover a submenu to open it; click a row to jump to its source.
   The outline greys entries the scenario hides (tooltip: the reason) and marks undetermined ones
@@ -130,5 +130,70 @@ Plans 1 and 2 are **done** (2026-12-08).
   - New `.nss` files in a brand-new subfolder aren't watched (non-recursive watches).
   - A late `Removed` event after "Keep mine" on a deleted file re-opens the prompt.
   - Closing a dirty tab doesn't prompt (edits stay in the workspace; app close prompts).
-  - One shared case-insensitive path key (three copies today).
+  - One shared case-insensitive path key (three copies today). *(Done in Plan 3: `key_of`.)*
 - **Lessons:** none from the user (no corrections).
+
+## Review: Plan 3
+
+- **Result:**
+  - `nss-eval`: values and operators, interpolation, the pure namespaces, scenarios and the
+    scenario namespaces. Evaluation is capped at 100k steps, 50 ms, depth 128 and a 1 M-unit size
+    budget. Read-only `System` queries (`RealSystem` in the editor, `FakeSystem` in tests).
+    Side effects are stubbed and flagged. Scenarios are saved in `.nss-editor/scenarios.toml`; a
+    malformed file is kept as `.bad`.
+  - `nss-preview`: the system-items table, the `type`/`mode`/`find`/`in` matchers, the menu
+    pipeline with a reason for every hidden entry, theme resolution with sources, an egui-free
+    layout, icon mapping and `explain`.
+  - Editor:
+    - A live preview above the editor, with a scenario bar, hover submenus and click-to-select.
+    - The preview keeps the last good version while a file has parse errors.
+    - Fonts are indexed on a background thread, and SVG/ico/exe icons are cached.
+    - The outline greys hidden entries, and the inspector explains why an entry is shown or hidden.
+  - Safety:
+    - Previewing never writes files, runs commands or touches the clipboard.
+    - Network and device paths (`\\…`) are never queried, and SVGs can't load external files.
+    - One rebuild has a 250 ms budget, after which entries show as undetermined (dashed), never
+      hidden.
+- **Process:**
+  - 12 tasks, each reviewed; every task needed at most 1 fix round.
+  - The whole-branch review (Opus) found 4 Important issues, fixed in one wave and re-reviewed
+    clean:
+    - UNC paths reached the system;
+    - no per-refresh budget;
+    - a drive-root scenario faked the whole drive;
+    - `find` on items was ignored.
+  - 511 tests, clippy clean.
+- **Your config:** `imports/theme.nss` (imported after the catppuccin theme) sets
+  `background.color = default` and an opacity of `default` on Windows 11. So the catppuccin
+  background never applies; only its item colors do.
+- **Plan 4 backlog (from reviews):**
+  1. Tests depend on wall-clock speed: the 250 ms build budget is unconditional. Add
+     `build_menu_with_budget` and let tests pass no budget (ruling R16).
+  2. A quoted multi-word `find` (`'"task manager"'`) never matches.
+  3. Preview UX:
+     - a rebuild snaps the open submenu back to the selection's chain;
+     - the path and count fields rebuild on every keystroke;
+     - rows from a stale file select ranges in the current text;
+     - a `.bad` backup is overwritten by the next one;
+     - scenario names are case-sensitive;
+     - the font-family repaint loop is uncapped.
+  4. Image declarations, global variables and `resolve_theme` run outside the build budget.
+  5. Layout constants (`SUBMENU_OVERLAP`, `MIN_PANEL_WIDTH`, `TEXT_GAP`, `CHEVRON_W`) should move
+     into `Metrics`. Margin gaps are dead hover zones, an empty panel has height 0, and RTL rows
+     draw left to right.
+  6. Guessed semantics to check against real Shell:
+     - positioning for entries without `pos` (they currently land after Properties), and the order
+       under `pos=top`/`pos=1`;
+     - `indexof` offsets;
+     - `color.rgba` alpha, `random`, `str.join`;
+     - `sel.type` numbers;
+     - `effect.mica`/`tabbed`;
+     - `package` substring match.
+  7. Paths are not normalised in the fake scope (`..`, trailing dots), and mapped network drive
+     letters still reach the system.
+  8. Tests: REG_DWORD reads, `hit_row`, `place()` flip/clamp, `modified_by` selection, and
+     `.fon`/registry fonts.
+  9. Duplicate "font list is still loading" note after a failed rebuild. `MenuTree` `PartialEq`
+     ignores `global_decls`, and `eval_global_vars` gets an empty `loc` map.
+- **Lessons:** none from the user (no corrections). Process note: a subagent drove the real mouse
+  during a manual UI run. Manual runs are now launch-and-screenshot only (ruling R11).
