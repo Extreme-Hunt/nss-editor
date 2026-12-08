@@ -8,12 +8,20 @@ Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
 The work is split into six plans. Each plan ends with software that works and is tested. A plan's
 document is written when the previous plan is done, so it can build on the real APIs.
 
-- [ ] **Plan 1: Lossless parser and model** ([plan](plans/2026-12-07-plan-1-syntax-and-model.md))
+- [x] **Plan 1: Lossless parser and model** ([plan](plans/2026-12-07-plan-1-syntax-and-model.md))
   - Covers the `nss-syntax` and `nss-model` crates, minimal text edits, and project and import-graph
     loading.
   - **Delivers:** all 21 fixtures round-trip byte-for-byte with zero errors, and form-style edits
     stay local.
 - [ ] **Plan 2: App shell, text editor, diagnostics**
+  - **Opens with the items deferred from Plan 1's final review:**
+    - A `literal_value()` decoder, plus a property test that `string_literal` round-trips through
+      it.
+    - `Entry::prop`/`props`, and `entry_at(offset)` for selection sync.
+    - Container-kind checks on insert and move (no `section`/assignment inside a menu body).
+    - `prop_list` recovery at entry keywords.
+    - An overlap guard in `apply_edits`.
+    - A two-file move API that checks file identity, replacing `move_entry`'s text-equality guard.
   - The eframe app with three panels.
   - The project file tree and outline.
   - A text editor with syntax highlighting.
@@ -61,13 +69,30 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plan 1 is in progress, using subagent-driven execution, and **paused on 2026-12-07**.
-- **Done:** Tasks 1–5 are reviewed and complete. They give the lexer, the parser, and all 21
-  fixtures round-tripping with zero errors.
-- **Task 6:** the typed AST views. They are implemented, including fix round 2 (`02713db`), but the
-  re-review of round 2 is still pending.
-- **Remaining:** Tasks 7–9 (property edits, entry edits, project loading), then the final
-  whole-branch review.
-- **Known must-look:** a stack overflow on input nested about 10,000 levels deep. It is flagged for
-  the final review.
-- **Ledger:** `.superpowers/sdd/2026-12-07-plan-1-syntax-and-model/progress.md` (git-ignored).
+Plan 1 is **done** (2026-12-08). The Plan 2 document is next.
+
+## Review: Plan 1
+
+- **Result:**
+  - Delivers the `nss-syntax` and `nss-model` crates.
+  - All 21 fixtures round-trip byte-for-byte with zero parse errors.
+  - Form-style edits are minimal text edits that keep comments, indentation, quoting and newlines.
+  - `Project::open` follows the import graph, including through symlinks and junctions.
+- **Process:**
+  - 9 tasks, each reviewed, with at most 2 fix rounds per task.
+  - The whole-branch review (Opus) found:
+    - 1 Critical: stack overflow on deeply nested input.
+    - 2 Important: a cross-file `move_entry` panic, and `args{…}` → `args'z'`.
+  - Everything was fixed in one fix wave plus one follow-up commit. Postfix chains were the last
+    unbounded case.
+- **Robustness:**
+  - The parser never panics.
+  - Recursion is capped at 128 levels, and tree depth (nesting plus chain links) at 1024.
+  - Inputs 100,000 levels deep parse on a 1 MB stack.
+  - The stress test runs about 7,800 edit operations over all fixtures, with LF and CRLF line
+    endings.
+- **Parked (cosmetic):**
+  - A second "nesting too deep" error at a closer.
+  - Where an appended property goes after a `/* */ //` comment pair.
+- **Lessons:** none from the user (no corrections). Process note: the scoped re-review caught a
+  case the fix wave missed (postfix chains), because it probed with real 100,000-deep inputs.
