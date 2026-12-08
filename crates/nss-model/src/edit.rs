@@ -156,7 +156,13 @@ fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextE
         .chars()
         .take_while(|c| *c == ' ' || *c == '\t')
         .collect();
-    vec![TextEdit::insert_at(last_end, format!("\n{indent}{text}"))]
+    // Reuse the file's line ending (the break before the last property's line).
+    let nl = if src[..line_start].ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    vec![TextEdit::insert_at(last_end, format!("{nl}{indent}{text}"))]
 }
 
 /// Remove every property matching `canonical` (alias-aware). Returns no edits
@@ -276,9 +282,11 @@ pub fn string_literal(s: &str) -> String {
 /// Quote `s` with `preferred` when it can represent the text, otherwise fall
 /// back to the first style that can (`'`, backtick, `"`).
 pub fn string_literal_styled(s: &str, preferred: QuoteStyle) -> String {
+    // `'` and backtick strings strip `/* */` and expand `%ENV%`; be conservative.
+    let interpolates = s.contains("/*") || s.matches('%').count() >= 2;
     let fits = |q: QuoteStyle| match q {
-        QuoteStyle::Single => !s.contains('\''),
-        QuoteStyle::Backtick => !s.contains('`'),
+        QuoteStyle::Single => !interpolates && !s.contains('\''),
+        QuoteStyle::Backtick => !interpolates && !s.contains('`'),
         QuoteStyle::Double => true,
     };
     let style = [
@@ -302,6 +310,9 @@ pub fn string_literal_styled(s: &str, preferred: QuoteStyle) -> String {
                     '"' => out.push_str("\\\""),
                     '\\' => out.push_str("\\\\"),
                     '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:04X}", c as u32)),
                     c => out.push(c),
                 }
             }

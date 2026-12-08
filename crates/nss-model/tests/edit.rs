@@ -202,3 +202,45 @@ fn styled_and_preferred_quote() {
     assert_eq!(preferred_quote(&root, "text"), QuoteStyle::Double);
     assert_eq!(preferred_quote(&root, "nothing"), QuoteStyle::Single);
 }
+
+#[test]
+fn literal_avoids_comment_stripping_and_env_expansion() {
+    assert_eq!(string_literal("a /* b */ c"), r#""a /* b */ c""#);
+    assert_eq!(string_literal("see /* this"), r#""see /* this""#);
+    assert_eq!(string_literal("100%done%"), r#""100%done%""#);
+    assert_eq!(string_literal("50%"), "'50%'");
+    assert_eq!(
+        string_literal_styled("a /* b", QuoteStyle::Backtick),
+        r#""a /* b""#
+    );
+    assert_eq!(
+        string_literal_styled("%a% b", QuoteStyle::Single),
+        r#""%a% b""#
+    );
+}
+
+#[test]
+fn literal_double_escapes_control_chars() {
+    assert_eq!(string_literal("x\r\ny'`"), r#""x\r\ny'`""#);
+    assert_eq!(string_literal("a\tb'`"), r#""a\tb'`""#);
+    assert_eq!(string_literal("a\u{1}b'`"), r#""a\x0001b'`""#);
+    let src = format!("item(title={})", string_literal("x\r\ny'`\t\u{1}"));
+    assert!(nss_syntax::parse(&src).errors().is_empty(), "{src}");
+}
+
+#[test]
+fn crlf_append_and_remove() {
+    let src = "item(title='a'\r\n\tcmd='x')";
+    assert_eq!(
+        apply_edits(
+            src,
+            &set_property(&first_item(src), "admin", NewValue::Bare)
+        ),
+        "item(title='a'\r\n\tcmd='x'\r\n\tadmin)"
+    );
+    let src = "item(title='a'\r\n\tcmd='x'\r\n\tadmin)";
+    assert_eq!(
+        apply_edits(src, &remove_property(&first_item(src), "cmd")),
+        "item(title='a'\r\n\tadmin)"
+    );
+}
