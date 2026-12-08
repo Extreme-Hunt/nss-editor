@@ -8,7 +8,9 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use ttf_parser::name_id;
 
@@ -140,6 +142,16 @@ fn default_dirs() -> Vec<PathBuf> {
 }
 
 static INDEX: OnceLock<FontIndex> = OnceLock::new();
+static SCAN_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Runs `build`; a panic gives an empty index and `true`, so the index is always published and
+/// the preview never waits for it forever.
+fn guarded(build: impl FnOnce() -> FontIndex) -> (FontIndex, bool) {
+    match catch_unwind(AssertUnwindSafe(build)) {
+        Ok(index) => (index, false),
+        Err(_) => (FontIndex { faces: Vec::new() }, true),
+    }
+}
 
 impl FontIndex {
     /// The machine's fonts (`%WINDIR%\Fonts` and the per-user font folder), indexed on first use
@@ -148,8 +160,20 @@ impl FontIndex {
     /// The first call blocks while it reads the `name` table of every font file (hundreds of
     /// files, seconds on a cold disk). Warm it from a background thread at startup; never let the
     /// first call happen on the UI thread or inside the paint path. Later calls are free.
+    ///
+    /// If the scan panics the index is empty (every font check answers false) and
+    /// [`Self::scan_failed`] is true.
     pub fn scan() -> &'static FontIndex {
-        INDEX.get_or_init(|| FontIndex::from_dirs(&default_dirs()))
+        INDEX.get_or_init(|| {
+            let (index, failed) = guarded(|| FontIndex::from_dirs(&default_dirs()));
+            SCAN_FAILED.store(failed, Ordering::Relaxed);
+            index
+        })
+    }
+
+    /// Whether [`Self::scan`] failed and published an empty index.
+    pub fn scan_failed() -> bool {
+        SCAN_FAILED.load(Ordering::Relaxed)
     }
 
     /// The process-wide index if [`Self::scan`] has finished; never blocks.
@@ -335,4 +359,18 @@ pub fn ensure_font(
         .by_request
         .insert(family.to_string(), Some(named.clone()));
     (named, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_scan_gives_an_empty_index_and_reports_failure() {
+        let (index, failed) = guarded(|| panic!("bad font file"));
+        assert!(failed);
+        assert!(index.find("Segoe UI").is_none());
+        let (_, failed) = guarded(|| FontIndex::from_dirs(&[]));
+        assert!(!failed);
+    }
 }

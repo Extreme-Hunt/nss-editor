@@ -312,6 +312,9 @@ impl App {
             self.preview
                 .notes
                 .push("the font list is still loading; font checks answer false for now".into());
+        } else if self.real_system && FontIndex::scan_failed() {
+            self.preview
+                .add_note("the font scan failed; font checks answer false".into());
         }
         if refreshed {
             // Edited SVGs and image files must not pile up as stale textures.

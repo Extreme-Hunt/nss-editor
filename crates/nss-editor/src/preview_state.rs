@@ -3,6 +3,7 @@
 //! happens after a refresh or a scenario change, never per frame.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,8 @@ pub struct PreviewState {
     pub(crate) save_name: Option<String>,
     /// What the outline marks, by entry (normalised file, range start); rebuilt with the tree.
     marks: HashMap<(String, u32), Mark>,
+    /// The user's hidden menus (normalised file, range, reason for the entries inside them).
+    hidden_menus: Vec<(String, rowan::TextRange, String)>,
     /// `explain` for the inspector's entry, kept until the selection or the tree changes.
     explained: Option<ExplainKey>,
 }
@@ -161,16 +164,22 @@ impl PreviewState {
             extra_notes: Vec::new(),
             save_name: None,
             marks: HashMap::new(),
+            hidden_menus: Vec::new(),
             explained: None,
         }
     }
 
-    /// Why the entry at `file`/`range` is left out of the current menu.
+    /// Why the entry at `file`/`range` is left out of the current menu. An entry the tree has no
+    /// trace of, inside a hidden menu, is left out with it (as the inspector says).
     pub fn hidden_reason(&self, file: &Path, range: rowan::TextRange) -> Option<&str> {
-        self.marks
-            .get(&mark_key(file, range.start()))?
-            .hidden
-            .as_deref()
+        let key = mark_key(file, range.start());
+        if let Some(mark) = self.marks.get(&key) {
+            return mark.hidden.as_deref();
+        }
+        self.hidden_menus
+            .iter()
+            .find(|(f, r, _)| *f == key.0 && r.contains_inclusive(range.start()))
+            .map(|(_, _, why)| why.as_str())
     }
 
     /// Why the shown entry's expressions could not be decided (empty when they could).
@@ -270,16 +279,28 @@ impl PreviewState {
         // One build asks the real system each distinct question once.
         let memo = MemoSystem::new(system);
         let system: &dyn System = &memo;
-        let theme = resolve_theme(&project, &scenario, system);
-        let env = PreviewEnv {
-            scenario: &scenario,
-            system,
-            theme_dark: theme.dark,
-            image_colors: theme.image_colors,
-        };
-        let tree = build_menu(&project, &env);
-        self.show_delay = show_delay(&project);
+        let built = catch_unwind(AssertUnwindSafe(|| {
+            let theme = resolve_theme(&project, &scenario, system);
+            let env = PreviewEnv {
+                scenario: &scenario,
+                system,
+                theme_dark: theme.dark,
+                image_colors: theme.image_colors,
+            };
+            (theme, build_menu(&project, &env))
+        }));
         self.build_time = started.elapsed();
+        let Ok((theme, tree)) = built else {
+            // Keep the last good tree, and do not retry until the text or scenario changes.
+            let note = "preview build failed; showing the last good menu".to_string();
+            if !self.notes.contains(&note) {
+                self.notes.push(note);
+            }
+            self.built_for = ws.generation();
+            self.dirty = false;
+            return;
+        };
+        self.show_delay = show_delay(&project);
 
         let mut notes = Vec::new();
         if let Some(e) = &self.load_error {
@@ -308,6 +329,15 @@ impl PreviewState {
         self.drawn = None;
         self.pinned_for = None;
         self.marks = index_marks(&tree);
+        self.hidden_menus = tree
+            .hidden
+            .iter()
+            .filter(|h| h.sys_id.is_none())
+            .map(|h| {
+                let why = format!("inside hidden menu '{}'", h.title);
+                (norm(&h.source.file), h.source.range, why)
+            })
+            .collect();
         self.tree = Some(tree);
         self.theme = Some(theme);
         self.built_for = ws.generation();
