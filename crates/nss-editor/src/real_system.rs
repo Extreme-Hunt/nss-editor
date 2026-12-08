@@ -181,9 +181,9 @@ impl System for RealSystem {
         None
     }
 
-    fn font_exists(&self, _family: &str) -> bool {
-        // Task 10 wires this to the font index.
-        false
+    fn font_exists(&self, family: &str) -> bool {
+        // The first call builds the process-wide font index.
+        crate::fonts::FontIndex::scan().find(family).is_some()
     }
 
     fn env(&self, name: &str) -> Option<String> {

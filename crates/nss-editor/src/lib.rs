@@ -1,9 +1,13 @@
 pub mod app;
 pub mod document;
+pub mod fonts;
 pub mod highlight;
+pub mod icons;
 #[cfg(windows)]
 pub mod real_system;
 pub mod recent;
 mod ui;
 pub mod watcher;
+#[cfg(windows)]
+pub mod winicon;
 pub mod workspace;

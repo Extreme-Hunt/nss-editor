@@ -9,10 +9,10 @@ mod system_items;
 mod theme;
 mod tree;
 
-pub use icons::IconSource;
+pub use icons::{IconSource, icon_source, substitute_svg_colors};
 pub use layout::{
     CHEVRON_W, DrawList, FontSpec, MIN_PANEL_WIDTH, NodePath, PRect, Panel, Row, SUBMENU_OVERLAP,
-    TEXT_GAP, TextMeasure, hit, layout,
+    TEXT_GAP, TextMeasure, hit, layout, layout_with_icons,
 };
 pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 pub use pipeline::{PreviewEnv, build_menu};

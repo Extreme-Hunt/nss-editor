@@ -1,0 +1,266 @@
+//! Installed fonts: a name index built once from the font files' `name` tables, and registering a
+//! font with egui under its family name.
+//!
+//! The index never reads whole font files (the Windows font folder is hundreds of MB): for each
+//! file it reads the sfnt table directory and then only the `name` table.
+
+use eframe::egui;
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use ttf_parser::name_id;
+
+/// Name table size beyond which a file is not a sane font.
+const MAX_NAME_TABLE: u32 = 1 << 20;
+const MAX_TABLES: usize = 512;
+const MAX_FACES: u32 = 256;
+
+#[derive(Debug, Clone)]
+struct Face {
+    path: PathBuf,
+    /// Face index inside a `.ttc`/`.otc`, else 0.
+    index: u32,
+    /// Lowercase family (name ID 1) and typographic family (16).
+    families: Vec<String>,
+    /// Lowercase full name (name ID 4).
+    full: Vec<String>,
+    regular: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FontIndex {
+    faces: Vec<Face>,
+}
+
+/// Lowercase, `nerd font` -> `nf`, whitespace removed.
+fn normalise(name: &str) -> String {
+    name.to_lowercase()
+        .replace("nerd font", "nf")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+fn read_at(f: &mut File, pos: u64, len: usize) -> Option<Vec<u8>> {
+    f.seek(SeekFrom::Start(pos)).ok()?;
+    let mut buf = vec![0u8; len];
+    f.read_exact(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn be32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn be16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+/// The faces of one font file.
+fn read_faces(path: &Path) -> Vec<Face> {
+    let Ok(mut f) = File::open(path) else {
+        return Vec::new();
+    };
+    let Some(head) = read_at(&mut f, 0, 12) else {
+        return Vec::new();
+    };
+    let offsets: Vec<u32> = if head.starts_with(b"ttcf") {
+        let n = be32(&head, 8).unwrap_or(0).min(MAX_FACES) as usize;
+        let Some(list) = read_at(&mut f, 12, n * 4) else {
+            return Vec::new();
+        };
+        (0..n).filter_map(|i| be32(&list, i * 4)).collect()
+    } else {
+        vec![0]
+    };
+    offsets
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, off)| read_face(&mut f, path, i as u32, u64::from(off)))
+        .collect()
+}
+
+fn read_face(f: &mut File, path: &Path, index: u32, off: u64) -> Option<Face> {
+    let dir = read_at(f, off, 12)?;
+    let tag = dir.get(..4)?;
+    if !matches!(tag, [0, 1, 0, 0] | b"OTTO" | b"true" | b"typ1") {
+        return None;
+    }
+    let n = usize::from(be16(&dir, 4)?).min(MAX_TABLES);
+    let records = read_at(f, off + 12, n * 16)?;
+    let (pos, len) = (0..n).find_map(|i| {
+        let r = records.get(i * 16..i * 16 + 16)?;
+        (r.get(..4)? == b"name").then(|| Some((be32(r, 8)?, be32(r, 12)?)))?
+    })?;
+    if len == 0 || len > MAX_NAME_TABLE {
+        return None;
+    }
+    let table = read_at(f, u64::from(pos), len as usize)?;
+    let names = ttf_parser::name::Table::parse(&table)?.names;
+    let (mut families, mut full, mut regular) = (Vec::new(), Vec::new(), false);
+    for n in names {
+        let Some(text) = n.to_string() else { continue };
+        let lower = text.to_lowercase();
+        match n.name_id {
+            name_id::FAMILY | name_id::TYPOGRAPHIC_FAMILY => families.push(lower),
+            name_id::FULL_NAME => full.push(lower),
+            name_id::SUBFAMILY => regular |= lower == "regular",
+            _ => {}
+        }
+    }
+    (!families.is_empty() || !full.is_empty()).then(|| Face {
+        path: path.to_path_buf(),
+        index,
+        families,
+        full,
+        regular,
+    })
+}
+
+fn is_font_file(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"))
+}
+
+fn default_dirs() -> Vec<PathBuf> {
+    let windir =
+        std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), Into::into);
+    let mut dirs = vec![windir.join("Fonts")];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
+    }
+    dirs
+}
+
+static INDEX: OnceLock<FontIndex> = OnceLock::new();
+
+impl FontIndex {
+    /// The machine's fonts (`%WINDIR%\Fonts` and the per-user font folder), indexed on first use
+    /// and cached for the process. Keep the first call off the paint path.
+    pub fn scan() -> &'static FontIndex {
+        INDEX.get_or_init(|| FontIndex::from_dirs(&default_dirs()))
+    }
+
+    /// Indexes the font files directly inside `dirs`; unreadable folders and files are skipped.
+    pub fn from_dirs(dirs: &[PathBuf]) -> FontIndex {
+        let mut faces = Vec::new();
+        for dir in dirs {
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            let mut files: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| is_font_file(p))
+                .collect();
+            files.sort();
+            for p in files {
+                faces.extend(read_faces(&p));
+            }
+        }
+        FontIndex { faces }
+    }
+
+    /// The file and face index of `family`: a case-insensitive match on the family, typographic
+    /// family or full name, then on the normalised form (no whitespace, `NF` = `Nerd Font`). Of
+    /// several styles the Regular one wins.
+    pub fn find_face(&self, family: &str) -> Option<(PathBuf, u32)> {
+        let want = family.trim().to_lowercase();
+        if want.is_empty() {
+            return None;
+        }
+        let best = |hit: &dyn Fn(&Face) -> bool| {
+            let mut it = self.faces.iter().filter(|f| hit(f));
+            let first = it.next()?;
+            let pick = if first.regular {
+                first
+            } else {
+                self.faces
+                    .iter()
+                    .filter(|f| hit(f))
+                    .find(|f| f.regular)
+                    .unwrap_or(first)
+            };
+            Some((pick.path.clone(), pick.index))
+        };
+        best(&|f| f.families.contains(&want))
+            .or_else(|| best(&|f| f.full.contains(&want)))
+            .or_else(|| {
+                let norm = normalise(&want);
+                best(&|f| {
+                    f.families
+                        .iter()
+                        .chain(&f.full)
+                        .any(|n| normalise(n) == norm)
+                })
+            })
+    }
+
+    pub fn find(&self, family: &str) -> Option<PathBuf> {
+        self.find_face(family).map(|(p, _)| p)
+    }
+
+    /// Segoe Fluent Icons (`SegoeIcons.ttf`), else Segoe MDL2 Assets (`segmdl2.ttf`).
+    pub fn glyph_font(&self) -> Option<PathBuf> {
+        self.find("Segoe Fluent Icons")
+            .or_else(|| self.find("Segoe MDL2 Assets"))
+    }
+}
+
+type Registered = Arc<Mutex<HashSet<String>>>;
+
+fn registered(ctx: &egui::Context) -> Registered {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(
+            egui::Id::unique("nss-editor/registered-fonts"),
+            Registered::default,
+        )
+        .clone()
+    })
+}
+
+/// Whether [`ensure_font`] has registered `family` with this context.
+pub fn font_registered(ctx: &egui::Context, family: &str) -> bool {
+    registered(ctx).lock().is_ok_and(|set| set.contains(family))
+}
+
+/// Registers the installed font `family` with egui once, under `FontFamily::Name(family)`.
+/// A font that is missing or unreadable gives `Proportional` (Segoe UI) and a note.
+pub fn ensure_font(
+    ctx: &egui::Context,
+    index: &FontIndex,
+    family: &str,
+) -> (egui::FontFamily, Option<String>) {
+    let named = egui::FontFamily::Name(family.into());
+    let guard = registered(ctx);
+    let Ok(mut done) = guard.lock() else {
+        return (egui::FontFamily::Proportional, None);
+    };
+    if done.contains(family) {
+        return (named, None);
+    }
+    let loaded = index
+        .find_face(family)
+        .and_then(|(path, face)| Some((std::fs::read(path).ok()?, face)));
+    let Some((bytes, face)) = loaded else {
+        return (
+            egui::FontFamily::Proportional,
+            Some(format!("font '{family}' not found, using Segoe UI")),
+        );
+    };
+    let mut data = egui::FontData::from_owned(bytes);
+    data.index = face;
+    ctx.add_font(egui::FontInsert::new(
+        &format!("nss-font:{family}"),
+        data,
+        vec![egui::epaint::text::InsertFontFamily {
+            family: named.clone(),
+            priority: egui::epaint::text::FontPriority::Highest,
+        }],
+    ));
+    done.insert(family.to_string());
+    (named, None)
+}

@@ -38,7 +38,11 @@ fn real_system_smoke() {
 
     assert!(sys.env("systemroot").is_some(), "env is case-insensitive");
     assert_eq!(sys.package_path(""), None);
-    assert!(!sys.font_exists("Segoe UI"));
+    assert!(
+        sys.font_exists("Segoe UI"),
+        "font_exists reads the installed fonts"
+    );
+    assert!(!sys.font_exists("No Such Font 123"));
 
     let entries = std::fs::read_dir(watched.path()).unwrap().count();
     assert_eq!(entries, 0, "nothing is written");

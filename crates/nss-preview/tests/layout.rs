@@ -215,3 +215,39 @@ fn hostile_theme_stays_finite() {
         assert!(r.x.is_finite() && r.y.is_finite() && r.w.is_finite() && r.h.is_finite());
     }
 }
+
+#[test]
+fn rows_carry_icon_sources_from_the_image_lookup() {
+    use nss_eval::{IconRef, Value};
+    use nss_preview::{IconSource, layout_with_icons};
+    let mut a = item("a");
+    a.image = Some(Value::Glyph('\u{E0F3}'));
+    let mut b = item("b");
+    b.image = Some(Value::Null);
+    let mut c = item("c");
+    c.image = Some(Value::Icon(IconRef {
+        name: "copy".into(),
+        args: vec![],
+    }));
+    let d = item("d");
+    let mut th = theme();
+    th.image_enabled = true;
+    let mut asked = Vec::new();
+    let l = layout_with_icons(
+        &tree(vec![a, b, c, d]),
+        &th,
+        &[],
+        (0.0, 0.0),
+        &MonoMeasure,
+        &mut |n| {
+            asked.push(n.to_string());
+            Some(Value::Str("<svg/>".into()))
+        },
+    );
+    let icons: Vec<_> = l.panels[0].rows.iter().map(|r| r.icon.clone()).collect();
+    assert!(matches!(icons[0], Some(IconSource::Glyph { .. })));
+    assert_eq!(icons[1], None, "a null image draws nothing");
+    assert_eq!(icons[2], Some(IconSource::Svg("<svg/>".into())));
+    assert_eq!(icons[3], None);
+    assert_eq!(asked, ["copy"], "only shown icons are looked up");
+}

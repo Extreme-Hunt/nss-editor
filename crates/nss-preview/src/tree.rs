@@ -1,9 +1,11 @@
 //! The simulated menu: what [`crate::build_menu`] returns.
 
+use crate::pipeline::{PreviewEnv, eval_image_decl};
 use nss_eval::Value;
 use nss_syntax::SyntaxNode;
 use rowan::TextRange;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 /// A place in the user's files.
@@ -100,6 +102,29 @@ pub struct MenuTree {
     /// `@name = expr` declarations by normalised name, unevaluated. Evaluated lazily when an
     /// `icon.name` is rendered.
     pub image_decls: BTreeMap<String, (PathBuf, SyntaxNode)>,
+    /// The top-level `$name = expr` variables (lowercase name, evaluated in file order), which
+    /// image declarations can read (`@color3`).
+    pub global_vars: Vec<(String, Value)>,
+    /// Memo for [`MenuTree::image_decl`]. Declarations such as `@if(theme.islight, ..)` depend on
+    /// the build's `PreviewEnv`, so a tree is only valid for the env it was built with (a new tree
+    /// is built per env), and so is this memo.
+    pub image_memo: RefCell<HashMap<String, Option<Value>>>,
+}
+
+impl MenuTree {
+    /// The value of the project's `@name` image declaration, evaluated on first use and memoised.
+    /// `env` must be the one this tree was built with. `None` for an unknown name, or when the
+    /// declaration is undetermined, hits an evaluation cap, or yields nothing.
+    pub fn image_decl(&self, name: &str, env: &PreviewEnv) -> Option<Value> {
+        let key = name.to_lowercase().replace(' ', "_");
+        if let Some(hit) = self.image_memo.borrow().get(&key) {
+            return hit.clone();
+        }
+        let (_, node) = self.image_decls.get(&key)?;
+        let value = eval_image_decl(node, &self.global_vars, env);
+        self.image_memo.borrow_mut().insert(key, value.clone());
+        value
+    }
 }
 
 impl PartialEq for MenuTree {

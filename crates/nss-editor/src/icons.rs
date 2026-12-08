@@ -1,0 +1,191 @@
+//! Turns an [`IconSource`] into an egui texture, once per (source, size). Glyphs are text and
+//! stay with the painter; everything that can fail fails to `None`, is remembered, and is never
+//! retried while the cache lives.
+
+use crate::fonts::FontIndex;
+use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
+use nss_preview::IconSource;
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+/// Largest icon edge produced.
+const MAX_SIZE: u32 = 256;
+/// Largest SVG or image file read.
+const MAX_FILE: u64 = 16 << 20;
+const MAX_SVG: usize = 2 << 20;
+
+#[derive(Default)]
+pub struct IconCache {
+    textures: HashMap<String, Option<TextureHandle>>,
+    attempts: usize,
+}
+
+impl IconCache {
+    /// The texture for `src` at `size_px`. `None` when the painter draws it as text (glyphs and
+    /// built-in ids that have a glyph) and when it cannot be drawn at all.
+    pub fn get(
+        &mut self,
+        ctx: &Context,
+        src: &IconSource,
+        size_px: u32,
+        _fonts: &FontIndex,
+    ) -> Option<TextureHandle> {
+        match src {
+            IconSource::Glyph { .. } => return None,
+            IconSource::Builtin(name) if builtin_glyph(name).is_some() => return None,
+            _ => {}
+        }
+        let size = size_px.clamp(1, MAX_SIZE);
+        let key = format!("{size}:{src:?}");
+        if let Some(hit) = self.textures.get(&key) {
+            return hit.clone();
+        }
+        self.attempts += 1;
+        let tex = self
+            .rasterise(src, size)
+            .map(|img| ctx.load_texture("nss-icon", img, TextureOptions::LINEAR));
+        self.textures.insert(key, tex.clone());
+        tex
+    }
+
+    /// How many times a source was actually rasterised (cache misses).
+    pub fn raster_attempts(&self) -> usize {
+        self.attempts
+    }
+
+    /// The pixels of `src` at `size_px` x `size_px`, without touching the cache. Never panics.
+    pub fn rasterise(&self, src: &IconSource, size_px: u32) -> Option<ColorImage> {
+        let size = size_px.clamp(1, MAX_SIZE);
+        catch_unwind(AssertUnwindSafe(|| match src {
+            IconSource::Svg(text) => svg_image(text, size),
+            IconSource::File { path, index } => file_image(path, *index, size),
+            IconSource::Swatch(c) => Some(ColorImage::filled(
+                [size as usize; 2],
+                Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a),
+            )),
+            IconSource::Builtin(_) | IconSource::Placeholder(_) => Some(placeholder_image(size)),
+            IconSource::Glyph { .. } => None,
+        }))
+        .ok()
+        .flatten()
+    }
+}
+
+/// The Segoe Fluent Icons code point of a built-in id, if it has one.
+pub fn builtin_glyph(name: &str) -> Option<char> {
+    nss_eval::id_info(name).and_then(|i| i.glyph)
+}
+
+fn placeholder_image(size: u32) -> ColorImage {
+    let n = size as usize;
+    let edge = Color32::from_rgba_unmultiplied(160, 160, 160, 200);
+    let mut img = ColorImage::filled([n, n], Color32::TRANSPARENT);
+    for y in 0..n {
+        for x in 0..n {
+            if x == 0 || y == 0 || x + 1 == n || y + 1 == n {
+                img.pixels_mut()[y * n + x] = edge;
+            }
+        }
+    }
+    img
+}
+
+fn svg_image(text: &str, size: u32) -> Option<ColorImage> {
+    use resvg::{tiny_skia, usvg};
+    if text.len() > MAX_SVG {
+        return None;
+    }
+    // Nilesoft's SVGs usually omit the namespace, which usvg requires.
+    let doc = if text.contains("xmlns=") {
+        text.to_string()
+    } else {
+        let at = text.to_lowercase().find("<svg")?;
+        format!(
+            "{}<svg xmlns=\"http://www.w3.org/2000/svg\"{}",
+            &text[..at],
+            text.get(at + 4..)?
+        )
+    };
+    let tree = usvg::Tree::from_str(&doc, &usvg::Options::default()).ok()?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    let scale = size as f32 / w.max(h);
+    let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
+    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
+        (size as f32 - w * scale) / 2.0,
+        (size as f32 - h * scale) / 2.0,
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    Some(ColorImage::from_rgba_premultiplied(
+        [size as usize; 2],
+        pixmap.data(),
+    ))
+}
+
+fn file_image(path: &str, index: i32, size: u32) -> Option<ColorImage> {
+    if path.is_empty() || path.contains('\0') {
+        return None;
+    }
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let readable = |p: &str| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE);
+    match ext.as_str() {
+        "svg" => {
+            if !readable(path) {
+                return None;
+            }
+            svg_image(&std::fs::read_to_string(path).ok()?, size)
+        }
+        "png" | "ico" | "bmp" => {
+            if !readable(path) {
+                return None;
+            }
+            let img = image::open(path).ok()?.to_rgba8();
+            fitted(img.width(), img.height(), img.into_raw(), size)
+        }
+        #[cfg(windows)]
+        _ => {
+            let bmp = crate::winicon::extract(path, index, size)?;
+            fitted(bmp.width as u32, bmp.height as u32, bmp.rgba, size)
+        }
+        #[cfg(not(windows))]
+        _ => {
+            let _ = index;
+            None
+        }
+    }
+}
+
+/// Straight-alpha RGBA of any size scaled to fit a `size` square, centred.
+fn fitted(w: u32, h: u32, rgba: Vec<u8>, size: u32) -> Option<ColorImage> {
+    let src = image::RgbaImage::from_raw(w, h, rgba)?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if w == size && h == size {
+        return Some(ColorImage::from_rgba_unmultiplied(
+            [size as usize; 2],
+            src.as_raw(),
+        ));
+    }
+    let scale = f64::from(size) / f64::from(w.max(h));
+    let nw = ((f64::from(w) * scale).round() as u32).clamp(1, size);
+    let nh = ((f64::from(h) * scale).round() as u32).clamp(1, size);
+    let small = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
+    let mut canvas = image::RgbaImage::new(size, size);
+    image::imageops::overlay(
+        &mut canvas,
+        &small,
+        i64::from((size - nw) / 2),
+        i64::from((size - nh) / 2),
+    );
+    Some(ColorImage::from_rgba_unmultiplied(
+        [size as usize; 2],
+        canvas.as_raw(),
+    ))
+}

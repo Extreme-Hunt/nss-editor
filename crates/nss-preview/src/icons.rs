@@ -1,7 +1,8 @@
-//! What an item's icon is. Layout carries it on each row; the mapping from an evaluated `image`
-//! value to an [`IconSource`] lives here too (added later), and painting is the panel's job.
+//! What an item's icon is. Layout carries it on each row, [`icon_source`] maps an evaluated `image`
+//! value to an [`IconSource`], and painting is the panel's job.
 
-use nss_eval::Rgba;
+use crate::theme::ResolvedTheme;
+use nss_eval::{Rgba, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IconSource {
@@ -22,4 +23,162 @@ pub enum IconSource {
     Builtin(String),
     /// Drawn when the source cannot be resolved; holds the reason.
     Placeholder(String),
+}
+
+/// How many declarations may point at each other before the mapping gives up.
+const MAX_HOPS: u8 = 4;
+
+const FILE_EXTS: [&str; 5] = [".exe", ".dll", ".ico", ".png", ".bmp"];
+
+/// What an evaluated `image` value draws.
+///
+/// `images` looks up a project `@name` declaration by (lowercase) name; the caller evaluates it
+/// lazily. `_theme` is accepted for the panel's convenience and is not needed by the mapping.
+/// Layered glyph arrays draw their first layer only.
+pub fn icon_source(
+    value: &Value,
+    images: &mut dyn FnMut(&str) -> Option<Value>,
+    _theme: &ResolvedTheme,
+) -> IconSource {
+    map(value, images, 0)
+}
+
+fn placeholder(why: impl Into<String>) -> IconSource {
+    IconSource::Placeholder(why.into())
+}
+
+fn map(value: &Value, images: &mut dyn FnMut(&str) -> Option<Value>, hops: u8) -> IconSource {
+    match value {
+        Value::Glyph(ch) => IconSource::Glyph {
+            ch: *ch,
+            color: None,
+            size: None,
+            font: None,
+        },
+        Value::Color(c) => IconSource::Swatch(*c),
+        Value::Array(items) => array(items),
+        Value::Str(s) => string(s),
+        Value::Icon(r) => {
+            let name = r.name.to_lowercase();
+            let declared = if hops < MAX_HOPS { images(&name) } else { None };
+            match declared {
+                // A declaration that is itself an icon id stays a built-in, never a loop.
+                Some(Value::Icon(_)) | None => IconSource::Builtin(name),
+                Some(v) => match map(&v, images, hops + 1) {
+                    IconSource::Placeholder(_) => IconSource::Builtin(name),
+                    s => s,
+                },
+            }
+        }
+        Value::Null => placeholder("no image"),
+        other => placeholder(format!("not an image: {}", clip(&other.to_text()))),
+    }
+}
+
+fn number(v: Option<&Value>) -> Option<f32> {
+    match v {
+        Some(Value::Number(n)) if n.is_finite() && *n > 0.0 => Some(*n as f32),
+        _ => None,
+    }
+}
+
+fn text(v: Option<&Value>) -> Option<String> {
+    match v {
+        Some(Value::Str(f)) if !f.is_empty() => Some(f.clone()),
+        _ => None,
+    }
+}
+
+fn array(items: &[Value]) -> IconSource {
+    match items.first() {
+        Some(Value::Glyph(ch)) => IconSource::Glyph {
+            ch: *ch,
+            color: match items.get(1) {
+                Some(Value::Color(c)) => Some(*c),
+                _ => None,
+            },
+            size: number(items.get(2)),
+            font: text(items.get(3)),
+        },
+        // `image.rect(color, size)`.
+        Some(Value::Color(c)) => IconSource::Swatch(*c),
+        // Layers `[[glyph, color], ..., size, font]`: the first layer, with the shared size/font.
+        Some(Value::Array(layer)) => match array(layer) {
+            IconSource::Glyph { ch, color, .. } => {
+                let rest = items.get(1..).unwrap_or_default();
+                IconSource::Glyph {
+                    ch,
+                    color,
+                    size: rest.iter().find_map(|v| number(Some(v))),
+                    font: rest.iter().find_map(|v| text(Some(v))),
+                }
+            }
+            other => other,
+        },
+        _ => placeholder("unrecognised image array"),
+    }
+}
+
+fn string(s: &str) -> IconSource {
+    let t = s.trim_start();
+    if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("<svg")) {
+        return IconSource::Svg(s.to_string());
+    }
+    if let Some(path) = t.strip_prefix("svgf:") {
+        return IconSource::File {
+            path: path.to_string(),
+            index: 0,
+        };
+    }
+    let (path, index) = match s.rsplit_once(',') {
+        Some((p, i)) => match i.trim().parse::<i32>() {
+            Ok(n) => (p, n),
+            Err(_) => (s, 0),
+        },
+        None => (s, 0),
+    };
+    let lower = path.trim_end().to_lowercase();
+    if FILE_EXTS.iter().any(|e| lower.ends_with(e)) {
+        IconSource::File {
+            path: path.trim().to_string(),
+            index,
+        }
+    } else {
+        placeholder(format!("unrecognised image text '{}'", clip(s)))
+    }
+}
+
+fn clip(s: &str) -> String {
+    s.chars().take(40).collect()
+}
+
+/// Replaces literal `@image.color1`..`@image.color3` (any case) with the colours' hex.
+pub fn substitute_svg_colors(svg: &str, colors: [Rgba; 3]) -> String {
+    const KEY: &str = "@image.color";
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(at) = rest.find('@') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let digit = tail
+            .get(..KEY.len())
+            .filter(|p| p.eq_ignore_ascii_case(KEY))
+            .and_then(|_| tail.as_bytes().get(KEY.len()))
+            .and_then(|b| match b {
+                b'1'..=b'3' => Some(usize::from(b - b'1')),
+                _ => None,
+            });
+        match digit.and_then(|d| colors.get(d)) {
+            Some(c) => {
+                out.push_str(&c.to_hex());
+                rest = &tail[KEY.len() + 1..];
+            }
+            None => {
+                out.push('@');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }

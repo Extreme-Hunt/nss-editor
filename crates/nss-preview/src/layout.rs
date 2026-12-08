@@ -10,9 +10,10 @@
 //! - A submenu panel starts at the parent row's top and overlaps the parent by
 //!   [`SUBMENU_OVERLAP`]; with `rtl` it opens to the left instead.
 
-use crate::icons::IconSource;
+use crate::icons::{IconSource, icon_source};
 use crate::theme::{ResolvedTheme, Sides, metrics};
 use crate::tree::{MenuNode, MenuTree, NodeKind, VisState};
+use nss_eval::Value;
 
 /// Gap between a row's text and its shortcut keys.
 pub const TEXT_GAP: f32 = 16.0;
@@ -230,7 +231,13 @@ fn prepare<'a>(entries: Vec<Entry<'a>>, cx: &Ctx) -> Vec<Prepared<'a>> {
         .collect()
 }
 
-fn build_panel(nodes: &[MenuNode], path: &[usize], origin: (f32, f32), cx: &Ctx) -> Panel {
+fn build_panel(
+    nodes: &[MenuNode],
+    path: &[usize],
+    origin: (f32, f32),
+    cx: &Ctx,
+    images: &mut dyn FnMut(&str) -> Option<Value>,
+) -> Panel {
     let mut entries = Vec::new();
     flatten(nodes, path, &mut entries);
     let prepared = prepare(entries, cx);
@@ -318,7 +325,14 @@ fn build_panel(nodes: &[MenuNode], path: &[usize], origin: (f32, f32), cx: &Ctx)
                     }
                 });
                 let chevron = node.kind == NodeKind::Menu;
-                rows.push(row_of(p, rect, icon_rect, chevron));
+                // A null image (a side effect, an undetermined value) draws nothing.
+                let icon = match &node.image {
+                    Some(Value::Null) | None => None,
+                    Some(v) => Some(icon_source(v, images, cx.theme)),
+                };
+                let mut row = row_of(p, rect, icon_rect, chevron);
+                row.icon = icon;
+                rows.push(row);
                 y += h + cx.margin.bottom;
             }
         }
@@ -378,6 +392,19 @@ pub fn layout(
     origin: (f32, f32),
     measure: &dyn TextMeasure,
 ) -> DrawList {
+    layout_with_icons(tree, theme, open, origin, measure, &mut |_| None)
+}
+
+/// [`layout`] that also fills each row's `icon`. `images` looks up a project `@name` image
+/// declaration (typically `|n| tree.image_decl(n, &env)`).
+pub fn layout_with_icons(
+    tree: &MenuTree,
+    theme: &ResolvedTheme,
+    open: &[NodePath],
+    origin: (f32, f32),
+    measure: &dyn TextMeasure,
+    images: &mut dyn FnMut(&str) -> Option<Value>,
+) -> DrawList {
     let met = metrics(theme.view);
     let font = FontSpec {
         family: theme.font_name.clone(),
@@ -407,7 +434,7 @@ pub fn layout(
 
     let mut panels = Vec::new();
     if let Some(root) = children_at(tree, &[]) {
-        panels.push(build_panel(root, &[], origin, &cx));
+        panels.push(build_panel(root, &[], origin, &cx, images));
     }
     for path in open {
         let Some(parent) = panels.last() else { break };
@@ -423,7 +450,7 @@ pub fn layout(
         };
         let (row_y, parent_rect) = (row.rect.y, parent.rect);
         // Measure first at x = 0, then place by direction.
-        let mut panel = build_panel(children, &path.0, (0.0, row_y), &cx);
+        let mut panel = build_panel(children, &path.0, (0.0, row_y), &cx, images);
         let x = if theme.rtl {
             parent_rect.x - panel.rect.w + SUBMENU_OVERLAP
         } else {

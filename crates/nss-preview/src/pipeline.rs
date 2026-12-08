@@ -74,6 +74,7 @@ struct Decl {
     kids: Vec<Decl>,
 }
 
+type ImageDecls = BTreeMap<String, (PathBuf, SyntaxNode)>;
 type Flat = Vec<(PathBuf, Entry, usize)>;
 
 fn nest(
@@ -665,13 +666,15 @@ impl<'a> Builder<'a> {
 
     // ---- step 1: globals ----
 
-    fn globals(&mut self, flat: &Flat) -> BTreeMap<String, (PathBuf, SyntaxNode)> {
+    fn globals(&mut self, flat: &Flat) -> (ImageDecls, Vec<(String, Value)>) {
         let mut images = BTreeMap::new();
+        let mut vars = Vec::new();
         self.clear_this();
         for (file, entry, depth) in flat {
             match entry {
                 Entry::VarDecl(v) if *depth == 0 => {
                     let value = v.value().map_or(Value::Null, |n| self.ev.eval(&n).value);
+                    vars.push((v.name(), value.clone()));
                     self.ev.set_var(&v.name(), value);
                 }
                 Entry::ImageDecl(i) => {
@@ -684,7 +687,7 @@ impl<'a> Builder<'a> {
                 _ => {}
             }
         }
-        images
+        (images, vars)
     }
 
     // ---- step 2: system items ----
@@ -1349,7 +1352,7 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         next_seq: 0,
     };
 
-    let image_decls = b.globals(&flat);
+    let (image_decls, global_vars) = b.globals(&flat);
     let decls = nest(&mut flat.into_iter().peekable(), 0);
 
     let items = system_items(&env.scenario.target);
@@ -1373,5 +1376,28 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         hidden: b.hidden,
         notes: b.notes,
         image_decls,
+        global_vars,
+        ..MenuTree::default()
     }
+}
+
+/// Evaluates one `@name` declaration with the tree's global variables. `None` when it cannot be
+/// decided (undetermined, over a cap) or gives no value.
+pub(crate) fn eval_image_decl(
+    node: &SyntaxNode,
+    vars: &[(String, Value)],
+    env: &PreviewEnv,
+) -> Option<Value> {
+    let loc = HashMap::new();
+    let ctx = PreviewCtx {
+        env,
+        loc: &loc,
+        this: RefCell::new(None),
+    };
+    let mut ev = Evaluator::new(&ctx);
+    for (name, value) in vars {
+        ev.set_var(name, value.clone());
+    }
+    let out = ev.eval(node);
+    (out.undetermined.is_none() && out.value != Value::Null).then_some(out.value)
 }
