@@ -94,10 +94,16 @@ fn set_existing(p: &Property, value: NewValue) -> Vec<TextEdit> {
     });
     match (value, assign, value_node) {
         // name=old -> name=new
-        (NewValue::Raw(text), _, Some(v)) => vec![TextEdit::new(
+        (NewValue::Raw(text), Some(_), Some(v)) => vec![TextEdit::new(
             v.text_range().start(),
             v.text_range().end(),
             text,
+        )],
+        // name{ block } -> name=new; the block has no `=` to reuse
+        (NewValue::Raw(text), None, Some(v)) => vec![TextEdit::new(
+            name_end,
+            v.text_range().end(),
+            format!("={text}"),
         )],
         // name= (broken) -> name=new; never a second `=`
         (NewValue::Raw(text), Some(a), None) => {
@@ -113,7 +119,11 @@ fn set_existing(p: &Property, value: NewValue) -> Vec<TextEdit> {
         }
         // name= (broken) -> name
         (NewValue::Bare, Some(a), None) => vec![TextEdit::new(name_end, a.text_range().end(), "")],
-        (NewValue::Bare, None, _) => Vec::new(),
+        // name{ block } -> name
+        (NewValue::Bare, None, Some(v)) => {
+            vec![TextEdit::new(name_end, v.text_range().end(), "")]
+        }
+        (NewValue::Bare, None, None) => Vec::new(),
     }
 }
 
@@ -162,7 +172,19 @@ fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextE
     } else {
         "\n"
     };
-    vec![TextEdit::insert_at(last_end, format!("{nl}{indent}{text}"))]
+    // A trailing `//` comment belongs to the last property's line: go after it.
+    let after = usize::from(last_end);
+    let line_end = src[after..].find('\n').map_or(src.len(), |i| after + i);
+    let rest = src[after..line_end].trim_end_matches('\r');
+    let at = if rest.trim_start().starts_with("//") {
+        after + rest.len()
+    } else {
+        after
+    };
+    vec![TextEdit::insert_at(
+        TextSize::try_from(at).expect("offset fits u32"),
+        format!("{nl}{indent}{text}"),
+    )]
 }
 
 /// Remove every property matching `canonical` (alias-aware). Returns no edits

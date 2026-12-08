@@ -273,6 +273,11 @@ pub fn insert_entry(c: &Container, index: usize, entry_src: &str) -> Vec<TextEdi
         return Vec::new();
     };
     let nl = newline_style(&text);
+    // One trailing newline is a line terminator, not an extra blank line.
+    let entry_src = entry_src
+        .strip_suffix("\r\n")
+        .or_else(|| entry_src.strip_suffix('\n'))
+        .unwrap_or(entry_src);
     let strings = string_ranges(Root::parse(entry_src).0.syntax());
     let mut offset = 0;
     let body = entry_src
@@ -389,7 +394,8 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 /// Move `e` so it becomes entry `index` of `target` (counted in the original
 /// text, so when `e` is in `target` its own slot counts). Returns no edits when
 /// `target` is `e` or inside it, or when the slot is `e`'s own position or the
-/// one right after it. The comment block attached above `e` and a trailing
+/// one right after it, or when `target` is in another file (a tree with different text).
+/// The comment block attached above `e` and a trailing
 /// `//` comment travel with it.
 pub fn move_entry(e: &Entry, target: &Container, index: usize) -> Vec<TextEdit> {
     if target.node().ancestors().any(|a| a == *e.syntax()) {
@@ -404,6 +410,12 @@ pub fn move_entry(e: &Entry, target: &Container, index: usize) -> Vec<TextEdit> 
         return Vec::new();
     }
     let text = full_text(e.syntax());
+    // Cross-file moves would apply one file's offsets to another file's text; they need a
+    // future two-file API (delete in one source, insert in the other), so plan nothing.
+    // Trees count as one file when their text is identical.
+    if full_text(target.node()) != text {
+        return Vec::new();
+    }
     let Some(plan) = plan_insert(target, index, &text) else {
         return Vec::new();
     };
