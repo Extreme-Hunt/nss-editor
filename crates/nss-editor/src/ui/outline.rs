@@ -6,8 +6,10 @@ use eframe::egui::{self, collapsing_header::CollapsingState};
 use nss_model::outline::OutlineNode;
 
 use crate::app::{App, OutlineMode, Selection};
+use crate::preview_state::PreviewState;
 
 struct Rows<'a> {
+    preview: &'a PreviewState,
     sel: Option<&'a Selection>,
     /// The selection changed since the last frame: open its parents and
     /// scroll to it.
@@ -28,6 +30,7 @@ fn contains(nodes: &[OutlineNode], sel: Option<&Selection>) -> bool {
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let sel = app.selection.clone();
     let mut rows = Rows {
+        preview: &app.preview,
         sel: sel.as_ref(),
         reveal: sel.is_some() && sel != app.revealed,
         clicked: None,
@@ -117,9 +120,24 @@ fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
 fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) {
     let selected = is_selected(n, rows.sel);
     let file = n.file.file_name().unwrap_or_default().to_string_lossy();
-    let response = ui
-        .selectable_label(selected, &n.label)
-        .on_hover_text(format!("{:?} in {file}", n.kind));
+    let mut tip = format!("{:?} in {file}", n.kind);
+    let mut label = egui::RichText::new(&n.label);
+    if let Some(reason) = rows.preview.hidden_reason(&n.file, n.range) {
+        // Left out of the preview in this scenario.
+        label = label.weak();
+        tip = format!(
+            "{tip}
+Hidden: {reason}"
+        );
+    } else if let reasons @ [_, ..] = rows.preview.undetermined_reasons(&n.file, n.range) {
+        label = egui::RichText::new(format!("{} ?", n.label));
+        tip = format!(
+            "{tip}
+Can't tell: {}",
+            reasons.join("; ")
+        );
+    }
+    let response = ui.selectable_label(selected, label).on_hover_text(tip);
     if selected && rows.reveal {
         response.scroll_to_me(Some(egui::Align::Center));
     }

@@ -176,6 +176,90 @@ fn preview_rebuilds_only_on_change() {
     assert_eq!(harness.state().preview().rebuild_count(), rebuilds);
 }
 
+fn select_entry(harness: &mut H, label: &str) -> OutlineNode {
+    let node = find(&harness.state().workspace().unwrap().outline().menus, label)
+        .unwrap_or_else(|| panic!("no outline node {label}"))
+        .clone();
+    harness.state_mut().select(Selection {
+        file: node.file.clone(),
+        range: node.range,
+    });
+    harness.run();
+    node
+}
+
+#[test]
+fn hidden_items_grey_in_outline_with_reason() {
+    let (_td, mut harness) = fixture();
+    // `open file location` is `type='file'`, so a folder scenario leaves it out.
+    harness.state_mut().set_scenario("Folder");
+    harness.run();
+    open_in_tree(&mut harness, "file-manage.nss");
+    let node = select_entry(&mut harness, "open file location");
+
+    let reason = harness
+        .state()
+        .preview()
+        .hidden_reason(&node.file, node.range)
+        .expect("the entry is hidden")
+        .to_string();
+    assert!(reason.contains("type"), "{reason}");
+    // A shown entry is not greyed.
+    let shown = find(
+        &harness.state().workspace().unwrap().outline().menus,
+        "Attributes",
+    )
+    .unwrap()
+    .clone();
+    assert_eq!(
+        harness
+            .state()
+            .preview()
+            .hidden_reason(&shown.file, shown.range),
+        None
+    );
+
+    // The row's tooltip shows the reason (the inspector shows it too, hence the count).
+    let count = |h: &H| h.query_all_by_label_contains(&reason).count();
+    let before = count(&harness);
+    harness
+        .get_by_label("Outline")
+        .get_by_label("open file location")
+        .hover();
+    harness.run();
+    assert!(count(&harness) > before, "no tooltip with {reason}");
+}
+
+#[test]
+fn inspector_explains_where() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    open_in_tree(&mut harness, "file-manage.nss");
+    select_entry(&mut harness, "File manage");
+    let inspector = harness.get_by_label("Inspector");
+    assert!(inspector.query_by_label_contains("Shown").is_some());
+    assert!(inspector.query_by_label_contains("where: ✓").is_some());
+}
+
+#[test]
+fn explain_unknown_fn() {
+    let (_td, mut harness) = project(&[(
+        "shell.nss",
+        b"menu(title='m'){\n item(title='Odd' where=nope.fn())\n}\n",
+    )]);
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    open_in_tree(&mut harness, "shell.nss");
+    select_entry(&mut harness, "Odd");
+    let inspector = harness.get_by_label("Inspector");
+    assert!(
+        inspector
+            .query_by_label_contains("where: can't evaluate")
+            .is_some()
+    );
+}
+
 /// A scenarios file that failed to load is moved to `scenarios.toml.bad` before a save.
 #[test]
 fn save_scenario_never_overwrites_a_broken_file() {

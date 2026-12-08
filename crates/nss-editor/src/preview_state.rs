@@ -2,6 +2,7 @@
 //! and which submenus are open. Building is gated on the workspace's refresh generation, so it
 //! happens after a refresh or a scenario change, never per frame.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -9,12 +10,12 @@ use nss_eval::{Scenario, System, Value, load_scenarios, save_scenarios};
 use nss_model::flatten_project;
 use nss_model::literal::{LiteralValue, literal_value};
 use nss_preview::{
-    DrawList, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, ResolvedTheme, build_menu,
-    resolve_theme,
+    DrawList, Explain, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, ResolvedTheme,
+    build_menu, resolve_theme,
 };
 
 use crate::app::Selection;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, norm};
 
 /// Submenu hover delay when the project sets no `settings.showdelay`.
 pub const DEFAULT_SHOW_DELAY: Duration = Duration::from_millis(200);
@@ -61,6 +62,52 @@ pub struct PreviewState {
     extra_notes: Vec<String>,
     /// The "Save scenario as…" name prompt, while shown.
     pub(crate) save_name: Option<String>,
+    /// What the outline marks, by entry (normalised file, range start); rebuilt with the tree.
+    marks: HashMap<(String, u32), Mark>,
+    /// `explain` for the inspector's entry, kept until the selection or the tree changes.
+    explained: Option<ExplainKey>,
+}
+
+type ExplainKey = ((String, u32), u64, Option<Explain>);
+
+/// How the outline shows an entry of the current tree.
+#[derive(Debug, Default)]
+struct Mark {
+    /// Why the entry is left out of the menu.
+    hidden: Option<String>,
+    /// Why the entry's expressions could not be decided (it is shown).
+    undetermined: Vec<String>,
+}
+
+fn mark_key(file: &Path, start: rowan::TextSize) -> (String, u32) {
+    (norm(file), u32::from(start))
+}
+
+fn index_marks(tree: &MenuTree) -> HashMap<(String, u32), Mark> {
+    fn walk(nodes: &[MenuNode], marks: &mut HashMap<(String, u32), Mark>) {
+        for n in nodes {
+            if let Some(s) = &n.source
+                && !n.undetermined.is_empty()
+            {
+                marks
+                    .entry(mark_key(&s.file, s.range.start()))
+                    .or_default()
+                    .undetermined = n.undetermined.clone();
+            }
+            walk(&n.children, marks);
+        }
+    }
+    let mut marks = HashMap::new();
+    walk(&tree.root, &mut marks);
+    // A system item hidden by a rule is reported under the rule's source; the rule itself is
+    // not hidden.
+    for h in tree.hidden.iter().filter(|h| h.sys_id.is_none()) {
+        let mark = marks.entry(mark_key(&h.source.file, h.source.range.start()));
+        mark.or_default()
+            .hidden
+            .get_or_insert_with(|| h.reason.clone());
+    }
+    marks
 }
 
 /// What a laid-out [`DrawList`] depends on besides the tree.
@@ -110,7 +157,45 @@ impl PreviewState {
             selected: None,
             extra_notes: Vec::new(),
             save_name: None,
+            marks: HashMap::new(),
+            explained: None,
         }
+    }
+
+    /// Why the entry at `file`/`range` is left out of the current menu.
+    pub fn hidden_reason(&self, file: &Path, range: rowan::TextRange) -> Option<&str> {
+        self.marks
+            .get(&mark_key(file, range.start()))?
+            .hidden
+            .as_deref()
+    }
+
+    /// Why the shown entry's expressions could not be decided (empty when they could).
+    pub fn undetermined_reasons(&self, file: &Path, range: rowan::TextRange) -> &[String] {
+        self.marks
+            .get(&mark_key(file, range.start()))
+            .map_or(&[], |m| &m.undetermined)
+    }
+
+    /// The tree's account of the entry at `source`, cached per entry and build.
+    pub fn explain(&mut self, file: &Path, range: rowan::TextRange) -> Option<&Explain> {
+        let key = mark_key(file, range.start());
+        let stale = self
+            .explained
+            .as_ref()
+            .is_none_or(|(k, built, _)| *k != key || *built != self.rebuilds);
+        if stale {
+            let source = nss_preview::SourceRef {
+                file: file.to_path_buf(),
+                range,
+            };
+            let found = self
+                .tree
+                .as_ref()
+                .and_then(|t| nss_preview::explain(t, &source));
+            self.explained = Some((key, self.rebuilds, found));
+        }
+        self.explained.as_ref()?.2.as_ref()
     }
 
     /// How many times the tree has been built.
@@ -216,6 +301,7 @@ impl PreviewState {
         self.hover_since = None;
         self.drawn = None;
         self.pinned_for = None;
+        self.marks = index_marks(&tree);
         self.tree = Some(tree);
         self.theme = Some(theme);
         self.built_for = ws.generation();

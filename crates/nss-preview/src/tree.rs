@@ -6,7 +6,7 @@ use nss_syntax::SyntaxNode;
 use rowan::TextRange;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A place in the user's files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +57,9 @@ pub struct MenuNode {
     pub undetermined: Vec<String>,
     /// A property called a function with side effects, which the preview skipped.
     pub side_effect: bool,
+    /// The filters evaluated for this node (`where`, `vis`, `checked`) and what they gave: `✓`,
+    /// `✗`, a value, or `can't evaluate: <reason>`.
+    pub evaluated: Vec<(String, String)>,
     pub children: Vec<MenuNode>,
 }
 
@@ -79,6 +82,7 @@ impl MenuNode {
             sys_id: None,
             undetermined: Vec::new(),
             side_effect: false,
+            evaluated: Vec::new(),
             children: Vec::new(),
         }
     }
@@ -92,6 +96,63 @@ pub struct Hidden {
     pub reason: String,
     pub title: String,
     pub sys_id: Option<String>,
+    /// The filters evaluated before the entry was left out, as on [`MenuNode::evaluated`].
+    pub evaluated: Vec<(String, String)>,
+}
+
+/// Why an entry is shown or hidden in the current scenario. See [`explain`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Explain {
+    pub shown: bool,
+    /// Why it is hidden, or why its expressions are undetermined while it is shown.
+    pub reasons: Vec<String>,
+    pub evaluated: Vec<(String, String)>,
+    pub side_effect: bool,
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || (cfg!(windows)
+            && a.to_string_lossy()
+                .eq_ignore_ascii_case(b.to_string_lossy().as_ref()))
+}
+
+fn is_entry(s: &SourceRef, source: &SourceRef) -> bool {
+    same_file(&s.file, &source.file) && s.range.start() == source.range.start()
+}
+
+/// What the tree says about the entry at `source` (same file, same range start): shown (with
+/// what its filters evaluated to) or hidden (with the reason). `None` when the tree has no trace
+/// of it, e.g. it sits in a file the preview does not reach. System items hidden by a rule are
+/// reported under the rule, not under their own source.
+pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
+    fn walk<'t>(nodes: &'t [MenuNode], source: &SourceRef) -> Option<&'t MenuNode> {
+        nodes.iter().find_map(|n| {
+            if n.source.as_ref().is_some_and(|s| is_entry(s, source)) {
+                Some(n)
+            } else {
+                walk(&n.children, source)
+            }
+        })
+    }
+    if let Some(n) = walk(&tree.root, source) {
+        return Some(Explain {
+            shown: true,
+            reasons: n.undetermined.clone(),
+            evaluated: n.evaluated.clone(),
+            side_effect: n.side_effect,
+        });
+    }
+    let h = tree
+        .hidden
+        .iter()
+        .find(|h| h.sys_id.is_none() && is_entry(&h.source, source))?;
+    Some(Explain {
+        shown: false,
+        reasons: vec![h.reason.clone()],
+        evaluated: h.evaluated.clone(),
+        side_effect: false,
+    })
 }
 
 #[derive(Debug, Clone, Default)]

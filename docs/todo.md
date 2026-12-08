@@ -35,7 +35,7 @@ document is written when the previous plan is done, so it can build on the real 
     - Flags for legacy syntax and missing imports.
   - Cross-file `flatten`, including partial imports.
   - **Delivers:** a usable `.nss` editor with an outline and a problems list.
-- [ ] **Plan 3: Evaluator and preview** ([plan](plans/2026-12-08-plan-3-evaluator-and-preview.md))
+- [x] **Plan 3: Evaluator and preview** ([plan](plans/2026-12-08-plan-3-evaluator-and-preview.md))
   - `nss-eval`:
     - The expression grammar and namespaces.
     - Read-only system queries hit the real system; side effects are stubbed.
@@ -72,6 +72,12 @@ document is written when the previous plan is done, so it can build on the real 
 Plans 1 and 2 are **done** (2026-12-08).
 - **Plan 3:** the plan is written and **awaiting review** before implementation starts.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
+- **Using the preview:** the right panel shows the menu for the scenario picked in the scenario bar
+  (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
+  `.nss-editor/scenarios.toml`). Hover a submenu to open it; click a row to jump to its source.
+  The outline greys entries the scenario hides (tooltip: the reason) and marks undetermined ones
+  with `?`. The inspector's "In the preview" section says why the selected entry is shown or hidden.
+  Toggle the panel under the View menu ("Preview").
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
 

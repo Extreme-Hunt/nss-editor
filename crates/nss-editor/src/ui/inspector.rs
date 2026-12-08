@@ -4,6 +4,7 @@
 use eframe::egui;
 use nss_model::ast::entry_at;
 use nss_model::outline::entry_label;
+use nss_preview::Explain;
 
 use crate::app::App;
 
@@ -14,6 +15,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         (Some(sel), Some(ws)) => ws
             .parsed(&sel.file)
             .and_then(|root| entry_at(&root, sel.range.start())),
+        _ => None,
+    };
+    // What the preview's current scenario does with the entry (cached; not recomputed per frame).
+    let explain = match (&entry, &app.selection) {
+        (Some(entry), Some(sel)) => app
+            .preview
+            .explain(&sel.file, entry.syntax().text_range())
+            .cloned(),
         _ => None,
     };
     ui.scope_builder(
@@ -52,9 +61,36 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             ui.separator();
+            if entry.is_some() {
+                preview_section(ui, explain.as_ref());
+                ui.separator();
+            }
             ui.weak("Forms arrive in Plan 4.");
         },
     );
+}
+
+/// "Preview": whether the entry is in the menu for the current scenario, and why.
+fn preview_section(ui: &mut egui::Ui, explain: Option<&Explain>) {
+    ui.strong("In the preview");
+    let Some(e) = explain else {
+        ui.weak("Not in the preview for this scenario.");
+        return;
+    };
+    if e.shown {
+        ui.label("Shown");
+        for r in &e.reasons {
+            ui.weak(format!("Can't tell: {r}"));
+        }
+    } else {
+        ui.label(format!("Hidden: {}", e.reasons.join("; ")));
+    }
+    for (name, value) in &e.evaluated {
+        ui.monospace(format!("{name}: {value}"));
+    }
+    if e.side_effect {
+        ui.weak("side effect skipped");
+    }
 }
 
 /// Whitespace runs (multi-line values) as single spaces.

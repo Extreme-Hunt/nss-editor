@@ -458,6 +458,7 @@ impl<'a> Builder<'a> {
             reason,
             title: n.title.clone(),
             sys_id: n.sys_id.clone(),
+            evaluated: n.evaluated.clone(),
         });
     }
 
@@ -577,12 +578,22 @@ impl<'a> Builder<'a> {
             }
         }
         match prop_of(entry, "checked") {
-            Prop::Bare => b.n.checked = 1,
+            Prop::Bare => {
+                b.n.checked = 1;
+                b.n.evaluated.push(("checked".into(), "✓".into()));
+            }
             Prop::Val(n) => {
+                let seen = b.n.undetermined.len();
                 if let Some(v) = self.value_of(&n, b, "checked") {
                     b.n.checked = v
                         .as_number()
                         .map_or(u8::from(v.truthy()), |n| n.clamp(0.0, 2.0) as u8);
+                    let text = if b.n.checked == 0 { "✗" } else { "✓" };
+                    b.n.evaluated.push(("checked".into(), text.into()));
+                } else if let Some(r) = b.n.undetermined.get(seen) {
+                    let r = r.strip_prefix("checked: ").unwrap_or(r);
+                    let text = format!("can't evaluate: {r}");
+                    b.n.evaluated.push(("checked".into(), text));
                 }
             }
             Prop::Absent => {}
@@ -615,12 +626,17 @@ impl<'a> Builder<'a> {
         let out = self.ev.eval(&n);
         if out.side_effect {
             b.n.side_effect = true;
+            b.n.evaluated
+                .push(("vis".into(), "side effect skipped".into()));
             return None;
         }
         if let Some(r) = out.undetermined {
+            b.n.evaluated
+                .push(("vis".into(), format!("can't evaluate: {r}")));
             b.n.undetermined.push(format!("vis: {r}"));
             return None;
         }
+        b.n.evaluated.push(("vis".into(), out.value.to_text()));
         match parse_vis(&out.value, &raw(&n)) {
             Vis::Hide(why) => Some(why),
             Vis::Disabled => {
@@ -1100,14 +1116,23 @@ impl<'a> Builder<'a> {
         self.set_this(&b.n, &info);
         if let Prop::Val(w) = prop_of(entry, "where") {
             match self.cond(&w) {
-                Cond::Yes => {}
+                Cond::Yes => b.n.evaluated.push(("where".into(), "✓".into())),
                 Cond::No => {
+                    b.n.evaluated.push(("where".into(), "✗".into()));
                     let reason = format!("where: {} is false", raw(&w));
                     self.hide(source, reason, &b.n);
                     return;
                 }
-                Cond::Unknown(r) => b.n.undetermined.push(format!("where: {r}")),
-                Cond::SideEffect => b.n.side_effect = true,
+                Cond::Unknown(r) => {
+                    b.n.evaluated
+                        .push(("where".into(), format!("can't evaluate: {r}")));
+                    b.n.undetermined.push(format!("where: {r}"));
+                }
+                Cond::SideEffect => {
+                    b.n.evaluated
+                        .push(("where".into(), "side effect skipped".into()));
+                    b.n.side_effect = true;
+                }
             }
         }
 

@@ -45,7 +45,7 @@ pub enum Resolution {
 }
 
 /// Comparison key: Windows paths are case-insensitive.
-fn norm(p: &Path) -> String {
+pub(crate) fn norm(p: &Path) -> String {
     let s = p.to_string_lossy();
     if cfg!(windows) {
         s.to_lowercase()
