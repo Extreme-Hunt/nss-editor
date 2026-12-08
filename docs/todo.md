@@ -35,7 +35,7 @@ document is written when the previous plan is done, so it can build on the real 
     - Flags for legacy syntax and missing imports.
   - Cross-file `flatten`, including partial imports.
   - **Delivers:** a usable `.nss` editor with an outline and a problems list.
-- [ ] **Plan 3: Evaluator and preview**
+- [ ] **Plan 3: Evaluator and preview** ([plan](plans/2026-12-08-plan-3-evaluator-and-preview.md))
   - `nss-eval`:
     - The expression grammar and namespaces.
     - Read-only system queries hit the real system; side effects are stubbed.
@@ -69,7 +69,8 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1 and 2 are **done** (2026-12-08). Next: write Plan 3 (evaluator and preview).
+Plans 1 and 2 are **done** (2026-12-08).
+- **Plan 3:** the plan is written and **awaiting review** before implementation starts.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
