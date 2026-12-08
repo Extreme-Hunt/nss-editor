@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const UTF16LE_BOM: [u8; 2] = [0xFF, 0xFE];
@@ -89,7 +90,12 @@ impl SourceFile {
             .file_name()
             .ok_or_else(|| invalid("path has no file name"))?
             .to_string_lossy();
-        let tmp = dir.join(format!(".{name}.{}.nss-tmp", std::process::id()));
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let tmp = dir.join(format!(
+            ".{name}.{}.{}.nss-tmp",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         let result = (|| {
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
@@ -127,6 +133,8 @@ pub struct Project {
     pub files: BTreeMap<PathBuf, SourceFile>,
     pub imports: Vec<ImportEdge>,
     pub unresolved: Vec<(PathBuf, TextRange)>,
+    /// Files / folders that could not be read; skipped from `files`.
+    pub errors: Vec<(PathBuf, io::Error)>,
 }
 
 /// Comparison key: case-insensitive on Windows (NTFS), exact elsewhere.
@@ -194,13 +202,30 @@ fn resolve_import(importing_dir: &Path, literal: &str) -> Option<PathBuf> {
     Some(normalize(&importing_dir.join(rel)))
 }
 
+type WalkErrors = Vec<(PathBuf, io::Error)>;
+
+/// Collects `*.nss` files; per-entry failures are recorded and skipped.
 fn walk(
     dir: &Path,
     visited: &mut HashSet<PathBuf>,
     files: &mut BTreeMap<PathBuf, SourceFile>,
-) -> io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
+    errors: &mut WalkErrors,
+) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => {
+            errors.push((dir.to_path_buf(), e));
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                errors.push((dir.to_path_buf(), e));
+                continue;
+            }
+        };
         let path = entry.path();
         // `metadata` follows symlinks; dangling links are skipped.
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -211,31 +236,48 @@ fn walk(
             if name == ".nss-editor" || name == ".git" {
                 continue;
             }
-            if visited.insert(std::fs::canonicalize(&path)?) {
-                walk(&path, visited, files)?;
+            match std::fs::canonicalize(&path) {
+                Ok(c) => {
+                    if visited.insert(c) {
+                        walk(&path, visited, files, errors);
+                    }
+                }
+                Err(e) => errors.push((path, e)),
             }
         } else if meta.is_file()
             && path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("nss"))
         {
-            let sf = SourceFile::load(&path)?;
-            files.insert(path, sf);
+            match SourceFile::load(&path) {
+                Ok(sf) => {
+                    files.insert(path, sf);
+                }
+                Err(e) => errors.push((path, e)),
+            }
         }
     }
-    Ok(())
 }
 
 impl Project {
+    /// Opens a project. Per-file / per-folder failures are recorded in
+    /// `errors` and skipped; only an unreadable root or a missing / broken
+    /// `shell.nss` fails the whole open.
     pub fn open(root: &Path) -> io::Result<Project> {
         let root = std::path::absolute(root)?;
+        std::fs::read_dir(&root)?;
         let mut visited = HashSet::new();
         visited.insert(std::fs::canonicalize(&root)?);
         let mut files = BTreeMap::new();
-        walk(&root, &mut visited, &mut files)?;
+        let mut errors = Vec::new();
+        walk(&root, &mut visited, &mut files, &mut errors);
 
         let lookup: HashSet<OsString> = files.keys().map(|p| key_of(p)).collect();
-        if !lookup.contains(&key_of(&root.join("shell.nss"))) {
+        let shell_key = key_of(&root.join("shell.nss"));
+        if !lookup.contains(&shell_key) {
+            if let Some(i) = errors.iter().position(|(p, _)| key_of(p) == shell_key) {
+                return Err(errors.swap_remove(i).1);
+            }
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "shell.nss not found in project root",
@@ -270,6 +312,7 @@ impl Project {
             files,
             imports,
             unresolved,
+            errors,
         })
     }
 

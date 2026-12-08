@@ -179,3 +179,104 @@ fn save_writes_through_symlink_when_permitted() {
     );
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "a=2");
 }
+
+#[test]
+fn bad_import_file_is_recorded_not_fatal() {
+    let td = tempfile::tempdir().unwrap();
+    write(
+        td.path(),
+        "shell.nss",
+        "import 'bad.nss'\nimport 'ok.nss'\n",
+    );
+    write(td.path(), "ok.nss", "");
+    std::fs::write(td.path().join("bad.nss"), [b'a', 0xFF, 0xFE, b'b']).unwrap();
+    let p = Project::open(td.path()).unwrap();
+    assert_eq!(p.errors.len(), 1);
+    assert!(p.errors[0].0.ends_with("bad.nss"));
+    assert_eq!(p.errors[0].1.kind(), std::io::ErrorKind::InvalidData);
+    assert!(!p.files.keys().any(|f| f.ends_with("bad.nss")));
+    assert!(
+        p.imports
+            .iter()
+            .any(|e| e.to.ends_with("bad.nss") && e.exists)
+    );
+    let reach = p.reachable();
+    assert_eq!(reach.len(), 2);
+    assert!(!reach.iter().any(|f| f.ends_with("bad.nss")));
+}
+
+#[test]
+fn broken_shell_nss_is_an_error() {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), [0xFF, 0xFE, 0x00]).unwrap();
+    let e = Project::open(td.path()).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[cfg(windows)]
+fn mk_junction(link: &Path, target: &Path) -> bool {
+    std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+#[test]
+fn save_through_junction_keeps_link_and_paths() {
+    use std::os::windows::fs::MetadataExt;
+    let td = tempfile::tempdir().unwrap();
+    let real = td.path().join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    std::fs::create_dir_all(td.path().join("other")).unwrap();
+    write(
+        &real,
+        "shell.nss",
+        "import 'x.nss'\nimport 'sub/y.nss'\nimport 'jsub/z.nss'\n",
+    );
+    write(&real, "x.nss", "a=1");
+    write(&real.join("sub"), "y.nss", "");
+    write(&td.path().join("other"), "z.nss", "");
+    let jn = td.path().join("jn");
+    if !mk_junction(&jn, &real)
+        || !mk_junction(&real.join("loop"), &real)
+        || !mk_junction(&real.join("jsub"), &td.path().join("other"))
+    {
+        eprintln!("skipping junction test: mklink /J failed");
+        return;
+    }
+    let mut p = Project::open(&jn).unwrap();
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    assert!(p.imports.iter().all(|e| e.exists));
+    assert_eq!(p.reachable().len(), 4);
+    let key = p
+        .files
+        .keys()
+        .find(|f| f.ends_with("x.nss"))
+        .unwrap()
+        .clone();
+    for path in p
+        .files
+        .keys()
+        .chain(p.imports.iter().flat_map(|e| [&e.from, &e.to]))
+    {
+        assert!(path.starts_with(&jn), "{path:?}");
+        assert!(!path.to_string_lossy().contains(r"\\?\"), "{path:?}");
+    }
+    // The walk terminated despite the loop junction.
+    assert_eq!(p.files.len(), 4);
+    p.files.get_mut(&key).unwrap().text = "a=2".into();
+    p.files[&key].save().unwrap();
+    let meta = std::fs::symlink_metadata(&jn).unwrap();
+    assert!(meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0);
+    assert_eq!(std::fs::read_to_string(real.join("x.nss")).unwrap(), "a=2");
+    for e in std::fs::read_dir(&real).unwrap() {
+        let n = e.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!n.ends_with(".nss-tmp"), "{n}");
+    }
+}
