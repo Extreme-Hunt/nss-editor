@@ -318,9 +318,7 @@ fn user_file_scenario() {
             "Open with",
             "Edit",
             // Separators whose neighbours (cast_to_device, share, give_access_to,
-            // restore_previous_versions) were hidden or moved away stay (no settings cleanup).
-            "",
-            "",
+            // restore_previous_versions) were hidden or moved away collapse to one (R10).
             "",
             "Cut",
             "Copy",
@@ -505,11 +503,8 @@ fn separator_cleanup_runs_on_the_final_tree() {
     );
     assert_clean_separators(&on.root);
     let off = build(&format!("{rules}{body}"), "File");
-    assert!(
-        off.root
-            .windows(2)
-            .any(|p| p[0].kind == NodeKind::Separator && p[1].kind == NodeKind::Separator)
-    );
+    // R10: the final tree is cleaned whatever the setting says.
+    assert_clean_separators(&off.root);
 }
 
 #[test]
@@ -528,4 +523,104 @@ fn taskbar_settings_menu_shows_with_dynamic_count() {
         .expect("taskbar settings menu shown");
     assert!(titles(&m.children).contains(&"Apps"));
     assert!(m.source.is_some());
+}
+
+#[test]
+fn side_effect_only_title_keeps_the_item() {
+    let t = build("item(title=msg.beep())", "File");
+    let n = t.root.iter().find(|n| n.source.is_some()).expect("shown");
+    assert_eq!(n.title, "msg.beep()");
+    assert!(n.side_effect);
+    assert!(t.hidden.is_empty(), "{:?}", t.hidden);
+}
+
+#[test]
+fn children_inherit_their_menus_mode() {
+    let (_td, project) = tmp_project(
+        "menu(title='M' mode='multiple'){ item(title='c')\n item(title='s' mode='single') }\nitem(title='top')",
+        &[],
+    );
+    let mut sc = scenario("File");
+    sc.paths = vec![r"C:\a\x.txt".into(), r"C:\a\y.md".into()];
+    let t = build_with(&project, &sc);
+    let m = find(&t.root, "M").expect("menu shown on multi-select");
+    // `c` has no mode, so it follows the menu; `s` asks for single and is left out.
+    assert_eq!(titles(&m.children), ["c"]);
+    assert!(
+        find(&t.root, "top").is_none(),
+        "top level default is single"
+    );
+}
+
+#[test]
+fn nested_rules_follow_their_menu() {
+    let shell = "menu(type='taskbar'){ remove(find='\"cut\"') }";
+    let t = build(shell, "File");
+    assert!(find(&t.root, "Cut").is_some(), "rule skipped on File");
+    assert!(
+        t.notes.iter().any(|n| n.contains("shell.nss:1")),
+        "{:?}",
+        t.notes
+    );
+    let t = build(
+        "menu(type='taskbar'){ remove(find='\"manager\"') }",
+        "Taskbar",
+    );
+    assert!(
+        find(&t.root, "Task Manager").is_none(),
+        "rule applies on Taskbar"
+    );
+    // A false `where` on the menu skips its rules too.
+    let t = build("menu(where=sel.count>5){ remove(find='\"cut\"') }", "File");
+    assert!(find(&t.root, "Cut").is_some());
+    // A nested rule uses its menu's type: this one never matches a file.
+    let t = build("menu(type='dir'){ remove(find='\"cut\"') }", "File");
+    assert!(find(&t.root, "Cut").is_some());
+    let t = build("menu(type='file'){ remove(find='\"cut\"') }", "File");
+    assert!(find(&t.root, "Cut").is_none());
+}
+
+#[test]
+fn final_tree_collapses_separators_and_drops_empty_menus() {
+    let t = build(
+        "modify(find='\"cut\"|\"copy\"|\"copy as path\"' vis=remove)\nmenu(title='E'){}\nmenu(title='H'){ item(title='x' where=sel.count>5) }\nmenu(title='M'){ separator\n item(title='k')\n separator\n separator\n item(title='j')\n separator }",
+        "File",
+    );
+    assert_clean_separators(&t.root);
+    assert!(find(&t.root, "E").is_none() && find(&t.root, "H").is_none());
+    assert_eq!(
+        t.hidden.iter().filter(|h| h.reason == "empty menu").count(),
+        2
+    );
+    assert_eq!(
+        titles(&find(&t.root, "M").unwrap().children),
+        ["k", "", "j"]
+    );
+}
+
+#[test]
+fn undecidable_rules_and_non_literal_types_leave_notes() {
+    let t = build("modify(find=nope.fn() title='x')", "File");
+    assert!(
+        t.notes
+            .iter()
+            .any(|n| n.contains("shell.nss:1") && n.contains("find")),
+        "{:?}",
+        t.notes
+    );
+    let t = build("modify(title='x' pos=top)", "File");
+    assert!(
+        t.notes.iter().any(|n| n.contains("shell.nss:1")),
+        "{:?}",
+        t.notes
+    );
+    let t = build(
+        "item(title='a' type=nope.fn())\nremove(find='cut' type=nope.fn())",
+        "File",
+    );
+    assert!(
+        t.notes.iter().filter(|n| n.contains("type")).count() >= 2,
+        "{:?}",
+        t.notes
+    );
 }

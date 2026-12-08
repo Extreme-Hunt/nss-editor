@@ -368,8 +368,13 @@ struct Builder<'a> {
     notes: Vec<String>,
     next_uid: u32,
     next_seq: u32,
-    /// `settings.modify.remove.separator`: collapse again on the final tree.
-    collapse_final: bool,
+}
+
+/// The literal `type` and `mode` a menu passes to the rules written inside it.
+#[derive(Clone, Default)]
+struct Inherit {
+    type_text: Option<String>,
+    mode: Option<String>,
 }
 
 /// One `modify` or `remove` rule, with its filters read.
@@ -511,6 +516,8 @@ impl<'a> Builder<'a> {
                 b.n.undetermined.push(format!("title: {r}"));
                 raw(n)
             }
+            // A title that only had a side effect shows its source, so the item is not dropped.
+            None if out.side_effect && out.value.to_text().is_empty() => raw(n),
             None => out.value.to_text(),
         };
         // `title=''` means unset.
@@ -728,7 +735,6 @@ impl<'a> Builder<'a> {
             }
         }
         if flags.get("separator").is_some_and(|(on, _)| *on) {
-            self.collapse_final = true;
             collapse_separators(roots);
         }
     }
@@ -761,20 +767,89 @@ impl<'a> Builder<'a> {
 
     // ---- step 4: modify / remove ----
 
-    fn rules_pass(&mut self, decls: &[Decl], roots: &mut Vec<B>, nested: bool) {
+    /// `inherit` is `Some` inside a menu body: the menu's literal `type` and `mode`.
+    fn rules_pass(&mut self, decls: &[Decl], roots: &mut Vec<B>, inherit: Option<&Inherit>) {
         let mut saved = Saved::new();
         for d in decls {
             match &d.entry {
-                Entry::VarDecl(_) if nested => {
+                Entry::VarDecl(_) if inherit.is_some() => {
                     self.clear_this();
                     self.declare_var(&d.entry, &mut saved);
                 }
-                Entry::Modify(_) | Entry::Remove(_) => self.apply_rule(d, roots),
-                Entry::Menu(_) => self.rules_pass(&d.kids, roots, true),
+                Entry::Modify(_) | Entry::Remove(_) => self.apply_rule(d, roots, inherit),
+                Entry::Menu(_) => self.menu_rules(d, roots, inherit),
                 _ => {}
             }
         }
         self.restore(saved);
+    }
+
+    /// Runs the rules inside a menu body, unless the menu itself is filtered out (R9).
+    fn menu_rules(&mut self, d: &Decl, roots: &mut Vec<B>, outer: Option<&Inherit>) {
+        let entry = &d.entry;
+        let label = self.label(&d.file, entry.syntax().text_range());
+        self.clear_this();
+        let own_type = match prop_of(entry, "type") {
+            Prop::Val(n) => match literal_text(&n) {
+                Some(t) => Some(t),
+                None => {
+                    self.notes.push(format!(
+                        "`type` at {label} is not a literal and was ignored"
+                    ));
+                    None
+                }
+            },
+            _ => None,
+        };
+        let mode = match prop_of(entry, "mode") {
+            Prop::Val(n) => {
+                let out = self.ev.eval(&n);
+                out.undetermined.is_none().then(|| out.value.to_text())
+            }
+            _ => None,
+        };
+        let inherit = Inherit {
+            type_text: own_type
+                .clone()
+                .or_else(|| outer.and_then(|o| o.type_text.clone())),
+            mode: mode.clone().or_else(|| outer.and_then(|o| o.mode.clone())),
+        };
+        let type_ok = match (&own_type, outer) {
+            (Some(t), _) => TypeFilter::parse(t).matches(&self.scenario.target),
+            (None, Some(_)) => true,
+            (None, None) => TypeFilter::default().matches(&self.scenario.target),
+        };
+        let mode_ok = match (&mode, outer) {
+            (Some(m), _) => mode_matches(Some(m), self.scenario),
+            (None, Some(_)) => true,
+            (None, None) => mode_matches(None, self.scenario),
+        };
+        let mut where_ok = true;
+        if type_ok
+            && mode_ok
+            && let Prop::Val(w) = prop_of(entry, "where")
+        {
+            let title = match prop_of(entry, "title") {
+                Prop::Val(t) => literal_text(&t).unwrap_or_else(|| raw(&t)),
+                _ => String::new(),
+            };
+            let info = Info {
+                pos: 0,
+                count: 0,
+                level: 0,
+                parent_title: None,
+            };
+            self.set_this(&MenuNode::new(NodeKind::Menu, title), &info);
+            where_ok = !matches!(self.cond(&w), Cond::No);
+            self.clear_this();
+        }
+        if !(type_ok && mode_ok && where_ok) {
+            self.notes.push(format!(
+                "rules inside the menu at {label} were skipped: the menu is filtered out"
+            ));
+            return;
+        }
+        self.rules_pass(&d.kids, roots, Some(&inherit));
     }
 
     fn text_prop(&mut self, entry: &Entry, name: &str) -> Result<Option<String>, ()> {
@@ -791,37 +866,61 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn apply_rule(&mut self, d: &Decl, roots: &mut Vec<B>) {
+    fn apply_rule(&mut self, d: &Decl, roots: &mut Vec<B>, inherit: Option<&Inherit>) {
         let entry = &d.entry;
         self.clear_this();
-        let (Ok(find), Ok(mode), Ok(in_pattern)) = (
-            self.text_prop(entry, "find"),
-            self.text_prop(entry, "mode"),
-            self.text_prop(entry, "in"),
-        ) else {
-            return;
+        let source = Self::source_of(&d.file, entry);
+        let label = self.label(&d.file, source.range);
+        let kind = if matches!(entry, Entry::Remove(_)) {
+            "remove"
+        } else {
+            "modify"
         };
+        let mut texts = Vec::new();
+        for name in ["find", "mode", "in"] {
+            match self.text_prop(entry, name) {
+                Ok(t) => texts.push(t),
+                Err(()) => {
+                    self.notes.push(format!(
+                        "`{kind}` at {label} was skipped: its `{name}` could not be evaluated"
+                    ));
+                    return;
+                }
+            }
+        }
+        let [find, mode, in_pattern] = [texts.remove(0), texts.remove(0), texts.remove(0)];
         let where_node = match prop_of(entry, "where") {
             Prop::Val(n) => Some(n),
             _ => None,
         };
         // A rule needs a `find` or a `where`; otherwise it would change every item.
         if find.is_none() && where_node.is_none() {
+            self.notes.push(format!(
+                "`{kind}` at {label} was skipped: it has neither `find` nor `where`"
+            ));
             return;
         }
-        let type_filter = match prop_of(entry, "type") {
+        let own_type = match prop_of(entry, "type") {
             Prop::Val(n) => {
-                literal_text(&n).map_or_else(TypeFilter::default, |t| TypeFilter::parse(&t))
+                let t = literal_text(&n);
+                if t.is_none() {
+                    self.notes.push(format!(
+                        "`type` at {label} is not a literal and was ignored"
+                    ));
+                }
+                t
             }
-            _ => TypeFilter::default(),
+            _ => None,
         };
+        let type_filter = own_type
+            .or_else(|| inherit.and_then(|i| i.type_text.clone()))
+            .map_or_else(TypeFilter::default, |t| TypeFilter::parse(&t));
+        let mode = mode.or_else(|| inherit.and_then(|i| i.mode.clone()));
         if !type_filter.matches(&self.scenario.target)
             || !mode_matches(mode.as_deref(), self.scenario)
         {
             return;
         }
-        let source = Self::source_of(&d.file, entry);
-        let label = self.label(&d.file, source.range);
         let rule = Rule {
             entry,
             is_remove: matches!(entry, Entry::Remove(_)),
@@ -946,7 +1045,16 @@ impl<'a> Builder<'a> {
         let target = self.scenario.target;
 
         let type_filter = match prop_of(entry, "type") {
-            Prop::Val(n) => literal_text(&n).map(|t| (TypeFilter::parse(&t), t)),
+            Prop::Val(n) => {
+                let t = literal_text(&n);
+                if t.is_none() {
+                    let label = self.label(&d.file, source.range);
+                    self.notes.push(format!(
+                        "`type` at {label} is not a literal and was ignored"
+                    ));
+                }
+                t.map(|t| (TypeFilter::parse(&t), t))
+            }
             _ => None,
         };
         let type_ok = match &type_filter {
@@ -965,6 +1073,8 @@ impl<'a> Builder<'a> {
         // An undetermined `mode` keeps the entry (and notes why).
         let mode = match prop_of(entry, "mode") {
             Prop::Val(n) => self.value_of(&n, &mut b, "mode").map(|v| v.to_text()),
+            // Inside a menu, an entry without `mode` follows its menu.
+            _ if level > 0 => None,
             _ => Some("single".to_string()),
         };
         if let Some(text) = mode
@@ -1108,10 +1218,35 @@ impl<'a> Builder<'a> {
                 continue;
             }
             b.n.children = self.finish(std::mem::take(&mut b.kids));
+            // A user submenu with nothing visible left in it is not shown (R10).
+            if b.n.kind == NodeKind::Menu
+                && b.n.children.is_empty()
+                && let Some(source) = b.n.source.clone()
+            {
+                self.hide(source, "empty menu".to_string(), &b.n);
+                continue;
+            }
             out.push(b.n);
         }
+        collapse_nodes(&mut out);
         out
     }
+}
+
+/// Collapses consecutive separators and trims leading and trailing ones from one level.
+fn collapse_nodes(list: &mut Vec<MenuNode>) {
+    let mut kept: Vec<MenuNode> = Vec::new();
+    for n in std::mem::take(list) {
+        let doubled = kept.last().is_none_or(|p| p.kind == NodeKind::Separator);
+        if n.kind == NodeKind::Separator && doubled {
+            continue;
+        }
+        kept.push(n);
+    }
+    while kept.last().is_some_and(|n| n.kind == NodeKind::Separator) {
+        kept.pop();
+    }
+    *list = kept;
 }
 
 // ---- tree helpers ---------------------------------------------------------------------------
@@ -1212,7 +1347,6 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         notes: Vec::new(),
         next_uid: 0,
         next_seq: 0,
-        collapse_final: false,
     };
 
     let image_decls = b.globals(&flat);
@@ -1227,14 +1361,11 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
     }
     let mut roots = b.system_nodes(&items);
     b.settings_cleanup(&mut roots);
-    b.rules_pass(&decls, &mut roots, false);
+    b.rules_pass(&decls, &mut roots, None);
 
     b.add_decls(&decls, &mut roots, None, 0);
 
     b.place_all(&mut roots);
-    if b.collapse_final {
-        collapse_separators(&mut roots);
-    }
     let root = b.finish(roots);
 
     MenuTree {
