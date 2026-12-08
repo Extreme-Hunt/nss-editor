@@ -70,36 +70,25 @@ fn macchiato_theme() {
     assert!(t.tip.enabled);
 }
 
-fn line_of(file: &Path, offset: usize) -> usize {
-    let text = std::fs::read_to_string(file).unwrap();
-    // A node's range can begin with the trivia (line break, indent) before the entry.
-    let start = offset + (text[offset..].len() - text[offset..].trim_start().len());
-    text[..start].matches('\n').count() + 1
-}
-
-fn line_containing(file: &Path, needle: &str) -> usize {
-    let text = std::fs::read_to_string(file).unwrap();
-    text.lines().position(|l| l.contains(needle)).unwrap() + 1
+/// The source text a range covers, read from the project's (BOM-stripped) in-memory text.
+fn slice(project: &Project, r: &nss_preview::SourceRef) -> String {
+    let text = &project.file(&r.file).unwrap().text;
+    text[usize::from(r.range.start())..usize::from(r.range.end())].to_string()
 }
 
 #[test]
 fn sources_point_at_lines() {
     let sc = scenario(true, 22631);
-    let t = resolve(&user_project(), &sc);
+    let project = user_project();
+    let t = resolve(&project, &sc);
 
     let bg = &t.sources["background.color"];
-    assert!(bg.file.ends_with("imports/theme.nss") || bg.file.ends_with(r"imports\theme.nss"));
-    assert_eq!(
-        line_of(&bg.file, usize::from(bg.range.start())),
-        line_containing(&bg.file, "color = default")
-    );
+    assert!(bg.file.ends_with("imports/theme.nss") || bg.file.ends_with(r"imports	heme.nss"));
+    assert_eq!(slice(&project, bg), "color = default");
 
     let sel = &t.sources["item.back.select"];
     assert!(sel.file.ends_with("catppuccin-macchiato-blue.nss"));
-    assert_eq!(
-        line_of(&sel.file, usize::from(sel.range.start())),
-        line_containing(&sel.file, "select = #494d64")
-    );
+    assert_eq!(slice(&project, sel), "select = #494d64");
 }
 
 #[test]
@@ -206,4 +195,89 @@ fn tip_comes_from_settings_then_theme() {
     assert_eq!(t.tip.width, 500.0);
     assert_eq!(t.tip.info.back, hex("#111111"));
     assert_eq!(t.tip.info.text, hex("#222222"));
+}
+
+/// Theme source, the alpha it should produce, and the field to read it from.
+type Case = (&'static str, fn(&ResolvedTheme) -> u8, u8);
+
+#[test]
+fn opacity_table() {
+    let sc = scenario(false, 22631);
+    let cases: [Case; 7] = [
+        (
+            "item.back.select = #ff000080\n item.opacity = 50",
+            |t| t.item_back.select.a,
+            64,
+        ),
+        (
+            "border.color = #00ff00\n border.opacity = 50",
+            |t| t.border.unwrap().color.a,
+            127,
+        ),
+        (
+            "separator.color = #0000ff\n separator.opacity = 50",
+            |t| t.separator.color.a,
+            127,
+        ),
+        (
+            "background.color = #11223380\n background.opacity = 50",
+            |t| t.background.a,
+            64,
+        ),
+        (
+            "item.back.select = #ff0000\n item.opacity = -5",
+            |t| t.item_back.select.a,
+            0,
+        ),
+        (
+            "item.back.select = #ff000080\n item.opacity = 150",
+            |t| t.item_back.select.a,
+            128,
+        ),
+        (
+            "shadow.color = #000000\n shadow.opacity = 150",
+            |t| t.shadow.unwrap().color.a,
+            255,
+        ),
+    ];
+    for (src, get, want) in cases {
+        let t = theme_of(&format!("theme{{ {src} }}"), &sc);
+        assert_eq!(get(&t), want, "{src}");
+    }
+}
+
+#[test]
+fn malformed_padding_keeps_the_default_and_negative_clamps() {
+    let sc = scenario(false, 22631);
+    let base = theme_of("", &sc).item_padding;
+    for src in ["[1, 2, 3]", "['a', 1]"] {
+        let t = theme_of(&format!("theme{{ item.padding = {src} }}"), &sc);
+        assert_eq!(t.item_padding, base, "{src}");
+    }
+    let t = theme_of("theme{ item.padding = -4 }", &sc);
+    assert_eq!(t.item_padding, sides(0.0, 0.0, 0.0, 0.0));
+}
+
+#[test]
+fn font_size_and_weight_are_clamped() {
+    let sc = scenario(false, 22631);
+    let font = |src: &str| {
+        let t = theme_of(&format!("theme{{ {src} }}"), &sc);
+        (t.font_size, t.font_weight)
+    };
+    assert_eq!(font("font.size = 0").0, 1.0);
+    assert_eq!(font("font.size = 500").0, 200.0);
+    assert_eq!(font("font.weight = 2.6").1, 300);
+    assert_eq!(font("font.weight = 0").1, 100);
+    assert_eq!(font("font.weight = 12").1, 900);
+}
+
+#[test]
+fn theme_isdark_sees_the_resolved_dark() {
+    let t = theme_of(
+        "theme{ name = 'light'\n background.color = theme.isdark ? #000000 : #ffffff }",
+        &scenario(true, 22631),
+    );
+    assert!(!t.dark);
+    assert_eq!(t.background, hex("#ffffff"));
 }

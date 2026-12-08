@@ -4,6 +4,15 @@
 //! Every assignment is evaluated against the scenario in import order. A later value wins; an
 //! explicit `default`/`auto` resets the key to the base default (even if an earlier file set it),
 //! and an undetermined value leaves the previously resolved value alone.
+//!
+//! Deliberately ignored (the preview does not draw them): `background.tintcolor`,
+//! `background.image`, `background.gradient.*`, the tint and opacity elements of a
+//! `background.effect = [3, tint, opacity]` array (only the effect number is used),
+//! `item.text.align`, `border.padding`, `image.scale`, `layout.width`, and a single non-array
+//! `image.color` (only the `[c1, c2, c3]` form, or `image.color1/2/3`, is read).
+//!
+//! Limitation: the evaluator gives the bare word `default` and the string literal `"default"` the
+//! same value, so a quoted `"default"` or `"auto"` also resets the key.
 
 use crate::tree::SourceRef;
 use nss_eval::{Evaluator, Rgba, Scenario, ScenarioCtx, System, Value};
@@ -140,7 +149,7 @@ pub struct ResolvedTheme {
     pub shadow: Option<Shadow>,
     pub font_name: String,
     pub font_size: f32,
-    /// CSS weight (100-900); the 1-9 `font.weight` values are multiplied by 100.
+    /// CSS weight (100-900): `font.weight` (1-9, rounded) times 100.
     pub font_weight: u16,
     pub font_italic: bool,
     pub separator: SeparatorStyle,
@@ -427,6 +436,7 @@ fn collect(
     project: &Project,
     scenario: &Scenario,
     system: &dyn System,
+    dark: bool,
 ) -> (Values, HashMap<String, SourceRef>) {
     let loc = HashMap::new();
     let ctx = ScenarioCtx {
@@ -434,8 +444,8 @@ fn collect(
         system,
         this: None,
         loc: &loc,
-        theme_dark: scenario.dark,
-        image_colors: defaults(scenario.dark).image_colors,
+        theme_dark: dark,
+        image_colors: defaults(dark).image_colors,
     };
     let mut ev = Evaluator::new(&ctx);
     let mut values = Values::new();
@@ -475,14 +485,21 @@ fn collect(
 }
 
 pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System) -> ResolvedTheme {
-    let (m, sources) = collect(project, scenario, system);
-
-    let name = text(&m, "name").map(|n| n.to_ascii_lowercase());
-    let dark = match name.as_deref() {
-        Some("light" | "white") => false,
-        Some("dark" | "black") => true,
-        _ => flag(&m, "dark").unwrap_or(scenario.dark),
+    let dark_of = |m: &Values| {
+        let name = text(m, "name").map(|n| n.to_ascii_lowercase());
+        match name.as_deref() {
+            Some("light" | "white") => false,
+            Some("dark" | "black") => true,
+            _ => flag(m, "dark").unwrap_or(scenario.dark),
+        }
     };
+    let (mut m, mut sources) = collect(project, scenario, system, scenario.dark);
+    let mut dark = dark_of(&m);
+    if dark != scenario.dark {
+        // `theme.isdark` and the image colours must see the resolved mode: evaluate again.
+        (m, sources) = collect(project, scenario, system, dark);
+        dark = dark_of(&m);
+    }
     let mut t = defaults(dark);
     t.sources = sources;
 
@@ -552,14 +569,10 @@ pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System
         t.font_name = n;
     }
     if let Some(n) = num(&m, "font.size") {
-        t.font_size = n.max(6.0) as f32;
+        t.font_size = n.clamp(1.0, 200.0) as f32;
     }
     if let Some(n) = num(&m, "font.weight") {
-        t.font_weight = if (1.0..=9.0).contains(&n) {
-            n as u16 * 100
-        } else {
-            n.clamp(1.0, 1000.0) as u16
-        };
+        t.font_weight = n.round().clamp(1.0, 9.0) as u16 * 100;
     }
     t.font_italic = flag(&m, "font.italic").unwrap_or(t.font_italic);
 
