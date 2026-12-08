@@ -1,0 +1,10 @@
+[package]
+name = "nss-preview"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+nss-model = { path = "../nss-model" }
+nss-eval = { path = "../nss-eval" }
+serde = { version = "1", features = ["derive"] }
+toml = "1"

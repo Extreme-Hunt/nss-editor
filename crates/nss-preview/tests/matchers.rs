@@ -1,0 +1,148 @@
+use nss_eval::{BackOf, DriveKind, Scenario, Target, builtin_scenarios};
+use nss_preview::{FindPattern, SysItem, TypeFilter, in_matches, mode_matches, system_items};
+
+fn scenario(name: &str) -> Scenario {
+    builtin_scenarios()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap()
+}
+
+fn walk(items: &[SysItem], out: &mut Vec<SysItem>) {
+    for i in items {
+        out.push(i.clone());
+        walk(&i.sub, out);
+    }
+}
+
+#[test]
+fn system_items_ids_exist() {
+    for s in builtin_scenarios() {
+        let items = system_items(&s.target);
+        assert!(!items.is_empty(), "no items for {}", s.name);
+        for i in &items {
+            if i.sep {
+                continue;
+            }
+            let id =
+                i.id.as_deref()
+                    .unwrap_or_else(|| panic!("{}: top-level item without id", s.name));
+            assert!(nss_eval::id_info(id).is_some(), "unknown id {id}");
+            assert!(!i.title.is_empty());
+            assert!(i.glyph.is_some(), "no glyph for {id}");
+        }
+    }
+    let mut all = Vec::new();
+    walk(&system_items(&Target::File), &mut all);
+    assert!(
+        all.iter()
+            .any(|i| i.id.as_deref() == Some("send_to") && !i.sub.is_empty())
+    );
+    for t in [
+        Target::Drive(DriveKind::Fixed),
+        Target::Back(BackOf::Dir),
+        Target::Back(BackOf::Desktop),
+        Target::Taskbar,
+        Target::RecycleBin,
+    ] {
+        assert!(!system_items(&t).is_empty(), "{t:?}");
+    }
+}
+
+#[test]
+fn type_filter() {
+    let f = TypeFilter::parse("file|dir|back.dir|drive");
+    assert!(f.matches(&Target::File));
+    assert!(f.matches(&Target::Dir));
+    assert!(f.matches(&Target::Back(BackOf::Dir)));
+    assert!(f.matches(&Target::Drive(DriveKind::Fixed)));
+    assert!(!f.matches(&Target::Desktop));
+    assert!(!f.matches(&Target::Taskbar));
+
+    let f = TypeFilter::parse("dir.back|drive.back");
+    assert!(f.matches(&Target::Back(BackOf::Dir)));
+    assert!(!f.matches(&Target::Dir));
+
+    assert!(TypeFilter::parse("*").matches(&Target::Taskbar));
+    assert!(!TypeFilter::default().matches(&Target::Taskbar));
+    assert!(TypeFilter::default().matches(&Target::File));
+
+    let f = TypeFilter::parse("~file");
+    assert!(!f.matches(&Target::File));
+    assert!(f.matches(&Target::Dir));
+    assert!(!TypeFilter::parse("*|-dir").matches(&Target::Dir));
+    assert!(TypeFilter::parse("ROOT").matches(&Target::Drive(DriveKind::Usb)));
+    assert!(TypeFilter::parse("directory").matches(&Target::Dir));
+}
+
+#[test]
+fn mode() {
+    let mut multi = scenario("File");
+    multi.paths = vec![r"C:\a\x.txt".into(), r"C:\a\y.txt".into()];
+    assert!(!mode_matches(None, &multi));
+    assert!(mode_matches(Some("multiple"), &multi));
+    assert!(mode_matches(Some("multi_unique"), &multi));
+    assert!(mode_matches(Some("multi_single"), &multi));
+    assert!(!mode_matches(Some("single"), &multi));
+    multi.paths[1] = r"C:\a\y.png".into();
+    assert!(!mode_matches(Some("multi_unique"), &multi));
+    assert!(mode_matches(Some("multi_single"), &multi));
+
+    assert!(mode_matches(None, &scenario("Folder background")));
+    assert!(mode_matches(Some("none"), &scenario("Taskbar")));
+    assert!(mode_matches(Some("multiple"), &scenario("Taskbar")));
+    assert!(!mode_matches(Some("none"), &scenario("File")));
+    assert!(mode_matches(Some("MULTIPLE"), &scenario("File")));
+}
+
+#[test]
+fn find() {
+    let m = |p: &str, t: &str| FindPattern::parse(p).matches(t);
+    assert!(m("unpin*", "Unpin from taskbar"));
+    assert!(!m("unpin*", "Pin to taskbar"));
+    assert!(m("pin*", "Pin to Start"));
+    assert!(!m("pin*", "Unpin from Start"));
+    assert!(m("Open with Code", "Open w&ith Code"));
+    assert!(m(".dll|.ocx", "x.ocx"));
+    assert!(!m("!copy", "Copy"));
+    assert!(m("!copy", "Paste"));
+    assert!(m("*taskbar", "Pin to taskbar"));
+    assert!(m("pin", "Unpin"));
+    assert!(m("\"pin\"", "Pin to Start"));
+    assert!(!m("\"pin\"", "Unpin"));
+}
+
+#[test]
+fn in_pattern() {
+    assert!(in_matches("", None));
+    assert!(!in_matches("send*", None));
+    assert!(in_matches("send*", Some("Send to")));
+    assert!(!in_matches("send*", Some("New")));
+}
+
+#[test]
+fn odd_patterns_never_panic() {
+    let titles = [
+        "",
+        "Copy",
+        "Öffnen mit Édit",
+        "日本語のタイトル",
+        "&",
+        "a|b",
+        "\"",
+    ];
+    for p in [
+        "", "*", "**", "|", "||", "!", "!|", "\"", "\"\"", "\"abc", "abc\"", "\"|\"", "!\"", "&",
+        "ÖFFNEN*", "日本*", "*語*", "İ*", ".", "*|!*",
+    ] {
+        let f = FindPattern::parse(p);
+        for t in titles {
+            let _ = f.matches(t);
+            let _ = in_matches(p, Some(t));
+        }
+        let _ = in_matches(p, None);
+        let _ = TypeFilter::parse(p);
+    }
+    assert!(FindPattern::parse("*").matches("anything"));
+    assert!(FindPattern::parse("öffnen*").matches("Öffnen mit Édit"));
+}

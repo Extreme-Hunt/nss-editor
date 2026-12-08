@@ -1,0 +1,131 @@
+# Windows 11 classic ("Show more options") menu per target. Keys are `Target::type_names`
+# style. Titles and glyphs come from nss-eval's ids.toml unless a `title` overrides them.
+# `sub` entries without an id in ids.toml become title-only entries.
+# The first table whose keys intersect the target's type names wins.
+
+[[menu]]
+target = ["file"]
+item = [
+  { id = "open" },
+  { id = "open_with", sub = ["notepad", "wordpad", "choose_another_app"] },
+  { id = "edit" },
+  { id = "print" },
+  { sep = true },
+  { id = "cast_to_device", sub = ["media_streaming_options"] },
+  { id = "share" },
+  { id = "give_access_to", sub = ["remove_access", "specific_people"] },
+  { id = "restore_previous_versions" },
+  { sep = true },
+  { id = "send_to", sub = ["bluetooth_device", "compressed_zipped_folder", "desktop_create_shortcut", "documents_folder", "mail_recipient"] },
+  { sep = true },
+  { id = "cut" },
+  { id = "copy" },
+  { id = "copy_as_path" },
+  { sep = true },
+  { id = "create_shortcut" },
+  { id = "delete" },
+  { id = "rename" },
+  { sep = true },
+  { id = "properties" },
+  { id = "pin_to_start" },
+  { id = "pin_to_taskbar" },
+  { id = "set_as_desktop_background" },
+  { id = "rotate_left" },
+  { id = "rotate_right" },
+  { id = "open_powershell_window_here" },
+]
+
+[[menu]]
+target = ["dir"]
+item = [
+  { id = "open" },
+  { id = "open_in_new_window" },
+  { id = "pin_to_quick_access" },
+  { sep = true },
+  { id = "give_access_to", sub = ["remove_access", "specific_people"] },
+  { id = "restore_previous_versions" },
+  { id = "include_in_library", sub = ["documents", "music", "pictures", "videos"] },
+  { id = "pin_to_start" },
+  { sep = true },
+  { id = "send_to", sub = ["compressed_zipped_folder", "desktop_create_shortcut", "documents_folder", "mail_recipient"] },
+  { sep = true },
+  { id = "cut" },
+  { id = "copy" },
+  { id = "copy_as_path" },
+  { sep = true },
+  { id = "create_shortcut" },
+  { id = "delete" },
+  { id = "rename" },
+  { sep = true },
+  { id = "map_network_drive" },
+  { id = "disconnect_network_drive" },
+  { id = "properties" },
+]
+
+[[menu]]
+target = ["drive"]
+item = [
+  { id = "open" },
+  { sep = true },
+  { id = "format" },
+  { id = "eject" },
+  { sep = true },
+  { id = "properties" },
+]
+
+[[menu]]
+target = ["back.dir", "back.drive", "back.namespace"]
+item = [
+  { id = "view", sub = ["large_icons", "medium_icons", "small_icons", "list", "details", "tiles", "content"] },
+  { id = "sort_by", sub = ["name", "date_modified", "type", "size"] },
+  { id = "group_by", sub = ["name", "date_modified", "type", "size", "none"] },
+  { id = "refresh" },
+  { id = "customize_this_folder" },
+  { sep = true },
+  { id = "paste" },
+  { id = "undo" },
+  { sep = true },
+  { id = "open_in_terminal" },
+  { id = "give_access_to", sub = ["remove_access", "specific_people"] },
+  { sep = true },
+  { id = "new", sub = ["folder", "shortcut", "text_document"] },
+  { sep = true },
+  { id = "properties" },
+]
+
+[[menu]]
+target = ["desktop", "back.desktop"]
+item = [
+  { id = "view", sub = ["large_icons", "medium_icons", "small_icons", "auto_arrange_icons", "align_icons_to_grid", "show_desktop_icons"] },
+  { id = "sort_by", sub = ["name", "size", "item_type", "date_modified"] },
+  { id = "refresh" },
+  { sep = true },
+  { id = "paste" },
+  { id = "undo" },
+  { sep = true },
+  { id = "new", sub = ["folder", "shortcut", "text_document"] },
+  { sep = true },
+  { id = "display_settings" },
+  { id = "personalize" },
+]
+
+[[menu]]
+target = ["taskbar"]
+item = [
+  { id = "toolbars", sub = ["address", "links", "desktop", "new_toolbar"] },
+  { id = "search", sub = ["hidden", "search_icon_only", "search_icon_and_label", "search_box"] },
+  { id = "show_task_view_button" },
+  { sep = true },
+  { id = "task_manager" },
+  { sep = true },
+  { id = "lock_all_taskbars" },
+  { id = "taskbar_settings" },
+]
+
+[[menu]]
+target = ["recyclebin"]
+item = [
+  { id = "empty_recycle_bin" },
+  { sep = true },
+  { id = "properties" },
+]
