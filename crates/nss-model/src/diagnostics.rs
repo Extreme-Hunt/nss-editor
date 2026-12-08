@@ -140,32 +140,13 @@ fn check_props(entry: &Entry, sink: &mut Sink) {
     let props = entry.props();
     let mut seen_image = false;
     for prop in &props {
-        let name = prop.name_text();
-        let canonical = prop.canonical();
-        let range = prop.syntax().text_range();
-        let Some(spec) = prop_spec(&canonical) else {
-            let candidates = prop_specs().iter().map(|s| s.name).chain(alias_names());
-            sink.push(
-                range,
-                Severity::Warning,
-                DiagCode::UnknownProperty,
-                format!("unknown property '{name}'"),
-                suggest(&name, candidates),
-            );
-            continue;
-        };
-        if !spec.on.contains(kind) {
-            sink.warn(
-                range,
-                DiagCode::NotAllowedOnEntry,
-                format!("'{name}' is not allowed on {kind}"),
-            );
+        if !check_prop(prop, kind, sink) {
             continue;
         }
-        if canonical == "image" {
+        if prop.canonical() == "image" {
             if seen_image {
                 sink.push(
-                    range,
+                    prop.syntax().text_range(),
                     Severity::Error,
                     DiagCode::DuplicateImage,
                     "duplicate 'image' property".into(),
@@ -174,9 +155,43 @@ fn check_props(entry: &Entry, sink: &mut Sink) {
             }
             seen_image = true;
         }
-        check_value(prop, spec.value, &canonical, sink);
+    }
+    // Command-group properties in an item body are properties of the item.
+    if let Entry::Item(item) = entry {
+        for prop in item.command_groups().iter().flatten() {
+            check_prop(prop, kind, sink);
+        }
     }
     check_required(entry, kind, &props, sink);
+}
+
+/// Name, kind and value checks of one property of an entry of `kind`. False when the property
+/// is unknown or not allowed there (nothing further is checked).
+fn check_prop(prop: &Property, kind: &str, sink: &mut Sink) -> bool {
+    let name = prop.name_text();
+    let canonical = prop.canonical();
+    let range = prop.syntax().text_range();
+    let Some(spec) = prop_spec(&canonical) else {
+        let candidates = prop_specs().iter().map(|s| s.name).chain(alias_names());
+        sink.push(
+            range,
+            Severity::Warning,
+            DiagCode::UnknownProperty,
+            format!("unknown property '{name}'"),
+            suggest(&name, candidates),
+        );
+        return false;
+    };
+    if !spec.on.contains(kind) {
+        sink.warn(
+            range,
+            DiagCode::NotAllowedOnEntry,
+            format!("'{name}' is not allowed on {kind}"),
+        );
+        return false;
+    }
+    check_value(prop, spec.value, &canonical, sink);
+    true
 }
 
 fn check_required(entry: &Entry, kind: &str, props: &[Property], sink: &mut Sink) {

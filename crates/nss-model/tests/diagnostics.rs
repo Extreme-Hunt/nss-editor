@@ -103,6 +103,33 @@ fn menu_bodies_are_checked() {
 }
 
 #[test]
+fn item_body_properties_are_checked() {
+    expect(
+        "item(title='x'){ cmmd='a' }",
+        DiagCode::UnknownProperty,
+        Severity::Warning,
+        "unknown property 'cmmd'",
+        Some("cmd"),
+    );
+    one(
+        "item(title='x'){ cmd='a', in='b' }",
+        DiagCode::NotAllowedOnEntry,
+    );
+    one(
+        "item(title='x'){ cmd='a', checked=9 }",
+        DiagCode::OutOfRange,
+    );
+    let ok = check("item(title='x'){ cmd='a' args='x', cmd='b' }");
+    assert!(ok.is_empty(), "{ok:#?}");
+    // Required-props and duplicate-image checks stay head-only.
+    let ok = check("item(title='x'){ image=a image=b }");
+    assert!(
+        ok.iter().all(|d| d.code != DiagCode::DuplicateImage),
+        "{ok:#?}"
+    );
+}
+
+#[test]
 fn duplicate_image_is_an_error_on_the_second() {
     let src = "item(title='a' image=x image=y)";
     let d = one(src, DiagCode::DuplicateImage);
@@ -237,6 +264,22 @@ fn theme_typo_in_partial() {
     assert_eq!(d.file, named(&p, "p.nss"));
     assert_eq!(d.severity, Severity::Warning);
     assert_eq!(d.suggestion.as_deref(), Some("radius"));
+    assert_eq!(d.range.start(), 0.into());
+    assert_eq!(usize::from(d.range.end()), "item.radios = 1".len());
+}
+
+#[test]
+fn partial_imported_twice_reports_once() {
+    let (_td, p) = project(&[
+        ("shell.nss", "theme{ import 'p.nss' import 'p.nss' }"),
+        ("p.nss", "item.radios = 1"),
+    ]);
+    let all = check_project(&p);
+    let n = all
+        .iter()
+        .filter(|d| d.code == DiagCode::UnknownKey)
+        .count();
+    assert_eq!(n, 1, "{all:#?}");
 }
 
 #[test]
