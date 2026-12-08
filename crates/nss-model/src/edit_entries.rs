@@ -132,9 +132,39 @@ fn edit(range: (usize, usize), insert: String) -> TextEdit {
     }
 }
 
+/// Start of the line where the comment block directly above the entry line
+/// at `entry_start` begins (the entry's own line start when there is none).
+/// Whole-line `//` lines and whole-line `/* */` blocks count; a blank line,
+/// code, or a trailing comment on another entry's line ends the block.
+fn attached_start(text: &str, entry_start: usize) -> usize {
+    let mut cur = line_start(text, entry_start);
+    let floor = if text.starts_with('\u{FEFF}') { 3 } else { 0 };
+    while cur > floor {
+        let prev = line_start(text, cur - 1);
+        if prev >= cur {
+            break;
+        }
+        let line = text[prev..cur - 1].trim();
+        if line.starts_with("//") {
+            cur = prev;
+        } else if line.ends_with("*/") {
+            let end = prev + text[prev..cur - 1].trim_end().len();
+            match text[..end].rfind("/*") {
+                Some(open) if is_line_leading(text, open) => cur = line_start(text, open),
+                _ => break,
+            }
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
 /// Where and how a new entry goes: replace `range` with `lead + body + trail`,
 /// where the body's lines are prefixed with `indent`.
+#[derive(Default)]
 struct InsertPlan {
+    inline: bool,
     range: (usize, usize),
     lead: String,
     trail: String,
@@ -147,19 +177,21 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
     if let Some(next) = entries.get(index) {
         let s = range_of(next.syntax().text_range()).0;
         return Some(if is_line_leading(text, s) {
+            // Keep a comment block directly above the entry glued to it.
+            let at = attached_start(text, s);
             InsertPlan {
-                range: (line_start(text, s), line_start(text, s)),
-                lead: String::new(),
+                range: (at, at),
                 trail: nl.to_string(),
                 indent: line_indent(text, s).to_string(),
+                ..Default::default()
             }
         } else {
             // Shares its line with other tokens: insert inline.
             InsertPlan {
+                inline: true,
                 range: (s, s),
-                lead: String::new(),
                 trail: " ".to_string(),
-                indent: String::new(),
+                ..Default::default()
             }
         });
     }
@@ -177,6 +209,7 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
             },
             trail: nl.to_string(),
             indent: last_indent.unwrap_or_default(),
+            ..Default::default()
         }),
         Container::Menu(m) => {
             let body = m
@@ -199,6 +232,7 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
                     lead: nl.to_string(),
                     trail: String::new(),
                     indent,
+                    ..Default::default()
                 });
             };
             let rs = range_of(close.text_range()).0;
@@ -208,6 +242,7 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
                     lead: String::new(),
                     trail: nl.to_string(),
                     indent,
+                    ..Default::default()
                 }
             } else {
                 // `}` shares a line with content: put it on its own line.
@@ -221,6 +256,7 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
                     lead: nl.to_string(),
                     trail: format!("{nl}{parent_indent}"),
                     indent,
+                    ..Default::default()
                 }
             })
         }
@@ -228,19 +264,25 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
 }
 
 /// Insert `entry_src` (no leading indentation) so it becomes entry `index` of
-/// the container; pass the entry count to append.
+/// the container; pass the entry count to append. A comment block directly
+/// above the entry at `index` stays glued to that entry. Lines of `entry_src`
+/// that start inside a multi-line string literal are not indented.
 pub fn insert_entry(c: &Container, index: usize, entry_src: &str) -> Vec<TextEdit> {
     let text = full_text(c.node());
     let Some(plan) = plan_insert(c, index, &text) else {
         return Vec::new();
     };
     let nl = newline_style(&text);
+    let strings = string_ranges(Root::parse(entry_src).0.syntax());
+    let mut offset = 0;
     let body = entry_src
         .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-        .map(|l| {
-            if l.is_empty() {
-                String::new()
+        .map(|raw| {
+            let start = offset;
+            offset += raw.len() + 1;
+            let l = raw.strip_suffix('\r').unwrap_or(raw);
+            if l.is_empty() || starts_in_string(&strings, start) {
+                l.to_string()
             } else {
                 format!("{}{l}", plan.indent)
             }
@@ -253,20 +295,29 @@ pub fn insert_entry(c: &Container, index: usize, entry_src: &str) -> Vec<TextEdi
     )]
 }
 
-/// A way to delete an entry: the range, and a trailing comment it takes along.
+/// A way to delete an entry: the range, whether it covers whole lines, and a
+/// trailing comment it takes along.
 struct DeletePlan {
     range: (usize, usize),
+    whole_line: bool,
     comment: Option<String>,
 }
 
-/// Candidate deletions, preferred first.
-fn delete_plans(e: &Entry, text: &str) -> Vec<DeletePlan> {
+/// Candidate deletions, preferred first. With `block`, a whole-line deletion
+/// also covers the comment block attached above the entry.
+fn delete_plans(e: &Entry, text: &str, block: bool) -> Vec<DeletePlan> {
     let (s, end) = range_of(e.syntax().text_range());
     let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i);
     let rest = text[end..line_end].trim();
     if is_line_leading(text, s) && (rest.is_empty() || rest.starts_with("//")) {
+        let start = if block {
+            attached_start(text, s)
+        } else {
+            line_start(text, s)
+        };
         return vec![DeletePlan {
-            range: (line_start(text, s), (line_end + 1).min(text.len())),
+            range: (start, (line_end + 1).min(text.len())),
+            whole_line: true,
             comment: (!rest.is_empty()).then(|| rest.to_string()),
         }];
     }
@@ -282,6 +333,7 @@ fn delete_plans(e: &Entry, text: &str) -> Vec<DeletePlan> {
         .into_iter()
         .map(|range| DeletePlan {
             range,
+            whole_line: false,
             comment: None,
         })
         .collect()
@@ -292,13 +344,15 @@ fn delete_plans(e: &Entry, text: &str) -> Vec<DeletePlan> {
 /// lines above are untouched.
 pub fn delete_entry(e: &Entry) -> Vec<TextEdit> {
     let text = full_text(e.syntax());
-    let plan = delete_plans(e, &text).remove(0);
+    let plan = delete_plans(e, &text, false).remove(0);
     vec![edit(plan.range, String::new())]
 }
 
-/// The entry's text re-indented for `indent`. Lines starting inside a string
-/// literal are copied verbatim since changing them changes the string value.
-fn reindented(e: &Entry, text: &str, indent: &str) -> String {
+/// Text from `from` to the end of the entry, re-indented for `indent`. Lines
+/// starting inside a string literal are copied verbatim since changing them
+/// changes the string value. When `from` is before the entry's first token it
+/// is a line start and that first line is re-indented like the others.
+fn reindented(e: &Entry, text: &str, from: usize, indent: &str) -> String {
     let (s, end) = range_of(e.syntax().text_range());
     let strings = string_ranges(e.syntax());
     let old_indent = if is_line_leading(text, s) {
@@ -307,15 +361,15 @@ fn reindented(e: &Entry, text: &str, indent: &str) -> String {
         ""
     };
     let mut out = String::new();
-    let mut offset = s;
-    for (i, line) in text[s..end].split_inclusive('\n').enumerate() {
+    let mut offset = from;
+    for (i, line) in text[from..end].split_inclusive('\n').enumerate() {
         let start = offset;
         offset += line.len();
-        if i > 0 && starts_in_string(&strings, start) {
+        if starts_in_string(&strings, start) {
             out.push_str(line);
             continue;
         }
-        let stripped = if i == 0 {
+        let stripped = if i == 0 && from == s {
             line
         } else {
             line.strip_prefix(old_indent).unwrap_or(line)
@@ -334,22 +388,43 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 
 /// Move `e` so it becomes entry `index` of `target` (counted in the original
 /// text, so when `e` is in `target` its own slot counts). Returns no edits when
-/// `target` is `e` or inside it. A trailing `//` comment travels with the entry.
+/// `target` is `e` or inside it, or when the slot is `e`'s own position or the
+/// one right after it. The comment block attached above `e` and a trailing
+/// `//` comment travel with it.
 pub fn move_entry(e: &Entry, target: &Container, index: usize) -> Vec<TextEdit> {
     if target.node().ancestors().any(|a| a == *e.syntax()) {
+        return Vec::new();
+    }
+    let siblings = target.entries();
+    if let Some(own) = siblings
+        .iter()
+        .position(|x| x.syntax().text_range() == e.syntax().text_range())
+        && (own..=own + 1).contains(&index.min(siblings.len()))
+    {
         return Vec::new();
     }
     let text = full_text(e.syntax());
     let Some(plan) = plan_insert(target, index, &text) else {
         return Vec::new();
     };
-    for del in delete_plans(e, &text) {
-        let mut body = reindented(e, &text, &plan.indent);
+    let s = range_of(e.syntax().text_range()).0;
+    for del in delete_plans(e, &text, true) {
+        let from = if del.whole_line { del.range.0 } else { s };
+        let mut body = reindented(e, &text, from, &plan.indent);
+        let mut trail = plan.trail.clone();
         if let Some(comment) = &del.comment {
             body.push(' ');
             body.push_str(comment);
         }
-        let insert = edit(plan.range, format!("{}{body}{}", plan.lead, plan.trail));
+        if plan.inline && (del.comment.is_some() || from < line_start(&text, s)) {
+            // A `//` comment must not swallow what follows on the line.
+            trail = format!(
+                "{}{}",
+                newline_style(&text),
+                line_indent(&text, plan.range.0)
+            );
+        }
+        let insert = edit(plan.range, format!("{}{body}{trail}", plan.lead));
         if plan.range.0 == plan.range.1 && plan.range.0 == del.range.0 {
             // Same start: one replacement keeps the result order-independent.
             return vec![edit(del.range, insert.insert)];

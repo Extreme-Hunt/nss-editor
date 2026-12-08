@@ -87,12 +87,12 @@ fn insert_multiline_entry_indents_every_line() {
 }
 
 #[test]
-fn insert_goes_on_the_entry_line_below_its_comment() {
+fn insert_keeps_attached_comment_glued_to_its_entry() {
     let src = "item(title='a')\n// about b\nitem(title='b')\n";
     let out = apply_edits(src, &insert_entry(&root_container(src), 1, "separator"));
     assert_eq!(
         out,
-        "item(title='a')\n// about b\nseparator\nitem(title='b')\n"
+        "item(title='a')\nseparator\n// about b\nitem(title='b')\n"
     );
 }
 
@@ -322,10 +322,108 @@ fn develop_fixture_edit_is_local() {
     let new: Vec<&str> = out.lines().collect();
     assert_eq!(new.len(), old.len() + 1);
     let added = "\t\titem(title='zzz-new' cmd='x')";
+    let nl = newline_style(src);
+    assert_eq!(out.replacen(&format!("{added}{nl}"), "", 1), src);
     let at = new.iter().position(|l| *l == added).expect("added line");
     let mut rest = new.clone();
     rest.remove(at);
     assert_eq!(rest, old);
     // The line right above is the 'init' item: inserted at index 1.
     assert!(new[at - 1].contains("title='init'"));
+}
+
+#[test]
+fn insert_before_detached_or_trailing_comment_goes_below_it() {
+    // Blank line: the comment is detached from the entry.
+    let src = "item(title='a')\n// note\n\nitem(title='b')\n";
+    let out = apply_edits(src, &insert_entry(&root_container(src), 1, "separator"));
+    assert_eq!(
+        out,
+        "item(title='a')\n// note\n\nseparator\nitem(title='b')\n"
+    );
+    // A trailing comment on the previous entry's line is not attached.
+    let src = "item(title='a') // about a\nitem(title='b')\n";
+    let out = apply_edits(src, &insert_entry(&root_container(src), 1, "separator"));
+    assert_eq!(
+        out,
+        "item(title='a') // about a\nseparator\nitem(title='b')\n"
+    );
+    // Multi-line comment blocks and block comments stay glued.
+    let src = "item(title='a')\n// l1\n/* l2\n   l3 */\nitem(title='b')\n";
+    let out = apply_edits(src, &insert_entry(&root_container(src), 1, "separator"));
+    assert_eq!(
+        out,
+        "item(title='a')\nseparator\n// l1\n/* l2\n   l3 */\nitem(title='b')\n"
+    );
+}
+
+#[test]
+fn insert_does_not_reindent_lines_inside_strings() {
+    let src = "menu(title='m'){\n\titem(title='a')\n}\n";
+    let entry = "item(image='<svg>\n  <p/>\n</svg>'\ntitle='b')";
+    let out = apply_edits(src, &insert_entry(&menu_container(src), 1, entry));
+    assert_eq!(
+        out,
+        "menu(title='m'){\n\titem(title='a')\n\titem(image='<svg>\n  <p/>\n</svg>'\n\ttitle='b')\n}\n"
+    );
+}
+
+#[test]
+fn move_takes_attached_comment_block_along() {
+    let src = "// b\nitem(title='b')\nitem(title='c')\nmenu(title='m'){\n\titem(title='a')\n}\n";
+    let edits = move_entry(&entry_at(src, 0), &menu_container(src), 1);
+    assert_eq!(
+        apply_edits(src, &edits),
+        "item(title='c')\nmenu(title='m'){\n\titem(title='a')\n\t// b\n\titem(title='b')\n}\n"
+    );
+    // A detached comment stays behind.
+    let src = "// keep\n\nitem(title='b')\nmenu(title='m'){\n}\n";
+    let edits = move_entry(&entry_at(src, 0), &menu_container(src), 0);
+    assert_eq!(
+        apply_edits(src, &edits),
+        "// keep\n\nmenu(title='m'){\n    item(title='b')\n}\n"
+    );
+}
+
+#[test]
+fn delete_still_leaves_comment_above() {
+    let src = "// b\nitem(title='b')\n";
+    assert_eq!(apply_edits(src, &delete_entry(&entry_at(src, 0))), "// b\n");
+}
+
+#[test]
+fn move_with_comment_before_inline_sibling_does_not_comment_it_out() {
+    let src = "item(title='x') // note\nmenu(title='m'){ item(title='a') item(title='b') }\n";
+    let (root, _) = Root::parse(src);
+    let Entry::Menu(m) = root.entries().nth(1).unwrap() else {
+        panic!()
+    };
+    let edits = move_entry(&entry_at(src, 0), &Container::Menu(m), 1);
+    let out = apply_edits(src, &edits);
+    let (root, errs) = Root::parse(&out);
+    assert!(errs.is_empty(), "{out:?}");
+    let Entry::Menu(m) = root.entries().next().unwrap() else {
+        panic!()
+    };
+    let titles: Vec<_> = m
+        .body()
+        .iter()
+        .map(|e| match e {
+            Entry::Item(i) => i.prop("title").and_then(|p| p.value_text()).unwrap(),
+            _ => String::new(),
+        })
+        .collect();
+    assert_eq!(titles, ["'a'", "'x'", "'b'"], "{out:?}");
+    assert!(out.contains("// note"));
+}
+
+#[test]
+fn noop_moves_are_byte_exact() {
+    let src = "item(title='a')\nitem(title='b')   // t\nitem(title='c')\n";
+    for idx in [1, 2] {
+        assert!(move_entry(&entry_at(src, 1), &root_container(src), idx).is_empty());
+    }
+    let src = "item(title='a')\nitem(title='b')";
+    assert!(move_entry(&entry_at(src, 1), &root_container(src), 2).is_empty());
+    assert!(move_entry(&entry_at(src, 1), &root_container(src), 99).is_empty());
 }
