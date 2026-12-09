@@ -5,4 +5,4 @@ pub mod lexer;
 mod parser;
 
 pub use kind::{NssLang, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
-pub use parser::{Parse, SyntaxError, parse, parse_expression, parse_statements};
+pub use parser::{Parse, SyntaxError, is_unterminated, parse, parse_expression, parse_statements};

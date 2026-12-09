@@ -145,6 +145,44 @@ fn env_var_strings_are_expr() {
 }
 
 #[test]
+fn written_percent_reads_back_as_text() {
+    let new = FieldState::Literal(Literal::Text("50%".into()));
+    let out = write("item(title='a')", 0, "title", &new);
+    assert_eq!(out, "item(title=\"50%\")");
+    assert_eq!(state_of(&out, 0, "title"), new);
+}
+
+#[test]
+fn strings_rewriting_would_change_are_expr() {
+    // Editing rewrites the whole literal: an unterminated one would gain its closing quote, and
+    // a `/* … */` in a `'…'` or backtick string (which the evaluator drops) would be lost.
+    for (text, src) in [
+        ("item(title='abc", "'abc"),
+        ("item(title=`abc", "`abc"),
+        ("item(title=\"abc\\\"", "\"abc\\\""),
+        ("item(title='a/*c*/b')", "'a/*c*/b'"),
+        ("item(title=`a/*c*/b`)", "`a/*c*/b`"),
+    ] {
+        assert_eq!(
+            state_of(text, 0, "title"),
+            FieldState::Expr(src.into()),
+            "{text:?}"
+        );
+        assert_eq!(write(text, 0, "title", &state_of(text, 0, "title")), text);
+    }
+    // `"…"` keeps `/*` as text.
+    assert_eq!(
+        state_of("item(title=\"a/*c*/b\")", 0, "title"),
+        FieldState::Literal(Literal::Text("a/*c*/b".into()))
+    );
+    // A choice reads the same way.
+    assert_eq!(
+        state_of("item(vis='hidden/*x*/')", 0, "vis"),
+        FieldState::Expr("'hidden/*x*/'".into())
+    );
+}
+
+#[test]
 fn recognises_literal_kinds() {
     let text = "item(title='a' col=2 checked=3 admin=YES wait=0 pos=-1 image=\\uE0B4 \
                 type='file | ~drive' default=1.5)";

@@ -137,6 +137,39 @@ pub fn map_range(range: TextRange, edits: &[TextEdit]) -> Option<TextRange> {
     Some(TextRange::new(to_size(new_start)?, to_size(new_end)?))
 }
 
+/// One edit turning `old` into `new`: the span between their common prefix and suffix (never
+/// splitting a character). `None` when they are equal.
+pub fn diff_edit(old: &str, new: &str) -> Option<TextEdit> {
+    if old == new {
+        return None;
+    }
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let room = old.len().min(new.len()) - prefix;
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
+        suffix -= 1;
+    }
+    let size = |n: usize| TextSize::new(u32::try_from(n).unwrap_or(u32::MAX));
+    Some(TextEdit::new(
+        size(prefix),
+        size(old.len() - suffix),
+        &new[prefix..new.len() - suffix],
+    ))
+}
+
 /// The value to write for a property.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewValue {
@@ -417,8 +450,9 @@ pub fn string_literal(s: &str) -> String {
 /// Quote `s` with `preferred` when it can represent the text, otherwise fall
 /// back to the first style that can (`'`, backtick, `"`).
 pub fn string_literal_styled(s: &str, preferred: QuoteStyle) -> String {
-    // `'` and backtick strings strip `/* */` and expand `%ENV%`; be conservative.
-    let interpolates = s.contains("/*") || s.matches('%').count() >= 2;
+    // `'` and backtick strings strip `/* */` and expand `%ENV%`: any `%` counts, as it does for
+    // the evaluator and the form (which would read the string back as an expression).
+    let interpolates = s.contains("/*") || s.contains('%');
     let fits = |q: QuoteStyle| match q {
         QuoteStyle::Single => !interpolates && !s.contains('\''),
         QuoteStyle::Backtick => !interpolates && !s.contains('`'),

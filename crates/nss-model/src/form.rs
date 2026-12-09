@@ -11,7 +11,7 @@ use crate::edit::{
 };
 use crate::literal::{LiteralValue, literal_value, string_value};
 use crate::schema::prop_spec;
-use nss_syntax::{SyntaxKind, SyntaxNode};
+use nss_syntax::{SyntaxKind, SyntaxNode, is_unterminated};
 
 /// Form sections, displayed in declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -306,7 +306,7 @@ fn recognise(expr: &SyntaxNode, spec: &FieldSpec) -> Option<Literal> {
     }
 }
 
-/// A non-interpolated string literal: its value and quote style.
+/// A non-interpolated string literal that a rewrite would reproduce: its value and quote style.
 fn string_of(expr: &SyntaxNode) -> Option<(String, QuoteStyle)> {
     if expr.kind() != SyntaxKind::LITERAL {
         return None;
@@ -318,11 +318,16 @@ fn string_of(expr: &SyntaxNode) -> Option<(String, QuoteStyle)> {
         SyntaxKind::DQ_STRING => QuoteStyle::Double,
         _ => return None,
     };
-    // The evaluator expands `%NAME%` in `'…'` and backtick strings: that interpolates.
-    if quote != QuoteStyle::Double && tok.text().contains('%') {
+    let text = tok.text();
+    // The evaluator expands `%NAME%` in `'…'` and backtick strings: that interpolates. They also
+    // drop `/* … */`, which a rewrite of the value would lose; and a rewrite of an unterminated
+    // string would close it.
+    if (quote != QuoteStyle::Double && (text.contains('%') || text.contains("/*")))
+        || is_unterminated(tok.kind(), text)
+    {
         return None;
     }
-    Some((string_value(tok.text())?, quote))
+    Some((string_value(text)?, quote))
 }
 
 /// The non-trivia tokens below `expr`.

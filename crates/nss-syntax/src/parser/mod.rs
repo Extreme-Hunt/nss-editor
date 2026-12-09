@@ -69,6 +69,11 @@ fn parse_with(text: &str, body: impl FnOnce(&mut Parser)) -> (SyntaxNode, Vec<Sy
     (parse.syntax(), parse.errors)
 }
 
+/// Whether a comment or string token (its kind and text) is missing its closer.
+pub fn is_unterminated(kind: SyntaxKind, text: &str) -> bool {
+    unterminated(kind, text).is_some()
+}
+
 /// The error message for a comment or string token that is missing its closer.
 fn unterminated(kind: SyntaxKind, text: &str) -> Option<&'static str> {
     match kind {

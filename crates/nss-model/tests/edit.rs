@@ -206,6 +206,18 @@ fn multibyte_before_edit_point() {
 }
 
 #[test]
+fn diff_edit_is_minimal() {
+    let e = diff_edit("abcXdef", "abcYYdef").unwrap();
+    assert_eq!(e, te(3, 4, "YY"));
+    assert_eq!(diff_edit("same", "same"), None);
+    assert_eq!(diff_edit("ab", "aXb"), Some(te(1, 1, "X")));
+    assert_eq!(diff_edit("aXb", "ab"), Some(te(1, 2, "")));
+    // Never splits a character.
+    let e = diff_edit("aé", "aè").unwrap();
+    assert_eq!(apply_edits("aé", &[e]).unwrap(), "aè");
+}
+
+#[test]
 fn literal_quoting() {
     assert_eq!(string_literal("Open"), "'Open'");
     assert_eq!(string_literal("me@home"), "'me@@home'");
@@ -252,7 +264,13 @@ fn literal_avoids_comment_stripping_and_env_expansion() {
     assert_eq!(string_literal("a /* b */ c"), r#""a /* b */ c""#);
     assert_eq!(string_literal("see /* this"), r#""see /* this""#);
     assert_eq!(string_literal("100%done%"), r#""100%done%""#);
-    assert_eq!(string_literal("50%"), "'50%'");
+    // Any `%` in a `'…'` or backtick string reads as interpolation (the evaluator's rule), so a
+    // single one goes in `"…"` too.
+    assert_eq!(string_literal("50%"), r#""50%""#);
+    assert_eq!(
+        string_literal_styled("50%", QuoteStyle::Backtick),
+        r#""50%""#
+    );
     assert_eq!(
         string_literal_styled("a /* b", QuoteStyle::Backtick),
         r#""a /* b""#
