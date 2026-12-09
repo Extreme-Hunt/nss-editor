@@ -45,6 +45,40 @@ pub fn push_recent(dir: &Path, project: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(list)
 }
 
+/// Where the preview sits relative to the editor; saved in `settings.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreviewPos {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl PreviewPos {
+    pub const ALL: [PreviewPos; 4] = [
+        PreviewPos::Top,
+        PreviewPos::Bottom,
+        PreviewPos::Left,
+        PreviewPos::Right,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PreviewPos::Top => "Above the editor",
+            PreviewPos::Bottom => "Below the editor",
+            PreviewPos::Left => "Left of the editor",
+            PreviewPos::Right => "Right of the editor",
+        }
+    }
+
+    /// An unknown saved value is the default rather than a failure to read the settings.
+    fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PreviewPos, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(serde_json::from_value(value).unwrap_or_default())
+    }
+}
+
 const SETTINGS_FILE: &str = "settings.json";
 
 /// The user's saved choices, stored as `settings.json` next to `recent.json`.
@@ -56,6 +90,9 @@ pub struct Settings {
     /// What the preview draws behind the menu.
     #[serde(deserialize_with = "Backdrop::lenient")]
     pub preview_backdrop: Backdrop,
+    /// Which side of the editor the preview is docked to.
+    #[serde(deserialize_with = "PreviewPos::lenient")]
+    pub preview_pos: PreviewPos,
 }
 
 /// The saved settings. A missing or corrupt file gives the defaults.

@@ -17,7 +17,9 @@ use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
 use rowan::{Direction, TextRange, TextSize};
 
-use crate::config::{Backdrop, Settings, load_recent, load_settings, push_recent, save_settings};
+use crate::config::{
+    Backdrop, PreviewPos, Settings, load_recent, load_settings, push_recent, save_settings,
+};
 use crate::document::EditKind;
 use crate::fonts::{FontIndex, ShellFont, set_shell_font};
 use crate::highlight::Highlighter;
@@ -39,12 +41,18 @@ pub struct Selection {
     pub range: TextRange,
 }
 
+/// The preview's smallest size along the split, and what the editor keeps.
+const MIN_PREVIEW_WIDTH: f32 = 240.0;
+const MIN_PREVIEW_HEIGHT: f32 = 120.0;
+const MIN_EDITOR: f32 = 240.0;
+
 /// Which docked panels are shown (View menu).
 pub(crate) struct Panels {
     pub left: bool,
     pub right: bool,
     pub bottom: bool,
     pub preview: bool,
+    pub preview_pos: PreviewPos,
 }
 
 /// What the "unsaved changes" prompt is asked before.
@@ -162,6 +170,7 @@ pub struct App {
     pub(crate) highlighter: Highlighter,
     pub(crate) gutter: GutterCache,
     pub(crate) panels: Panels,
+    preview_rect: Option<egui::Rect>,
     /// The last error, shown in the status bar.
     pub(crate) status_error: Option<String>,
     /// The last failed save, shown in the status bar until a save succeeds.
@@ -243,11 +252,13 @@ impl App {
             owner_window: None,
             highlighter: Highlighter::default(),
             gutter: GutterCache::default(),
+            preview_rect: None,
             panels: Panels {
                 left: true,
                 right: true,
                 bottom: true,
                 preview: true,
+                preview_pos: settings.preview_pos,
             },
             status_error: None,
             save_error: None,
@@ -527,6 +538,27 @@ impl App {
                 self.status_error = Some(format!("Could not save the settings: {e}"));
             }
         }
+    }
+
+    /// Docks the preview to `pos` and saves the choice in `settings.json`.
+    pub fn set_preview_pos(&mut self, pos: PreviewPos) {
+        self.panels.preview_pos = pos;
+        if let Some(dir) = &self.config_dir {
+            let mut settings = load_settings(dir);
+            settings.preview_pos = pos;
+            if let Err(e) = save_settings(dir, &settings) {
+                self.status_error = Some(format!("Could not save the settings: {e}"));
+            }
+        }
+    }
+
+    /// Where the preview panel was drawn last frame; `None` when it is hidden.
+    pub fn preview_rect(&self) -> Option<egui::Rect> {
+        self.preview_rect
+    }
+
+    pub fn preview_pos(&self) -> PreviewPos {
+        self.panels.preview_pos
     }
 
     pub fn backdrop(&self) -> &Backdrop {
@@ -1096,12 +1128,9 @@ impl App {
                 .show(ui, |ui| ui::inspector::show(self, ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
+            self.preview_rect = None;
             if self.panels.preview && self.ws.is_some() {
-                egui::Panel::top("preview_panel")
-                    .resizable(true)
-                    .default_size(380.0)
-                    .min_size(120.0)
-                    .show(ui, |ui| ui::preview::show(self, ui));
+                self.show_preview_panel(ui);
             }
             ui::tabs::show(self, ui);
             ui::editor::show(self, ui, now);
@@ -1124,6 +1153,33 @@ impl App {
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
             ctx.request_repaint_after(REFRESH_DELAY);
         }
+    }
+
+    /// The preview, docked to the chosen side of the central area. Each side has its own panel
+    /// id, so egui remembers one size per orientation. The editor keeps `MIN_EDITOR` along the
+    /// split axis; in a window too small for both, the preview keeps its minimum.
+    fn show_preview_panel(&mut self, ui: &mut egui::Ui) {
+        let pos = self.panels.preview_pos;
+        let area = ui.available_size();
+        let (min, default, along): (f32, f32, f32) = match pos {
+            PreviewPos::Top | PreviewPos::Bottom => (MIN_PREVIEW_HEIGHT, 380.0, area.y),
+            PreviewPos::Left | PreviewPos::Right => (MIN_PREVIEW_WIDTH, 420.0, area.x),
+        };
+        let max = (along - MIN_EDITOR).max(min);
+        let panel = |id: &'static str, side: fn(&'static str) -> egui::Panel| {
+            side(id)
+                .resizable(true)
+                .default_size(default.clamp(min, max))
+                .size_range(min..=max)
+        };
+        let body = |ui: &mut egui::Ui| ui::preview::show(self, ui);
+        let shown = match pos {
+            PreviewPos::Top => panel("preview_panel_top", egui::Panel::top).show(ui, body),
+            PreviewPos::Bottom => panel("preview_panel_bottom", egui::Panel::bottom).show(ui, body),
+            PreviewPos::Left => panel("preview_panel_left", egui::Panel::left).show(ui, body),
+            PreviewPos::Right => panel("preview_panel_right", egui::Panel::right).show(ui, body),
+        };
+        self.preview_rect = Some(shown.response.rect);
     }
 
     /// A reload from disk replaced a document's text behind the app's back: the selection and

@@ -5,6 +5,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::app::App;
+use crate::config::PreviewPos;
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
 use crate::ui::{apply, install_folder, reload, switch_back};
@@ -31,6 +32,15 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.panels.right, "Inspector panel");
                 ui.checkbox(&mut app.panels.bottom, "Problems panel");
                 ui.checkbox(&mut app.panels.preview, "Preview");
+                ui.menu_button("Preview position", |ui| {
+                    for pos in PreviewPos::ALL {
+                        let current = app.preview_pos();
+                        if ui.radio(current == pos, pos.label()).clicked() {
+                            app.set_preview_pos(pos);
+                            ui.close();
+                        }
+                    }
+                });
                 ui.separator();
                 // The group's form or list in the inspector, as its outline group shows it.
                 for (label, section) in [
