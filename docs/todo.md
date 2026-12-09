@@ -66,10 +66,16 @@ document is written when the previous plan is done, so it can build on the real 
   - Backups of real files.
   - Reload Shell (Ctrl+right-click or `shell.exe -restart`).
   - Surfacing `shell.log` errors.
+- [ ] **Plan 7: Preview fidelity and backdrops** ([plan](plans/2026-12-09-plan-7-preview-fidelity.md))
+  - Font faces by weight; Shell's own glyph font from `shell.dll`; icons from `inherit`, commands
+    and packages.
+  - Windows 11 item tables, `this.count`, default position; Shift-only items; Windows version and
+    mouse buttons in the scenario bar.
+  - Preview backdrops (dark, light, checkered, image, wallpaper) and translucency.
 
 ## Current
 
-Plans 1–6 are **done** (2026-12-09).
+Plans 1–6 are **done** (2026-12-09). Plan 7 (preview fidelity) is written and **awaiting review**.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
