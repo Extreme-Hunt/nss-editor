@@ -1,5 +1,6 @@
 //! The recent-projects list and the settings, persisted as JSON in the app's config folder.
 
+use nss_model::format::Indent;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -79,6 +80,51 @@ impl PreviewPos {
     }
 }
 
+/// The indent "Format document" uses; saved in `settings.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IndentSetting {
+    /// The file's own indent unit.
+    #[default]
+    Detect,
+    Tabs,
+    Spaces2,
+    Spaces4,
+}
+
+impl IndentSetting {
+    pub const ALL: [IndentSetting; 4] = [
+        IndentSetting::Detect,
+        IndentSetting::Tabs,
+        IndentSetting::Spaces2,
+        IndentSetting::Spaces4,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            IndentSetting::Detect => "Detect",
+            IndentSetting::Tabs => "Tabs",
+            IndentSetting::Spaces2 => "2 spaces",
+            IndentSetting::Spaces4 => "4 spaces",
+        }
+    }
+
+    /// The formatter's indent for this choice.
+    pub fn indent(self) -> Indent {
+        match self {
+            IndentSetting::Detect => Indent::Detect,
+            IndentSetting::Tabs => Indent::Tabs,
+            IndentSetting::Spaces2 => Indent::Spaces(2),
+            IndentSetting::Spaces4 => Indent::Spaces(4),
+        }
+    }
+
+    /// An unknown saved value is the default rather than a failure to read the settings.
+    fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndentSetting, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(serde_json::from_value(value).unwrap_or_default())
+    }
+}
+
 const SETTINGS_FILE: &str = "settings.json";
 
 /// The user's saved choices, stored as `settings.json` next to `recent.json`.
@@ -93,6 +139,11 @@ pub struct Settings {
     /// Which side of the editor the preview is docked to.
     #[serde(deserialize_with = "PreviewPos::lenient")]
     pub preview_pos: PreviewPos,
+    /// Saving formats the file first (off by default).
+    pub format_on_save: bool,
+    /// The indent formatting uses.
+    #[serde(deserialize_with = "IndentSetting::lenient")]
+    pub indent: IndentSetting,
 }
 
 /// The saved settings. A missing or corrupt file gives the defaults.

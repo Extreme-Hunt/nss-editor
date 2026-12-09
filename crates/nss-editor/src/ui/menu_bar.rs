@@ -5,7 +5,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::app::App;
-use crate::config::PreviewPos;
+use crate::config::{IndentSetting, PreviewPos};
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
 use crate::ui::{apply, install_folder, reload, switch_back};
@@ -114,6 +114,31 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
     {
         app.redo(now);
     }
+    ui.separator();
+    let format = egui::Button::new("Format document").shortcut_text("Shift+Alt+F");
+    if ui.add_enabled(has_doc, format).clicked() {
+        app.format_document();
+    }
+    let format_all = egui::Button::new("Format all project files");
+    if ui
+        .add_enabled(app.ws.is_some(), format_all)
+        .on_hover_text("Files with unsaved changes are formatted in the editor; others are saved")
+        .clicked()
+    {
+        app.format_all();
+    }
+    let mut on_save = app.format_on_save();
+    if ui.checkbox(&mut on_save, "Format on save").changed() {
+        app.set_format_on_save(on_save);
+    }
+    ui.menu_button("Indent", |ui| {
+        for indent in IndentSetting::ALL {
+            if ui.radio(app.indent() == indent, indent.label()).clicked() {
+                app.set_indent(indent);
+                ui.close();
+            }
+        }
+    });
     ui.separator();
     let has_entry = app.current_entry().is_some();
     let delete = egui::Button::new("Delete entry").shortcut_text("Del");

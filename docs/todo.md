@@ -72,15 +72,37 @@ document is written when the previous plan is done, so it can build on the real 
   - Windows 11 item tables, `this.count`, default position; Shift-only items; Windows version and
     mouse buttons in the scenario bar.
   - Preview backdrops (dark, light, checkered, image, wallpaper) and translucency.
-- [ ] **Plan 8: Code editor polish, preview layout and formatting** ([plan](plans/2026-12-09-plan-8-editor-polish.md))
+- [x] **Plan 8: Code editor polish, preview layout and formatting** ([plan](plans/2026-12-09-plan-8-editor-polish.md))
   - Line numbers always shown, current line, bracket match, problem markers.
   - Preview above, below, left or right of the editor.
   - Whitespace-only formatter: Format document (Shift+Alt+F), optional format on save.
 
 ## Current
 
-Plans 1–7 are **done** (2026-12-09). Plan 8 (editor polish) is approved and next.
+Plans 1–8 are **done** (2026-12-09).
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
+- **Editor (Plan 8):** the editor always shows line numbers, highlights the current line and the
+  bracket matching the one at the caret, and marks lines with an error or warning in the gutter
+  (click a marker to select the problem). View → "Preview position" docks the preview above,
+  below, left or right of the editor (default above); the choice is saved in `settings.json`.
+  Edit → "Format document" (Shift+Alt+F) formats the open file as one undo step; Edit → "Format
+  all project files" formats every `.nss` file of the project: files with unsaved changes are
+  formatted in the editor and stay unsaved, the others are formatted and saved. A file with
+  parse errors is never formatted (the status bar says how many errors to fix). The Edit menu
+  also has "Format on save" (off by default) and "Indent": Detect (the file's own), Tabs, 2
+  spaces or 4 spaces; both are saved in `settings.json`.
+  - **House style** (there is no official `.nss` standard, D1; formatting changes whitespace
+    only and never reflows a line, D2):
+    1. Indent each line by block depth (`{…}`, and `[…]`/`(…)` that span lines).
+    2. Lines inside a multi-line string or comment keep their text exactly.
+    3. No trailing whitespace; at most one blank line in a row; none right after `{` or right
+       before `}`.
+    4. Between `item(...)`/`menu(...)` properties one space; none after `(` or before `)`; `=`
+       spacing is kept as written.
+    5. No line breaks are inserted or joined (except removed blank lines); long lines are never
+       reflowed.
+    6. Line endings and the final newline (or its absence) stay as the file has them.
+  - The preview stays above the editor by default; the chosen position is remembered (D3).
 - **Preview fidelity (Plan 7):** the preview uses the font face for `font.weight`, Shell's own
   glyph font from the install's `shell.dll`, icons from `inherit`, commands and packages, the
   Windows 11 item tables, and Shift-only items. The scenario bar has the Windows version, the
@@ -91,7 +113,7 @@ Plans 1–7 are **done** (2026-12-09). Plan 8 (editor polish) is approved and ne
   and the live blur of other windows are not reproduced. The choice is saved in `settings.json`.
   A missing or unreadable image (or no wallpaper image) falls back to Checkered with a note
   beside the selector.
-- **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
+- **Using the preview:** the preview panel shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
   `.nss-editor/scenarios.toml`). Hover a submenu to open it; click a row to jump to its source.
   The outline greys entries the scenario hides (tooltip: the reason) and marks undetermined ones
