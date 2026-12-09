@@ -9,7 +9,7 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
-use nss_model::ast::entry_at;
+use nss_model::locate::entry_at;
 use nss_model::templates::NewEntry;
 use rowan::TextSize;
 

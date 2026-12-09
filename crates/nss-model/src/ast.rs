@@ -3,7 +3,6 @@
 use crate::aliases::canonical_prop;
 use crate::literal::string_value;
 use nss_syntax::{SyntaxError, SyntaxKind, SyntaxNode, parse};
-use rowan::TextSize;
 use std::borrow::Cow;
 
 /// A typed wrapper around a [`SyntaxNode`] of a specific kind.
@@ -127,35 +126,6 @@ impl Entry {
             Entry::ImageDecl(_) => "image",
             Entry::Import(_) => "import",
             Entry::Error(_) => "error",
-        }
-    }
-}
-
-/// The deepest entry with `start <= offset <= end` (end inclusive), so a caret just after an
-/// entry still selects it. Where one sibling ends at `offset` and the next starts there, the
-/// one starting at `offset` wins.
-pub fn entry_at(root: &Root, offset: TextSize) -> Option<Entry> {
-    let mut found = None;
-    let mut node = root.0.clone();
-    loop {
-        let mut candidates = Vec::new();
-        collect_entries(&node, &mut candidates);
-        let hit = candidates
-            .into_iter()
-            .filter(|e| e.syntax().text_range().contains_inclusive(offset))
-            .max_by_key(|e| e.syntax().text_range().start() == offset);
-        let Some(hit) = hit else { return found };
-        node = hit.syntax().clone();
-        found = Some(hit);
-    }
-}
-
-/// The entries directly below `node`, looking through non-entry nodes (bodies, blocks, values).
-fn collect_entries(node: &SyntaxNode, out: &mut Vec<Entry>) {
-    for child in node.children() {
-        match Entry::cast(child.clone()) {
-            Some(e) => out.push(e),
-            None => collect_entries(&child, out),
         }
     }
 }

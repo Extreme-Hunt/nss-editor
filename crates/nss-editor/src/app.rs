@@ -8,20 +8,20 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
-use nss_model::ast::entry_at;
 use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit, map_range};
 use nss_model::edit_entries::{Container, FileMove, allowed_in, delete_entry, insert_entry};
 use nss_model::imports::{import_lines, set_import_enabled};
+use nss_model::locate::{container_holding, entry_at};
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
-use nss_syntax::SyntaxKind;
 use rowan::{Direction, TextRange, TextSize};
 
 use crate::document::EditKind;
 use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
-use crate::preview_state::{FontsPending, PreviewState};
+use crate::preview_cache::FontsPending;
+use crate::preview_state::PreviewState;
 use crate::recent::{load_recent, push_recent};
 use crate::ui;
 use crate::watcher::{Watcher, watch_dirs};
@@ -980,33 +980,9 @@ fn placement_point(
             let c = Container::Menu(m.clone());
             allowed_in(name, &c).then(|| (c, m.body().len()))
         }
-        (Placement::After, Some(e)) => {
-            let parent = e.syntax().parent();
-            let own = match parent.as_ref().map(|p| p.kind()) {
-                Some(SyntaxKind::ROOT) => Some((
-                    Container::Root(root.clone()),
-                    root.entries().collect::<Vec<_>>(),
-                )),
-                Some(SyntaxKind::MENU_BODY) => parent
-                    .and_then(|p| p.parent())
-                    .and_then(Entry::cast)
-                    .and_then(|m| match m {
-                        Entry::Menu(m) => {
-                            let body = m.body();
-                            Some((Container::Menu(m), body))
-                        }
-                        _ => None,
-                    }),
-                _ => None,
-            };
-            own.filter(|(c, _)| allowed_in(name, c))
-                .and_then(|(c, all)| {
-                    let i = all
-                        .iter()
-                        .position(|x| x.syntax().text_range() == e.syntax().text_range())?;
-                    Some((c, i + 1))
-                })
-        }
+        (Placement::After, Some(e)) => container_holding(&e)
+            .filter(|(c, _)| allowed_in(name, c))
+            .map(|(c, i)| (c, i + 1)),
         _ => None,
     };
     fitted.unwrap_or_else(|| insertion_point(root, at, kind))

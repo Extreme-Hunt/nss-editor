@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use nss_model::Entry;
-use nss_model::ast::{AstNode, entry_at};
+use nss_model::ast::AstNode;
 use nss_model::form::{Section, fields_for};
 use nss_model::imports::import_lines;
+use nss_model::locate::entry_starting_at;
 use nss_model::outline::entry_label;
 use nss_preview::Explain;
 use rowan::{TextRange, TextSize};
@@ -332,7 +333,7 @@ fn refreshed_entry(app: &mut App, file: &Path, start: TextSize) -> Option<Entry>
         return None;
     }
     let root = ws.parsed(file)?;
-    entry_at(&root, start).filter(|e| e.syntax().text_range().start() == start)
+    entry_starting_at(&root, start)
 }
 
 /// "In the preview": whether the entry is in the menu for the current scenario, and why.

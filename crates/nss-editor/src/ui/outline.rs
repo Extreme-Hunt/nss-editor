@@ -8,13 +8,12 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, Pos2, Sense, collapsing_header::CollapsingState};
-use nss_model::ast::entry_at;
+use nss_model::Entry;
 use nss_model::imports::{ImportLine, import_lines};
+use nss_model::locate::{container_holding, entry_starting_at};
 use nss_model::outline::{OutlineKind, OutlineNode};
 use nss_model::templates::NewEntry;
-use nss_model::{AstNode, Entry, Menu};
 use nss_preview::{Dragged, DropTarget, SourceRef};
-use nss_syntax::SyntaxKind;
 
 use crate::app::{App, OutlineMode, Selection};
 use crate::preview_state::PreviewState;
@@ -208,25 +207,17 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 /// The outline slot as `move_entry` counts it, from the parse the outline was made from.
 fn drop_target(app: &mut App, row: &Selection, place: SlotPlace) -> Option<DropTarget> {
     let root = app.ws.as_mut()?.parsed(&row.file)?;
-    let entry =
-        entry_at(&root, row.range.start()).filter(|e| e.syntax().text_range() == row.range)?;
+    let entry = entry_starting_at(&root, row.range.start())
+        .filter(|e| e.syntax().text_range() == row.range)?;
     let (menu_start, index) = match (place, &entry) {
         (SlotPlace::Into, Entry::Menu(m)) => (Some(row.range.start()), m.body().len()),
         (SlotPlace::Into, _) => return None,
         (SlotPlace::Before | SlotPlace::After, _) => {
-            let parent = entry.syntax().parent()?;
-            let (start, siblings) = match parent.kind() {
-                SyntaxKind::ROOT => (None, root.entries().collect::<Vec<_>>()),
-                SyntaxKind::MENU_BODY => {
-                    let m = Menu::cast(parent.parent()?)?;
-                    (Some(m.syntax().text_range().start()), m.body())
-                }
-                _ => return None,
-            };
-            let own = siblings
-                .iter()
-                .position(|e| e.syntax().text_range() == row.range)?;
-            (start, own + usize::from(place == SlotPlace::After))
+            let (container, own) = container_holding(&entry)?;
+            (
+                container.menu_start(),
+                own + usize::from(place == SlotPlace::After),
+            )
         }
     };
     Some(DropTarget::Source {

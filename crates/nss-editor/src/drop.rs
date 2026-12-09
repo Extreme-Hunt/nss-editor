@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use nss_model::ast::entry_at;
 use nss_model::edit::{
     QuoteStyle, TextEdit, apply_edits, diff_edit, preferred_quote, string_literal_styled,
 };
@@ -14,6 +13,7 @@ use nss_model::form::{
     FieldSpec, FieldState, Literal, field_edits, field_state, fields_for, preferred_choice_style,
     render_literal,
 };
+use nss_model::locate::entry_starting_at;
 use nss_model::project::key_of;
 use nss_model::{AstNode, Entry, Root};
 use nss_preview::{
@@ -244,7 +244,7 @@ impl App {
             } if key_of(&from.file) == key_of(&file) => {
                 let mut result = Err(FILE_CHANGED.to_string());
                 self.edit_file(&file, EditKind::Other, |root| {
-                    let Some((e, c)) = entry_starting(root, from.range.start())
+                    let Some((e, c)) = entry_starting_at(root, from.range.start())
                         .zip(container_in(root, menu_start))
                     else {
                         return Vec::new();
@@ -278,7 +278,7 @@ impl App {
                 };
                 let (source, target) = (root_of(&from.file)?, root_of(&file)?);
                 let (Some(e), Some(c)) = (
-                    entry_starting(&source, from.range.start()),
+                    entry_starting_at(&source, from.range.start()),
                     container_in(&target, menu_start),
                 ) else {
                     return Err(FILE_CHANGED.into());
@@ -341,16 +341,11 @@ impl App {
     }
 }
 
-/// The entry starting exactly at `start`.
-fn entry_starting(root: &Root, start: TextSize) -> Option<Entry> {
-    entry_at(root, start).filter(|e| e.syntax().text_range().start() == start)
-}
-
 /// The root (`menu_start` `None`) or the menu starting at `menu_start`.
 fn container_in(root: &Root, menu_start: Option<TextSize>) -> Option<Container> {
     match menu_start {
         None => Some(Container::Root(root.clone())),
-        Some(s) => match entry_starting(root, s)? {
+        Some(s) => match entry_starting_at(root, s)? {
             Entry::Menu(m) => Some(Container::Menu(m)),
             _ => None,
         },
@@ -426,7 +421,7 @@ fn placement_edits(
     menu: &DropPlace,
     pos: &DropPlace,
 ) -> Vec<TextEdit> {
-    let Some(entry) = entry_starting(root, start) else {
+    let Some(entry) = entry_starting_at(root, start) else {
         return Vec::new();
     };
     let menu_edits = placement_field(root, &entry, "menu", menu);
@@ -438,7 +433,7 @@ fn placement_edits(
         return Vec::new();
     };
     let next = Root::parse(&step).0;
-    let Some(entry) = entry_starting(&next, start) else {
+    let Some(entry) = entry_starting_at(&next, start) else {
         return Vec::new();
     };
     let pos_edits = placement_field(&next, &entry, "pos", pos);

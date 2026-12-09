@@ -4,6 +4,7 @@ mod drop;
 pub mod fonts;
 pub mod highlight;
 pub mod icons;
+pub(crate) mod preview_cache;
 pub mod preview_state;
 #[cfg(windows)]
 pub mod real_system;

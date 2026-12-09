@@ -9,7 +9,7 @@ use common::*;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::Selection;
-use nss_model::ast::entry_at;
+use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
 use rowan::TextSize;
 

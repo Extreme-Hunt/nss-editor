@@ -1,9 +1,9 @@
 //! Starter text for new entries and where in the file they go.
 
-use crate::ast::{AstNode, Entry, Root, entry_at};
+use crate::ast::{AstNode, Entry, Root};
 use crate::edit::{preferred_quote, string_literal_styled};
 use crate::edit_entries::{Container, allowed_in};
-use nss_syntax::SyntaxKind;
+use crate::locate::{container_holding, entry_at};
 use rowan::TextSize;
 
 /// The kinds of entry the editor can add.
@@ -82,29 +82,6 @@ pub fn entry_template(kind: NewEntry, root: &Root) -> String {
     }
 }
 
-/// Position of `entry` among `siblings`, by source range.
-fn index_of(siblings: &[Entry], entry: &Entry) -> Option<usize> {
-    siblings
-        .iter()
-        .position(|x| x.syntax().text_range() == entry.syntax().text_range())
-}
-
-/// The container `entry` sits directly in, when that is the root or a menu body, with its entries.
-fn own_container(root: &Root, entry: &Entry) -> Option<(Container, Vec<Entry>)> {
-    let parent = entry.syntax().parent()?;
-    match parent.kind() {
-        SyntaxKind::ROOT => Some((Container::Root(root.clone()), root.entries().collect())),
-        SyntaxKind::MENU_BODY => match Entry::cast(parent.parent()?)? {
-            Entry::Menu(m) => {
-                let body = m.body();
-                Some((Container::Menu(m), body))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Where a new entry of `kind` goes when `at` is the caret or selection: the container and the
 /// index to pass to `insert_entry`.
 ///
@@ -125,9 +102,8 @@ pub fn insertion_point(root: &Root, at: Option<TextSize>, kind: NewEntry) -> (Co
             return (c, n);
         }
     }
-    if let Some((c, siblings)) = own_container(root, &entry)
+    if let Some((c, i)) = container_holding(&entry)
         && allowed_in(name, &c)
-        && let Some(i) = index_of(&siblings, &entry)
     {
         return (c, i + 1);
     }
@@ -136,9 +112,9 @@ pub fn insertion_point(root: &Root, at: Option<TextSize>, kind: NewEntry) -> (Co
         .ancestors()
         .filter_map(Entry::cast)
         .last()
-        .and_then(|a| index_of(&top, &a));
+        .and_then(|a| container_holding(&a));
     match ancestor {
-        Some(i) => (Container::Root(root.clone()), i + 1),
+        Some((_, i)) => (Container::Root(root.clone()), i + 1),
         None => end_of_root(),
     }
 }

@@ -28,7 +28,9 @@ use nss_preview::{PreviewEnv, ResolvedTheme};
 use crate::app::{App, Selection};
 use crate::fonts::{FontIndex, ensure_font, font_retry, take_gave_up};
 use crate::icons::{IconCache, builtin_glyph};
-use crate::preview_state::{FontsPending, LayoutKey, PreviewState, node_at};
+use crate::preview_cache::FontsPending;
+use crate::preview_cache::node_at;
+use crate::preview_state::{LayoutKey, PreviewState};
 use crate::ui::scenario_bar;
 use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, row_menu};
 

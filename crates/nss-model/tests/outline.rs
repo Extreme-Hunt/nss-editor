@@ -212,6 +212,6 @@ fn entry_label_matches_outline_label() {
     }
     // Nested: the item inside the menu.
     let at = text.find("item").unwrap();
-    let item = nss_model::ast::entry_at(&root, (at as u32).into()).unwrap();
+    let item = nss_model::locate::entry_at(&root, (at as u32).into()).unwrap();
     assert_eq!(entry_label(&item), "git");
 }

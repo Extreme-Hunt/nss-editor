@@ -12,7 +12,7 @@ use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_eval::Rgba;
-use nss_model::ast::entry_at;
+use nss_model::locate::entry_at;
 use rowan::TextSize;
 
 const MOCHA: &str = "themes/catppuccin-mocha-blue.nss";

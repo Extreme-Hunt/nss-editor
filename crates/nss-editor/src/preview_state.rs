@@ -2,23 +2,24 @@
 //! and which submenus are open. Building is gated on the workspace's refresh generation, so it
 //! happens after a refresh or a scenario change, never per frame.
 
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nss_eval::{MemoSystem, Scenario, System, Value, load_scenarios, save_scenarios};
+use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenarios};
 use nss_model::flatten_project;
 use nss_model::literal::{LiteralValue, literal_value};
 use nss_preview::{
-    BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuNode, MenuTree, NodeKind,
-    NodePath, PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, field_value,
-    icon_source, resolve_theme,
+    BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
+    PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme,
 };
 use nss_syntax::SyntaxNode;
 
 use crate::app::Selection;
-use crate::workspace::{Workspace, norm};
+use crate::preview_cache::{
+    BuildMarks, BuildView, ExplainCache, PreviewCache, chain_to, find_source, mark_key, node_at,
+};
+use crate::workspace::Workspace;
 
 /// Submenu hover delay when the project sets no `settings.showdelay`.
 pub const DEFAULT_SHOW_DELAY: Duration = Duration::from_millis(200);
@@ -70,65 +71,12 @@ pub struct PreviewState {
     extra_notes: Vec<String>,
     /// The "Save scenario as…" name prompt, while shown.
     pub(crate) save_name: Option<String>,
-    /// What the outline marks, by entry (normalised file, range start); rebuilt with the tree.
-    marks: HashMap<(String, u32), Mark>,
-    /// The user's hidden menus (normalised file, range, reason for the entries inside them).
-    hidden_menus: Vec<(String, rowan::TextRange, String)>,
+    /// What the outline marks, by entry; rebuilt with the tree.
+    marks: BuildMarks,
     /// `explain` for the inspector's entry, kept until the selection or the tree changes.
-    explained: Option<ExplainKey>,
+    explained: ExplainCache,
     /// The inspector's evaluated fields and icons, for the current build only.
-    fields: HashMap<FieldKey, Option<FieldValue>>,
-    icons: HashMap<FieldKey, Option<IconSource>>,
-    /// How many fields and icons were evaluated (cache misses).
-    field_evaluations: u64,
-}
-
-/// (entry: normalised file, range start), canonical field name.
-type FieldKey = ((String, u32), String);
-
-type ExplainKey = ((String, u32), u64, Option<Explain>);
-
-/// How the outline shows an entry of the current tree.
-#[derive(Debug, Default)]
-struct Mark {
-    /// Why the entry is left out of the menu.
-    hidden: Option<String>,
-    /// Why the entry's expressions could not be decided (it is shown).
-    undetermined: Vec<String>,
-}
-
-fn mark_key(file: &Path, start: rowan::TextSize) -> (String, u32) {
-    (norm(file), u32::from(start))
-}
-
-/// The same rule as [`nss_preview::explain`]: the first entry with a source, depth first, and a
-/// shown node wins over a hidden one, so the outline and the inspector agree.
-fn index_marks(tree: &MenuTree) -> HashMap<(String, u32), Mark> {
-    fn walk(nodes: &[MenuNode], marks: &mut HashMap<(String, u32), Mark>) {
-        for n in nodes {
-            if let Some(s) = &n.source {
-                marks
-                    .entry(mark_key(&s.file, s.range.start()))
-                    .or_insert_with(|| Mark {
-                        hidden: None,
-                        undetermined: n.undetermined.clone(),
-                    });
-            }
-            walk(&n.children, marks);
-        }
-    }
-    let mut marks = HashMap::new();
-    walk(&tree.root, &mut marks);
-    // A system item hidden by a rule is counted under the rule; the rule itself is not hidden.
-    for h in tree.hidden.iter().filter(|h| h.sys_id.is_none()) {
-        marks
-            .entry(mark_key(&h.source.file, h.source.range.start()))
-            .or_insert_with(|| Mark {
-                hidden: Some(h.reason.clone()),
-                undetermined: Vec::new(),
-            });
-    }
-    marks
+    cache: PreviewCache,
 }
 
 /// What a laid-out [`DrawList`] depends on besides the tree.
@@ -180,59 +128,32 @@ impl PreviewState {
             selected: None,
             extra_notes: Vec::new(),
             save_name: None,
-            marks: HashMap::new(),
-            hidden_menus: Vec::new(),
-            explained: None,
-            fields: HashMap::new(),
-            icons: HashMap::new(),
-            field_evaluations: 0,
+            marks: BuildMarks::default(),
+            explained: ExplainCache::default(),
+            cache: PreviewCache::default(),
         }
     }
 
     /// Why the entry at `file`/`range` is left out of the current menu. An entry the tree has no
     /// trace of, inside a hidden menu, is left out with it (as the inspector says).
     pub fn hidden_reason(&self, file: &Path, range: rowan::TextRange) -> Option<&str> {
-        let key = mark_key(file, range.start());
-        if let Some(mark) = self.marks.get(&key) {
-            return mark.hidden.as_deref();
-        }
-        self.hidden_menus
-            .iter()
-            .find(|(f, r, _)| *f == key.0 && r.contains_inclusive(range.start()))
-            .map(|(_, _, why)| why.as_str())
+        self.marks.hidden_reason(file, range)
     }
 
     /// Why the shown entry's expressions could not be decided (empty when they could).
     pub fn undetermined_reasons(&self, file: &Path, range: rowan::TextRange) -> &[String] {
-        self.marks
-            .get(&mark_key(file, range.start()))
-            .map_or(&[], |m| &m.undetermined)
+        self.marks.undetermined_reasons(file, range)
     }
 
     /// The tree's account of the entry at `source`, cached per entry and build.
     pub fn explain(&mut self, file: &Path, range: rowan::TextRange) -> Option<&Explain> {
-        let key = mark_key(file, range.start());
-        let stale = self
-            .explained
-            .as_ref()
-            .is_none_or(|(k, built, _)| *k != key || *built != self.rebuilds);
-        if stale {
-            let source = nss_preview::SourceRef {
-                file: file.to_path_buf(),
-                range,
-            };
-            let found = self
-                .tree
-                .as_ref()
-                .and_then(|t| nss_preview::explain(t, &source));
-            self.explained = Some((key, self.rebuilds, found));
-        }
-        self.explained.as_ref()?.2.as_ref()
+        self.explained
+            .lookup(self.tree.as_ref(), self.rebuilds, file, range)
     }
 
     /// How many inspector field values and icons were evaluated (cache misses).
     pub fn field_evaluations(&self) -> u64 {
-        self.field_evaluations
+        self.cache.evaluations()
     }
 
     /// What property `name` (canonical) of the entry at `file`/`range` evaluates to in the
@@ -248,22 +169,12 @@ impl PreviewState {
         expr: &SyntaxNode,
     ) -> Option<FieldValue> {
         let key = (mark_key(file, range.start()), name.to_string());
-        if let Some(hit) = self.fields.get(&key) {
-            return hit.clone();
-        }
         let source = SourceRef {
             file: file.to_path_buf(),
             range,
         };
-        let value = self.with_env(system, |tree, env| {
-            catch_unwind(AssertUnwindSafe(|| {
-                field_value(tree, env, &source, name, expr)
-            }))
-            .unwrap_or_else(|_| FieldValue::CantEvaluate("the evaluation failed".into()))
-        });
-        self.field_evaluations += 1;
-        self.fields.insert(key, value.clone());
-        value
+        let (build, cache) = self.build_and_cache();
+        cache.field_value(build.as_ref(), system, key, &source, expr)
     }
 
     /// The icon the entry at `file`/`range` shows: for an image declaration (`decl` is its
@@ -279,51 +190,35 @@ impl PreviewState {
             mark_key(file, range.start()),
             decl.unwrap_or_default().to_string(),
         );
-        if let Some(hit) = self.icons.get(&key) {
-            return hit.clone();
-        }
         let source = SourceRef {
             file: file.to_path_buf(),
             range,
         };
-        let icon = self
-            .with_env(system, |tree, env| {
-                catch_unwind(AssertUnwindSafe(|| {
-                    let value = match decl {
-                        Some(name) => tree.image_decl(name, env),
-                        None => shown_node(&tree.root, &source).and_then(|n| n.image.clone()),
-                    };
-                    match value {
-                        None | Some(Value::Null) => None,
-                        Some(v) => Some(icon_source(&v, &mut |n| tree.image_decl(n, env))),
-                    }
-                }))
-                .ok()
-                .flatten()
-            })
-            .flatten();
-        self.field_evaluations += 1;
-        self.icons.insert(key, icon.clone());
-        icon
+        let (build, cache) = self.build_and_cache();
+        cache.icon(build.as_ref(), system, key, &source, decl)
     }
 
-    /// Runs `f` with the tree and the environment it was built in (font checks answer false
-    /// while the build is provisional). `None` without a tree or theme.
-    fn with_env<R>(
-        &self,
-        system: &dyn System,
-        f: impl FnOnce(&MenuTree, &PreviewEnv) -> R,
-    ) -> Option<R> {
-        let (tree, theme) = (self.tree.as_ref()?, self.theme.as_ref()?);
-        let pending = FontsPending(system);
-        let system: &dyn System = if self.provisional { &pending } else { system };
-        let env = PreviewEnv {
-            scenario: self.scenario(),
-            system,
-            theme_dark: theme.dark,
-            image_colors: theme.image_colors,
+    /// The build to evaluate against (none without a tree or theme), and the cache to fill.
+    fn build_and_cache(&mut self) -> (Option<BuildView<'_>>, &mut PreviewCache) {
+        let Self {
+            tree,
+            theme,
+            scenarios,
+            current,
+            provisional,
+            cache,
+            ..
+        } = self;
+        let build = match (tree.as_ref(), theme.as_ref()) {
+            (Some(tree), Some(theme)) => Some(BuildView {
+                tree,
+                theme,
+                scenario: &scenarios[(*current).min(scenarios.len().saturating_sub(1))],
+                provisional: *provisional,
+            }),
+            _ => None,
         };
-        Some(f(tree, &env))
+        (build, cache)
     }
 
     /// How many times the tree has been built.
@@ -460,23 +355,13 @@ impl PreviewState {
         self.drawn = None;
         // `pinned_for` keeps its selection half; its build half no longer matches, so the next
         // sync re-derives the chain but only extends `open`, never replaces a hovered chain.
-        self.marks = index_marks(&tree);
-        self.hidden_menus = tree
-            .hidden
-            .iter()
-            .filter(|h| h.sys_id.is_none())
-            .map(|h| {
-                let why = format!("inside hidden menu '{}'", h.title);
-                (norm(&h.source.file), h.source.range, why)
-            })
-            .collect();
+        self.marks = BuildMarks::of(&tree);
         self.tree = Some(tree);
         self.theme = Some(theme);
         self.built_for = ws.generation();
         self.rebuilds += 1;
         // Evaluated fields belong to one build.
-        self.fields.clear();
-        self.icons.clear();
+        self.cache.clear();
         self.dirty = false;
         self.provisional = false;
     }
@@ -599,103 +484,6 @@ fn show_delay(project: &nss_model::project::Project) -> Duration {
         })
 }
 
-/// The node at `path` (empty: none).
-pub(crate) fn node_at<'a>(tree: &'a MenuTree, path: &NodePath) -> Option<&'a MenuNode> {
-    let (last, parents) = path.0.split_last()?;
-    let mut nodes = &tree.root;
-    for &i in parents {
-        nodes = &nodes.get(i)?.children;
-    }
-    nodes.get(*last)
-}
-
-/// The submenus to open to show the node at `path`: every enclosing menu that is not spliced
-/// inline (`expanded`), plus the node itself when it is a menu.
-pub(crate) fn chain_to(tree: &MenuTree, path: &NodePath) -> Vec<NodePath> {
-    let mut chain = Vec::new();
-    let mut nodes = &tree.root;
-    for (depth, &i) in path.0.iter().enumerate() {
-        let Some(node) = nodes.get(i) else { break };
-        if node.kind != NodeKind::Menu {
-            break;
-        }
-        if !node.expanded {
-            chain.push(NodePath(path.0[..=depth].to_vec()));
-        }
-        nodes = &node.children;
-    }
-    chain
-}
-
-/// The deepest node whose source contains the selection's start.
-fn find_source(tree: &MenuTree, sel: &Selection) -> Option<NodePath> {
-    fn walk(nodes: &[MenuNode], sel: &Selection, prefix: &mut Vec<usize>) -> Option<NodePath> {
-        for (i, node) in nodes.iter().enumerate() {
-            let hit = node.source.as_ref().is_some_and(|s| {
-                same_file(&s.file, &sel.file) && s.range.contains_inclusive(sel.range.start())
-            });
-            prefix.push(i);
-            if let Some(deeper) = walk(&node.children, sel, prefix) {
-                prefix.pop();
-                return Some(deeper);
-            }
-            if hit {
-                let found = NodePath(prefix.clone());
-                prefix.pop();
-                return Some(found);
-            }
-            prefix.pop();
-        }
-        None
-    }
-    walk(&tree.root, sel, &mut Vec::new())
-}
-
-/// The shown node of the entry at `source` (same file, same range start), depth first.
-fn shown_node<'t>(nodes: &'t [MenuNode], source: &SourceRef) -> Option<&'t MenuNode> {
-    nodes.iter().find_map(|n| {
-        let hit = n.source.as_ref().is_some_and(|s| {
-            same_file(&s.file, &source.file) && s.range.start() == source.range.start()
-        });
-        if hit {
-            Some(n)
-        } else {
-            shown_node(&n.children, source)
-        }
-    })
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || nss_model::project::key_of(a) == nss_model::project::key_of(b)
-}
-
-/// A [`System`] for builds while the font index is still loading: font checks answer false
-/// instead of blocking the UI thread on the scan. Everything else goes to `inner`.
-pub(crate) struct FontsPending<'a>(pub &'a dyn System);
-
-impl System for FontsPending<'_> {
-    fn path_exists(&self, p: &str) -> bool {
-        self.0.path_exists(p)
-    }
-    fn is_dir(&self, p: &str) -> bool {
-        self.0.is_dir(p)
-    }
-    fn attributes(&self, p: &str) -> Option<u32> {
-        self.0.attributes(p)
-    }
-    fn package_path(&self, name: &str) -> Option<String> {
-        self.0.package_path(name)
-    }
-    fn reg_get(&self, key: &str, value: &str) -> Option<Value> {
-        self.0.reg_get(key, value)
-    }
-    fn font_exists(&self, _family: &str) -> bool {
-        false
-    }
-    fn env(&self, name: &str) -> Option<String> {
-        self.0.env(name)
-    }
-    fn known_folder(&self, name: &str) -> Option<String> {
-        self.0.known_folder(name)
-    }
 }

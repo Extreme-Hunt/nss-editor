@@ -2,12 +2,13 @@
 //! and what it evaluates to. Mode switches and edits become minimal text edits.
 
 use eframe::egui::{self, Align, Button, Color32, Layout, RichText, UiBuilder};
-use nss_model::ast::{AstNode, PropValue, entry_at};
+use nss_model::ast::{AstNode, PropValue};
 use nss_model::edit::set_decl_value;
 use nss_model::form::{
     BoolStyle, FieldSpec, FieldState, Literal, Widget, field_edits, field_state,
     preferred_choice_style,
 };
+use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
 use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;

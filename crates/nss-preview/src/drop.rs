@@ -6,7 +6,9 @@ use crate::layout::NodePath;
 use crate::tree::{MenuNode, MenuTree, NodeKind, SourceRef, is_entry, same_file};
 use nss_model::edit_entries::{Container, allowed_in};
 use nss_model::project::{Project, key_of};
-use nss_model::{AstNode, Entry, Menu, Root, entry_at, string_value, walk_entries};
+use nss_model::{
+    AstNode, Entry, Root, container_holding, entry_starting_at, string_value, walk_entries,
+};
 use nss_syntax::SyntaxKind;
 use rowan::TextSize;
 use std::path::{Path, PathBuf};
@@ -158,41 +160,8 @@ fn stored_path(project: &Project, path: &Path) -> Option<PathBuf> {
 fn entry_of(project: &Project, src: &SourceRef) -> Option<(PathBuf, Entry)> {
     let file = project.file(&src.file)?;
     let root = Root::parse(&file.text).0;
-    let e = entry_at(&root, src.range.start())
-        .filter(|e| e.syntax().text_range().start() == src.range.start())?;
+    let e = entry_starting_at(&root, src.range.start())?;
     Some((file.path.clone(), e))
-}
-
-/// The root or menu body `e` is written in; `None` inside anything else (a section).
-fn container_of(e: &Entry) -> Option<Container> {
-    let parent = e.syntax().parent()?;
-    match parent.kind() {
-        SyntaxKind::ROOT => Root::cast(parent).map(Container::Root),
-        SyntaxKind::MENU_BODY => Menu::cast(parent.parent()?).map(Container::Menu),
-        _ => None,
-    }
-}
-
-fn entries(c: &Container) -> Vec<Entry> {
-    match c {
-        Container::Root(r) => r.entries().collect(),
-        Container::Menu(m) => m.body(),
-    }
-}
-
-/// `None` for the root, else the menu's start, as [`DropTarget::Source`] names containers.
-fn container_start(c: &Container) -> Option<TextSize> {
-    match c {
-        Container::Root(_) => None,
-        Container::Menu(m) => Some(m.syntax().text_range().start()),
-    }
-}
-
-fn index_in(c: &Container, e: &Entry) -> Option<usize> {
-    let range = e.syntax().text_range();
-    entries(c)
-        .iter()
-        .position(|x| x.syntax().text_range() == range)
 }
 
 /// True when a move of `e` (in `file`) to slot `index` of the container at `menu_start` in
@@ -204,14 +173,14 @@ fn is_own_slot(
     menu_start: Option<TextSize>,
     index: usize,
 ) -> bool {
-    let Some(c) = container_of(e) else {
+    let Some((c, own)) = container_holding(e) else {
         return false;
     };
-    if !same_file(file, target) || container_start(&c) != menu_start {
+    if !same_file(file, target) || c.menu_start() != menu_start {
         return false;
     }
-    let n = entries(&c).len();
-    index_in(&c, e).is_some_and(|own| (own..=own + 1).contains(&index.min(n)))
+    let n = c.entries().len();
+    (own..=own + 1).contains(&index.min(n))
 }
 
 /// `a menu entry`, `an image entry`.
@@ -245,8 +214,8 @@ fn plan_outline(
     let root = Root::parse(&target.text).0;
     let container = match menu_start {
         None => Container::Root(root),
-        Some(s) => match entry_at(&root, s) {
-            Some(Entry::Menu(m)) if m.syntax().text_range().start() == s => Container::Menu(m),
+        Some(s) => match entry_starting_at(&root, s) {
+            Some(Entry::Menu(m)) => Container::Menu(m),
             _ => return refuse("the target menu is no longer there"),
         },
     };
@@ -370,7 +339,7 @@ fn plan_preview_entry(
 /// For a root drop of an entry written inside a menu body, where removing `menu=` would leave it
 /// in that body: a move to the root of its own file, right after its top-level ancestor.
 fn move_out_to_root(from: &SourceRef, from_file: &Path, e: &Entry) -> Option<DropPlan> {
-    let Some(Container::Menu(_)) = container_of(e) else {
+    let Some((Container::Menu(_), _)) = container_holding(e) else {
         return None;
     };
     let top = e
@@ -378,8 +347,8 @@ fn move_out_to_root(from: &SourceRef, from_file: &Path, e: &Entry) -> Option<Dro
         .ancestors()
         .find(|n| n.parent().is_some_and(|p| p.kind() == SyntaxKind::ROOT))
         .and_then(Entry::cast)?;
-    let root = Root::cast(top.syntax().parent()?)?;
-    let at = index_in(&Container::Root(root), &top)? + 1;
+    let (_, at) = container_holding(&top)?;
+    let at = at + 1;
     Some(DropPlan::Move {
         from: from.clone(),
         file: from_file.to_path_buf(),
@@ -409,8 +378,8 @@ fn source_move(
     if has_placement(&ne) {
         return None;
     }
-    let container = container_of(&ne)?;
-    let menu_start = container_start(&container);
+    let (container, own) = container_holding(&ne)?;
+    let menu_start = container.menu_start();
     let written_in_parent = match (chain.last(), menu_start) {
         (None, None) => true,
         (Some(p), Some(start)) => p
@@ -422,7 +391,7 @@ fn source_move(
     if !written_in_parent {
         return None;
     }
-    let at = index_in(&container, &ne)? + usize::from(after);
+    let at = own + usize::from(after);
     if is_own_slot(e, from_file, &file, menu_start, at) {
         return None;
     }
@@ -593,7 +562,7 @@ fn slot_name(
         let root = Root::parse(&f.text).0;
         match menu_start {
             None => Some(Container::Root(root)),
-            Some(s) => match entry_at(&root, s)? {
+            Some(s) => match entry_starting_at(&root, s)? {
                 Entry::Menu(m) => Some(Container::Menu(m)),
                 _ => None,
             },
@@ -609,7 +578,7 @@ fn slot_name(
         };
         entry_name(project, tree, &src)
     };
-    let list = entries(&container);
+    let list = container.entries();
     let whole = match &container {
         Container::Root(_) => "the file".to_string(),
         Container::Menu(m) => entry_name(

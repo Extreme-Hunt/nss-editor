@@ -31,7 +31,15 @@ impl Container {
         }
     }
 
-    fn entries(&self) -> Vec<Entry> {
+    /// `None` for the root, else where the menu starts: how a drop target names its container.
+    pub fn menu_start(&self) -> Option<TextSize> {
+        match self {
+            Container::Root(_) => None,
+            Container::Menu(m) => Some(m.syntax().text_range().start()),
+        }
+    }
+
+    pub fn entries(&self) -> Vec<Entry> {
         match self {
             Container::Root(r) => r.entries().collect(),
             Container::Menu(m) => m.body(),
