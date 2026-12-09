@@ -20,7 +20,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.separator();
                         ui.label(format!("● {dirty} unsaved"));
                     }
-                    if let Some(note) = &app.status_note {
+                    for note in [&app.status_note, &app.format_note].into_iter().flatten() {
                         ui.separator();
                         ui.label(note);
                     }

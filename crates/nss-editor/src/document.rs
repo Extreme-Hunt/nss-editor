@@ -91,6 +91,12 @@ impl Document {
         self.version
     }
 
+    /// The text on disk as far as the editor knows; `None` when the file was deleted and the
+    /// user kept their text.
+    pub fn saved_text(&self) -> Option<&str> {
+        self.saved.as_deref()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.saved.as_deref() != Some(self.text.as_str())
     }

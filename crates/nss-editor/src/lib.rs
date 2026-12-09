@@ -3,6 +3,7 @@ pub mod config;
 pub mod document;
 mod drop;
 pub mod fonts;
+mod format_cmd;
 pub mod highlight;
 pub mod icons;
 pub mod install;

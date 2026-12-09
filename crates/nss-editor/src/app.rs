@@ -11,7 +11,6 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
 use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit, map_range};
 use nss_model::edit_entries::{Container, FileMove, allowed_in, delete_entry, insert_entry};
-use nss_model::format::{FormatError, FormatOptions, format};
 use nss_model::imports::{import_lines, set_import_enabled};
 use nss_model::locate::{container_holding, entry_at};
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
@@ -181,6 +180,9 @@ pub struct App {
     pub(crate) save_error: Option<String>,
     /// A passing remark in the status bar (e.g. which system item was clicked).
     pub(crate) status_note: Option<String>,
+    /// What the last format said (refused, or what Format all changed and skipped); its own
+    /// field, so a format that has nothing to say never clears another note.
+    pub(crate) format_note: Option<String>,
     /// The title last sent to the window (it is sent only when it changes).
     sent_title: String,
     /// Shell loads the open project (see `refresh_active`).
@@ -206,9 +208,9 @@ pub struct App {
     /// What the preview draws behind the menu, and its image work.
     pub(crate) backdrop: ui::backdrop::BackdropView,
     /// Saving formats the file first (Edit menu; saved in `settings.json`).
-    format_on_save: bool,
+    pub(crate) format_on_save: bool,
     /// The indent formatting uses (Edit menu; saved in `settings.json`).
-    indent: IndentSetting,
+    pub(crate) indent: IndentSetting,
 }
 
 /// The machine the app evaluates against.
@@ -271,6 +273,7 @@ impl App {
             status_error: None,
             save_error: None,
             status_note: None,
+            format_note: None,
             sent_title: String::new(),
             root_is_active: false,
             install_detected: false,
@@ -448,6 +451,7 @@ impl App {
         self.preview.set_build_budget(budget);
         self.icons.clear();
         self.status_note = None;
+        self.format_note = None;
         self.ws = Some(ws);
         self.refresh_active();
         self.watcher = None;
@@ -912,7 +916,7 @@ impl App {
         Ok(())
     }
 
-    fn apply_planned(
+    pub(crate) fn apply_planned(
         &mut self,
         file: &Path,
         edits: &[TextEdit],
@@ -1015,141 +1019,6 @@ impl App {
         self.typing_target = None;
     }
 
-    /// The edits that format `file`'s current text with the chosen indent (none for a file the
-    /// workspace doesn't hold).
-    fn format_edits(&self, file: &Path) -> Result<Vec<TextEdit>, FormatError> {
-        let opts = FormatOptions {
-            indent: self.indent.indent(),
-        };
-        match self.ws.as_ref().and_then(|ws| ws.doc(file)) {
-            Some(doc) => format(doc.text(), &opts),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    /// Formats `file` as one undo step, through the normal edit path. True when the text
-    /// changed.
-    fn format_file(&mut self, file: &Path, now: Instant) -> Result<bool, FormatError> {
-        let edits = self.format_edits(file)?;
-        // The formatter's edits are made for this very text, so applying them cannot fail.
-        Ok(!edits.is_empty()
-            && self
-                .apply_planned(file, &edits, EditKind::Other, now)
-                .is_ok())
-    }
-
-    /// Edit → Format document: formats the active file as one undo step. A file that cannot be
-    /// formatted (parse errors) is left as it is; the status bar says why.
-    pub fn format_document(&mut self) {
-        let Some(path) = self.active.clone() else {
-            return;
-        };
-        self.status_note = match self.format_file(&path, Instant::now()) {
-            Ok(true) => None,
-            Ok(false) => Some("Already formatted".into()),
-            Err(e) => Some(e.to_string()),
-        };
-    }
-
-    /// Edit → Format all project files: every file the workspace holds, each as one undo step.
-    /// A file with unsaved changes is formatted in the editor and stays unsaved; any other file
-    /// is formatted and saved, so it ends formatted on disk. A file that cannot be formatted,
-    /// or that would be written through a link out of the project, is skipped; the status bar
-    /// lists what changed and what was skipped.
-    pub fn format_all(&mut self) {
-        let Some(ws) = self.ws.as_ref() else { return };
-        let root = ws.root().to_path_buf();
-        let real_root = std::fs::canonicalize(&root).ok();
-        let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
-        let now = Instant::now();
-        let (mut changed, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
-        for file in files {
-            let name = file
-                .strip_prefix(&root)
-                .unwrap_or(&file)
-                .display()
-                .to_string();
-            let edits = match self.format_edits(&file) {
-                Ok(edits) if edits.is_empty() => continue,
-                Ok(edits) => edits,
-                Err(e) => {
-                    skipped.push(format!("{name} ({})", format_refusal(&e)));
-                    continue;
-                }
-            };
-            let save = self
-                .ws
-                .as_ref()
-                .and_then(|ws| ws.doc(&file))
-                .is_some_and(|d| !d.is_dirty());
-            if save && !resolves_inside(real_root.as_deref(), &file) {
-                skipped.push(format!("{name} (a link out of the project)"));
-                continue;
-            }
-            if self
-                .apply_planned(&file, &edits, EditKind::Other, now)
-                .is_err()
-            {
-                continue;
-            }
-            if save
-                && let Some(ws) = self.ws.as_mut()
-                && let Err(e) = ws.save(&file)
-            {
-                failed.push(format!("{name}: {e}"));
-            }
-            changed.push(name);
-        }
-        let mut note = match changed.len() {
-            0 => "No file needed formatting".to_string(),
-            1 => format!("Formatted 1 file ({})", changed[0]),
-            n => format!("Formatted {n} files ({})", changed.join(", ")),
-        };
-        if !skipped.is_empty() {
-            note.push_str(&format!(
-                "; skipped {}: {}",
-                skipped.len(),
-                skipped.join(", ")
-            ));
-        }
-        self.status_note = Some(note);
-        if !failed.is_empty() {
-            self.save_error = Some(format!("Could not save {}", failed.join("; ")));
-        }
-    }
-
-    /// With format on save on, formats `files` before they are written, each as one undo step.
-    /// A file that cannot be formatted is saved as it is (saving never fails because formatting
-    /// does); the status bar says why.
-    fn format_for_save(&mut self, files: &[PathBuf]) {
-        if !self.format_on_save {
-            return;
-        }
-        let now = Instant::now();
-        let mut refused = Vec::new();
-        for file in files {
-            if let Err(e) = self.format_file(file, now) {
-                refused.push((file, e));
-            }
-        }
-        let root = self.ws.as_ref().map(|ws| ws.root().to_path_buf());
-        let name = |f: &Path| {
-            let rel = root.as_deref().and_then(|r| f.strip_prefix(r).ok());
-            rel.unwrap_or(f).display().to_string()
-        };
-        self.status_note = match refused.as_slice() {
-            [] => None,
-            [(_, e)] if files.len() == 1 => Some(format!("Not formatted: {}", format_refusal(e))),
-            _ => {
-                let list: Vec<String> = refused
-                    .iter()
-                    .map(|(f, e)| format!("{}: {}", name(f), format_refusal(e)))
-                    .collect();
-                Some(format!("Not formatted: {}", list.join("; ")))
-            }
-        };
-    }
-
     fn write_active(&mut self) {
         let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
             return;
@@ -1180,7 +1049,15 @@ impl App {
             self.write_active();
             self.save_error.is_none()
         };
-        if dirty && saved && self.root_is_active && !self.shell_log.dont_ask_after_save {
+        if dirty && saved {
+            self.offer_reload();
+        }
+    }
+
+    /// Changes of the project Shell loads were saved: the Reload Shell prompt opens (unless
+    /// ticked off for the session).
+    pub(crate) fn offer_reload(&mut self) {
+        if self.root_is_active && !self.shell_log.dont_ask_after_save {
             ui::reload::open(self);
         }
     }
@@ -1526,27 +1403,6 @@ fn neighbour(entry: &Entry) -> Option<Entry> {
         .find_map(Entry::cast)
         .or_else(|| node.siblings(Direction::Prev).skip(1).find_map(Entry::cast))
         .or_else(|| node.ancestors().skip(1).find_map(Entry::cast))
-}
-
-/// Why a file was not formatted, as the status bar puts it after "Not formatted: ".
-fn format_refusal(e: &FormatError) -> String {
-    match e {
-        FormatError::ParseErrors { errors } => {
-            format!(
-                "fix {errors} error{} first",
-                if *errors == 1 { "" } else { "s" }
-            )
-        }
-        FormatError::BadIndent => "the indent must be at least one space".into(),
-    }
-}
-
-/// Whether `file`, links resolved, lies inside the project folder `real_root` (also resolved).
-fn resolves_inside(real_root: Option<&Path>, file: &Path) -> bool {
-    match (real_root, std::fs::canonicalize(file)) {
-        (Some(root), Ok(real)) => real.starts_with(root),
-        _ => false,
-    }
 }
 
 /// Where the byte offset `byte` lands after `edits`; inside a replaced range, at the start of

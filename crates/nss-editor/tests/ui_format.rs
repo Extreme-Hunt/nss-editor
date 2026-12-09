@@ -205,6 +205,47 @@ fn format_all_formats_open_and_closed_files_and_lists_the_skipped() {
     assert!(status.contains("Formatted 2 files"), "{status}");
     assert!(status.contains("skipped 1"), "{status}");
     assert!(status.contains("broken.nss"), "{status}");
+
+    // The open file's format is one undo step on top of the unsaved text.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(doc_text(&h, &shell), typed);
+}
+
+#[test]
+fn format_all_skips_a_file_changed_on_disk() {
+    let (td, mut h) = project(&[
+        ("shell.nss", MESSY.as_bytes()),
+        ("imports/other.nss", MESSY.as_bytes()),
+    ]);
+    let other = td.path().join("imports").join("other.nss");
+    // Rewritten behind the editor's back as something it cannot read (not UTF-8), with no
+    // watcher event delivered: the document still holds the old text and looks clean.
+    let foreign: &[u8] = b"item(title='caf\xe9')\n";
+    std::fs::write(&other, foreign).unwrap();
+
+    h.state_mut().format_all();
+    h.run();
+
+    assert_eq!(std::fs::read(&other).unwrap(), foreign);
+    let status = status_text(&h);
+    assert!(status.contains("other.nss (changed on disk)"), "{status}");
+    assert!(status.contains("Formatted 1 file"), "{status}");
+}
+
+#[test]
+fn a_note_survives_a_clean_save_with_format_on_save() {
+    let clean = formatted(MESSY, Indent::Detect);
+    let (_td, mut h, file) = open_shell(&clean);
+    // Any passing remark: a stale import toggle leaves one.
+    h.state_mut().toggle_import(&file, 99, "nope.nss", true);
+    h.run();
+    let note = status_text(&h);
+    assert!(note.contains("try again"), "{note}");
+    h.state_mut().set_format_on_save(true);
+    save_key(&mut h);
+    let status = status_text(&h);
+    assert!(status.contains("try again"), "{status}");
 }
 
 #[test]
