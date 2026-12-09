@@ -798,7 +798,7 @@ impl<'a> Builder<'a> {
         for (file, entry, depth) in flat {
             match entry {
                 Entry::VarDecl(v) if *depth == 0 => {
-                    let value = v.value().map_or(Value::Null, |n| self.ev.eval(&n).value);
+                    let value = var_value(&mut self.ev, v);
                     vars.push((v.name(), v.value()));
                     self.ev.set_var(&v.name(), value);
                 }
@@ -1586,7 +1586,7 @@ pub(crate) fn eval_global_vars(
     let mut ev = Evaluator::new(&ctx);
     let mut out = Vec::with_capacity(decls.len());
     for (name, expr) in decls {
-        let value = expr.as_ref().map_or(Value::Null, |n| ev.eval(n).value);
+        let value = decl_value(&mut ev, expr.as_ref());
         ev.set_var(name, value.clone());
         out.push((name.to_lowercase(), value));
     }
@@ -1616,7 +1616,12 @@ pub(crate) fn eval_image_decl(
 
 /// The value a `$name = expr` declaration gives (`$name =` is null).
 fn var_value(ev: &mut Evaluator, v: &VarDecl) -> Value {
-    v.value().map_or(Value::Null, |n| ev.eval(&n).value)
+    decl_value(ev, v.value().as_ref())
+}
+
+/// The value of a declaration's expression (`$name =` has none and is null).
+fn decl_value(ev: &mut Evaluator, expr: Option<&SyntaxNode>) -> Value {
+    expr.map_or(Value::Null, |n| ev.eval(n).value)
 }
 
 /// The `$vars` the pipeline has declared when it reaches the entry that holds `expr`: for each

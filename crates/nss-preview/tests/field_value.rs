@@ -206,3 +206,64 @@ fn unknown_fn() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn recorded_value_is_returned_without_evaluating() {
+    // `where` asks the System and is false, so the entry is hidden with `✗` recorded.
+    let (_td, project) = tmp_project(
+        "item(title='gone' where=package.exists('nope'))\nitem(title='other' where=true)\n",
+    );
+    let sc = scenario("File");
+    let system = Counting::new();
+    let env = env(&sc, &system);
+    let tree = build_menu_with_budget(&project, &env, None);
+    let built = system.calls.get();
+    assert!(built > 0, "building asks the system");
+    let source = tree
+        .hidden
+        .iter()
+        .find(|h| h.title == "gone")
+        .unwrap()
+        .source
+        .clone();
+    let own = prop_expr(&project, &source, "where");
+    assert_eq!(
+        field_value(&tree, &env, &source, "where", &own),
+        FieldValue::No
+    );
+    // A different expression that would evaluate to Yes: the recorded answer wins.
+    let other = find(&tree.root, "other").unwrap().source.clone().unwrap();
+    let yes = prop_expr(&project, &other, "where");
+    assert_eq!(
+        field_value(&tree, &env, &source, "where", &yes),
+        FieldValue::No
+    );
+    assert_eq!(system.calls.get(), built, "no new system queries");
+}
+
+#[test]
+fn scoped_variables_resolve_as_the_pipeline_does() {
+    let (_td, project, tree, sc) = single(
+        "menu(title='M') {\n\
+         \t$a = 'outer'\n\
+         \t$b = 'one'\n\
+         \tmenu(title='Inner') {\n\
+         \t\t$b = 'two'\n\
+         \t\titem(title=a+b)\n\
+         \t\titem(title=b+a)\n\
+         \t}\n\
+         \titem(title=b)\n\
+         }\n",
+    );
+    let system = FakeSystem::new();
+    let env = env(&sc, &system);
+    for want in ["outertwo", "twoouter", "one"] {
+        let node = find(&tree.root, want).unwrap_or_else(|| panic!("{want} not built"));
+        let source = node.source.clone().unwrap();
+        let expr = prop_expr(&project, &source, "title");
+        assert_eq!(
+            field_value(&tree, &env, &source, "title", &expr),
+            FieldValue::Text(want.into())
+        );
+    }
+}
