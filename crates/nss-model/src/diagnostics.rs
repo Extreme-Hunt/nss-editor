@@ -269,7 +269,7 @@ fn check_range(
 }
 
 /// A type name, or `back.<x>` / `<x>.back` (reference section 5).
-fn is_type_name(name: &str) -> bool {
+pub(crate) fn is_type_name(name: &str) -> bool {
     let known = |n: &str| TYPE_NAMES.iter().any(|t| t.eq_ignore_ascii_case(n));
     known(name)
         || name.split_once('.').is_some_and(|(a, b)| {
