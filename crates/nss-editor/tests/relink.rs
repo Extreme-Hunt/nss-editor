@@ -1,0 +1,691 @@
+//! The relink plan, its validator, the all-or-nothing executor and the link history.
+//! Everything runs in tempdirs or against `FakeLinks`; real links only in tempdirs.
+
+mod common;
+
+use common::{can_symlink, make_link};
+use nss_editor::install::history::{self, LinkSet};
+use nss_editor::install::{
+    Action, EntryState, ExecReport, Expect, FakeLinks, FoundBy, Install, LinkOps, PlanError,
+    RealLinks, RelinkPlan, Step, build_plan, entry_state, execute, validate,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// 2026-12-09 14:30:05 UTC.
+fn now() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_826_605)
+}
+
+fn make_install(root: &Path) -> Install {
+    let dir = root.join("inst");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shell.dll"), b"dll").unwrap();
+    std::fs::write(dir.join("shell.exe"), b"exe").unwrap();
+    Install {
+        dir,
+        found_by: FoundBy::Default,
+        config_override: None,
+    }
+}
+
+/// A project with `shell.nss` and an `imports` folder.
+fn make_project(root: &Path, name: &str) -> PathBuf {
+    let p = root.join(name);
+    std::fs::create_dir_all(p.join("imports")).unwrap();
+    std::fs::write(p.join("shell.nss"), format!("// {name}")).unwrap();
+    std::fs::write(p.join("imports").join("a.nss"), "a").unwrap();
+    p
+}
+
+fn step(name: &str, expect: Expect, action: Action) -> Step {
+    Step {
+        name: name.into(),
+        expect,
+        action,
+    }
+}
+
+fn link_to(target: &Path, dir: bool) -> Action {
+    Action::Link {
+        target: target.to_path_buf(),
+        dir,
+    }
+}
+
+/// A plan by hand, for the fake: nothing in it needs to exist on disk.
+fn fake_plan(base: &Path, steps: Vec<Step>) -> RelinkPlan {
+    RelinkPlan {
+        version: 1,
+        install_dir: base.join("inst"),
+        backup_dir: base.join("data").join("backups").join("20261209-143005"),
+        steps,
+    }
+}
+
+/// The names of the files under `dir`, with their bytes.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if e.file_type().unwrap().is_dir() {
+                walk(base, &p, out);
+            } else {
+                out.insert(
+                    p.strip_prefix(base).unwrap().to_path_buf(),
+                    std::fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    walk(dir, dir, &mut out);
+    out
+}
+
+// RF1 -------------------------------------------------------------------------------------
+
+/// RF1, always run: a directory junction is a directory link; removing it removes only the
+/// junction, never the folder it points to or anything in it.
+#[cfg(windows)]
+#[test]
+fn removing_dir_link_keeps_target() {
+    let td = tempfile::tempdir().unwrap();
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    let old = make_project(td.path(), "old");
+    let before = tree(&old);
+    assert!(
+        common::make_junction(&old.join("imports"), &install.dir.join("imports")),
+        "could not make a junction"
+    );
+    assert!(matches!(
+        entry_state(&install.dir.join("imports")),
+        EntryState::Link { dir: true, .. }
+    ));
+
+    let remove = BTreeSet::from(["imports".to_string()]);
+    let plan = build_plan(&install, &project, &remove, now(), &td.path().join("data")).unwrap();
+    let imports = plan.steps.iter().find(|s| s.name == "imports").unwrap();
+    assert_eq!(imports.action, Action::Unlink);
+    // Only the junction is touched: the project's `shell.nss` would need a file symlink.
+    let only_imports = RelinkPlan {
+        steps: vec![imports.clone()],
+        ..plan
+    };
+    let report = execute(&only_imports, &RealLinks);
+    assert!(report.ok, "{report:?}");
+    assert_eq!(
+        entry_state(&install.dir.join("imports")),
+        EntryState::Missing
+    );
+    assert_eq!(tree(&old), before, "the junction's target changed");
+}
+
+/// RF1 with a real directory symlink, when the process may make one.
+#[test]
+fn removing_dir_symlink_keeps_target() {
+    let td = tempfile::tempdir().unwrap();
+    if !can_symlink(td.path()) {
+        println!("skipped: no symlink privilege");
+        return;
+    }
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    let old = make_project(td.path(), "old");
+    let before = tree(&old);
+    make_link(&old.join("imports"), &install.dir.join("imports"), true);
+
+    let remove = BTreeSet::from(["imports".to_string()]);
+    let plan = build_plan(&install, &project, &remove, now(), &td.path().join("data")).unwrap();
+    let report = execute(&plan, &RealLinks);
+    assert!(report.ok, "{report:?}");
+    assert_eq!(
+        entry_state(&install.dir.join("imports")),
+        EntryState::Missing
+    );
+    assert_eq!(tree(&old), before, "the link's target changed");
+    // The project's shell.nss is linked now.
+    assert_eq!(
+        entry_state(&install.dir.join("shell.nss")),
+        EntryState::Link {
+            target: project.join("shell.nss"),
+            dir: false
+        }
+    );
+}
+
+/// RF1 on the fake: unlinking a directory link removes the link node only.
+#[test]
+fn removing_dir_link_keeps_target_fake() {
+    let td = tempfile::tempdir().unwrap();
+    let b = td.path();
+    let fake = FakeLinks::new();
+    let target = b.join("old").join("imports");
+    fake.dir(&target);
+    fake.file(&target.join("a.nss"), b"a");
+    fake.link(&b.join("inst").join("imports"), &target, true);
+    let plan = fake_plan(
+        b,
+        vec![step(
+            "imports",
+            Expect::Link(target.clone()),
+            Action::Unlink,
+        )],
+    );
+    let report = execute(&plan, &fake);
+    assert!(report.ok, "{report:?}");
+    assert_eq!(
+        fake.state(&b.join("inst").join("imports")),
+        EntryState::Missing
+    );
+    assert_eq!(fake.state(&target), EntryState::RealDir);
+    assert_eq!(fake.read(&target.join("a.nss")), Some(b"a".to_vec()));
+}
+
+#[test]
+fn real_unlink_refuses_a_real_entry() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path().join("d");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("f"), "x").unwrap();
+    assert!(RealLinks.unlink(&dir, true).is_err());
+    assert!(RealLinks.unlink(&dir.join("f"), false).is_err());
+    assert_eq!(std::fs::read(dir.join("f")).unwrap(), b"x");
+}
+
+// RF2 -------------------------------------------------------------------------------------
+
+/// An install with old links and real entries, and a project for every one of them.
+fn fake_world(b: &Path) -> (FakeLinks, RelinkPlan) {
+    let fake = FakeLinks::new();
+    let inst = b.join("inst");
+    let old = b.join("old");
+    let new = b.join("new");
+    fake.dir(&inst);
+    fake.file(&inst.join("shell.dll"), b"dll");
+    fake.link(&inst.join("imports"), &old.join("imports"), true);
+    fake.dir(&inst.join("scripts"));
+    fake.file(&inst.join("scripts").join("s.ps1"), b"script");
+    fake.file(&inst.join("shell.nss"), b"real shell.nss");
+    fake.link(&inst.join("themes"), &old.join("themes"), true);
+    let plan = fake_plan(
+        b,
+        vec![
+            step(
+                "imports",
+                Expect::Link(old.join("imports")),
+                link_to(&new.join("imports"), true),
+            ),
+            step(
+                "scripts",
+                Expect::RealDir,
+                link_to(&new.join("scripts"), true),
+            ),
+            step(
+                "shell.nss",
+                Expect::RealFile,
+                link_to(&new.join("shell.nss"), false),
+            ),
+            step(
+                "themes",
+                Expect::Link(old.join("themes")),
+                link_to(&new.join("themes"), true),
+            ),
+        ],
+    );
+    (fake, plan)
+}
+
+/// RF2: the third of four steps fails; afterwards every entry is as it was.
+#[test]
+fn failure_rolls_back() {
+    let td = tempfile::tempdir().unwrap();
+    let (fake, plan) = fake_world(td.path());
+    let inst = td.path().join("inst");
+    let before = fake.snapshot_under(&inst);
+    fake.fail_at(2);
+    let report = execute(&plan, &fake);
+    assert!(!report.ok);
+    assert_eq!(report.failed.as_ref().unwrap().0, "shell.nss");
+    assert!(report.rolled_back, "{report:?}");
+    assert!(report.rollback_errors.is_empty());
+    assert_eq!(fake.snapshot_under(&inst), before);
+    let summary = report.summary();
+    assert!(summary.contains("shell.nss"), "{summary}");
+    assert!(summary.contains("rolled back"), "{summary}");
+}
+
+/// Every sub-step of every step, failing, leaves the install as it was.
+#[test]
+fn failure_anywhere_rolls_back() {
+    let td = tempfile::tempdir().unwrap();
+    for step in 0..4 {
+        for op in 0..2 {
+            let (fake, plan) = fake_world(td.path());
+            let inst = td.path().join("inst");
+            let before = fake.snapshot_under(&inst);
+            fake.fail_at_op(step, op);
+            let report = execute(&plan, &fake);
+            assert!(!report.ok, "step {step} op {op}");
+            assert_eq!(report.failed.as_ref().unwrap().0, plan.steps[step].name);
+            assert!(report.rolled_back, "step {step} op {op}: {report:?}");
+            assert_eq!(fake.snapshot_under(&inst), before, "step {step} op {op}");
+        }
+    }
+}
+
+/// A full run on the fake: every entry ends up a link, the old real entries are in the backup.
+#[test]
+fn fake_run_relinks_everything() {
+    let td = tempfile::tempdir().unwrap();
+    let (fake, plan) = fake_world(td.path());
+    let report = execute(&plan, &fake);
+    assert!(report.ok, "{report:?}");
+    assert_eq!(report.done, ["imports", "scripts", "shell.nss", "themes"]);
+    let new = td.path().join("new");
+    for (name, dir) in [
+        ("imports", true),
+        ("scripts", true),
+        ("shell.nss", false),
+        ("themes", true),
+    ] {
+        assert_eq!(
+            fake.state(&plan.install_dir.join(name)),
+            EntryState::Link {
+                target: new.join(name),
+                dir
+            }
+        );
+    }
+    assert_eq!(
+        fake.read(&plan.backup_dir.join("scripts").join("s.ps1")),
+        Some(b"script".to_vec())
+    );
+}
+
+// RF3 -------------------------------------------------------------------------------------
+
+/// RF3 on the fake: real entries are moved to the backup, same bytes, before their link exists.
+#[test]
+fn real_files_backed_up_first() {
+    let td = tempfile::tempdir().unwrap();
+    let (fake, plan) = fake_world(td.path());
+    let report = execute(&plan, &fake);
+    assert!(report.ok, "{report:?}");
+    assert_eq!(
+        fake.read(&plan.backup_dir.join("shell.nss")),
+        Some(b"real shell.nss".to_vec())
+    );
+    assert_eq!(
+        fake.read(&plan.backup_dir.join("scripts").join("s.ps1")),
+        Some(b"script".to_vec())
+    );
+    let log = fake.log();
+    for name in ["shell.nss", "scripts"] {
+        let moved = log
+            .iter()
+            .position(|l| l.starts_with("move") && l.contains(name))
+            .unwrap();
+        let linked = log
+            .iter()
+            .position(|l| l.starts_with("symlink") && l.contains(name))
+            .unwrap();
+        assert!(moved < linked, "{name}: {log:?}");
+    }
+}
+
+/// RF3 on disk: when the backup move fails, nothing changes, and an earlier backup is never
+/// overwritten. Always runs: the move fails before any link is made.
+#[test]
+fn backup_move_failure_changes_nothing() {
+    let td = tempfile::tempdir().unwrap();
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    std::fs::create_dir(install.dir.join("imports")).unwrap();
+    std::fs::write(install.dir.join("imports").join("real.nss"), "real").unwrap();
+    std::fs::write(install.dir.join("shell.nss"), "real shell").unwrap();
+    let plan = build_plan(
+        &install,
+        &project,
+        &BTreeSet::new(),
+        now(),
+        &td.path().join("data"),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.backup_dir,
+        td.path()
+            .join("data")
+            .join("backups")
+            .join("20261209-143005")
+    );
+    // Something already sits where `imports` would be backed up.
+    std::fs::create_dir_all(plan.backup_dir.join("imports")).unwrap();
+    std::fs::write(plan.backup_dir.join("imports").join("earlier"), "keep").unwrap();
+    let before = tree(&install.dir);
+
+    let report = execute(&plan, &RealLinks);
+    assert!(!report.ok);
+    assert_eq!(report.failed.as_ref().unwrap().0, "imports");
+    assert!(report.rolled_back);
+    assert_eq!(tree(&install.dir), before);
+    assert_eq!(
+        entry_state(&install.dir.join("imports")),
+        EntryState::RealDir
+    );
+    assert_eq!(
+        std::fs::read(plan.backup_dir.join("imports").join("earlier")).unwrap(),
+        b"keep"
+    );
+}
+
+/// RF3 on disk with real links, when the process may make them.
+#[test]
+fn real_files_backed_up_first_on_disk() {
+    let td = tempfile::tempdir().unwrap();
+    if !can_symlink(td.path()) {
+        println!("skipped: no symlink privilege");
+        return;
+    }
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    std::fs::create_dir(install.dir.join("imports")).unwrap();
+    std::fs::write(install.dir.join("imports").join("real.nss"), "real").unwrap();
+    std::fs::write(install.dir.join("shell.nss"), "real shell").unwrap();
+    let plan = build_plan(
+        &install,
+        &project,
+        &BTreeSet::new(),
+        now(),
+        &td.path().join("data"),
+    )
+    .unwrap();
+    let report = execute(&plan, &RealLinks);
+    assert!(report.ok, "{report:?}");
+    assert_eq!(
+        std::fs::read(plan.backup_dir.join("shell.nss")).unwrap(),
+        b"real shell"
+    );
+    assert_eq!(
+        std::fs::read(plan.backup_dir.join("imports").join("real.nss")).unwrap(),
+        b"real"
+    );
+    assert_eq!(
+        entry_state(&install.dir.join("imports")),
+        EntryState::Link {
+            target: project.join("imports"),
+            dir: true
+        }
+    );
+    assert_eq!(
+        std::fs::read(install.dir.join("shell.exe")).unwrap(),
+        b"exe"
+    );
+}
+
+// RF4 -------------------------------------------------------------------------------------
+
+/// RF4: the helper trusts nothing in the JSON.
+#[test]
+fn helper_rejects_bad_plans() {
+    let td = tempfile::tempdir().unwrap();
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    let good = build_plan(
+        &install,
+        &project,
+        &BTreeSet::new(),
+        now(),
+        &td.path().join("data"),
+    )
+    .unwrap();
+    assert_eq!(validate(&good), Ok(()));
+
+    let with_step = |name: &str, action: Action| {
+        let mut p = good.clone();
+        p.steps.push(step(name, Expect::Missing, action));
+        p
+    };
+    let target = project.join("shell.nss");
+    let bad_name = |name: &str| with_step(name, link_to(&target, false));
+    for name in [
+        r"a\b",
+        "a/b",
+        "..",
+        ".",
+        "",
+        "c:x",
+        r"..\x",
+        "SHELL.DLL",
+        "shell.exe",
+        "License",
+        "readme.txt",
+        "shell.log",
+        "x.exe",
+        "y.DLL",
+        ".nss-editor",
+    ] {
+        let err = validate(&bad_name(name)).unwrap_err();
+        assert!(
+            matches!(err, PlanError::BadName(_) | PlanError::Protected(_)),
+            "{name:?}: {err:?}"
+        );
+    }
+    // A duplicate, compared case-insensitively.
+    assert!(matches!(
+        validate(&bad_name("Shell.NSS")),
+        Err(PlanError::Duplicate(_))
+    ));
+    // A relative or missing target.
+    assert!(matches!(
+        validate(&with_step(
+            "x.nss",
+            link_to(Path::new(r"proj\shell.nss"), false)
+        )),
+        Err(PlanError::Target(..))
+    ));
+    assert!(matches!(
+        validate(&with_step("x.nss", link_to(&project.join("nope"), false))),
+        Err(PlanError::Target(..))
+    ));
+    // Unlink of anything but a link.
+    assert!(matches!(
+        validate(&with_step("x.nss", Action::Unlink)),
+        Err(PlanError::NotALink(_))
+    ));
+    // The install folder: relative, missing, or without shell.dll.
+    let mut p = good.clone();
+    p.install_dir = PathBuf::from("inst");
+    assert!(matches!(validate(&p), Err(PlanError::InstallDir(_))));
+    let mut p = good.clone();
+    p.install_dir = td.path().join("nope");
+    assert!(matches!(validate(&p), Err(PlanError::InstallDir(_))));
+    let mut p = good.clone();
+    p.install_dir = td.path().join("no-dll");
+    std::fs::create_dir(&p.install_dir).unwrap();
+    assert!(matches!(validate(&p), Err(PlanError::InstallDir(_))));
+    // The backup folder: relative, inside the install (also by `..` or a different case).
+    for backup in [
+        PathBuf::from(r"backups\x"),
+        install.dir.join("backups"),
+        install.dir.join("..").join("inst").join("b"),
+        PathBuf::from(install.dir.to_string_lossy().to_uppercase()).join("b"),
+    ] {
+        let mut p = good.clone();
+        p.backup_dir = backup.clone();
+        assert!(
+            matches!(validate(&p), Err(PlanError::BackupDir(_))),
+            "{backup:?}"
+        );
+    }
+    // A version mismatch.
+    let mut p = good.clone();
+    p.version = 2;
+    assert_eq!(validate(&p), Err(PlanError::Version(2)));
+
+    // The executor refuses a plan with a bad name even without `validate`, changing nothing.
+    let fake = FakeLinks::new();
+    let report = execute(&bad_name(r"..\x"), &fake);
+    assert!(!report.ok);
+    assert!(fake.log().is_empty());
+}
+
+/// `build_plan` refuses to remove anything that is not a link.
+#[test]
+fn removing_a_real_entry_is_refused() {
+    let td = tempfile::tempdir().unwrap();
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    std::fs::write(install.dir.join("shell.nss"), "real").unwrap();
+    let data = td.path().join("data");
+    for name in ["shell.nss", "themes", "shell.dll", "nope"] {
+        let remove = BTreeSet::from([name.to_string()]);
+        assert!(
+            build_plan(&install, &project, &remove, now(), &data).is_err(),
+            "{name}"
+        );
+    }
+}
+
+/// What `build_plan` makes of each entry.
+#[test]
+fn plan_steps_follow_the_project() {
+    let td = tempfile::tempdir().unwrap();
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    std::fs::write(install.dir.join("shell.nss"), "real").unwrap();
+    std::fs::create_dir(install.dir.join("themes")).unwrap();
+    let plan = build_plan(
+        &install,
+        &project,
+        &BTreeSet::new(),
+        now(),
+        &td.path().join("data"),
+    )
+    .unwrap();
+    assert_eq!(plan.version, 1);
+    assert_eq!(plan.install_dir, install.dir);
+    let got: Vec<_> = plan
+        .steps
+        .iter()
+        .map(|s| (s.name.as_str(), s.expect.clone(), s.action.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "imports",
+                Expect::Missing,
+                link_to(&project.join("imports"), true)
+            ),
+            ("scripts", Expect::Missing, Action::Keep),
+            (
+                "shell.nss",
+                Expect::RealFile,
+                link_to(&project.join("shell.nss"), false)
+            ),
+            ("themes", Expect::RealDir, Action::Keep),
+        ]
+    );
+}
+
+// Stale plans -----------------------------------------------------------------------------
+
+/// An entry that changed after the plan was built refuses the whole plan, before any change.
+#[test]
+fn stale_expect_refused() {
+    let td = tempfile::tempdir().unwrap();
+    let (fake, plan) = fake_world(td.path());
+    // The last step's entry changed: its link now points elsewhere.
+    let themes = plan.install_dir.join("themes");
+    fake.remove(&themes);
+    fake.link(&themes, &td.path().join("elsewhere"), true);
+    let before = fake.snapshot_under(&plan.install_dir);
+    let report = execute(&plan, &fake);
+    assert!(!report.ok);
+    assert_eq!(report.failed.as_ref().unwrap().0, "themes");
+    assert!(report.done.is_empty());
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+    assert_eq!(fake.snapshot_under(&plan.install_dir), before);
+}
+
+// JSON ------------------------------------------------------------------------------------
+
+#[test]
+fn plan_roundtrips_json() {
+    let td = tempfile::tempdir().unwrap();
+    let (_, plan) = fake_world(td.path());
+    let mut plan = plan;
+    plan.steps
+        .push(step("old.nss", Expect::Link("x".into()), Action::Unlink));
+    plan.steps
+        .push(step("readme.md", Expect::Missing, Action::Keep));
+    let json = serde_json::to_string_pretty(&plan).unwrap();
+    let back: RelinkPlan = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, plan);
+
+    let report = ExecReport {
+        ok: false,
+        done: vec!["imports".into()],
+        failed: Some(("themes".into(), "denied".into())),
+        rolled_back: true,
+        rollback_errors: vec![],
+    };
+    let back: ExecReport = serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+    assert_eq!(back, report);
+}
+
+// History ---------------------------------------------------------------------------------
+
+fn set(n: usize) -> LinkSet {
+    LinkSet {
+        time: format!("t{n}"),
+        install_dir: PathBuf::from("inst"),
+        links: BTreeMap::from([
+            (
+                "shell.nss".to_string(),
+                Some(PathBuf::from(format!("p{n}"))),
+            ),
+            ("themes".to_string(), None),
+        ]),
+    }
+}
+
+#[test]
+fn history_keeps_50_and_survives_garbage() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path().join("data");
+    assert!(history::load(&dir).is_empty());
+    for n in 0..60 {
+        history::record(&dir, set(n)).unwrap();
+    }
+    let all = history::load(&dir);
+    assert_eq!(all.len(), 50);
+    assert_eq!(all.first().unwrap(), &set(10));
+    assert_eq!(all.last().unwrap(), &set(59));
+
+    // Garbage reads as empty, and the next record keeps it as `.bad` instead of overwriting.
+    let file = dir.join("link-history.json");
+    std::fs::write(&file, "{ not json").unwrap();
+    assert!(history::load(&dir).is_empty());
+    history::record(&dir, set(1)).unwrap();
+    assert_eq!(history::load(&dir), [set(1)]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("link-history.json.bad")).unwrap(),
+        "{ not json"
+    );
+    // A second bad file never replaces the first.
+    std::fs::write(&file, "also bad").unwrap();
+    history::record(&dir, set(2)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("link-history.json.bad")).unwrap(),
+        "{ not json"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("link-history.json.bad.1")).unwrap(),
+        "also bad"
+    );
+    assert_eq!(history::load(&dir), [set(2)]);
+}
