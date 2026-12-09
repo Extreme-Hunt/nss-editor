@@ -128,11 +128,11 @@ pub struct Explain {
     pub side_effect: bool,
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || nss_model::project::key_of(a) == nss_model::project::key_of(b)
 }
 
-fn is_entry(s: &SourceRef, source: &SourceRef) -> bool {
+pub(crate) fn is_entry(s: &SourceRef, source: &SourceRef) -> bool {
     same_file(&s.file, &source.file) && s.range.start() == source.range.start()
 }
 

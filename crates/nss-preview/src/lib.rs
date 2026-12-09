@@ -1,6 +1,7 @@
 //! The simulated context menu: Windows' own items, the matchers that decide which
 //! `modify`/`remove`/`item` blocks apply, and the pipeline that builds the menu tree.
 
+mod drop;
 mod icons;
 mod layout;
 mod matchers;
@@ -9,6 +10,7 @@ mod system_items;
 mod theme;
 mod tree;
 
+pub use drop::{Dragged, DropPlan, DropTarget, Placement, describe, plan_drop};
 pub use icons::{IconSource, icon_source, substitute_svg_colors};
 pub use layout::{
     CHEVRON_W, DrawList, FontSpec, MIN_PANEL_WIDTH, NodePath, PRect, Panel, Row, SUBMENU_OVERLAP,
