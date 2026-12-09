@@ -1,6 +1,6 @@
 use nss_eval::{FakeSystem, Rgba, Scenario, builtin_scenarios};
 use nss_model::project::Project;
-use nss_preview::{ResolvedTheme, Sides, View, resolve_theme};
+use nss_preview::{GradientShape, ResolvedTheme, Sides, View, resolve_theme};
 use std::path::Path;
 
 fn scenario(dark: bool, build: u32) -> Scenario {
@@ -280,4 +280,61 @@ fn theme_isdark_sees_the_resolved_dark() {
     );
     assert!(!t.dark);
     assert_eq!(t.background, hex("#ffffff"));
+}
+
+fn gradient_of(body: &str) -> Option<nss_preview::Gradient> {
+    theme_of(&format!("theme{{ {body} }}"), &scenario(false, 22631)).gradient
+}
+
+#[test]
+fn gradient_resolves() {
+    let red = hex("#FF0000");
+    let blue = hex("#0000FF");
+    let g = gradient_of(
+        "background.gradient.enabled = true \
+         background.gradient.linear = [0, 100, 0, 50] \
+         background.gradient.stop = [[100, #0000FF], [0, #FF0000, 50]]",
+    )
+    .expect("linear gradient");
+    assert_eq!(
+        g.shape,
+        GradientShape::Linear {
+            x1: 0.0,
+            x2: 1.0,
+            y1: 0.0,
+            y2: 0.5
+        }
+    );
+    // Sorted by offset; the opacity multiplies the alpha.
+    assert_eq!(g.stops, [(0.0, with_alpha(red, 127)), (1.0, blue)]);
+
+    let t = theme_of(
+        "theme{ background.gradient.enabled = true \
+         background.gradient.radial = [0.5, 0.5, 0.75, 0.2, 0.2] \
+         background.gradient.stop = [[0, #FF0000], [0.5, #00FF00], [1, #0000FF]] }",
+        &scenario(false, 22631),
+    );
+    let g = t.gradient.expect("radial gradient");
+    assert_eq!(
+        g.shape,
+        GradientShape::Radial {
+            cx: 0.5,
+            cy: 0.5,
+            r: 0.75
+        }
+    );
+    assert_eq!(g.stops.len(), 3);
+    assert!(t.sources.contains_key("background.gradient.radial.focus"));
+}
+
+#[test]
+fn gradient_needs_enabled_and_two_stops() {
+    let stops = "background.gradient.stop = [[0, #FF0000], [1, #0000FF]]";
+    assert!(gradient_of(stops).is_none());
+    assert!(gradient_of(&format!("background.gradient.enabled = false {stops}")).is_none());
+    assert!(
+        gradient_of("background.gradient.enabled = true background.gradient.stop = [0, #FF0000]")
+            .is_none()
+    );
+    assert!(gradient_of(&format!("background.gradient.enabled = true {stops}")).is_some());
 }

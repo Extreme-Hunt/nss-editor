@@ -23,7 +23,7 @@ use nss_preview::{
     CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, NodeKind, NodePath, PRect, Row,
     SUBMENU_OVERLAP, TextMeasure, VisState, layout_with_icons,
 };
-use nss_preview::{PreviewEnv, ResolvedTheme};
+use nss_preview::{Gradient, GradientShape, PreviewEnv, ResolvedTheme};
 
 use crate::app::{App, Selection};
 use crate::fonts::{FontIndex, ensure_font, font_retry, take_gave_up};
@@ -676,6 +676,11 @@ fn paint_panel(painter: &Painter, r: Rect, theme: &ResolvedTheme) {
         }
     }
     painter.rect_filled(r, radius(rad), color(theme.background));
+    if let Some(g) = &theme.gradient {
+        // Clipped to the panel's rectangle; the rounded corners are not cut exactly.
+        let clipped = painter.with_clip_rect(r.intersect(painter.clip_rect()));
+        clipped.add(Shape::mesh(gradient_mesh(r, g)));
+    }
     if let Some(b) = theme.border.filter(|b| b.size > 0.0) {
         painter.rect_stroke(
             r,
@@ -684,6 +689,77 @@ fn paint_panel(painter: &Painter, r: Rect, theme: &ResolvedTheme) {
             StrokeKind::Inside,
         );
     }
+}
+
+/// Segments in one ring of a radial gradient.
+const RADIAL_SEGMENTS: u32 = 32;
+
+/// The gradient as a mesh over `rect`, which may extend past it (paint it clipped to `rect`).
+///
+/// Linear: a band across the axis per stop interval, plus flat bands before the first and after
+/// the last stop. Radial: a fan to the first ring, a ring of quads per stop interval, and a flat
+/// outer ring of the last colour.
+pub(crate) fn gradient_mesh(rect: Rect, g: &Gradient) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let (Some(&(_, first)), Some(&(_, last))) = (g.stops.first(), g.stops.last()) else {
+        return mesh;
+    };
+    let at = |fx: f32, fy: f32| rect.min + Vec2::new(fx * rect.width(), fy * rect.height());
+    let reach = rect.size().length().max(1.0);
+    match g.shape {
+        GradientShape::Linear { x1, x2, y1, y2 } => {
+            let (p0, p1) = (at(x1, y1), at(x2, y2));
+            let axis = if p0 == p1 { Vec2::X } else { p1 - p0 };
+            let across = axis.normalized().rot90() * reach;
+            // Positions on the axis, as multiples of it, with the flat bands at both ends.
+            let pad = reach / axis.length().max(1.0);
+            let mut lines = vec![(-pad, first)];
+            lines.extend(g.stops.iter().copied());
+            lines.push((1.0 + pad, last));
+            let mut prev: Option<u32> = None;
+            for (t, c) in lines {
+                let centre = p0 + axis * t;
+                let c = color(c);
+                let i = mesh.vertices.len() as u32;
+                mesh.colored_vertex(centre - across, c);
+                mesh.colored_vertex(centre + across, c);
+                if let Some(p) = prev {
+                    mesh.add_triangle(p, p + 1, i);
+                    mesh.add_triangle(p + 1, i + 1, i);
+                }
+                prev = Some(i);
+            }
+        }
+        GradientShape::Radial { cx, cy, r } => {
+            let centre = at(cx, cy);
+            let size = r * rect.width().max(rect.height());
+            let mut rings: Vec<(f32, Color32)> =
+                g.stops.iter().map(|&(o, c)| (o * size, color(c))).collect();
+            rings.push((size + 2.0 * reach, color(last)));
+            let hub = mesh.vertices.len() as u32;
+            mesh.colored_vertex(centre, color(first));
+            let mut prev: Option<u32> = None;
+            for (ring_radius, c) in rings {
+                let start = mesh.vertices.len() as u32;
+                for k in 0..RADIAL_SEGMENTS {
+                    let a = k as f32 / RADIAL_SEGMENTS as f32 * std::f32::consts::TAU;
+                    mesh.colored_vertex(centre + Vec2::angled(a) * ring_radius, c);
+                }
+                for k in 0..RADIAL_SEGMENTS {
+                    let next = (k + 1) % RADIAL_SEGMENTS;
+                    match prev {
+                        None => mesh.add_triangle(hub, start + k, start + next),
+                        Some(p) => {
+                            mesh.add_triangle(p + k, start + k, start + next);
+                            mesh.add_triangle(p + k, start + next, p + next);
+                        }
+                    }
+                }
+                prev = Some(start);
+            }
+        }
+    }
+    mesh
 }
 
 struct RowStyle<'a> {
@@ -926,6 +1002,73 @@ fn paint_icon(
 mod tests {
     use super::*;
     use nss_preview::{Panel, resolve_theme};
+
+    fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+        Rgba { r, g, b, a: 255 }
+    }
+
+    fn linear() -> GradientShape {
+        GradientShape::Linear {
+            x1: 0.0,
+            x2: 1.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    #[test]
+    fn gradient_paints() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(200.0, 100.0));
+        let stops = vec![
+            (0.0, rgb(255, 0, 0)),
+            (0.5, rgb(0, 255, 0)),
+            (1.0, rgb(0, 0, 255)),
+        ];
+        let radial = GradientShape::Radial {
+            cx: 0.5,
+            cy: 0.5,
+            r: 0.5,
+        };
+        for shape in [linear(), radial] {
+            let g = Gradient {
+                shape,
+                stops: stops.clone(),
+            };
+            let mesh = gradient_mesh(rect, &g);
+            assert!(!mesh.indices.is_empty() && mesh.indices.len().is_multiple_of(3));
+            assert!(
+                mesh.indices
+                    .iter()
+                    .all(|&i| (i as usize) < mesh.vertices.len())
+            );
+            for &(_, c) in &stops {
+                assert!(
+                    mesh.vertices.iter().any(|v| v.color == color(c)),
+                    "{shape:?} lacks {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gradient_is_painted_in_the_panel() {
+        let mut t = theme();
+        t.gradient = Some(Gradient {
+            shape: linear(),
+            stops: vec![(0.0, rgb(255, 0, 1)), (1.0, rgb(1, 0, 255))],
+        });
+        let mut out = Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let r = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
+            paint_panel(&painter, r, &t);
+        });
+        out.textures_delta.clear();
+        let marker = color(rgb(255, 0, 1));
+        let painted = out.shapes.iter().any(
+            |s| matches!(&s.shape, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == marker)),
+        );
+        assert!(painted);
+    }
 
     fn theme() -> ResolvedTheme {
         let td = tempfile::tempdir().unwrap();

@@ -6,10 +6,13 @@
 //! and an undetermined value leaves the previously resolved value alone.
 //!
 //! Deliberately ignored (the preview does not draw them): `background.tintcolor`,
-//! `background.image`, `background.gradient.*`, the tint and opacity elements of a
+//! `background.image`, the tint and opacity elements of a
 //! `background.effect = [3, tint, opacity]` array (only the effect number is used),
 //! `item.text.align`, `border.padding`, `image.scale`, `layout.width`, and a single non-array
 //! `image.color` (only the `[c1, c2, c3]` form, or `image.color1/2/3`, is read).
+//!
+//! The gradient focus point (`background.gradient.radial = [cx, cy, r, fx, fy]`) is ignored; when
+//! given, `sources` carries `background.gradient.radial.focus` so a caller can say so.
 //!
 //! Limitation: the evaluator gives the bare word `default` and the string literal `"default"` the
 //! same value, so a quoted `"default"` or `"auto"` also resets the key.
@@ -132,12 +135,27 @@ pub fn metrics(view: View) -> Metrics {
     }
 }
 
+/// Where a gradient runs, as fractions of the panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientShape {
+    Linear { x1: f32, x2: f32, y1: f32, y2: f32 },
+    Radial { cx: f32, cy: f32, r: f32 },
+}
+
+/// `background.gradient.*`: at least two stops, sorted by offset (0 to 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub shape: GradientShape,
+    pub stops: Vec<(f32, Rgba)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedTheme {
     pub dark: bool,
     pub view: View,
     pub background: Rgba,
     pub background_effect: u8,
+    pub gradient: Option<Gradient>,
     pub item_text: StateColors,
     pub item_back: StateColors,
     pub item_border: StateColors,
@@ -240,6 +258,7 @@ fn defaults(dark: bool) -> ResolvedTheme {
         view,
         background,
         background_effect: 0,
+        gradient: None,
         item_text: text_states,
         item_back: states(CLEAR, CLEAR, hover, hover_disabled),
         item_border: states(CLEAR, CLEAR, CLEAR, CLEAR),
@@ -365,6 +384,68 @@ fn sides(m: &Values, key: &str) -> Option<Sides> {
             Some(Sides::new(n, n, n, n))
         }
     }
+}
+
+/// A fraction of the panel; values above 1 are percentages.
+fn fraction(v: &Value) -> Option<f32> {
+    let n = v.as_number().filter(|n| n.is_finite())?;
+    Some(if n > 1.0 { n / 100.0 } else { n } as f32)
+}
+
+/// `[offset, color(, opacity)]`.
+fn gradient_stop(v: &Value) -> Option<(f32, Rgba)> {
+    let Value::Array(a) = v else { return None };
+    let offset = fraction(a.first()?)?.clamp(0.0, 1.0);
+    let c = as_color(a.get(1)?)?;
+    let c = a
+        .get(2)
+        .and_then(Value::as_number)
+        .map_or(c, |o| with_opacity(c, o));
+    Some((offset, c))
+}
+
+fn gradient(m: &Values) -> Option<Gradient> {
+    if !flag(m, "background.gradient.enabled")? {
+        return None;
+    }
+    let stops = match m.get("background.gradient.stop")? {
+        Value::Array(a) if matches!(a.first(), Some(Value::Array(_))) => a.clone(),
+        v => vec![v.clone()],
+    };
+    let mut stops: Vec<_> = stops.iter().filter_map(gradient_stop).collect();
+    if stops.len() < 2 {
+        return None;
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let nums = |key: &str| -> Option<Vec<f32>> {
+        match m.get(key)? {
+            Value::Array(a) => a.iter().map(fraction).collect(),
+            _ => None,
+        }
+    };
+    let shape = match (
+        nums("background.gradient.radial"),
+        nums("background.gradient.linear"),
+    ) {
+        (Some(r), _) if r.len() >= 3 => GradientShape::Radial {
+            cx: r[0],
+            cy: r[1],
+            r: r[2],
+        },
+        (_, Some(l)) if l.len() == 4 => GradientShape::Linear {
+            x1: l[0],
+            x2: l[1],
+            y1: l[2],
+            y2: l[3],
+        },
+        _ => GradientShape::Linear {
+            x1: 0.0,
+            x2: 1.0,
+            y1: 0.0,
+            y2: 0.0,
+        },
+    };
+    Some(Gradient { shape, stops })
 }
 
 fn radius_px(n: f64) -> f32 {
@@ -508,6 +589,27 @@ pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System
             v => v.as_number(),
         };
         t.background_effect = first.map_or(t.background_effect, |n| n.clamp(0.0, 5.0) as u8);
+    }
+
+    t.gradient = gradient(&m);
+    if matches!(
+        t.gradient,
+        Some(Gradient {
+            shape: GradientShape::Radial { .. },
+            ..
+        })
+    ) {
+        let focus = matches!(
+            m.get("background.gradient.radial"),
+            Some(Value::Array(a)) if a.len() >= 5
+        );
+        if let Some(src) = focus
+            .then(|| t.sources.get("background.gradient.radial").cloned())
+            .flatten()
+        {
+            t.sources
+                .insert("background.gradient.radial.focus".to_string(), src);
+        }
     }
 
     t.item_text = state_colors(&m, "item.text", None, t.item_text);

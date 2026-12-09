@@ -22,8 +22,8 @@ pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 pub use pipeline::{BUILD_BUDGET, PreviewEnv, build_menu, build_menu_with_budget};
 pub use system_items::{SysItem, system_items};
 pub use theme::{
-    Border, Metrics, ResolvedTheme, SeparatorStyle, Shadow, Sides, StateColors, TipColors,
-    TipStyle, View, metrics, resolve_theme,
+    Border, Gradient, GradientShape, Metrics, ResolvedTheme, SeparatorStyle, Shadow, Sides,
+    StateColors, TipColors, TipStyle, View, metrics, resolve_theme,
 };
 pub use tree::{
     Explain, FieldValue, Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState,

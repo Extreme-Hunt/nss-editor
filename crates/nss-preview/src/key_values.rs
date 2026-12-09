@@ -3,6 +3,7 @@
 
 use crate::pipeline::PreviewEnv;
 use crate::tree::{FieldValue, MenuTree, SourceRef, field_value};
+use nss_model::flatten::ProjectAssign;
 use nss_model::flatten_project;
 use nss_model::keys::canonical_key;
 use nss_model::project::Project;
@@ -35,28 +36,39 @@ pub fn key_values(
     env: &PreviewEnv,
     section: &str,
 ) -> BTreeMap<String, KeyValue> {
-    let mut out: BTreeMap<String, KeyValue> = BTreeMap::new();
+    let mut by_key: BTreeMap<String, Vec<ProjectAssign>> = BTreeMap::new();
     for pa in flatten_project(project, section) {
-        let canonical = canonical_key(&pa.assign.path);
-        let range = pa.assign.range;
-        let source = SourceRef {
-            file: pa.file.clone(),
-            range,
-        };
-        let value = field_value(tree, env, &source, &canonical, &pa.assign.value);
-        let entry = out.entry(canonical.clone()).or_insert_with(|| KeyValue {
-            canonical,
-            sources: Vec::new(),
-            value: value.clone(),
-        });
-        entry.sources.push(KeySource {
-            file: pa.file,
-            site_start: range.start(),
-            range,
-        });
-        entry.value = value;
+        by_key
+            .entry(canonical_key(&pa.assign.path))
+            .or_default()
+            .push(pa);
     }
-    out
+    by_key
+        .into_iter()
+        .map(|(canonical, assigns)| {
+            // Only the winning (last) assignment is evaluated.
+            let winner = assigns.last().expect("a key has at least one assignment");
+            let source = SourceRef {
+                file: winner.file.clone(),
+                range: winner.assign.range,
+            };
+            let value = field_value(tree, env, &source, &canonical, &winner.assign.value);
+            let sources = assigns
+                .into_iter()
+                .map(|pa| KeySource {
+                    file: pa.file,
+                    site_start: pa.assign.range.start(),
+                    range: pa.assign.range,
+                })
+                .collect();
+            let kv = KeyValue {
+                canonical: canonical.clone(),
+                sources,
+                value,
+            };
+            (canonical, kv)
+        })
+        .collect()
 }
 
 /// The file holding the last write of `section` in evaluation order, else `shell.nss`.

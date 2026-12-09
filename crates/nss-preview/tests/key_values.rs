@@ -1,4 +1,6 @@
 use nss_eval::{FakeSystem, Rgba, Scenario, builtin_scenarios};
+use nss_model::ast::{Entry, Root};
+use nss_model::locate::entry_starting_at;
 use nss_model::project::Project;
 use nss_preview::{FieldValue, KeyValue, PreviewEnv, build_menu, key_values, target_file};
 use std::collections::BTreeMap;
@@ -86,6 +88,7 @@ fn spellings_merge() {
     assert_eq!(disabled.len(), 1, "{disabled:?}");
     let k = &kv[disabled[0].as_str()];
     assert_eq!(k.sources.len(), 2);
+    assert_eq!(k.sources[0].file.file_name().unwrap(), "shell.nss");
     assert_eq!(k.sources[1].file.file_name().unwrap(), "a.nss");
 }
 
@@ -106,4 +109,58 @@ fn target_is_theme_nss() {
     let p = user_project();
     let want: PathBuf = p.root.join("imports").join("theme.nss");
     assert_eq!(target_file(&p, "theme"), want);
+}
+
+#[test]
+fn site_starts_refind_their_assigns() {
+    let p = user_project();
+    let kv = values(&p, &scenario(22631), "theme");
+    let mut checked = 0;
+    for k in kv.values() {
+        for s in &k.sources {
+            let text = &p.file(&s.file).expect("file in project").text;
+            let (root, _) = Root::parse(text);
+            let entry = entry_starting_at(&root, s.site_start);
+            assert!(
+                matches!(entry, Some(Entry::Assign(_))),
+                "{} in {}",
+                k.canonical,
+                s.file.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn target_file_defaults_and_follows_partials() {
+    let (td, p) = tmp_project(
+        "theme{ background.color = #111111 }
+",
+        &[],
+    );
+    assert_eq!(target_file(&p, "settings"), td.path().join("shell.nss"));
+    drop(td);
+
+    let (_td, p) = tmp_project(
+        "theme{ import 'a.nss' }
+",
+        &[(
+            "a.nss",
+            "background.color = #222222
+",
+        )],
+    );
+    assert_eq!(target_file(&p, "theme").file_name().unwrap(), "a.nss");
+}
+
+fn tmp_project(shell: &str, extra: &[(&str, &str)]) -> (tempfile::TempDir, Project) {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), shell).unwrap();
+    for (name, text) in extra {
+        std::fs::write(td.path().join(name), text).unwrap();
+    }
+    let p = Project::open(td.path()).unwrap();
+    (td, p)
 }
