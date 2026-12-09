@@ -8,6 +8,7 @@ use nss_model::form::{
     BoolStyle, FieldSpec, FieldState, Literal, Widget, field_edits, field_state,
     preferred_choice_style,
 };
+use nss_model::image_raw::image_raw;
 use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
 use nss_preview::FieldValue;
@@ -110,6 +111,17 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
                     expr_field(app, ui, cx, spec, &key, current);
                 }
                 Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
+            }
+            if spec.widget == Widget::Image {
+                let current = cx
+                    .entry
+                    .prop(spec.name)
+                    .and_then(|p| p.value_text())
+                    .unwrap_or_default();
+                if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
+                    let change = widgets::picked(current, choice);
+                    commit(app, cx, spec, change.kind, change.new);
+                }
             }
             if spec.name == "image" && cx.entry.prop("image").is_some() {
                 widgets::entry_icon(app, ui, cx);
@@ -323,10 +335,24 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                     }
                 }
             }
-            if let Entry::ImageDecl(d) = &cx.entry
-                && let Some(name) = d.names().first()
-            {
-                widgets::decl_icon(app, ui, cx, name);
+            if let Entry::ImageDecl(d) = &cx.entry {
+                let current = value.text().to_string();
+                if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
+                    let at = cx.at;
+                    let result = app.edit_file(&cx.file, EditKind::Other, |root| {
+                        let raw = image_raw(root, &choice);
+                        match entry_at(root, at) {
+                            Some(e) if raw != current.trim() => set_decl_value(&e, &raw),
+                            _ => Vec::new(),
+                        }
+                    });
+                    if let Err(e) = result {
+                        app.status_error = Some(format!("Could not change the value: {e}"));
+                    }
+                }
+                if let Some(name) = d.names().first() {
+                    widgets::decl_icon(app, ui, cx, name);
+                }
             }
         });
     });

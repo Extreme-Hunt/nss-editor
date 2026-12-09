@@ -1,0 +1,297 @@
+//! The image picker: opened from an image field's "…" button on the tab of the current value,
+//! it writes the chosen image as one edit on OK and nothing on Cancel.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use eframe::egui::accesskit::Toggled;
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Selection;
+use nss_model::locate::entry_at;
+use nss_model::project::SourceFile;
+use rowan::TextSize;
+
+const TABS: [&str; 5] = ["Icons", "Glyphs", "File", "SVG", "Swatch"];
+const COMMIT: &str = "item(title='commit'";
+
+fn file(td: &tempfile::TempDir, name: &str) -> PathBuf {
+    td.path().join("imports").join(name)
+}
+
+fn text_of(harness: &H, path: &Path) -> String {
+    harness
+        .state()
+        .workspace()
+        .unwrap()
+        .doc(path)
+        .unwrap()
+        .text()
+        .to_string()
+}
+
+fn file_scenario(harness: &mut H) {
+    harness.state_mut().set_scenario("File");
+    harness.run();
+}
+
+/// Selects the entry starting at the first occurrence of `needle` in `path`.
+fn select_at(harness: &mut H, path: &Path, needle: &str) {
+    let app = harness.state_mut();
+    let doc = app.workspace_mut().unwrap().doc_mut(path).unwrap();
+    let at = doc.text().find(needle).expect(needle);
+    let offset = TextSize::new(u32::try_from(at).unwrap());
+    let entry = entry_at(&doc.parsed().root, offset).unwrap();
+    assert_eq!(entry.syntax().text_range().start(), offset, "{needle}");
+    let range = entry.syntax().text_range();
+    app.select(Selection {
+        file: path.to_path_buf(),
+        range,
+    });
+    harness.run();
+}
+
+/// Clicks the "…" of the inspector row `row`.
+fn open_picker(harness: &mut H, row: &str) {
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label("pick image")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label("pick image")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Image picker").is_some());
+}
+
+fn click_in_picker(harness: &mut H, label: &str) {
+    harness
+        .get_by_label("Image picker")
+        .get_by_label(label)
+        .click();
+    harness.run();
+}
+
+fn type_in_picker(harness: &mut H, label: &str, text: &str) {
+    harness
+        .get_by_label("Image picker")
+        .get_by_label(label)
+        .focus();
+    harness.run();
+    harness
+        .get_by_label("Image picker")
+        .get_by_label(label)
+        .type_text(text);
+    harness.run();
+}
+
+/// The selected tab's name.
+fn selected_tab(harness: &H) -> &'static str {
+    let picker = harness.get_by_label("Image picker");
+    TABS.into_iter()
+        .find(|t| picker.get_by_label(t).accesskit_node().toggled() == Some(Toggled::True))
+        .expect("a selected tab")
+}
+
+fn assert_untouched(harness: &H) {
+    let ws = harness.state().workspace().unwrap();
+    for path in ws.files() {
+        let doc = ws.doc(path).unwrap();
+        let disk = SourceFile::load(path).unwrap().text;
+        assert_eq!(doc.text(), disk, "{}", path.display());
+        assert!(!doc.is_dirty(), "{}", path.display());
+        assert!(!doc.can_undo(), "{}", path.display());
+    }
+}
+
+fn undo(harness: &mut H, path: &Path) -> bool {
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    ws.doc_mut(path).unwrap().undo()
+}
+
+/// The user fixture with the commit item's image written as `image`.
+fn fixture_with_commit_image(image: &str) -> (tempfile::TempDir, H) {
+    let td = tempfile::tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user"),
+        td.path(),
+    );
+    let path = file(&td, "develop.nss");
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    let from = r"item(title='commit'     image=\uE115 ";
+    assert!(text.contains(from));
+    let text = text.replace(from, &format!("item(title='commit'     image={image} "));
+    std::fs::write(&path, text).unwrap();
+    let mut harness = harness(td.path());
+    file_scenario(&mut harness);
+    (td, harness)
+}
+
+#[test]
+fn picker_cancel_never_edits() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    open_picker(&mut harness, "image");
+    // `\uE115` opens on the Glyphs tab.
+    assert_eq!(selected_tab(&harness), "Glyphs");
+    for tab in TABS {
+        click_in_picker(&mut harness, tab);
+        assert_eq!(selected_tab(&harness), tab);
+    }
+    click_in_picker(&mut harness, "Cancel");
+    assert!(harness.query_by_label("Image picker").is_none());
+    assert_untouched(&harness);
+}
+
+#[test]
+fn picker_ok_without_a_change_never_edits() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    open_picker(&mut harness, "image");
+    click_in_picker(&mut harness, "OK");
+    assert!(harness.query_by_label("Image picker").is_none());
+    // An SVG declaration, as written over several lines.
+    select_at(&mut harness, &file(&td, "images.nss"), "@cut=");
+    open_picker(&mut harness, "value");
+    click_in_picker(&mut harness, "OK");
+    assert_untouched(&harness);
+}
+
+#[test]
+fn picker_writes_glyph() {
+    let (td, mut harness) = fixture_with_commit_image("icon.copy");
+    let path = file(&td, "develop.nss");
+    let before = text_of(&harness, &path);
+    select_at(&mut harness, &path, COMMIT);
+    open_picker(&mut harness, "image");
+    assert_eq!(selected_tab(&harness), "Icons");
+    click_in_picker(&mut harness, "Glyphs");
+    click_in_picker(&mut harness, "glyph font");
+    // The combo's entry (the last of that name: the button shows it too).
+    harness
+        .query_all_by_label("Segoe Fluent Icons")
+        .last()
+        .expect("Segoe Fluent Icons in the combo")
+        .click_accesskit();
+    harness.run();
+    type_in_picker(&mut harness, "glyph code", "E115");
+    click_in_picker(&mut harness, "OK");
+    assert!(harness.query_by_label("Image picker").is_none());
+    let text = text_of(&harness, &path);
+    assert!(
+        text.contains(r"item(title='commit'     image=\uE115  cmd-line"),
+        "{text}"
+    );
+    // One undo step.
+    assert!(undo(&mut harness, &path));
+    assert_eq!(text_of(&harness, &path), before);
+    assert!(!undo(&mut harness, &path));
+}
+
+#[test]
+fn picker_file_index() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    let path = file(&td, "develop.nss");
+    select_at(&mut harness, &path, COMMIT);
+    open_picker(&mut harness, "image");
+    click_in_picker(&mut harness, "File");
+    type_in_picker(&mut harness, "file path", r"C:\Windows\explorer.exe");
+    harness
+        .get_by_label("Image picker")
+        .get_by_label("file index")
+        .set_value_accesskit(2.0);
+    harness.run();
+    click_in_picker(&mut harness, "OK");
+    let text = text_of(&harness, &path);
+    assert!(
+        text.contains(r"item(title='commit'     image='C:\Windows\explorer.exe,2'  cmd-line"),
+        "{text}"
+    );
+}
+
+#[test]
+fn picker_opens_on_the_current_value() {
+    for (image, tab) in [
+        ("icon.copy", "Icons"),
+        (r"[\uE115, #fff]", "Glyphs"),
+        (r"'C:\Windows\explorer.exe,2'", "File"),
+        ("'<svg/>'", "SVG"),
+        ("image.rect(#ff8800, 16)", "Swatch"),
+    ] {
+        let (td, mut harness) = fixture_with_commit_image(image);
+        select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+        open_picker(&mut harness, "image");
+        assert_eq!(selected_tab(&harness), tab, "{image}");
+    }
+    // The file tab shows the path and the index.
+    let (td, mut harness) = fixture_with_commit_image(r"'C:\Windows\explorer.exe,2'");
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    open_picker(&mut harness, "image");
+    let picker = harness.get_by_label("Image picker");
+    assert_eq!(
+        picker.get_by_label("file path").value().as_deref(),
+        Some(r"C:\Windows\explorer.exe")
+    );
+    assert_eq!(
+        picker
+            .get_by_label("file index")
+            .accesskit_node()
+            .numeric_value(),
+        Some(2.0)
+    );
+}
+
+#[test]
+fn picker_writes_an_image_declaration() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    let path = file(&td, "images.nss");
+    select_at(&mut harness, &path, "@cut=");
+    open_picker(&mut harness, "value");
+    assert_eq!(selected_tab(&harness), "SVG");
+    click_in_picker(&mut harness, "Swatch");
+    click_in_picker(&mut harness, "swatch size");
+    harness
+        .get_by_label("Image picker")
+        .get_by_label("swatch size value")
+        .set_value_accesskit(16.0);
+    harness.run();
+    click_in_picker(&mut harness, "OK");
+    let text = text_of(&harness, &path);
+    assert!(text.contains("\n@cut=image.rect(#"), "{text}");
+    assert!(text.contains(", 16)\n\n@paste="), "{text}");
+    assert!(undo(&mut harness, &path));
+    assert!(!undo(&mut harness, &path));
+}
+
+#[test]
+fn picker_icons_are_bounded() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    open_picker(&mut harness, "image");
+    click_in_picker(&mut harness, "Icons");
+    let mut last = harness.state().icon_raster_attempts();
+    let mut quiet = 0;
+    for _ in 0..200 {
+        harness.step();
+        let now = harness.state().icon_raster_attempts();
+        assert!(now - last <= 16, "{} new images in one frame", now - last);
+        quiet = if now == last { quiet + 1 } else { 0 };
+        last = now;
+        if quiet > 3 {
+            break;
+        }
+    }
+    assert!(quiet > 3, "the icons never finished");
+    // The fixture's SVG declarations were drawn.
+    assert!(last > 16, "{last}");
+}

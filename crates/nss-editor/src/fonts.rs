@@ -31,6 +31,8 @@ struct Face {
     regular: bool,
     /// [`normalise`]d `families` and `full`, computed once at scan time.
     norm: Vec<String>,
+    /// The family as the font spells it (typographic family, else family).
+    shown: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -86,29 +88,43 @@ fn read_faces(path: &Path) -> Vec<Face> {
         .collect()
 }
 
-fn read_face(f: &mut File, path: &Path, index: u32, off: u64) -> Option<Face> {
+/// The table `tag` of the face whose table directory is at `off`: its bytes, when it is at most
+/// `max` long.
+fn read_table(f: &mut File, off: u64, tag: &[u8; 4], max: u32) -> Option<Vec<u8>> {
     let dir = read_at(f, off, 12)?;
-    let tag = dir.get(..4)?;
-    if !matches!(tag, [0, 1, 0, 0] | b"OTTO" | b"true" | b"typ1") {
+    let kind = dir.get(..4)?;
+    if !matches!(kind, [0, 1, 0, 0] | b"OTTO" | b"true" | b"typ1") {
         return None;
     }
     let n = usize::from(be16(&dir, 4)?).min(MAX_TABLES);
     let records = read_at(f, off + 12, n * 16)?;
     let (pos, len) = (0..n).find_map(|i| {
         let r = records.get(i * 16..i * 16 + 16)?;
-        (r.get(..4)? == b"name").then(|| Some((be32(r, 8)?, be32(r, 12)?)))?
+        (r.get(..4)? == tag).then(|| Some((be32(r, 8)?, be32(r, 12)?)))?
     })?;
-    if len == 0 || len > MAX_NAME_TABLE {
+    if len == 0 || len > max {
         return None;
     }
-    let table = read_at(f, u64::from(pos), len as usize)?;
+    read_at(f, u64::from(pos), len as usize)
+}
+
+fn read_face(f: &mut File, path: &Path, index: u32, off: u64) -> Option<Face> {
+    let table = read_table(f, off, b"name", MAX_NAME_TABLE)?;
     let names = ttf_parser::name::Table::parse(&table)?.names;
     let (mut families, mut full, mut regular) = (Vec::new(), Vec::new(), false);
+    let (mut family, mut typographic) = (None, None);
     for n in names {
         let Some(text) = n.to_string() else { continue };
         let lower = text.to_lowercase();
         match n.name_id {
-            name_id::FAMILY | name_id::TYPOGRAPHIC_FAMILY => families.push(lower),
+            name_id::FAMILY => {
+                family.get_or_insert(text);
+                families.push(lower);
+            }
+            name_id::TYPOGRAPHIC_FAMILY => {
+                typographic.get_or_insert(text);
+                families.push(lower);
+            }
             name_id::FULL_NAME => full.push(lower),
             name_id::SUBFAMILY => regular |= lower == "regular",
             _ => {}
@@ -122,7 +138,77 @@ fn read_face(f: &mut File, path: &Path, index: u32, off: u64) -> Option<Face> {
         full,
         regular,
         norm,
+        shown: typographic.or(family),
     })
+}
+
+/// Where face `face` of the font file starts: its offset in a collection, else 0.
+fn face_offset(f: &mut File, face: u32) -> Option<u64> {
+    let head = read_at(f, 0, 12)?;
+    if !head.starts_with(b"ttcf") {
+        return (face == 0).then_some(0);
+    }
+    if face >= be32(&head, 8)?.min(MAX_FACES) {
+        return None;
+    }
+    let at = read_at(f, 12 + u64::from(face) * 4, 4)?;
+    be32(&at, 0).map(u64::from)
+}
+
+/// Largest `cmap` table read.
+const MAX_CMAP: u32 = 8 << 20;
+
+/// The private-use code points (U+E000–U+F8FF) the face maps to a glyph, in order.
+fn read_glyph_codes(path: &Path, face: u32) -> Vec<char> {
+    let read = || -> Option<Vec<char>> {
+        let mut f = File::open(path).ok()?;
+        let off = face_offset(&mut f, face)?;
+        let table = read_table(&mut f, off, b"cmap", MAX_CMAP)?;
+        let cmap = ttf_parser::cmap::Table::parse(&table)?;
+        let mut codes = Vec::new();
+        for sub in cmap.subtables {
+            // Unicode tables, and the Windows symbol table icon fonts use.
+            let symbol = sub.platform_id == ttf_parser::PlatformId::Windows && sub.encoding_id == 0;
+            if !(sub.is_unicode() || symbol) {
+                continue;
+            }
+            sub.codepoints(|cp| {
+                if (0xE000..=0xF8FF).contains(&cp)
+                    && sub.glyph_index(cp).is_some_and(|g| g.0 != 0)
+                    && let Some(c) = char::from_u32(cp)
+                {
+                    codes.push(c);
+                }
+            });
+        }
+        codes.sort_unstable();
+        codes.dedup();
+        Some(codes)
+    };
+    catch_unwind(AssertUnwindSafe(read))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The private-use code points (U+E000–U+F8FF) face `face` of the font file at `path` has a
+/// glyph for, from its `cmap` (the rest of the file is not read). Cached per face for the
+/// process; an unreadable font has none.
+pub fn glyph_codes(path: &Path, face: u32) -> Vec<char> {
+    type Cache = Mutex<HashMap<(PathBuf, u32), Vec<char>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(Cache::default);
+    let key = (path.to_path_buf(), face);
+    if let Ok(map) = cache.lock()
+        && let Some(hit) = map.get(&key)
+    {
+        return hit.clone();
+    }
+    let codes = read_glyph_codes(path, face);
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, codes.clone());
+    }
+    codes
 }
 
 fn is_font_file(p: &Path) -> bool {
@@ -251,6 +337,14 @@ impl FontIndex {
                 let norm = normalise(&want);
                 best(&|f| f.norm.contains(&norm))
             })
+    }
+
+    /// Every family, as the fonts spell them, once each (case-insensitively), sorted.
+    pub fn families(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.faces.iter().filter_map(|f| f.shown.clone()).collect();
+        out.sort_by_key(|n| n.to_lowercase());
+        out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        out
     }
 
     pub fn find(&self, family: &str) -> Option<PathBuf> {

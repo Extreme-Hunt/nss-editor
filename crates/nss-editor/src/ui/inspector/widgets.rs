@@ -8,6 +8,7 @@ use eframe::egui::{self, Button, Checkbox, Color32, ComboBox, DragValue, RichTex
 use eframe::egui::{Response, TextBuffer};
 use nss_model::Root;
 use nss_model::form::{FieldState, Literal, Widget, preferred_choice_style};
+use nss_model::image_raw::{ImageChoice, image_raw};
 use nss_model::literal::parse_color;
 use nss_model::schema::TYPE_NAMES;
 use rowan::TextSize;
@@ -17,6 +18,7 @@ use super::{FieldKey, FormCx, set_draft};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
+use crate::ui::image_picker::{self, ImagePicker, Outcome};
 use crate::ui::preview;
 
 const GREEN: egui::Color32 = egui::Color32::from_rgb(0x3f, 0xb9, 0x50);
@@ -489,6 +491,52 @@ fn type_grid(
         }
     }
     Some(new)
+}
+
+/// The "…" button of an image field (`key`, whose value is written as `current`, empty when
+/// unset) and, while open from it, the image picker; the choice made with OK.
+pub(super) fn image_picker(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    key: &FieldKey,
+    current: &str,
+) -> Option<ImageChoice> {
+    let r = ui.button("…").on_hover_text("Pick an image");
+    ui.ctx()
+        .accesskit_node_builder(r.id, |n| n.set_label("pick image"));
+    if r.clicked() {
+        app.end_typing();
+        let picker = ImagePicker::new(app, current);
+        app.inspector.picker = Some((key.clone(), picker));
+    }
+    let (from, mut picker) = app.inspector.picker.take()?;
+    if &from != key {
+        app.inspector.picker = Some((from, picker));
+        return None;
+    }
+    match image_picker::show(app, ui.ctx(), &mut picker) {
+        Outcome::Open => {
+            app.inspector.picker = Some((from, picker));
+            None
+        }
+        Outcome::Cancel => None,
+        Outcome::Ok(choice) => {
+            app.inspector.drafts.remove(key);
+            Some(choice)
+        }
+    }
+}
+
+/// What the picker's `choice` plans for a field whose value is written as `current`: the text
+/// [`image_raw`] gives, or nothing when that is what is written.
+pub(super) fn picked(current: String, choice: ImageChoice) -> Change {
+    Change {
+        kind: EditKind::Other,
+        new: Box::new(move |root| {
+            let raw = image_raw(root, &choice);
+            (raw != current.trim()).then_some(FieldState::Expr(raw))
+        }),
+    }
 }
 
 /// The icon the selected item or menu shows in the preview.

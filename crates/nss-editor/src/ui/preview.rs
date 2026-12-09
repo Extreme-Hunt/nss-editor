@@ -254,7 +254,7 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
 }
 
 /// `family` once egui has it (a font registered this frame becomes active next frame).
-fn usable(ctx: &Context, family: FontFamily) -> Option<FontFamily> {
+pub(crate) fn usable(ctx: &Context, family: FontFamily) -> Option<FontFamily> {
     if !matches!(family, FontFamily::Name(_)) || ctx.fonts(|f| f.families().contains(&family)) {
         return Some(family);
     }
@@ -938,15 +938,20 @@ fn paint_row(
 /// Paints `icon` in a `size`-point square as the preview's rows do (the inspector's image
 /// fields). Nothing without a theme.
 pub(crate) fn paint_icon_in(app: &mut App, ui: &mut egui::Ui, icon: &IconSource, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    paint_icon_at(app, ui, rect, icon);
+}
+
+/// Paints `icon` into `rect` as the preview's rows do. Nothing without a theme.
+pub(crate) fn paint_icon_at(app: &mut App, ui: &egui::Ui, rect: Rect, icon: &IconSource) {
     let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
     let Some(theme) = app.preview.theme.as_ref() else {
         return;
     };
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     let style = RowStyle {
         theme,
         fonts: &fonts,
-        font_size: size,
+        font_size: rect.height(),
         active: false,
         ring: None,
     };

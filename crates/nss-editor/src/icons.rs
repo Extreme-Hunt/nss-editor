@@ -51,6 +51,18 @@ impl IconCache {
         tex
     }
 
+    /// Whether [`Self::get`] for `src` at `size_px` would rasterise nothing: the result (or the
+    /// failure) is cached, or the painter draws it as text.
+    pub fn is_cached(&self, src: &IconSource, size_px: u32) -> bool {
+        match src {
+            IconSource::Glyph { .. } => true,
+            IconSource::Builtin(name) if builtin_glyph(name).is_some() => true,
+            _ => self
+                .textures
+                .contains_key(&cache_key(src, size_px.clamp(1, MAX_SIZE))),
+        }
+    }
+
     /// Forgets every texture and every remembered failure.
     pub fn clear(&mut self) {
         self.textures.clear();
@@ -164,6 +176,27 @@ fn with_namespace(text: &str) -> Option<String> {
         text.get(..at + 4)?,
         text.get(at + 4..)?
     ))
+}
+
+/// Why inline SVG `text` can't be drawn, in a few words; `None` when it parses.
+pub fn svg_problem(text: &str) -> Option<String> {
+    if text.len() > MAX_SVG {
+        return Some("too large".into());
+    }
+    let Some(doc) = with_namespace(text) else {
+        return Some("no <svg> element".into());
+    };
+    let parsed = catch_unwind(AssertUnwindSafe(|| {
+        usvg::Tree::from_str(&doc, &svg_options()).map(|t| (t.size().width(), t.size().height()))
+    }));
+    match parsed {
+        Err(_) => Some("the SVG crashed the parser".into()),
+        Ok(Err(e)) => Some(e.to_string()),
+        Ok(Ok((w, h))) if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) => {
+            Some("it has no size".into())
+        }
+        Ok(Ok(_)) => None,
+    }
 }
 
 fn svg_image(text: &str, size: u32) -> Option<ColorImage> {

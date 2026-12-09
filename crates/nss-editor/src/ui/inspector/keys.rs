@@ -436,6 +436,18 @@ fn key_row(
                         Mode::Expr => expr_field(app, ui, section, field, row, &state),
                         _ => {}
                     }
+                    if field.widget == Widget::Image {
+                        let current = row
+                            .site
+                            .as_ref()
+                            .and_then(|s| s.value.as_ref())
+                            .map(|v| v.text().to_string())
+                            .unwrap_or_default();
+                        if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
+                            let change = widgets::picked(current, choice);
+                            commit(app, section, field, row, change.kind, change.new);
+                        }
+                    }
                 });
                 if let Some(kv) = kv {
                     sources_line(app, ui, &kv.sources);

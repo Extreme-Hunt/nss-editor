@@ -22,6 +22,7 @@ use nss_preview::Explain;
 use rowan::{TextRange, TextSize};
 
 use crate::app::{App, Selection};
+use crate::ui::image_picker::ImagePicker;
 use crate::workspace::norm;
 use fields::{Mode, decl_form, field_row};
 
@@ -36,6 +37,8 @@ pub(crate) struct InspectorState {
     drafts: HashMap<FieldKey, Draft>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
     expr_mode: HashSet<FieldKey>,
+    /// The image picker, while open, and the field it was opened from.
+    picker: Option<(FieldKey, ImagePicker)>,
 }
 
 /// One field of one entry: (file, entry start, canonical name). A theme or settings key is

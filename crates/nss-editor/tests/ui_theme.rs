@@ -159,6 +159,21 @@ fn inspecting_theme_never_edits() {
     expand_every_group(&mut harness, "settings");
     open_form(&mut harness, "Theme");
     expand_every_group(&mut harness, "theme");
+    // The image picker, opened on an image key, every tab looked at, then cancelled.
+    click_in_row(&mut harness, "background.image", "pick image");
+    for tab in ["Icons", "Glyphs", "File", "SVG", "Swatch"] {
+        harness
+            .get_by_label("Image picker")
+            .get_by_label(tab)
+            .click();
+        harness.run();
+    }
+    harness
+        .get_by_label("Image picker")
+        .get_by_label("Cancel")
+        .click();
+    harness.run();
+    assert!(harness.query_by_label("Image picker").is_none());
     let outline = harness.state().workspace().unwrap().outline().clone();
     let mut nodes = Vec::new();
     all_nodes(&outline.theme, &mut nodes);
@@ -181,6 +196,34 @@ fn inspecting_theme_never_edits() {
         );
     }
     assert_untouched(&harness);
+}
+
+#[test]
+fn picker_writes_background_image() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    expand_every_group(&mut harness, "theme");
+    let before = text_of(&harness, &theme_file(&td));
+    click_in_row(&mut harness, "background.image", "pick image");
+    harness
+        .get_by_label("Image picker")
+        .get_by_label("Swatch")
+        .click();
+    harness.run();
+    harness
+        .get_by_label("Image picker")
+        .get_by_label("OK")
+        .click();
+    harness.run();
+    // A new key, in the target file, in one undo step.
+    let after = text_of(&harness, &theme_file(&td));
+    assert!(after.contains("#808080"), "{after}");
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    let doc = ws.doc_mut(&theme_file(&td)).unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), before);
+    assert!(!doc.can_undo());
 }
 
 #[test]

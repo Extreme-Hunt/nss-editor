@@ -748,16 +748,31 @@ const CSS_COLORS: &[(&str, u32)] = &[
     ("yellowgreen", 0x9ACD32),
 ];
 
+/// The CSS colour names `color.<name>` knows (lowercase, in alphabetical order) and their
+/// colours.
+pub fn css_color_names() -> &'static [(&'static str, Rgba)] {
+    static NAMES: std::sync::OnceLock<Vec<(&'static str, Rgba)>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        CSS_COLORS
+            .iter()
+            .map(|(n, rgb)| {
+                let c = Rgba {
+                    r: (rgb >> 16) as u8,
+                    g: (rgb >> 8) as u8,
+                    b: *rgb as u8,
+                    a: 255,
+                };
+                (*n, c)
+            })
+            .collect()
+    })
+}
+
 fn css_color(name: &str) -> Option<Rgba> {
-    CSS_COLORS
+    css_color_names()
         .iter()
         .find(|(n, _)| *n == name)
-        .map(|(_, rgb)| Rgba {
-            r: (rgb >> 16) as u8,
-            g: (rgb >> 8) as u8,
-            b: *rgb as u8,
-            a: 255,
-        })
+        .map(|(_, c)| *c)
 }
 
 /// A colour from a colour value, a `#hex` string or a CSS name.

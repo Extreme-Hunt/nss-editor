@@ -1,7 +1,7 @@
 #![cfg(windows)]
 
 use eframe::egui;
-use nss_editor::fonts::{FontIndex, ensure_font, font_registered};
+use nss_editor::fonts::{FontIndex, ensure_font, font_registered, glyph_codes};
 use nss_editor::icons::IconCache;
 use nss_eval::{FakeSystem, IconRef, Rgba, Scenario, Value, builtin_scenarios};
 use nss_model::project::Project;
@@ -361,4 +361,40 @@ fn fonts_are_registered_once_per_face_and_misses_are_remembered() {
     }
     assert_eq!(nss_editor::fonts::fonts_loaded(&ctx), 1);
     assert_eq!(nss_editor::fonts::font_misses(&ctx), 1);
+}
+
+#[test]
+fn glyph_codes_and_families() {
+    if !fonts_readable() {
+        eprintln!("skipped: C:\\Windows\\Fonts is not readable");
+        return;
+    }
+    let index = FontIndex::scan();
+    let families = index.families();
+    // As the fonts spell them, once each.
+    assert!(
+        families.iter().any(|f| f == "Segoe Fluent Icons"),
+        "{families:?}"
+    );
+    assert_eq!(
+        families
+            .iter()
+            .filter(|f| f.eq_ignore_ascii_case("segoe ui"))
+            .count(),
+        1
+    );
+    for name in ["Segoe Fluent Icons", "Segoe MDL2 Assets"] {
+        let (path, face) = index.find_face(name).expect(name);
+        let codes = glyph_codes(&path, face);
+        assert!(codes.contains(&'\u{E115}'), "{name}");
+        assert!(codes.len() > 500, "{name}: {}", codes.len());
+        assert!(codes.iter().all(|c| ('\u{E000}'..='\u{F8FF}').contains(c)));
+        assert!(codes.windows(2).all(|w| w[0] < w[1]));
+    }
+    // A text font has few private-use glyphs; a missing file or face has none.
+    let (path, face) = index.find_face("Segoe UI").expect("Segoe UI");
+    assert!(glyph_codes(&path, face).len() < 50);
+    assert!(glyph_codes(Path::new(r"C:\no\such.ttf"), 0).is_empty());
+    let (path, _) = index.find_face("Segoe Fluent Icons").unwrap();
+    assert!(glyph_codes(&path, 7).is_empty());
 }

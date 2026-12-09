@@ -322,6 +322,11 @@ impl App {
         &self.preview
     }
 
+    /// How many icons were rasterised (icon cache misses) so far.
+    pub fn icon_raster_attempts(&self) -> usize {
+        self.icons.raster_attempts()
+    }
+
     /// Sets the overall time budget of preview builds; `None` is unlimited (tests, so a slow
     /// machine never changes what a build decides).
     pub fn set_build_budget(&mut self, budget: Option<Duration>) {

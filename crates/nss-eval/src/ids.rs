@@ -54,6 +54,19 @@ fn table() -> &'static HashMap<String, IdInfo> {
     TABLE.get_or_init(|| parse().unwrap_or_default())
 }
 
+/// Every id, sorted by name.
+pub fn all_ids() -> impl Iterator<Item = &'static IdInfo> {
+    static SORTED: OnceLock<Vec<&'static IdInfo>> = OnceLock::new();
+    SORTED
+        .get_or_init(|| {
+            let mut ids: Vec<&'static IdInfo> = table().values().collect();
+            ids.sort_by(|a, b| a.name.cmp(&b.name));
+            ids
+        })
+        .iter()
+        .copied()
+}
+
 /// Looks an id up case-insensitively.
 pub fn id_info(name: &str) -> Option<&'static IdInfo> {
     table().get(&name.to_lowercase())
