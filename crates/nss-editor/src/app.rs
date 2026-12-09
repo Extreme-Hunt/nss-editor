@@ -96,6 +96,11 @@ pub struct App {
     pub(crate) cursor: Option<(PathBuf, usize)>,
     /// The cursor position the selection was last derived from (or moved to).
     synced_cursor: Option<(PathBuf, usize)>,
+    /// Where an edit outside the editor moved the active editor's caret (a byte offset in the
+    /// new text): the editor puts it there without taking focus or scrolling.
+    pub(crate) cursor_fix: Option<(PathBuf, usize)>,
+    /// The inspector form's drafts and chosen modes.
+    pub(crate) inspector: ui::inspector::InspectorState,
     /// The selection the outline last revealed (opened parents, scrolled to).
     pub(crate) revealed: Option<Selection>,
     pub(crate) outline_mode: OutlineMode,
@@ -147,6 +152,8 @@ impl App {
             pending_cursor: None,
             cursor: None,
             synced_cursor: None,
+            cursor_fix: None,
+            inspector: ui::inspector::InspectorState::default(),
             revealed: None,
             outline_mode: OutlineMode::Project,
             dialogs: Dialogs::default(),
@@ -220,6 +227,8 @@ impl App {
         self.pending_cursor = None;
         self.cursor = None;
         self.synced_cursor = None;
+        self.cursor_fix = None;
+        self.inspector = ui::inspector::InspectorState::default();
         self.revealed = None;
         self.dialogs.diff = None;
         Ok(())
@@ -465,6 +474,22 @@ impl App {
         doc.apply_as(edits, kind, now)?;
         let path = doc.path().to_path_buf();
         ws.edited(now);
+        // The caret moves with the text, so the cursor → selection sync never re-derives the
+        // selection from where the caret's old offset now points.
+        for slot in [
+            &mut self.cursor,
+            &mut self.synced_cursor,
+            &mut self.pending_cursor,
+        ] {
+            if let Some((f, byte)) = slot
+                && *f == path
+            {
+                *byte = map_offset(*byte, edits);
+            }
+        }
+        if self.cursor.as_ref().is_some_and(|(f, _)| *f == path) {
+            self.cursor_fix = self.cursor.clone();
+        }
         let Some(sel) = self.selection.as_mut().filter(|s| s.file == path) else {
             return Ok(());
         };
@@ -588,7 +613,7 @@ impl App {
         if self.panels.right {
             egui::Panel::right("inspector_panel")
                 .resizable(true)
-                .default_size(260.0)
+                .default_size(340.0)
                 .show(ui, |ui| ui::inspector::show(self, ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -701,6 +726,16 @@ impl App {
             self.dialogs.unsaved = Some(Pending::Close);
         }
     }
+}
+
+/// Where the byte offset `byte` lands after `edits`; inside a replaced range, at the start of
+/// the first edit.
+fn map_offset(byte: usize, edits: &[TextEdit]) -> usize {
+    let at = TextSize::new(u32::try_from(byte).unwrap_or(u32::MAX));
+    map_range(TextRange::empty(at), edits)
+        .map(|r| r.start())
+        .or_else(|| edits.iter().map(|e| e.range.start()).min())
+        .map_or(byte, usize::from)
 }
 
 impl eframe::App for App {

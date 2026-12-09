@@ -289,3 +289,29 @@ fn crlf_append_and_remove() {
         "item(title='a'\r\n\tadmin)"
     );
 }
+
+#[test]
+fn set_decl_value_replaces_only_the_value() {
+    let src = "$x = 'a' // keep\n@icon_y = \\uE10F\nitem(title='t')\n$z =";
+    let (root, _) = Root::parse(src);
+    let entries: Vec<Entry> = root.entries().collect();
+    // A variable: only the value's range changes; spacing and the comment stay.
+    let edits = set_decl_value(&entries[0], "key.shift()");
+    assert_eq!(
+        apply_edits(src, &edits).unwrap(),
+        "$x = key.shift() // keep\n@icon_y = \\uE10F\nitem(title='t')\n$z ="
+    );
+    // An image declaration.
+    let edits = set_decl_value(&entries[1], "'x.svg'");
+    assert!(
+        apply_edits(src, &edits)
+            .unwrap()
+            .contains("\n@icon_y = 'x.svg'\n")
+    );
+    // Unchanged: no edits.
+    assert!(set_decl_value(&entries[0], "'a'").is_empty());
+    // Not a declaration, or a declaration without a value: nothing to replace.
+    assert!(set_decl_value(&entries[2], "1").is_empty());
+    assert!(matches!(entries[3], Entry::VarDecl(_)), "{:?}", entries[3]);
+    assert!(set_decl_value(&entries[3], "1").is_empty());
+}

@@ -4,7 +4,7 @@
 //! bytes an edit touches change.
 
 use crate::aliases::canonical_prop;
-use crate::ast::{AstNode, HasProps, Property, Root};
+use crate::ast::{AstNode, Entry, HasProps, Property, Root};
 use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use rowan::{TextRange, TextSize};
 
@@ -280,6 +280,24 @@ fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextE
         TextSize::try_from(at).expect("offset fits u32"),
         format!("{nl}{indent}{text}"),
     )]
+}
+
+/// Replace the value expression of a variable (`$x = old`) or image declaration (`@x = old`)
+/// with `raw`, touching only the value's range. Empty when `raw` is the current value, when
+/// the declaration has no value, and for any other entry.
+pub fn set_decl_value(entry: &Entry, raw: &str) -> Vec<TextEdit> {
+    let value = match entry {
+        Entry::VarDecl(d) => d.value(),
+        Entry::ImageDecl(d) => d.value(),
+        _ => None,
+    };
+    match value {
+        Some(v) if v.text() != raw => {
+            let r = v.text_range();
+            vec![TextEdit::new(r.start(), r.end(), raw)]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Remove every property matching `canonical` (alias-aware). Returns no edits

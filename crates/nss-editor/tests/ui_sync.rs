@@ -97,9 +97,12 @@ fn cursor_selects_outline_entry() {
     harness
         .get_by_label("Inspector")
         .get_by_label("menu  \"git\"");
-    harness
+    let title = harness
         .get_by_label("Inspector")
-        .get_by_label("Forms arrive in Plan 4.");
+        .get_by_label("title")
+        .get_by_label("title value")
+        .value();
+    assert_eq!(title.as_deref(), Some("git"));
 }
 
 #[test]
@@ -109,12 +112,16 @@ fn inspector_lists_props_and_flags() {
     click_row(&mut harness, "Outline", "x");
     let inspector = harness.get_by_label("Inspector");
     inspector.get_by_label("item  \"x\"");
-    inspector.get_by_label("title");
-    inspector.get_by_label("'x'");
-    inspector.get_by_label("admin");
-    inspector.get_by_label("(flag)");
-    inspector.get_by_label("cmd");
-    inspector.get_by_label("'notepad.exe'");
+    let value = |row: &str| {
+        inspector
+            .get_by_label(row)
+            .get_by_label(&format!("{row} value"))
+            .value()
+    };
+    assert_eq!(value("title").as_deref(), Some("x"));
+    assert_eq!(value("cmd").as_deref(), Some("notepad.exe"));
+    let flag = inspector.get_by_label("admin").get_by_label("flag");
+    assert_eq!(flag.accesskit_node().toggled(), Some(Toggled::True));
 }
 
 #[test]

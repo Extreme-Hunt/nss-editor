@@ -52,6 +52,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         state.store(ui.ctx(), id);
         ui.memory_mut(|m| m.request_focus(id));
     }
+    // An edit made elsewhere (a form) moved the text under the caret: the caret follows it,
+    // without focus or scrolling.
+    if let Some((_, byte)) = app.cursor_fix.take().filter(|(file, _)| *file == path)
+        && jump.is_none()
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+    {
+        let cursor = CCursor::new(byte_to_char(&buf, byte));
+        state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+        state.store(ui.ctx(), id);
+    }
 
     let highlighter = &mut app.highlighter;
     let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap_width: f32| {
@@ -145,12 +155,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
             store = true;
         }
     }
+    // Unfocused (e.g. while a form field is being typed in), the caret is where it was left.
+    let caret = range.or_else(|| output.state.cursor.char_range());
     if store {
         let mut state = output.state;
         state.cursor.set_char_range(range);
         state.store(ui.ctx(), id);
     }
-    app.cursor = range.map(|r| (path.clone(), char_to_byte(&buf, r.primary.index.0)));
+    app.cursor = caret.map(|r| (path.clone(), char_to_byte(&buf, r.primary.index.0)));
     if edited && let Some(doc) = ws.doc_mut(&path) {
         doc.set_text(buf, EditKind::Typing, now);
         ws.edited(now);

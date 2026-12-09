@@ -116,6 +116,11 @@ impl Document {
         Ok(())
     }
 
+    /// Whether there is an undo step.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(prev) = self.undo.pop_back() else {
             return false;

@@ -11,9 +11,11 @@ use nss_eval::{MemoSystem, Scenario, System, Value, load_scenarios, save_scenari
 use nss_model::flatten_project;
 use nss_model::literal::{LiteralValue, literal_value};
 use nss_preview::{
-    BUILD_BUDGET, DrawList, Explain, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv,
-    ResolvedTheme, build_menu_with_budget, resolve_theme,
+    BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuNode, MenuTree, NodeKind,
+    NodePath, PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, field_value,
+    icon_source, resolve_theme,
 };
+use nss_syntax::SyntaxNode;
 
 use crate::app::Selection;
 use crate::workspace::{Workspace, norm};
@@ -74,7 +76,15 @@ pub struct PreviewState {
     hidden_menus: Vec<(String, rowan::TextRange, String)>,
     /// `explain` for the inspector's entry, kept until the selection or the tree changes.
     explained: Option<ExplainKey>,
+    /// The inspector's evaluated fields and icons, for the current build only.
+    fields: HashMap<FieldKey, Option<FieldValue>>,
+    icons: HashMap<FieldKey, Option<IconSource>>,
+    /// How many fields and icons were evaluated (cache misses).
+    field_evaluations: u64,
 }
+
+/// (entry: normalised file, range start), canonical field name.
+type FieldKey = ((String, u32), String);
 
 type ExplainKey = ((String, u32), u64, Option<Explain>);
 
@@ -173,6 +183,9 @@ impl PreviewState {
             marks: HashMap::new(),
             hidden_menus: Vec::new(),
             explained: None,
+            fields: HashMap::new(),
+            icons: HashMap::new(),
+            field_evaluations: 0,
         }
     }
 
@@ -215,6 +228,102 @@ impl PreviewState {
             self.explained = Some((key, self.rebuilds, found));
         }
         self.explained.as_ref()?.2.as_ref()
+    }
+
+    /// How many inspector field values and icons were evaluated (cache misses).
+    pub fn field_evaluations(&self) -> u64 {
+        self.field_evaluations
+    }
+
+    /// What property `name` (canonical) of the entry at `file`/`range` evaluates to in the
+    /// current build; `expr` is its value, from the text the tree was built from. Cached per
+    /// (build, entry, name), as the caches are cleared on every build: a hit evaluates
+    /// nothing. `None` without a tree or theme.
+    pub(crate) fn field_value(
+        &mut self,
+        system: &dyn System,
+        file: &Path,
+        range: rowan::TextRange,
+        name: &str,
+        expr: &SyntaxNode,
+    ) -> Option<FieldValue> {
+        let key = (mark_key(file, range.start()), name.to_string());
+        if let Some(hit) = self.fields.get(&key) {
+            return hit.clone();
+        }
+        let source = SourceRef {
+            file: file.to_path_buf(),
+            range,
+        };
+        let value = self.with_env(system, |tree, env| {
+            catch_unwind(AssertUnwindSafe(|| {
+                field_value(tree, env, &source, name, expr)
+            }))
+            .unwrap_or_else(|_| FieldValue::CantEvaluate("the evaluation failed".into()))
+        });
+        self.field_evaluations += 1;
+        self.fields.insert(key, value.clone());
+        value
+    }
+
+    /// The icon the entry at `file`/`range` shows: for an image declaration (`decl` is its
+    /// name) its value, else the shown row's `image`. Cached like [`Self::field_value`].
+    pub(crate) fn icon(
+        &mut self,
+        system: &dyn System,
+        file: &Path,
+        range: rowan::TextRange,
+        decl: Option<&str>,
+    ) -> Option<IconSource> {
+        let key = (
+            mark_key(file, range.start()),
+            decl.unwrap_or_default().to_string(),
+        );
+        if let Some(hit) = self.icons.get(&key) {
+            return hit.clone();
+        }
+        let source = SourceRef {
+            file: file.to_path_buf(),
+            range,
+        };
+        let icon = self
+            .with_env(system, |tree, env| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let value = match decl {
+                        Some(name) => tree.image_decl(name, env),
+                        None => shown_node(&tree.root, &source).and_then(|n| n.image.clone()),
+                    };
+                    match value {
+                        None | Some(Value::Null) => None,
+                        Some(v) => Some(icon_source(&v, &mut |n| tree.image_decl(n, env))),
+                    }
+                }))
+                .ok()
+                .flatten()
+            })
+            .flatten();
+        self.field_evaluations += 1;
+        self.icons.insert(key, icon.clone());
+        icon
+    }
+
+    /// Runs `f` with the tree and the environment it was built in (font checks answer false
+    /// while the build is provisional). `None` without a tree or theme.
+    fn with_env<R>(
+        &self,
+        system: &dyn System,
+        f: impl FnOnce(&MenuTree, &PreviewEnv) -> R,
+    ) -> Option<R> {
+        let (tree, theme) = (self.tree.as_ref()?, self.theme.as_ref()?);
+        let pending = FontsPending(system);
+        let system: &dyn System = if self.provisional { &pending } else { system };
+        let env = PreviewEnv {
+            scenario: self.scenario(),
+            system,
+            theme_dark: theme.dark,
+            image_colors: theme.image_colors,
+        };
+        Some(f(tree, &env))
     }
 
     /// How many times the tree has been built.
@@ -365,6 +474,9 @@ impl PreviewState {
         self.theme = Some(theme);
         self.built_for = ws.generation();
         self.rebuilds += 1;
+        // Evaluated fields belong to one build.
+        self.fields.clear();
+        self.icons.clear();
         self.dirty = false;
         self.provisional = false;
     }
@@ -537,6 +649,20 @@ fn find_source(tree: &MenuTree, sel: &Selection) -> Option<NodePath> {
         None
     }
     walk(&tree.root, sel, &mut Vec::new())
+}
+
+/// The shown node of the entry at `source` (same file, same range start), depth first.
+fn shown_node<'t>(nodes: &'t [MenuNode], source: &SourceRef) -> Option<&'t MenuNode> {
+    nodes.iter().find_map(|n| {
+        let hit = n.source.as_ref().is_some_and(|s| {
+            same_file(&s.file, &source.file) && s.range.start() == source.range.start()
+        });
+        if hit {
+            Some(n)
+        } else {
+            shown_node(&n.children, source)
+        }
+    })
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
