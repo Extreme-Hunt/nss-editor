@@ -202,6 +202,9 @@ pub(super) fn commit(
     kind: EditKind,
     new: impl FnOnce(&Root) -> Option<FieldState>,
 ) {
+    if kind == EditKind::Typing {
+        app.typing_into(&cx.file, value_id(&cx.key(spec.name)));
+    }
     let at = cx.at;
     let result = app.edit_file(&cx.file, kind, |root| {
         match (entry_at(root, at), new(root)) {
@@ -284,6 +287,7 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
             } else if let Some(text) = widgets::expr_edit(app, ui, &key, "value value", current)
                 && !text.trim().is_empty()
             {
+                app.typing_into(&cx.file, value_id(&key));
                 let at = cx.at;
                 let result = app.edit_file(&cx.file, EditKind::Typing, |root| {
                     entry_at(root, at)

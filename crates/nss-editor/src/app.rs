@@ -92,13 +92,23 @@ pub struct App {
     pub(crate) selection: Option<Selection>,
     /// A cursor move for a file's editor, applied when that editor is drawn.
     pub(crate) pending_cursor: Option<(PathBuf, usize)>,
-    /// The active editor's cursor as of the last frame, as a byte offset.
+    /// With `pending_cursor`: the other end of a text range to select (the caret stays at
+    /// `pending_cursor`).
+    pub(crate) pending_anchor: Option<(PathBuf, usize)>,
+    /// The active editor's cursor as of the last frame, as a byte offset, while the editor
+    /// has focus. This is what drives the cursor → selection sync.
     pub(crate) cursor: Option<(PathBuf, usize)>,
+    /// The active editor's caret as of the last frame, focused or not. Only used to move the
+    /// caret along with edits made elsewhere.
+    pub(crate) caret: Option<(PathBuf, usize)>,
     /// The cursor position the selection was last derived from (or moved to).
     synced_cursor: Option<(PathBuf, usize)>,
     /// Where an edit outside the editor moved the active editor's caret (a byte offset in the
     /// new text): the editor puts it there without taking focus or scrolling.
     pub(crate) cursor_fix: Option<(PathBuf, usize)>,
+    /// What the last `Typing` edit typed into: a document coalesces typing into one undo step
+    /// only while the target stays the same.
+    typing_target: Option<(PathBuf, egui::Id)>,
     /// The inspector form's drafts and chosen modes.
     pub(crate) inspector: ui::inspector::InspectorState,
     /// The selection the outline last revealed (opened parents, scrolled to).
@@ -150,9 +160,12 @@ impl App {
             active: None,
             selection: None,
             pending_cursor: None,
+            pending_anchor: None,
             cursor: None,
+            caret: None,
             synced_cursor: None,
             cursor_fix: None,
+            typing_target: None,
             inspector: ui::inspector::InspectorState::default(),
             revealed: None,
             outline_mode: OutlineMode::Project,
@@ -225,9 +238,12 @@ impl App {
         self.active = None;
         self.selection = None;
         self.pending_cursor = None;
+        self.pending_anchor = None;
         self.cursor = None;
+        self.caret = None;
         self.synced_cursor = None;
         self.cursor_fix = None;
+        self.typing_target = None;
         self.inspector = ui::inspector::InspectorState::default();
         self.revealed = None;
         self.dialogs.diff = None;
@@ -252,6 +268,7 @@ impl App {
         };
         self.tabs.remove(i);
         self.pending_cursor.take_if(|(file, _)| file == path);
+        self.pending_anchor.take_if(|(file, _)| file == path);
         if self.active.as_deref() == Some(path) {
             self.active = self
                 .tabs
@@ -367,9 +384,20 @@ impl App {
         self.open_file(&file);
         let byte = usize::from(sel.range.start());
         self.pending_cursor = Some((file.clone(), byte));
+        self.pending_anchor = None;
         // The cursor arriving there must not re-derive the selection.
         self.synced_cursor = Some((file.clone(), byte));
         self.selection = Some(Selection { file, ..sel });
+    }
+
+    /// [`Self::select`], and the range is also selected in the text (the caret at its start),
+    /// e.g. a value the inspector cannot edit.
+    pub fn select_text(&mut self, sel: Selection) {
+        let end = usize::from(sel.range.end());
+        self.select(sel);
+        if let Some((file, _)) = &self.pending_cursor {
+            self.pending_anchor = Some((file.clone(), end));
+        }
     }
 
     /// Text → selection: once the cursor has moved, the entry under it
@@ -478,8 +506,10 @@ impl App {
         // selection from where the caret's old offset now points.
         for slot in [
             &mut self.cursor,
+            &mut self.caret,
             &mut self.synced_cursor,
             &mut self.pending_cursor,
+            &mut self.pending_anchor,
         ] {
             if let Some((f, byte)) = slot
                 && *f == path
@@ -487,8 +517,8 @@ impl App {
                 *byte = map_offset(*byte, edits);
             }
         }
-        if self.cursor.as_ref().is_some_and(|(f, _)| *f == path) {
-            self.cursor_fix = self.cursor.clone();
+        if self.caret.as_ref().is_some_and(|(f, _)| *f == path) {
+            self.cursor_fix = self.caret.clone();
         }
         let Some(sel) = self.selection.as_mut().filter(|s| s.file == path) else {
             return Ok(());
@@ -510,7 +540,21 @@ impl App {
     pub fn set_cursor_byte(&mut self, byte: usize) {
         if let Some(active) = &self.active {
             self.pending_cursor = Some((active.clone(), byte));
+            self.pending_anchor = None;
         }
+    }
+
+    /// Call before a `Typing` edit of `file` typed into `target` (the text editor or one form
+    /// field): typing into another target than the last one starts a new undo step.
+    pub(crate) fn typing_into(&mut self, file: &Path, target: egui::Id) {
+        let key = (file.to_path_buf(), target);
+        if self.typing_target.as_ref() == Some(&key) {
+            return;
+        }
+        if let Some(doc) = self.ws.as_mut().and_then(|ws| ws.doc_mut(file)) {
+            doc.break_coalescing();
+        }
+        self.typing_target = Some(key);
     }
 
     pub(crate) fn save_active(&mut self) {

@@ -47,8 +47,17 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         .filter(|(file, _)| *file == path)
         .map(|(_, byte)| CCursor::new(byte_to_char(&buf, byte)));
     if let Some(cursor) = jump {
+        // A range to select keeps the caret at its start, where the selection sync expects it.
+        let anchor = app
+            .pending_anchor
+            .take()
+            .filter(|(file, _)| *file == path)
+            .map(|(_, byte)| CCursor::new(byte_to_char(&buf, byte)));
+        let range = anchor.map_or(CCursorRange::one(cursor), |end| {
+            CCursorRange::two(end, cursor)
+        });
         let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state.cursor.set_char_range(Some(CCursorRange::one(cursor)));
+        state.cursor.set_char_range(Some(range));
         state.store(ui.ctx(), id);
         ui.memory_mut(|m| m.request_focus(id));
     }
@@ -155,17 +164,25 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
             store = true;
         }
     }
-    // Unfocused (e.g. while a form field is being typed in), the caret is where it was left.
+    // Unfocused (e.g. while a form field is being typed in), the caret is where it was left:
+    // known so edits made elsewhere can move it, but it does not drive the selection.
     let caret = range.or_else(|| output.state.cursor.char_range());
     if store {
         let mut state = output.state;
         state.cursor.set_char_range(range);
         state.store(ui.ctx(), id);
     }
-    app.cursor = caret.map(|r| (path.clone(), char_to_byte(&buf, r.primary.index.0)));
-    if edited && let Some(doc) = ws.doc_mut(&path) {
-        doc.set_text(buf, EditKind::Typing, now);
-        ws.edited(now);
+    let byte_of = |r: CCursorRange| (path.clone(), char_to_byte(&buf, r.primary.index.0));
+    app.cursor = range.map(byte_of);
+    app.caret = caret.map(byte_of);
+    if edited {
+        app.typing_into(&path, id);
+        if let Some(ws) = app.ws.as_mut()
+            && let Some(doc) = ws.doc_mut(&path)
+        {
+            doc.set_text(buf, EditKind::Typing, now);
+            ws.edited(now);
+        }
     }
 }
 

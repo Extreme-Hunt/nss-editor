@@ -255,7 +255,7 @@ fn read_only_value(app: &mut App, ui: &mut egui::Ui, file: &Path, text: &str, ra
     ui.horizontal_wrapped(|ui| {
         ui.monospace(collapse(text));
         if ui.button("Edit in text").clicked() {
-            app.select(Selection {
+            app.select_text(Selection {
                 file: file.to_path_buf(),
                 range,
             });

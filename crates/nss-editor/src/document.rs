@@ -116,6 +116,11 @@ impl Document {
         Ok(())
     }
 
+    /// The next `Typing` edit starts a new undo step (typing moved to another field).
+    pub fn break_coalescing(&mut self) {
+        self.last_typing = None;
+    }
+
     /// Whether there is an undo step.
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()

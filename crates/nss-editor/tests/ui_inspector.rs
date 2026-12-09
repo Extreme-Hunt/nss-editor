@@ -375,3 +375,138 @@ fn variable_value_edits() {
         "{text}"
     );
 }
+
+fn selected_range(harness: &H) -> Option<rowan::TextRange> {
+    harness.state().selection().map(|s| s.range)
+}
+
+fn undo(harness: &mut H, path: &Path) -> bool {
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    ws.doc_mut(path).unwrap().undo()
+}
+
+#[test]
+fn outline_click_never_flickers_back_to_the_caret() {
+    let (td, mut harness) = file_scenario();
+    let path = develop(&td);
+    open_develop(&mut harness);
+    // The caret sits in the Develop menu (X), which becomes the selection.
+    let at = active_text(&harness).find("title='&Develop'").unwrap();
+    harness.state_mut().set_cursor_byte(at);
+    harness.run();
+    let x = selected_range(&harness).unwrap();
+    let y = entry_in(
+        &text_of(&harness, &path),
+        "item(mode=\"single\" type='file|dir|back.dir|drive'",
+    )
+    .syntax()
+    .text_range();
+    harness
+        .get_by_label("Outline")
+        .get_by_label("Open with VS Code")
+        .scroll_to_me();
+    harness.run();
+    assert_eq!(selected_range(&harness), Some(x));
+    harness
+        .get_by_label("Outline")
+        .get_by_label("Open with VS Code")
+        .click();
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        harness.step();
+        seen.push(selected_range(&harness).unwrap());
+    }
+    let first_y = seen.iter().position(|r| *r == y).expect("Y selected");
+    assert!(seen[..first_y].iter().all(|r| *r == x), "{seen:?}");
+    assert!(seen[first_y..].iter().all(|r| *r == y), "{seen:?}");
+}
+
+#[test]
+fn edit_in_text_selects_the_block() {
+    let (_td, mut harness) = project(&[("shell.nss", b"item(title='x' args{ 'y' })\n")]);
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    let path = harness
+        .state()
+        .workspace()
+        .unwrap()
+        .root()
+        .join("shell.nss");
+    select_at(&mut harness, &path, "item(");
+    let item = selected_range(&harness).unwrap();
+    let text = text_of(&harness, &path);
+    let start = text.find("{ 'y' }").unwrap();
+    let block = rowan::TextRange::at(
+        TextSize::new(u32::try_from(start).unwrap()),
+        TextSize::of("{ 'y' }"),
+    );
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("args")
+        .get_by_label("Edit in text")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("args")
+        .get_by_label("Edit in text")
+        .click();
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        harness.step();
+        seen.push(selected_range(&harness).unwrap());
+    }
+    let first = seen
+        .iter()
+        .position(|r| *r == block)
+        .unwrap_or_else(|| panic!("{block:?} not in {seen:?}"));
+    assert!(seen[..first].iter().all(|r| *r == item), "{seen:?}");
+    assert!(seen[first..].iter().all(|r| *r == block), "{seen:?}");
+    assert_eq!(harness.state().cursor_byte(), Some(start));
+}
+
+#[test]
+fn typing_in_two_fields_is_two_undo_steps() {
+    let (td, mut harness) = file_scenario();
+    let path = develop(&td);
+    let before = text_of(&harness, &path);
+    let needle = "item(mode=\"single\" type='file|dir|back.dir|drive'";
+    select_at(&mut harness, &path, needle);
+    type_in_row(&mut harness, "title", "title value", "A");
+    type_in_row(&mut harness, "cmd", "cmd value", "B");
+    let text = text_of(&harness, &path);
+    assert!(text.contains("title='Open with VS CodeA'"), "{text}");
+    assert!(text.contains("Code.exeB'"), "{text}");
+    assert!(undo(&mut harness, &path));
+    let text = text_of(&harness, &path);
+    assert!(text.contains("title='Open with VS CodeA'"), "{text}");
+    assert!(!text.contains("Code.exeB'"), "{text}");
+    assert!(undo(&mut harness, &path));
+    assert_eq!(text_of(&harness, &path), before);
+}
+
+#[test]
+fn typing_in_the_editor_then_a_field_is_two_undo_steps() {
+    let (td, mut harness) = file_scenario();
+    let path = develop(&td);
+    let before = text_of(&harness, &path);
+    open_develop(&mut harness);
+    harness.state_mut().set_cursor_byte(0);
+    harness.run();
+    type_in_editor(&mut harness, "x");
+    select_at(
+        &mut harness,
+        &path,
+        "menu(mode=\"multiple\" title='&Develop'",
+    );
+    type_in_row(&mut harness, "title", "title value", "Z");
+    assert!(text_of(&harness, &path).contains("title='&DevelopZ'"));
+    assert!(undo(&mut harness, &path));
+    let text = text_of(&harness, &path);
+    assert!(
+        text.starts_with('x') && !text.contains("DevelopZ"),
+        "{text}"
+    );
+    assert!(undo(&mut harness, &path));
+    assert_eq!(text_of(&harness, &path), before);
+}

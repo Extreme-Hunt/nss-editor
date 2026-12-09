@@ -193,7 +193,9 @@ fn number(
             DragValue::new(&mut v)
                 .range(lo..=hi)
                 .speed(if int { 0.1 } else { 0.05 })
-                .max_decimals(if int { 0 } else { 6 }),
+                .max_decimals(if int { 0 } else { 6 })
+                // Typed digits commit once, on Enter or when focus leaves.
+                .update_while_editing(false),
         )
     });
     if int {
