@@ -6,12 +6,15 @@ pub(crate) mod editor;
 pub(crate) mod file_tree;
 pub(crate) mod image_picker;
 pub(crate) mod inspector;
+pub(crate) mod install_folder;
 pub(crate) mod menu_bar;
 pub(crate) mod outline;
 pub(crate) mod preview;
 pub(crate) mod problems;
+pub(crate) mod reload;
 pub(crate) mod scenario_bar;
 pub(crate) mod status;
+pub(crate) mod switch_back;
 pub(crate) mod tabs;
 
 use std::path::Path;

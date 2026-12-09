@@ -58,7 +58,7 @@ document is written when the previous plan is done, so it can build on the real 
   - Gradient stops.
   - The image picker: built-ins, Shell glyph font, Segoe glyphs, files, inline SVG, color swatch.
   - Variable and image-declaration lists.
-- [ ] **Plan 6: Projects and symlink Apply** ([plan](plans/2026-12-09-plan-6-projects-apply.md))
+- [x] **Plan 6: Projects and symlink Apply** ([plan](plans/2026-12-09-plan-6-projects-apply.md))
   - New project, copy a project, and open the active project.
   - Detect the install folder and the registry `config` override.
   - Export to a folder or zip.
@@ -69,7 +69,7 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1–5 are **done** (2026-12-09). Plan 6 (projects and Apply) is approved and in progress.
+Plans 1–6 are **done** (2026-12-09).
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
@@ -113,6 +113,44 @@ Plans 1–5 are **done** (2026-12-09). Plan 6 (projects and Apply) is approved a
       it. At most 16 new images are drawn per frame; a broken SVG shows a placeholder.
     - Both have a filter box and "Add", which appends to the file holding the last declaration
       of that kind (else `shell.nss`).
+- **Projects and Apply:** the Project menu has New project, Copy project, Open active project,
+  Export to folder or zip, Apply, Switch back, Reload Shell, Check shell.log and Install folder.
+  - **The first real Apply is yours.** No test or build run ever clicked Apply, Switch back or
+    Restart Explorer on this machine; the tests use tempdir installs and a fake elevator.
+  - **What Apply changes:** only the Shell install folder, and only after you confirm the table
+    and the UAC prompt.
+    - Each `.nss` file and folder of the project (plus `shell.nss`, `imports`, `themes`,
+      `scripts`) becomes a symlink into the project.
+    - An install link the project lacks stays unless you tick "remove link (target kept)".
+    - Real files and folders that a link replaces are first moved to the backup.
+    - `shell.exe`, `shell.dll`, `shell.log`, `LICENSE`, `readme.txt`, any `.exe` or `.dll`,
+      and `.nss-editor` are never touched. Only links are ever removed, never their targets.
+    - If any step fails, everything done so far is undone and the dialog says so.
+  - **Where things live:** `%LOCALAPPDATA%\nss-editor`.
+    - `link-history.json`: the install's links before each Apply or Restore (the newest 50),
+      written before anything changes.
+    - `backups\<YYYYMMDD-HHMMSS>\`: the real files Apply moved out of the install (UTC time).
+      The backup must be on the install's drive. "Open the backup as a project" opens it.
+    - `plans\`: each plan the elevated helper ran, with its `.result.json`.
+  - **Switch back:** Project → Switch back… lists the history, newest first, with the project
+    each set pointed at and the entries that differ from now. "Restore" shows the same table
+    and runs the same way as Apply, and records the current links first, so it can be undone
+    too. A set whose link target no longer exists is refused, naming the entry and the path.
+    Restoring brings back links only: real files an Apply moved to a backup stay there; open
+    the backup as a project to get at them.
+  - **Reload Shell** opens after a successful Apply or Restore, after saving the active
+    project (tick "Don't ask again after saving" to stop that for the session), and from the
+    Project menu. "I'll Ctrl+right-click myself" only closes it; "Restart Explorer" runs
+    `shell.exe -restart` as administrator. "Check shell.log" shows what Shell wrote since the
+    prompt opened as "Shell: …" rows in the problems list (automatically 3 s after Restart
+    Explorer); they stay until the next check.
+  - **Install folder:** Project → Install folder… shows the install and how it was found
+    (registry, default folder, or set by you), lets you pick one (saved in `settings.json` under
+    `%APPDATA%\nss-editor`), and Reset goes back to detection. The elevated helper only accepts
+    the install found in the registry or the default folder, so a hand-picked one can't be
+    applied.
+  - **Symlink privilege:** the tests that need real symlinks print "skipped: no symlink
+    privilege" without Developer Mode; turn it on to run them. Apply itself runs elevated.
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
 

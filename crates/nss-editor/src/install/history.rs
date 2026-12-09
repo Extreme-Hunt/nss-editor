@@ -1,10 +1,12 @@
 //! The link history: the install's link targets as they were before each Apply, newest last,
 //! in `link-history.json`, so Switch back can restore any of them.
 
+use super::{Expect, RelinkPlan, timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 const FILE: &str = "link-history.json";
 const KEEP: usize = 50;
@@ -15,6 +17,27 @@ pub struct LinkSet {
     pub install_dir: PathBuf,
     /// Each entry's link target, or None when it was not a link.
     pub links: BTreeMap<String, Option<PathBuf>>,
+}
+
+impl LinkSet {
+    /// The links `plan` found (its `Expect`s): the set recorded before running it.
+    pub fn before(plan: &RelinkPlan, now: SystemTime) -> LinkSet {
+        LinkSet {
+            time: timestamp(now),
+            install_dir: plan.install_dir.clone(),
+            links: plan
+                .steps
+                .iter()
+                .map(|s| {
+                    let target = match &s.expect {
+                        Expect::Link(t) => Some(t.clone()),
+                        _ => None,
+                    };
+                    (s.name.clone(), target)
+                })
+                .collect(),
+        }
+    }
 }
 
 enum Read {

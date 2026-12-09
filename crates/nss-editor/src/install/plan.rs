@@ -1,9 +1,10 @@
 //! The relink plan: what Apply will do to each install entry, as JSON the elevated helper can
 //! read, and the rules both instances check before anything changes.
 
+use super::history::LinkSet;
 use super::{EntryState, Install, entry_state, is_linkable, is_protected, managed_names};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -164,6 +165,94 @@ pub fn build_plan(
     };
     validate(&plan)?;
     Ok(plan)
+}
+
+/// The plan that puts back the links of `set`, a history entry of this install: each recorded
+/// target becomes a link to it again, and each entry that was no link then (or that the set
+/// doesn't name) loses its link now; other entries are kept. Real entries a link replaces go
+/// to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as with [`build_plan`]. Real files an earlier
+/// Apply moved to a backup are not brought back.
+pub fn build_restore_plan(
+    install: &Install,
+    set: &LinkSet,
+    now: SystemTime,
+    data_dir: &Path,
+) -> Result<RelinkPlan, PlanError> {
+    if !same_dir(&set.install_dir, &install.dir) {
+        return Err(PlanError::InstallDir(format!(
+            "the links were recorded for {}, not {}",
+            set.install_dir.display(),
+            install.dir.display()
+        )));
+    }
+    // By lower-cased name, so the steps come out sorted like `build_plan`'s.
+    let mut wanted: BTreeMap<String, (&str, Option<&PathBuf>)> = BTreeMap::new();
+    for (name, target) in &set.links {
+        if wanted
+            .insert(name.to_lowercase(), (name, target.as_ref()))
+            .is_some()
+        {
+            return Err(PlanError::Duplicate(name.clone()));
+        }
+    }
+    // A link made since then: it was no link when the set was recorded.
+    let links_now: Vec<String> = std::fs::read_dir(&install.dir)
+        .map_err(|e| {
+            PlanError::InstallDir(format!("{} cannot be read: {e}", install.dir.display()))
+        })?
+        .flatten()
+        .filter(|e| matches!(entry_state(&e.path()), EntryState::Link { .. }))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| !is_protected(name))
+        .collect();
+    for name in &links_now {
+        wanted.entry(name.to_lowercase()).or_insert((name, None));
+    }
+    let mut steps = Vec::with_capacity(wanted.len());
+    for (name, recorded) in wanted.into_values() {
+        let state = entry_state(&install.dir.join(name));
+        let action = match recorded {
+            Some(recorded) => {
+                // A relative target was stored relative to the install folder.
+                let target = install.dir.join(recorded);
+                let dir = match entry_state(&target) {
+                    EntryState::Missing => {
+                        return Err(PlanError::Target(
+                            name.to_string(),
+                            format!("{} does not exist", target.display()),
+                        ));
+                    }
+                    EntryState::RealDir => true,
+                    EntryState::RealFile => false,
+                    EntryState::Link { dir, .. } => dir,
+                };
+                Action::Link { target, dir }
+            }
+            None if matches!(state, EntryState::Link { .. }) => Action::Unlink,
+            None => Action::Keep,
+        };
+        steps.push(Step {
+            name: name.to_string(),
+            expect: Expect::of(&state),
+            action,
+        });
+    }
+    let plan = RelinkPlan {
+        version: PLAN_VERSION,
+        install_dir: install.dir.clone(),
+        backup_dir: data_dir.join("backups").join(timestamp(now)),
+        steps,
+    };
+    validate(&plan)?;
+    Ok(plan)
+}
+
+/// Whether two paths name the same folder (resolved when both exist).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.

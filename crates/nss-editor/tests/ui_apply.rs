@@ -97,6 +97,10 @@ impl Elevate for FakeElevate {
             }
         }
     }
+
+    fn restart_explorer(&self, _: &Path, _: Option<isize>) -> std::io::Result<()> {
+        unreachable!("the Apply tests never restart Explorer")
+    }
 }
 
 // Fixtures ---------------------------------------------------------------------------------

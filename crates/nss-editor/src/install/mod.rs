@@ -6,20 +6,23 @@ mod elevate;
 mod exec;
 pub mod history;
 mod plan;
+mod shell_log;
 mod state;
 
 #[cfg(windows)]
 pub use detect::RealReg;
 pub use detect::{FakeReg, FoundBy, Install, RegRead, RegRoot, detect, detect_in};
-#[cfg(windows)]
-pub use elevate::run_elevated;
 pub use elevate::{
     Elevate, Elevation, MAX_PLAN_BYTES, RealElevate, relink_helper, result_path, write_plan,
 };
+#[cfg(windows)]
+pub use elevate::{run_elevated, start_elevated};
 pub use exec::{ExecReport, FakeLinks, FakeNode, LinkOps, RealLinks, execute};
 pub use plan::{
-    Action, Expect, PLAN_VERSION, PlanError, RelinkPlan, Step, build_plan, timestamp, validate,
+    Action, Expect, PLAN_VERSION, PlanError, RelinkPlan, Step, build_plan, build_restore_plan,
+    timestamp, validate,
 };
+pub use shell_log::{MAX_LOG_READ, new_log_lines};
 pub use state::{
     EntryState, active_project, entry_state, is_linkable, is_protected, managed_names,
 };

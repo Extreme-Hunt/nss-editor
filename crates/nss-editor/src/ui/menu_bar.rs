@@ -7,7 +7,7 @@ use eframe::egui;
 use crate::app::App;
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
-use crate::ui::apply;
+use crate::ui::{apply, install_folder, reload, switch_back};
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("menu_bar").show(ui, |ui| {
@@ -65,11 +65,11 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     ui.separator();
     let save = egui::Button::new("Save").shortcut_text("Ctrl+S");
     if ui.add_enabled(app.active.is_some(), save).clicked() {
-        app.save_active();
+        app.user_save(false);
     }
     let save_all = egui::Button::new("Save all").shortcut_text("Ctrl+Shift+S");
     if ui.add_enabled(app.ws.is_some(), save_all).clicked() {
-        app.save_all();
+        app.user_save(true);
     }
     ui.separator();
     if ui.button("Exit").clicked() {
@@ -176,7 +176,39 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
         ui.close();
         apply::open(app);
     }
-    ui.add_enabled(false, egui::Button::new("Switch back…"));
+    let switch = egui::Button::new("Switch back…");
+    if ui
+        .add_enabled(switch_back::can_open(app), switch)
+        .on_disabled_hover_text("Needs a Shell install")
+        .clicked()
+    {
+        ui.close();
+        switch_back::open(app);
+    }
+    ui.separator();
+    let has_install = app.install.is_some();
+    if ui
+        .add_enabled(has_install, egui::Button::new("Reload Shell…"))
+        .clicked()
+    {
+        ui.close();
+        reload::open(app);
+    }
+    if ui
+        .add_enabled(
+            app.shell_log.can_check(),
+            egui::Button::new("Check shell.log"),
+        )
+        .on_disabled_hover_text("Open Reload Shell… first: it notes where the log ends")
+        .clicked()
+    {
+        ui.close();
+        reload::check(app);
+    }
+    if ui.button("Install folder…").clicked() {
+        ui.close();
+        install_folder::open(app);
+    }
 }
 
 /// Runs an export of the open project and reports it in the status bar. It exports what is on

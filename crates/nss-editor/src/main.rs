@@ -55,6 +55,12 @@ fn main() -> eframe::Result {
         options,
         Box::new(|_cc| {
             let mut app = App::new(project, config_dir).with_install(install);
+            #[cfg(windows)]
+            {
+                app = app.with_detector(|settings| {
+                    nss_editor::install::detect(settings, &nss_editor::install::RealReg)
+                });
+            }
             if let Some(dir) = data_dir {
                 app = app.with_data_dir(dir);
             }

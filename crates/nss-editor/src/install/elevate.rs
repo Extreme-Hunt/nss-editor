@@ -23,13 +23,18 @@ pub enum Elevation {
     Failed(String),
 }
 
-/// Runs a plan file as administrator. The app's seam: tests pass a fake that never elevates.
+/// The processes the editor starts as administrator. The app's seam: tests pass a fake that
+/// never elevates or starts anything.
 pub trait Elevate: Send + Sync {
-    /// `owner` is the raw handle (HWND) of the window the UAC prompt belongs to, when known.
+    /// Runs a plan file. `owner` is the raw handle (HWND) of the window the UAC prompt belongs
+    /// to, when known.
     fn relink(&self, plan: &Path, owner: Option<isize>) -> Elevation;
+    /// Starts `shell_exe -restart` (Shell restarts Explorer). Returns once it has started; a
+    /// declined UAC prompt is an error of kind `Interrupted`.
+    fn restart_explorer(&self, shell_exe: &Path, owner: Option<isize>) -> io::Result<()>;
 }
 
-/// Elevation through UAC: [`run_elevated`].
+/// Elevation through UAC: [`run_elevated`] and [`start_elevated`].
 pub struct RealElevate;
 
 impl Elevate for RealElevate {
@@ -42,6 +47,18 @@ impl Elevate for RealElevate {
         {
             let _ = (plan, owner);
             Elevation::Failed("elevation needs Windows".into())
+        }
+    }
+
+    fn restart_explorer(&self, shell_exe: &Path, owner: Option<isize>) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            start_elevated(shell_exe, "-restart", owner)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (shell_exe, owner);
+            Err(io::Error::other("restarting Explorer needs Windows"))
         }
     }
 }
@@ -238,13 +255,68 @@ fn write_result(path: &Path, report: &ExecReport) -> io::Result<()> {
 /// for it, and reads its report. Blocks: call it off the UI thread.
 #[cfg(windows)]
 pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevation> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
-    use windows_sys::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-    };
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, INFINITE, WaitForSingleObject,
+    };
+
+    let exe = std::env::current_exe()?;
+    // A stale result would be read as this run's.
+    let result = result_path(plan_path);
+    match std::fs::remove_file(&result) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let params = format!("--relink \"{}\"", plan_path.display());
+    let process = match launch_runas(&exe, &params, owner, true) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(Elevation::Cancelled),
+        Err(e) => return Err(e),
+    };
+    if process.is_null() {
+        return Err(io::Error::other(
+            "the helper started without a process handle",
+        ));
+    }
+    // SAFETY: `process` is the live handle `launch_runas` returned; it is closed once.
+    let code = unsafe {
+        WaitForSingleObject(process, INFINITE);
+        let mut code = 0u32;
+        let got = GetExitCodeProcess(process, &mut code) != 0;
+        let err = io::Error::last_os_error();
+        CloseHandle(process);
+        if !got {
+            return Err(err);
+        }
+        code
+    };
+    let report = read_capped(&result)
+        .ok()
+        .and_then(|text| serde_json::from_str::<ExecReport>(&text).ok());
+    Ok(outcome(code, report))
+}
+
+/// Starts `program <args>` as administrator (UAC asks; no window) and returns once it has
+/// started, without waiting for it. A declined prompt is an `Interrupted` error.
+#[cfg(windows)]
+pub fn start_elevated(program: &Path, args: &str, owner: Option<isize>) -> io::Result<()> {
+    launch_runas(program, args, owner, false).map(|_| ())
+}
+
+/// `ShellExecuteExW` with the `runas` verb, hidden, without error UI, owned by `owner`. With
+/// `keep_process` it returns the process handle (which the caller must close); otherwise null.
+/// A declined UAC prompt is an `Interrupted` error.
+#[cfg(windows)]
+fn launch_runas(
+    program: &Path,
+    params: &str,
+    owner: Option<isize>,
+    keep_process: bool,
+) -> io::Result<windows_sys::Win32::Foundation::HANDLE> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::ERROR_CANCELLED;
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -256,26 +328,21 @@ pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevat
         s.encode_wide().chain(Some(0)).collect()
     }
 
-    let exe = std::env::current_exe()?;
-    // A stale result would be read as this run's.
-    let result = result_path(plan_path);
-    match std::fs::remove_file(&result) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
     let verb = wide("runas".as_ref());
-    let file = wide(exe.as_os_str());
-    let params = wide(format!("--relink \"{}\"", plan_path.display()).as_ref());
-    // SAFETY: SHELLEXECUTEINFOW is plain data; every pointer in it outlives the call, and the
-    // process handle it returns is closed once.
-    let code = unsafe {
+    let file = wide(program.as_os_str());
+    let params = wide(params.as_ref());
+    // SAFETY: SHELLEXECUTEINFOW is plain data; every pointer in it outlives the call.
+    unsafe {
         let com = CoInitializeEx(
             std::ptr::null(),
             (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
         );
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        if keep_process {
+            info.fMask |= SEE_MASK_NOCLOSEPROCESS;
+        }
         info.hwnd = owner.map_or(std::ptr::null_mut(), |h| h as _);
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
@@ -288,28 +355,19 @@ pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevat
         }
         if !started {
             if err.raw_os_error() == Some(ERROR_CANCELLED as i32) {
-                return Ok(Elevation::Cancelled);
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "the administrator prompt was declined",
+                ));
             }
             return Err(err);
         }
-        if info.hProcess.is_null() {
-            return Err(io::Error::other(
-                "the helper started without a process handle",
-            ));
-        }
-        WaitForSingleObject(info.hProcess, INFINITE);
-        let mut code = 0u32;
-        let got = GetExitCodeProcess(info.hProcess, &mut code) != 0;
-        CloseHandle(info.hProcess);
-        if !got {
-            return Err(io::Error::last_os_error());
-        }
-        code
-    };
-    let report = read_capped(&result)
-        .ok()
-        .and_then(|text| serde_json::from_str::<ExecReport>(&text).ok());
-    Ok(outcome(code, report))
+        Ok(if keep_process {
+            info.hProcess
+        } else {
+            std::ptr::null_mut()
+        })
+    }
 }
 
 /// What the helper's exit code and report (when it left a readable one) mean.

@@ -34,13 +34,12 @@ fn line_col(text: &str, byte: usize) -> (usize, usize) {
     (line, before[line_start..].chars().count() + 1)
 }
 
-pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+/// The diagnostics' rows: text, severity, and the range a click selects.
+fn diagnostic_rows(app: &App) -> Vec<(String, Severity, Selection)> {
     let Some(ws) = &app.ws else {
-        ui.weak("Problems");
-        return;
+        return Vec::new();
     };
-    let rows: Vec<(String, Severity, Selection)> = ws
-        .diagnostics()
+    ws.diagnostics()
         .iter()
         .map(|d| {
             let rel = d.file.strip_prefix(ws.root()).unwrap_or(&d.file);
@@ -60,17 +59,30 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             };
             (text, d.severity, sel)
         })
-        .collect();
+        .collect()
+}
 
+/// One row per diagnostic, then one per `shell.log` line of the last check ("Shell: <line>",
+/// no file location; they stay until the next check).
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.ws.is_none() && app.shell_log.lines.is_empty() {
+        ui.weak("Problems");
+        return;
+    }
+    let rows = diagnostic_rows(app);
     let mut clicked = None;
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Problems"),
         |ui| {
-            ui.strong(format!("Problems ({})", rows.len()));
+            let count = rows.len() + app.shell_log.lines.len();
+            ui.strong(format!("Problems ({count})"));
             egui::ScrollArea::vertical()
                 .id_salt("problems")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    for line in &app.shell_log.lines {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("Shell: {line}"));
+                    }
                     for (text, severity, sel) in rows {
                         let color = match severity {
                             Severity::Error => ui.visuals().error_fg_color,

@@ -17,7 +17,7 @@ use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
 use rowan::{Direction, TextRange, TextSize};
 
-use crate::config::{load_recent, push_recent};
+use crate::config::{Settings, load_recent, push_recent};
 use crate::document::EditKind;
 use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
@@ -65,7 +65,16 @@ pub(crate) struct Dialogs {
     pub diff: Option<DiffView>,
     /// The Apply dialog, while shown (and while its Apply runs).
     pub apply: Option<ui::apply::ApplyDialog>,
+    /// The Switch back list, while shown.
+    pub switch_back: Option<ui::switch_back::SwitchBack>,
+    /// The Reload Shell prompt is shown.
+    pub reload: bool,
+    /// The Install folder dialog, while shown.
+    pub install_folder: Option<ui::install_folder::InstallFolder>,
 }
+
+/// Finds the Shell install for the given settings.
+pub(crate) type Detector = Box<dyn Fn(&Settings) -> Option<Install>>;
 
 /// A unified diff of a document against its file on disk.
 pub(crate) struct DiffView {
@@ -136,7 +145,7 @@ pub struct App {
     pub(crate) outline_mode: OutlineMode,
     pub(crate) dialogs: Dialogs,
     pub(crate) recent: Vec<PathBuf>,
-    config_dir: Option<PathBuf>,
+    pub(crate) config_dir: Option<PathBuf>,
     /// The Shell install, detected by the caller (`with_install`); `new` never reads the registry.
     pub(crate) install: Option<Install>,
     /// `%LOCALAPPDATA%\nss-editor` (`with_data_dir`): link history, relink plans, backups.
@@ -144,6 +153,9 @@ pub struct App {
     pub(crate) data_dir: Option<PathBuf>,
     /// Runs relink plans as administrator (`with_elevator`; tests pass a fake).
     pub(crate) elevator: Arc<dyn Elevate>,
+    /// Finds the install for the given settings (`with_detector`; `new` finds none, so it
+    /// never reads the registry). Used when the user changes the Install folder setting.
+    pub(crate) detector: Detector,
     /// The main window's raw handle (HWND), the owner of the UAC prompt; None in tests.
     pub(crate) owner_window: Option<isize>,
     pub(crate) highlighter: Highlighter,
@@ -168,6 +180,8 @@ pub struct App {
     pub(crate) show_delay: Option<Duration>,
     /// The last drop planned for the tooltip, for the hover target it was planned for.
     pub(crate) drop_cache: Option<crate::drop::DropCache>,
+    /// `shell.log` lines for the problems list, and the Reload prompt's session state.
+    pub(crate) shell_log: ui::reload::ShellLog,
 }
 
 /// The machine the app evaluates against.
@@ -214,6 +228,7 @@ impl App {
             install: None,
             data_dir: None,
             elevator: Arc::new(RealElevate),
+            detector: Box::new(|_| None),
             owner_window: None,
             highlighter: Highlighter::default(),
             panels: Panels {
@@ -233,6 +248,7 @@ impl App {
             icons: IconCache::default(),
             show_delay: None,
             drop_cache: None,
+            shell_log: ui::reload::ShellLog::default(),
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -257,6 +273,16 @@ impl App {
     /// Sets what runs relink plans as administrator (tests pass a fake that never elevates).
     pub fn with_elevator(mut self, elevator: Box<dyn Elevate>) -> App {
         self.elevator = Arc::from(elevator);
+        self
+    }
+
+    /// Sets how the install is found again after the user changes the Install folder setting
+    /// (`main` passes `install::detect` with the registry; tests a fake).
+    pub fn with_detector(
+        mut self,
+        detector: impl Fn(&Settings) -> Option<Install> + 'static,
+    ) -> App {
+        self.detector = Box::new(detector);
         self
     }
 
@@ -835,6 +861,25 @@ impl App {
             .map(|e| format!("Could not save {}: {e}", path.display()));
     }
 
+    /// Save (or Save all) as the user asked for it: when that saved changes of the project
+    /// Shell loads, the Reload Shell prompt opens (unless ticked off for the session).
+    pub(crate) fn user_save(&mut self, all: bool) {
+        let dirty = match (&self.ws, &self.active) {
+            _ if all => self.dirty_count() > 0,
+            (Some(ws), Some(path)) => ws.doc(path).is_some_and(|d| d.is_dirty()),
+            _ => false,
+        };
+        let saved = if all {
+            self.save_all()
+        } else {
+            self.save_active();
+            self.save_error.is_none()
+        };
+        if dirty && saved && self.root_is_active && !self.shell_log.dont_ask_after_save {
+            ui::reload::open(self);
+        }
+    }
+
     /// Saves every dirty file; true when all of them were saved.
     pub(crate) fn save_all(&mut self) -> bool {
         let Some(ws) = self.ws.as_mut() else {
@@ -912,6 +957,7 @@ impl App {
         self.sync_external(&ctx, now);
         self.follow_reloads();
         self.handle_close_request(&ctx);
+        ui::reload::tick(self, &ctx);
         self.sync_selection();
         self.update_preview(&ctx);
         self.preview.sync_selection(self.selection.as_ref());
@@ -961,6 +1007,12 @@ impl App {
             ui::unsaved_prompt(self, &ctx);
         } else if self.dialogs.apply.is_some() {
             ui::apply::show(self, &ctx);
+        } else if self.dialogs.switch_back.is_some() {
+            ui::switch_back::show(self, &ctx);
+        } else if self.dialogs.reload {
+            ui::reload::show(self, &ctx);
+        } else if self.dialogs.install_folder.is_some() {
+            ui::install_folder::show(self, &ctx);
         } else {
             ui::conflict::show(self, &ctx);
         }
@@ -980,10 +1032,14 @@ impl App {
         }
     }
 
-    /// Whether the unsaved-changes, Apply or conflict prompt is up.
+    /// Whether a modal dialog (unsaved changes, Apply, Switch back, Reload, Install folder or
+    /// a conflict) is up.
     fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
             || self.dialogs.apply.is_some()
+            || self.dialogs.switch_back.is_some()
+            || self.dialogs.reload
+            || self.dialogs.install_folder.is_some()
             || self
                 .ws
                 .as_ref()
@@ -1018,10 +1074,9 @@ impl App {
             self.redo(now);
         }
         if save_all {
-            self.save_all();
-        }
-        if save {
-            self.save_active();
+            self.user_save(true);
+        } else if save {
+            self.user_save(false);
         }
     }
 
