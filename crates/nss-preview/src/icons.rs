@@ -1,7 +1,7 @@
 //! What an item's icon is. Layout carries it on each row, [`icon_source`] maps an evaluated `image`
 //! value to an [`IconSource`], and painting is the panel's job.
 
-use nss_eval::{Rgba, Value};
+use nss_eval::{Rgba, System, Value, is_network_path};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IconSource {
@@ -139,6 +139,43 @@ fn string(s: &str) -> IconSource {
         }
     } else {
         placeholder(format!("unrecognised image text '{}'", clip(s)))
+    }
+}
+
+/// Files whose own icon a bare `image` can show.
+const COMMAND_ICON_EXTS: [&str; 3] = [".exe", ".dll", ".ico"];
+
+/// `path` when it is an existing file whose icon can be drawn (an exe, dll or ico).
+pub(crate) fn icon_file(path: &str, system: &dyn System) -> Option<String> {
+    let lower = path.to_lowercase();
+    let usable = COMMAND_ICON_EXTS.iter().any(|e| lower.ends_with(e))
+        && !is_network_path(path)
+        && system.path_exists(path)
+        && !system.is_dir(path);
+    usable.then(|| path.to_string())
+}
+
+/// The file a bare `image` takes its icon from, for an evaluated `cmd` value: a quoted program
+/// (`"x y.exe" -a`) is unquoted, an absolute path is used as is, and a bare name is looked up with
+/// [`System::which`]. URIs, relative paths, shortcuts and anything not found give `None`.
+pub(crate) fn command_exe(cmd: &str, system: &dyn System) -> Option<String> {
+    let t = cmd.trim();
+    let program = match t.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => t,
+    }
+    .trim();
+    let mut c = program.chars();
+    let absolute = matches!(
+        (c.next(), c.next(), c.next()),
+        (Some(d), Some(':'), Some('\\' | '/')) if d.is_ascii_alphabetic()
+    );
+    if absolute {
+        icon_file(program, system)
+    } else if program.is_empty() || program.contains(['\\', '/', ':']) {
+        None
+    } else {
+        icon_file(&system.which(program)?, system)
     }
 }
 

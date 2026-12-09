@@ -37,7 +37,9 @@ pub struct MenuNode {
     /// After evaluation; `&` is kept for rendering.
     pub title: String,
     pub keys: Option<String>,
-    /// The raw evaluated image value; icon mapping happens at render time.
+    /// The raw evaluated image value; icon mapping happens at render time. `inherit`/`parent`
+    /// is already replaced by the enclosing menu's image, and a bare `image` holds the path of
+    /// the command's program (`None` when it names none).
     pub image: Option<Value>,
     /// A bare `image`: take the icon from the command.
     pub image_from_cmd: bool,

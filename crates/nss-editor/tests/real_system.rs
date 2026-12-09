@@ -64,3 +64,40 @@ fn real_system_refuses_network_and_device_paths() {
     assert!(sys.path_exists(r"C:\Windows\explorer.exe"));
     assert!(!sys.is_dir(r"C:\Windows\explorer.exe"));
 }
+
+/// Read only, on this machine: Windows Terminal is installed as an app package.
+#[test]
+#[ignore = "reads the real machine's app packages"]
+fn real_package_path_finds_windows_terminal() {
+    let dir = RealSystem
+        .package_path("WindowsTerminal")
+        .expect("WindowsTerminal package");
+    let exe = std::path::Path::new(&dir).join("WindowsTerminal.exe");
+    assert!(exe.is_file(), "{}", exe.display());
+}
+
+/// Read only, on this machine: programs are found on PATH, with or without an extension.
+#[test]
+#[ignore = "reads the real machine's PATH and App Paths"]
+fn real_which_finds_programs() {
+    let sys = RealSystem;
+    for name in ["cmd.exe", "cmd", "regedit.exe"] {
+        let p = sys.which(name).unwrap_or_else(|| panic!("{name}"));
+        assert!(std::path::Path::new(&p).is_file(), "{name}: {p}");
+    }
+    assert_eq!(sys.which("no-such-program-xyz.exe"), None);
+}
+
+#[test]
+fn which_refuses_paths_and_network_names() {
+    let sys = RealSystem;
+    for name in [
+        "",
+        r"\\host\share\x.exe",
+        r"bin\cmd.exe",
+        "C:cmd.exe",
+        "ms-settings:",
+    ] {
+        assert_eq!(sys.which(name), None, "{name}");
+    }
+}

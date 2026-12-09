@@ -16,6 +16,10 @@ pub trait System {
     fn env(&self, name: &str) -> Option<String>;
     /// `"desktop"`, `"prog32"`, `"sendto"`, ...
     fn known_folder(&self, name: &str) -> Option<String>;
+    /// The full path of the program a command line names (`"pwsh.exe"`, `"wt"`), found the way
+    /// Windows finds it: the `PATH` folders with the `PATHEXT` extensions, then the `App Paths`
+    /// registry keys. Read only; `None` when nothing is found.
+    fn which(&self, name: &str) -> Option<String>;
 }
 
 /// True for a path that would leave the machine or open a device instead of a local file: UNC
@@ -133,6 +137,9 @@ impl System for MemoSystem<'_> {
     fn known_folder(&self, name: &str) -> Option<String> {
         self.text("known_folder", name, || self.inner.known_folder(name))
     }
+    fn which(&self, name: &str) -> Option<String> {
+        self.text("which", name, || self.inner.which(name))
+    }
 }
 
 /// A system that knows nothing.
@@ -163,6 +170,9 @@ impl System for NoSystem {
     fn known_folder(&self, _: &str) -> Option<String> {
         None
     }
+    fn which(&self, _: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A scripted system for tests. Lookups are case-insensitive and every call is logged as
@@ -177,6 +187,7 @@ pub struct FakeSystem {
     fonts: HashSet<String>,
     env: HashMap<String, String>,
     folders: HashMap<String, String>,
+    programs: HashMap<String, String>,
     log: RefCell<Vec<String>>,
 }
 
@@ -218,6 +229,12 @@ impl FakeSystem {
 
     pub fn with_folder(mut self, name: &str, path: &str) -> Self {
         self.folders.insert(name.to_lowercase(), path.into());
+        self
+    }
+
+    /// `which(name)` answers `path`.
+    pub fn with_program(mut self, name: &str, path: &str) -> Self {
+        self.programs.insert(name.to_lowercase(), path.into());
         self
     }
 
@@ -265,5 +282,9 @@ impl System for FakeSystem {
     fn known_folder(&self, name: &str) -> Option<String> {
         self.record("known_folder", name);
         self.folders.get(&name.to_lowercase()).cloned()
+    }
+    fn which(&self, name: &str) -> Option<String> {
+        self.record("which", name);
+        self.programs.get(&name.to_lowercase()).cloned()
     }
 }

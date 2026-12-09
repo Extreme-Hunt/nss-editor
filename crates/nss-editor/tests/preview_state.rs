@@ -31,6 +31,9 @@ impl System for Panicky {
     fn known_folder(&self, _: &str) -> Option<String> {
         panic!("known_folder")
     }
+    fn which(&self, _: &str) -> Option<String> {
+        panic!("which")
+    }
 }
 
 fn open(shell: &str) -> (tempfile::TempDir, Workspace) {

@@ -5,6 +5,7 @@
 //! effects are skipped. A condition or property that cannot be decided never hides an entry; it
 //! adds a reason to the node so the preview can draw it dashed.
 
+use crate::icons::{command_exe, icon_file};
 use crate::matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 use crate::system_items::{SysItem, system_items};
 use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState};
@@ -617,7 +618,7 @@ impl<'a> Builder<'a> {
         match prop_of(entry, "image") {
             Prop::Bare => {
                 b.n.image_from_cmd = true;
-                b.n.image = None;
+                b.n.image = self.command_icon(entry).map(Value::Str);
             }
             Prop::Val(n) => {
                 if let Some(v) = self.value_of(&n, b, "image") {
@@ -688,6 +689,33 @@ impl<'a> Builder<'a> {
         let hide = self.apply_vis(entry, b);
         self.record_place(entry, b);
         hide
+    }
+
+    /// The file a bare `image` takes its icon from: the program of the entry's command. The
+    /// typed commands name their shell; `cmd` is evaluated (quietly: a command that cannot be
+    /// decided just gives no icon) and resolved by [`command_exe`]. Runs once per build, through
+    /// the build's memoised system.
+    fn command_icon(&mut self, entry: &Entry) -> Option<String> {
+        let system = self.ctx.env.system;
+        let system32 = || system.env("SystemRoot").map(|r| format!(r"{r}\System32"));
+        if !matches!(prop_of(entry, "cmd-line"), Prop::Absent) {
+            return icon_file(&format!(r"{}\cmd.exe", system32()?), system);
+        }
+        if !matches!(prop_of(entry, "cmd-ps"), Prop::Absent) {
+            let ps = format!(r"{}\WindowsPowerShell\v1.0\powershell.exe", system32()?);
+            return icon_file(&ps, system);
+        }
+        if !matches!(prop_of(entry, "cmd-pwsh"), Prop::Absent) {
+            return icon_file(&system.which("pwsh.exe")?, system);
+        }
+        let Prop::Val(n) = prop_of(entry, "cmd") else {
+            return None;
+        };
+        let out = self.ev.eval(&n);
+        if out.undetermined.is_some() {
+            return None;
+        }
+        command_exe(&out.value.to_text(), system)
     }
 
     /// R13: a new entry's `find` filters on the selected paths (any one matching shows it).
@@ -1408,6 +1436,25 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Replaces `image=inherit` (or `parent`) with the image of the menu the node is in. A menu
+/// without an image passes its own parent's on only when it is `expanded` (spliced inline);
+/// otherwise there is nothing to inherit and the node has no icon.
+fn inherit_images(list: &mut [MenuNode], parent: Option<&Value>) {
+    for n in list {
+        if let Some(Value::Str(s)) = &n.image
+            && (s.eq_ignore_ascii_case("inherit") || s.eq_ignore_ascii_case("parent"))
+        {
+            n.image = parent.cloned();
+        }
+        let passed = match &n.image {
+            Some(v) => Some(v.clone()),
+            None if n.expanded => parent.cloned(),
+            None => None,
+        };
+        inherit_images(&mut n.children, passed.as_ref());
+    }
+}
+
 /// Collapses consecutive separators and trims leading and trailing ones from one level.
 fn collapse_nodes(list: &mut Vec<MenuNode>) {
     let mut kept: Vec<MenuNode> = Vec::new();
@@ -1558,7 +1605,8 @@ pub fn build_menu_with_budget(
     b.add_decls(&decls, &mut roots, None, 0);
 
     b.place_all(&mut roots);
-    let root = b.finish(roots);
+    let mut root = b.finish(roots);
+    inherit_images(&mut root, None);
 
     MenuTree {
         root,

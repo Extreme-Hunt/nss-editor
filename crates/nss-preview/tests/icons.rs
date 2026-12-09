@@ -1,8 +1,8 @@
 use nss_eval::{FakeSystem, IconRef, Rgba, Scenario, Value, builtin_scenarios};
 use nss_model::project::Project;
 use nss_preview::{
-    IconSource, PreviewEnv, build_menu_with_budget, icon_source, resolve_theme,
-    substitute_svg_colors,
+    IconSource, MenuNode, MenuTree, NodeKind, PreviewEnv, VisState, build_menu_with_budget,
+    icon_source, resolve_theme, substitute_svg_colors,
 };
 use std::path::Path;
 
@@ -250,4 +250,245 @@ fn project_icon_settings_is_declared_svg_with_theme_colors() {
     assert!(!copy.contains("@color3"), "{copy}");
     // Unknown names are None.
     assert!(tree.image_decl("no_such_icon_xyz", &env).is_none());
+}
+
+// ---- icons from `inherit` and from the command (Plan 7 Task 3) ----
+
+fn named_scenario(name: &str) -> Scenario {
+    builtin_scenarios()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap()
+}
+
+fn build_text(shell: &str, system: &FakeSystem) -> MenuTree {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), shell).unwrap();
+    let project = Project::open(td.path()).unwrap();
+    let sc = named_scenario("File");
+    let env = PreviewEnv {
+        scenario: &sc,
+        system,
+        theme_dark: false,
+        image_colors: [hex("#000"); 3],
+    };
+    build_menu_with_budget(&project, &env, None)
+}
+
+fn node<'t>(nodes: &'t [MenuNode], path: &[&str]) -> &'t MenuNode {
+    let (first, rest) = path.split_first().unwrap();
+    let titles: Vec<_> = nodes.iter().map(|n| n.title.as_str()).collect();
+    let n = nodes
+        .iter()
+        .find(|n| n.title == *first)
+        .unwrap_or_else(|| panic!("no '{first}' in {titles:?}"));
+    if rest.is_empty() {
+        n
+    } else {
+        node(&n.children, rest)
+    }
+}
+
+#[test]
+fn inherit_uses_parent_image() {
+    let t = build_text(
+        r"
+menu(title='M' image=\uE1F4) {
+    item(title='a' image=inherit)
+    item(title='b' image=parent)
+    menu(title='N' image=inherit) {
+        item(title='c' image=inherit)
+    }
+    menu(title='X' expanded=true) {
+        item(title='d' image=inherit)
+    }
+}
+menu(title='E' image=\uE0F3 expanded=true) {
+    item(title='e' image=inherit)
+}
+",
+        &FakeSystem::new(),
+    );
+    let folder = Some(Value::Glyph('\u{E1F4}'));
+    for path in [
+        &["M", "a"][..],
+        &["M", "b"],
+        &["M", "N"],
+        &["M", "N", "c"],
+        &["M", "X", "d"],
+    ] {
+        assert_eq!(node(&t.root, path).image, folder, "{path:?}");
+    }
+    assert_eq!(
+        node(&t.root, &["E", "e"]).image,
+        Some(Value::Glyph('\u{E0F3}'))
+    );
+}
+
+#[test]
+fn inherit_without_parent_is_blank() {
+    let t = build_text(
+        r"
+item(title='top' image=inherit)
+menu(title='M') {
+    item(title='a' image=inherit)
+    menu(title='N' image=inherit) {
+        item(title='b' image=parent)
+    }
+}
+",
+        &FakeSystem::new(),
+    );
+    for path in [&["top"][..], &["M", "a"], &["M", "N"], &["M", "N", "b"]] {
+        assert_eq!(node(&t.root, path).image, None, "{path:?}");
+    }
+}
+
+fn exe_system() -> FakeSystem {
+    FakeSystem::new()
+        .with_env("SystemRoot", r"C:\Windows")
+        .with_path(r"C:\Windows\System32\cmd.exe", false)
+        .with_path(
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            false,
+        )
+        .with_path(r"C:\Program Files\PowerShell\7\pwsh.exe", false)
+        .with_path(r"C:\Program Files\ShareX\ShareX.exe", false)
+        .with_path(r"C:\Windows\regedit.exe", false)
+        .with_path(r"C:\Tools\x y.exe", false)
+        .with_path(r"C:\Tools\app.lnk", false)
+        .with_program("pwsh.exe", r"C:\Program Files\PowerShell\7\pwsh.exe")
+        .with_program("regedit.exe", r"C:\Windows\regedit.exe")
+        .with_program("x y.exe", r"C:\Tools\x y.exe")
+        .with_program("tool", r"C:\Tools\app.lnk")
+}
+
+#[test]
+fn bare_image_resolves_cmd_prompt() {
+    let t = build_text(
+        r#"
+item(title='prompt' image cmd-prompt='/K ver')
+item(title='ps' image cmd-powershell='-noexit')
+item(title='pwsh' image cmd-pwsh='-noexit')
+item(title='by name' image cmd='pwsh.exe' args='-noexit')
+item(title='quoted' image cmd='"C:\Program Files\ShareX\ShareX.exe"')
+item(title='quoted args' image cmd='"x y.exe" -a')
+item(title='on path' image cmd='regedit.exe')
+"#,
+        &exe_system(),
+    );
+    let want = [
+        ("prompt", r"C:\Windows\System32\cmd.exe"),
+        (
+            "ps",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ),
+        ("pwsh", r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        ("by name", r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        ("quoted", r"C:\Program Files\ShareX\ShareX.exe"),
+        ("quoted args", r"C:\Tools\x y.exe"),
+        ("on path", r"C:\Windows\regedit.exe"),
+    ];
+    for (title, path) in want {
+        let n = node(&t.root, &[title]);
+        assert_eq!(n.image, Some(Value::Str(path.into())), "{title}");
+        assert_eq!(
+            src(n.image.as_ref().unwrap()),
+            IconSource::File {
+                path: path.into(),
+                index: 0
+            }
+        );
+    }
+}
+
+#[test]
+fn bare_image_unknown_cmd_is_blank() {
+    let t = build_text(
+        r#"
+item(title='unknown' image cmd='explorer')
+item(title='missing' image cmd='C:\Tools\missing.exe')
+item(title='shortcut' image cmd='C:\Tools\app.lnk')
+item(title='found shortcut' image cmd='tool')
+item(title='uri' image cmd='ms-settings:')
+item(title='relative' image cmd='bin\x.exe')
+item(title='quoted unknown' image cmd='"no such.exe" -a')
+item(title='empty' image cmd='')
+item(title='no cmd' image)
+"#,
+        &exe_system(),
+    );
+    for title in [
+        "unknown",
+        "missing",
+        "shortcut",
+        "found shortcut",
+        "uri",
+        "relative",
+        "quoted unknown",
+        "empty",
+        "no cmd",
+    ] {
+        let n = node(&t.root, &[title]);
+        assert_eq!(n.image, None, "{title}");
+        assert!(n.image_from_cmd, "{title}");
+    }
+}
+
+#[test]
+fn golden_taskbar_go_to_folder_rows_carry_the_folder_glyph() {
+    let project = user_project();
+    let sc = named_scenario("Taskbar");
+    let system = FakeSystem::new().with_folder("bin", r"C:\Windows\System32");
+    let env = PreviewEnv {
+        scenario: &sc,
+        system: &system,
+        theme_dark: false,
+        image_colors: [hex("#000"); 3],
+    };
+    let t = build_menu_with_budget(&project, &env, None);
+    let folder = node(&t.root, &["Go to", "Folder"]);
+    let rows: Vec<_> = folder
+        .children
+        .iter()
+        .filter(|n| n.kind == NodeKind::Item && n.state != VisState::Label)
+        .collect();
+    let titles: Vec<_> = rows.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Program Files",
+            "Program Files x86",
+            "ProgramData",
+            "Applications",
+            "Users",
+            "Desktop",
+            "Downloads",
+            "Pictures",
+            "Documents",
+            "Profile",
+            "Temp"
+        ]
+    );
+    for n in rows {
+        assert_eq!(n.image, Some(Value::Glyph('\u{E1F4}')), "{}", n.title);
+    }
+    // Taskbar settings inherits the expanded menu's `icon.settings`.
+    let expanded = t
+        .root
+        .iter()
+        .find(|n| {
+            n.expanded
+                && n.source
+                    .as_ref()
+                    .is_some_and(|s| s.file.ends_with("taskbar.nss"))
+        })
+        .expect("the taskbar.nss expanded menu");
+    let settings = expanded
+        .children
+        .iter()
+        .find(|n| n.title.eq_ignore_ascii_case("Taskbar settings"))
+        .expect("Taskbar settings");
+    assert!(expanded.image.is_some());
+    assert_eq!(settings.image, expanded.image);
 }

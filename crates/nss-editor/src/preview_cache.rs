@@ -208,6 +208,9 @@ impl System for FontsPending<'_> {
     fn known_folder(&self, name: &str) -> Option<String> {
         self.0.known_folder(name)
     }
+    fn which(&self, name: &str) -> Option<String> {
+        self.0.which(name)
+    }
 }
 
 /// How the outline shows an entry of the current tree.

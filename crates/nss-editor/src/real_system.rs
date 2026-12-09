@@ -4,11 +4,16 @@
 //! `\\.\pipe\x` would connect to the pipe).
 
 use nss_eval::{System, Value, is_network_path};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+use std::sync::{Mutex, OnceLock};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+};
+use windows_sys::Win32::Storage::Packaging::Appx::{
+    GetPackagePathByFullName, GetPackagesByPackageFamily,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::{
@@ -96,6 +101,80 @@ fn find_package_dir(root: &str, name: &str) -> Option<PathBuf> {
     })
 }
 
+/// The install folder of the first package of `family` installed for the current user, through
+/// `GetPackagesByPackageFamily` and `GetPackagePathByFullName` (both read only).
+fn family_install_dir(family: &str) -> Option<String> {
+    let family = wide(family)?;
+    // The list can grow between the size query and the read, so retry a few times.
+    for _ in 0..3 {
+        let (mut count, mut len) = (0u32, 0u32);
+        // SAFETY: null buffers with zero sizes only ask for the sizes.
+        let status = unsafe {
+            GetPackagesByPackageFamily(
+                family.as_ptr(),
+                &mut count,
+                null_mut(),
+                &mut len,
+                null_mut(),
+            )
+        };
+        if status != ERROR_INSUFFICIENT_BUFFER || count == 0 {
+            return None;
+        }
+        let mut names: Vec<*mut u16> = vec![null_mut(); count as usize];
+        let mut buf = vec![0u16; len as usize];
+        // SAFETY: `names` holds `count` pointers and `buf` holds `len` characters, as the call
+        // was told; the call writes the names into `buf` and points `names` into it.
+        let status = unsafe {
+            GetPackagesByPackageFamily(
+                family.as_ptr(),
+                &mut count,
+                names.as_mut_ptr(),
+                &mut len,
+                buf.as_mut_ptr(),
+            )
+        };
+        if status == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let base = buf.as_ptr() as usize;
+        return names
+            .iter()
+            .take(count as usize)
+            .filter_map(|&p| {
+                // Read each name from `buf` by offset, so nothing outside it is touched.
+                let start = (p as usize).checked_sub(base)? / 2;
+                let rest = buf.get(start..)?;
+                let end = rest.iter().position(|&c| c == 0)?;
+                Some(String::from_utf16_lossy(&rest[..end]))
+            })
+            .find_map(|full| package_install_dir(&full));
+    }
+    None
+}
+
+/// The install folder of a package by its full name.
+fn package_install_dir(full_name: &str) -> Option<String> {
+    let full = wide(full_name)?;
+    let mut len = 0u32;
+    // SAFETY: a null buffer with a zero length only asks for the length.
+    let status = unsafe { GetPackagePathByFullName(full.as_ptr(), &mut len, null_mut()) };
+    if status != ERROR_INSUFFICIENT_BUFFER {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` characters, as the call is told.
+    let status = unsafe { GetPackagePathByFullName(full.as_ptr(), &mut len, buf.as_mut_ptr()) };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
+}
+
 impl System for RealSystem {
     fn path_exists(&self, p: &str) -> bool {
         self.attributes(p).is_some()
@@ -116,9 +195,24 @@ impl System for RealSystem {
         (a != INVALID_FILE_ATTRIBUTES).then_some(a)
     }
 
+    /// The install folder of an app package. `name` is a family name or part of one
+    /// (`"WindowsTerminal"`): the folders under `%LOCALAPPDATA%\Packages` are named after the
+    /// families, so the first that contains `name` gives the family. The AppModel API then gives
+    /// the real install folder. Without it, the first matching folder under `WindowsApps` or
+    /// `Packages`, as before.
     fn package_path(&self, name: &str) -> Option<String> {
         if name.is_empty() {
             return None;
+        }
+        if let Some(dir) = family_install_dir(name) {
+            return Some(dir);
+        }
+        let family = std::env::var("LOCALAPPDATA")
+            .ok()
+            .and_then(|local| find_package_dir(&format!(r"{local}\Packages"), name))
+            .and_then(|dir| dir.file_name().map(|n| n.to_string_lossy().to_string()));
+        if let Some(dir) = family.as_deref().and_then(family_install_dir) {
+            return Some(dir);
         }
         let program_files = std::env::var("ProgramFiles").ok()?;
         let apps = format!(r"{program_files}\WindowsApps");
@@ -221,5 +315,74 @@ impl System for RealSystem {
         // SAFETY: the shell allocates `out` with CoTaskMemAlloc, even on failure; null is allowed.
         unsafe { CoTaskMemFree(out.cast()) };
         path
+    }
+
+    /// Answers from a session-wide cache after the first lookup of each name.
+    fn which(&self, name: &str) -> Option<String> {
+        static FOUND: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+        let cache = FOUND.get_or_init(Default::default);
+        let key = name.to_lowercase();
+        if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return hit;
+        }
+        let found = self.find_program(name);
+        if let Ok(mut c) = cache.lock() {
+            c.insert(key, found.clone());
+        }
+        found
+    }
+}
+
+impl RealSystem {
+    /// `path` when it names an existing file (not a folder) on a local drive.
+    fn local_file(&self, path: &str) -> Option<String> {
+        self.attributes(path)
+            .is_some_and(|a| a & FILE_ATTRIBUTE_DIRECTORY == 0)
+            .then(|| path.to_string())
+    }
+
+    /// [`System::which`] without the cache: the `PATH` folders with the `PATHEXT` extensions
+    /// (or the name as given when it has an extension), then the `App Paths` keys (HKCU, HKLM).
+    /// Only a plain file name is looked up; network folders on `PATH` are skipped.
+    fn find_program(&self, name: &str) -> Option<String> {
+        if name.trim().is_empty() || name.contains(['\\', '/', ':', '\0']) {
+            return None;
+        }
+        let names: Vec<String> = if Path::new(name).extension().is_some() {
+            vec![name.to_string()]
+        } else {
+            let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            exts.split(';')
+                .filter(|e| e.starts_with('.'))
+                .map(|e| format!("{name}{e}"))
+                .collect()
+        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        for dir in std::env::split_paths(&path) {
+            let dir = dir.to_string_lossy();
+            if dir.is_empty() || is_network_path(&dir) {
+                continue;
+            }
+            let dir = dir.trim_end_matches(['\\', '/']);
+            if let Some(hit) = names
+                .iter()
+                .find_map(|n| self.local_file(&format!(r"{dir}\{n}")))
+            {
+                return Some(hit);
+            }
+        }
+        let key_name = if Path::new(name).extension().is_some() {
+            name.to_string()
+        } else {
+            format!("{name}.exe")
+        };
+        ["HKCU", "HKLM"].iter().find_map(|hive| {
+            let key =
+                format!(r"{hive}\Software\Microsoft\Windows\CurrentVersion\App Paths\{key_name}");
+            let Some(Value::Str(target)) = self.reg_get(&key, "") else {
+                return None;
+            };
+            self.local_file(target.trim().trim_matches('"'))
+        })
     }
 }

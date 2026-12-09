@@ -65,6 +65,10 @@ impl System for Counting {
         self.bump();
         self.inner.known_folder(name)
     }
+    fn which(&self, name: &str) -> Option<String> {
+        self.bump();
+        self.inner.which(name)
+    }
 }
 
 fn scenario(name: &str) -> Scenario {
