@@ -33,6 +33,7 @@ fn registry_pointing_at(dir: &Path) -> FakeReg {
 fn settings_with(dir: &Path) -> Settings {
     Settings {
         install_dir: Some(dir.to_path_buf()),
+        ..Settings::default()
     }
 }
 
@@ -130,6 +131,7 @@ fn relative_candidates_and_override_are_ignored() {
     reg.set(RegRoot::Hkcr, CLSID_KEY, "", "shell.dll");
     let relative = Settings {
         install_dir: Some(PathBuf::from("rel")),
+        ..Settings::default()
     };
     let found = detect_in(&relative, &reg, &default).unwrap();
     assert_eq!(found.found_by, FoundBy::Default);

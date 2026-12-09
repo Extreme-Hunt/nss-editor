@@ -690,6 +690,7 @@ fn install_folder_reset_redetects() {
         &config,
         &Settings {
             install_dir: Some(s.inst.clone()),
+            ..Settings::default()
         },
     )
     .unwrap();

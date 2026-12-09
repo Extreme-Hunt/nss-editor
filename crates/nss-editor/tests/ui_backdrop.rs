@@ -1,0 +1,254 @@
+//! The preview's backdrop: the setting, the fallbacks and what is painted under the menu.
+
+mod common;
+
+use std::path::Path;
+use std::time::Duration;
+
+use common::*;
+use eframe::egui::{Color32, Rect, Shape};
+use egui_kittest::kittest::Queryable;
+use nss_editor::app::App;
+use nss_editor::config::{Backdrop, load_settings, save_settings};
+
+const DARK: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
+const LIGHT: Color32 = Color32::from_rgb(0xf3, 0xf3, 0xf3);
+
+const MENU: &str = "item(title='Alpha' cmd='notepad.exe')\nitem(title='Beta' cmd='notepad.exe')\n";
+
+/// A one-item project whose menu is translucent acrylic.
+fn acrylic_project() -> (tempfile::TempDir, H) {
+    let text = format!("theme{{ background.effect = 3 background.opacity = 50 }}\n{MENU}");
+    project(&[("shell.nss", text.as_bytes())])
+}
+
+/// Every filled rectangle painted last frame, with whether it has a texture.
+fn rects(harness: &H) -> Vec<(Rect, Color32, bool)> {
+    fn walk(shape: &Shape, out: &mut Vec<(Rect, Color32, bool)>) {
+        match shape {
+            Shape::Rect(r) => out.push((r.rect, r.fill, r.brush.is_some())),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for s in &harness.output().shapes {
+        walk(&s.shape, &mut out);
+    }
+    out
+}
+
+fn row_rect(harness: &H, label: &str) -> Rect {
+    harness.get_by_label("Preview").get_by_label(label).rect()
+}
+
+/// A rectangle of exactly `fill` (untextured) covers the row.
+fn painted_under(harness: &H, label: &str, fill: Color32) -> bool {
+    let row = row_rect(harness, label);
+    rects(harness)
+        .iter()
+        .any(|(r, c, tex)| !tex && *c == fill && r.contains_rect(row))
+}
+
+/// The checkerboard (a repeated texture) covers the row, and no flat colour does.
+fn checkered_under(harness: &H, label: &str) -> bool {
+    let row = row_rect(harness, label);
+    let all = rects(harness);
+    all.iter().any(|(r, _, tex)| *tex && r.contains_rect(row))
+        && !all
+            .iter()
+            .any(|(r, c, tex)| !tex && *c == DARK && r.contains_rect(row))
+}
+
+/// Steps until the backdrop's image work is done (it runs off the UI thread).
+fn settle(harness: &mut H) {
+    for _ in 0..500 {
+        harness.step();
+        if !harness.state().backdrop_loading() {
+            harness.run();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the backdrop never finished loading");
+}
+
+fn write_png(path: &Path, w: u32, h: u32) {
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba([(x * 255 / w) as u8, (y * 255 / h) as u8, 128, 255])
+    })
+    .save(path)
+    .unwrap();
+}
+
+#[test]
+fn backdrop_setting_roundtrips() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path();
+    // A settings file from before backdrops loads with the default and keeps its other keys.
+    std::fs::write(
+        dir.join("settings.json"),
+        r#"{ "install_dir": "C:\\Shell" }"#,
+    )
+    .unwrap();
+    let old = load_settings(dir);
+    assert_eq!(old.preview_backdrop, Backdrop::Dark);
+    assert_eq!(old.install_dir.as_deref(), Some(Path::new(r"C:\Shell")));
+
+    for b in [
+        Backdrop::Dark,
+        Backdrop::Light,
+        Backdrop::Checkered,
+        Backdrop::Image(r"C:\pics\sea.jpg".into()),
+        Backdrop::Wallpaper,
+    ] {
+        let mut s = old.clone();
+        s.preview_backdrop = b.clone();
+        save_settings(dir, &s).unwrap();
+        assert_eq!(load_settings(dir), s, "{b:?}");
+    }
+
+    // A backdrop this version doesn't know keeps the rest of the settings.
+    std::fs::write(
+        dir.join("settings.json"),
+        r#"{ "install_dir": "C:\\Shell", "preview_backdrop": "Hologram" }"#,
+    )
+    .unwrap();
+    let s = load_settings(dir);
+    assert_eq!(s.preview_backdrop, Backdrop::Dark);
+    assert_eq!(s.install_dir.as_deref(), Some(Path::new(r"C:\Shell")));
+
+    // A choice made in the app is saved, and the next start uses it.
+    let mut app = App::new(None, Some(dir.to_path_buf()));
+    app.set_backdrop(Backdrop::Light);
+    assert_eq!(load_settings(dir).preview_backdrop, Backdrop::Light);
+    assert_eq!(
+        load_settings(dir).install_dir.as_deref(),
+        Some(Path::new(r"C:\Shell"))
+    );
+    assert_eq!(
+        App::new(None, Some(dir.to_path_buf())).backdrop(),
+        &Backdrop::Light
+    );
+}
+
+#[test]
+fn missing_image_falls_back() {
+    let (td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+
+    harness
+        .state_mut()
+        .set_backdrop(Backdrop::Image(td.path().join("missing.png")));
+    settle(&mut harness);
+    assert!(harness.state().backdrop_note().is_some());
+    assert!(checkered_under(&harness, "Alpha"));
+    assert!(harness.query_by_label_contains("missing.png").is_some());
+
+    let broken = td.path().join("broken.png");
+    std::fs::write(&broken, b"not a png").unwrap();
+    harness.state_mut().set_backdrop(Backdrop::Image(broken));
+    settle(&mut harness);
+    assert!(harness.state().backdrop_note().is_some());
+    assert!(checkered_under(&harness, "Alpha"));
+
+    // The harness's fake system has no wallpaper.
+    harness.state_mut().set_backdrop(Backdrop::Wallpaper);
+    settle(&mut harness);
+    assert_eq!(harness.state().backdrop_note(), Some("No wallpaper image"));
+    assert!(checkered_under(&harness, "Alpha"));
+    assert!(harness.query_by_label("No wallpaper image").is_some());
+
+    // A good choice clears the note.
+    harness.state_mut().set_backdrop(Backdrop::Light);
+    harness.run();
+    assert_eq!(harness.state().backdrop_note(), None);
+}
+
+#[test]
+fn switching_backdrop_changes_the_colour_under_the_menu() {
+    let (_td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+    assert_eq!(harness.state().backdrop(), &Backdrop::Dark);
+    assert!(painted_under(&harness, "Alpha", DARK));
+    assert!(!painted_under(&harness, "Alpha", LIGHT));
+
+    harness.get_by_label("Backdrop").click();
+    harness.run();
+    // The scenario bar's theme toggle may read "Light" too; the popup's choice comes last.
+    harness
+        .get_all_by_label("Light")
+        .last()
+        .expect("the Light choice")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().backdrop(), &Backdrop::Light);
+    assert!(painted_under(&harness, "Alpha", LIGHT));
+    assert!(!painted_under(&harness, "Alpha", DARK));
+}
+
+#[test]
+fn blur_is_computed_once_not_per_frame() {
+    let (td, mut harness) = acrylic_project();
+    let png = td.path().join("sea.png");
+    write_png(&png, 96, 64);
+    harness.state_mut().set_backdrop(Backdrop::Image(png));
+    settle(&mut harness);
+    assert_eq!(harness.state().backdrop_note(), None);
+    assert_eq!(harness.state().backdrop_blurs(), 1);
+
+    // The image is drawn behind the menu, and its blurred copy inside the menu.
+    let row = row_rect(&harness, "Alpha");
+    let textured: Vec<Rect> = rects(&harness)
+        .into_iter()
+        .filter(|(r, _, tex)| *tex && r.contains_rect(row))
+        .map(|(r, _, _)| r)
+        .collect();
+    assert_eq!(textured.len(), 2, "{textured:?}");
+
+    for _ in 0..10 {
+        harness.step();
+    }
+    assert_eq!(harness.state().backdrop_blurs(), 1, "no blur per frame");
+
+    // A bigger preview needs a bigger copy: one more blur, then none again.
+    harness.set_size(eframe::egui::vec2(1800.0, 1100.0));
+    settle(&mut harness);
+    assert_eq!(harness.state().backdrop_blurs(), 2);
+    for _ in 0..10 {
+        harness.step();
+    }
+    assert_eq!(harness.state().backdrop_blurs(), 2);
+}
+
+#[test]
+fn opaque_menu_has_no_blurred_sample() {
+    let (td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+    let png = td.path().join("sea.png");
+    write_png(&png, 96, 64);
+    harness.state_mut().set_backdrop(Backdrop::Image(png));
+    settle(&mut harness);
+    let row = row_rect(&harness, "Alpha");
+    let textured = rects(&harness)
+        .into_iter()
+        .filter(|(r, _, tex)| *tex && r.contains_rect(row))
+        .count();
+    assert_eq!(textured, 1, "only the backdrop itself");
+}
+
+#[test]
+fn wallpaper_comes_from_the_system() {
+    let (td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+    let png = td.path().join("wall.png");
+    write_png(&png, 32, 32);
+    harness.state_mut().set_system(Box::new(
+        nss_eval::FakeSystem::new().with_wallpaper(png.to_str().unwrap()),
+    ));
+    harness.state_mut().set_backdrop(Backdrop::Wallpaper);
+    settle(&mut harness);
+    assert_eq!(harness.state().backdrop_note(), None);
+    let row = row_rect(&harness, "Alpha");
+    assert!(
+        rects(&harness)
+            .iter()
+            .any(|(r, _, tex)| *tex && r.contains_rect(row))
+    );
+}

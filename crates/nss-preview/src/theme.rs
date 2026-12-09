@@ -6,9 +6,7 @@
 //! and an undetermined value leaves the previously resolved value alone.
 //!
 //! Deliberately ignored (the preview does not draw them): `background.tintcolor`,
-//! `background.image`, the tint and opacity elements of a
-//! `background.effect = [3, tint, opacity]` array (only the effect number is used),
-//! `item.text.align`, `border.padding`, `image.scale`, `layout.width`, and a single non-array
+//! `background.image`, `item.text.align`, `border.padding`, `image.scale`, `layout.width`, and a single non-array
 //! `image.color` (only the `[c1, c2, c3]` form, or `image.color1/2/3`, is read).
 //!
 //! The gradient focus point (`background.gradient.radial = [cx, cy, r, fx, fy]`) is ignored; when
@@ -155,6 +153,9 @@ pub struct ResolvedTheme {
     pub view: View,
     pub background: Rgba,
     pub background_effect: u8,
+    /// The tint of `background.effect = [effect, tint, opacity]`, with its opacity (100 when
+    /// left out); `None` for a plain effect number.
+    pub effect_tint: Option<Rgba>,
     pub gradient: Option<Gradient>,
     pub item_text: StateColors,
     pub item_back: StateColors,
@@ -258,6 +259,7 @@ fn defaults(dark: bool) -> ResolvedTheme {
         view,
         background,
         background_effect: 0,
+        effect_tint: None,
         gradient: None,
         item_text: text_states,
         item_back: states(CLEAR, CLEAR, hover, hover_disabled),
@@ -590,11 +592,16 @@ pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System
         opacity("background.opacity"),
     );
     if let Some(e) = m.get("background.effect") {
-        let first = match e {
-            Value::Array(a) => a.first().and_then(Value::as_number),
-            v => v.as_number(),
+        let (first, tint) = match e {
+            Value::Array(a) => {
+                let pct = a.get(2).and_then(Value::as_number).unwrap_or(100.0);
+                let tint = a.get(1).and_then(as_color).map(|c| with_opacity(c, pct));
+                (a.first().and_then(Value::as_number), tint)
+            }
+            v => (v.as_number(), None),
         };
         t.background_effect = first.map_or(t.background_effect, |n| n.clamp(0.0, 5.0) as u8);
+        t.effect_tint = tint;
     }
 
     t.gradient = gradient(&m);

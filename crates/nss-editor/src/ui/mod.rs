@@ -1,6 +1,7 @@
 //! The app's panels. Each module draws one region from `&mut App`.
 
 pub(crate) mod apply;
+pub(crate) mod backdrop;
 pub(crate) mod conflict;
 pub(crate) mod editor;
 pub(crate) mod file_tree;

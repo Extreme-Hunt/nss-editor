@@ -17,7 +17,7 @@ use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
 use rowan::{Direction, TextRange, TextSize};
 
-use crate::config::{Settings, load_recent, push_recent};
+use crate::config::{Backdrop, Settings, load_recent, load_settings, push_recent, save_settings};
 use crate::document::EditKind;
 use crate::fonts::{FontIndex, ShellFont, set_shell_font};
 use crate::highlight::Highlighter;
@@ -188,6 +188,8 @@ pub struct App {
     pub(crate) shell_log: ui::reload::ShellLog,
     /// Shell's own glyph font, from the install's `shell.dll` (read when the install is set).
     pub(crate) shell_font: Option<Arc<ShellFont>>,
+    /// What the preview draws behind the menu, and its image work.
+    pub(crate) backdrop: ui::backdrop::BackdropView,
 }
 
 /// The machine the app evaluates against.
@@ -206,6 +208,7 @@ impl App {
     /// `config_dir` holds the recent list; `None` keeps no list.
     pub fn new(project: Option<PathBuf>, config_dir: Option<PathBuf>) -> App {
         let recent = config_dir.as_deref().map(load_recent).unwrap_or_default();
+        let settings = config_dir.as_deref().map(load_settings).unwrap_or_default();
         let (system, real_system) = default_system();
         let mut app = App {
             ws: None,
@@ -258,6 +261,7 @@ impl App {
             drop_cache: None,
             shell_log: ui::reload::ShellLog::default(),
             shell_font: None,
+            backdrop: ui::backdrop::BackdropView::new(settings.preview_backdrop),
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -350,6 +354,7 @@ impl App {
         if let Some(install) = &mut self.install {
             let settings = Settings {
                 install_dir: Some(install.dir.clone()),
+                ..Settings::default()
             };
             if let Some(found) = (self.detector)(&settings)
                 && same_folder(&found.dir, &install.dir)
@@ -506,6 +511,37 @@ impl App {
         self.system = system;
         self.real_system = false;
         self.preview.invalidate();
+    }
+
+    /// Draws `backdrop` behind the preview's menu and saves the choice in `settings.json`.
+    pub fn set_backdrop(&mut self, backdrop: Backdrop) {
+        self.backdrop.set(backdrop.clone());
+        if let Some(dir) = &self.config_dir {
+            let mut settings = load_settings(dir);
+            settings.preview_backdrop = backdrop;
+            if let Err(e) = save_settings(dir, &settings) {
+                self.status_error = Some(format!("Could not save the settings: {e}"));
+            }
+        }
+    }
+
+    pub fn backdrop(&self) -> &Backdrop {
+        self.backdrop.choice()
+    }
+
+    /// Why the chosen backdrop image is not drawn (the checkerboard is, instead).
+    pub fn backdrop_note(&self) -> Option<&str> {
+        self.backdrop.note()
+    }
+
+    /// The backdrop's image is still being read or prepared off the UI thread.
+    pub fn backdrop_loading(&self) -> bool {
+        self.backdrop.loading()
+    }
+
+    /// How many times a backdrop image was scaled and blurred (once per image and size).
+    pub fn backdrop_blurs(&self) -> usize {
+        self.backdrop.blurs()
     }
 
     /// Makes the scenario named `name` current; false when there is none.

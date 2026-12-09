@@ -66,7 +66,7 @@ document is written when the previous plan is done, so it can build on the real 
   - Backups of real files.
   - Reload Shell (Ctrl+right-click or `shell.exe -restart`).
   - Surfacing `shell.log` errors.
-- [ ] **Plan 7: Preview fidelity and backdrops** ([plan](plans/2026-12-09-plan-7-preview-fidelity.md))
+- [x] **Plan 7: Preview fidelity and backdrops** ([plan](plans/2026-12-09-plan-7-preview-fidelity.md))
   - Font faces by weight; Shell's own glyph font from `shell.dll`; icons from `inherit`, commands
     and packages.
   - Windows 11 item tables, `this.count`, default position; Shift-only items; Windows version and
@@ -79,8 +79,18 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1–6 are **done** (2026-12-09). Plans 7 (preview fidelity) and 8 (editor polish) are approved; Plan 7 is in progress.
+Plans 1–7 are **done** (2026-12-09). Plan 8 (editor polish) is approved and next.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
+- **Preview fidelity (Plan 7):** the preview uses the font face for `font.weight`, Shell's own
+  glyph font from the install's `shell.dll`, icons from `inherit`, commands and packages, the
+  Windows 11 item tables, and Shift-only items. The scenario bar has the Windows version, the
+  mouse buttons and "Backdrop ▾" / "Image…": the menu is drawn over Dark (default), Light,
+  Checkered, an image file (png, jpg, bmp) or your desktop wallpaper, with its real
+  `background.opacity`. An acrylic or mica menu (`background.effect` 3, 4 or 5) shows a blurred
+  copy of the backdrop under it, tinted by `effect = [3, tint, opacity]`; Windows' noise texture
+  and the live blur of other windows are not reproduced. The choice is saved in `settings.json`.
+  A missing or unreadable image (or no wallpaper image) falls back to Checkered with a note
+  beside the selector.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
   `.nss-editor/scenarios.toml`). Hover a submenu to open it; click a row to jump to its source.

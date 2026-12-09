@@ -20,6 +20,12 @@ pub trait System {
     /// Windows finds it: the `PATH` folders with the `PATHEXT` extensions, then the `App Paths`
     /// registry keys. Read only; `None` when nothing is found.
     fn which(&self, name: &str) -> Option<String>;
+    /// The desktop wallpaper's image file (`SPI_GETDESKWALLPAPER`), or `None` when the desktop
+    /// shows no image file (a solid colour). Read only; the editor's preview backdrop asks,
+    /// the evaluator never does.
+    fn desktop_wallpaper(&self) -> Option<String> {
+        None
+    }
 }
 
 /// True for a path that would leave the machine or open a device instead of a local file: UNC
@@ -140,6 +146,9 @@ impl System for MemoSystem<'_> {
     fn which(&self, name: &str) -> Option<String> {
         self.text("which", name, || self.inner.which(name))
     }
+    fn desktop_wallpaper(&self) -> Option<String> {
+        self.text("desktop_wallpaper", "", || self.inner.desktop_wallpaper())
+    }
 }
 
 /// A system that knows nothing.
@@ -188,6 +197,7 @@ pub struct FakeSystem {
     env: HashMap<String, String>,
     folders: HashMap<String, String>,
     programs: HashMap<String, String>,
+    wallpaper: Option<String>,
     log: RefCell<Vec<String>>,
 }
 
@@ -235,6 +245,12 @@ impl FakeSystem {
     /// `which(name)` answers `path`.
     pub fn with_program(mut self, name: &str, path: &str) -> Self {
         self.programs.insert(name.to_lowercase(), path.into());
+        self
+    }
+
+    /// `desktop_wallpaper()` answers `path`.
+    pub fn with_wallpaper(mut self, path: &str) -> Self {
+        self.wallpaper = Some(path.into());
         self
     }
 
@@ -286,5 +302,9 @@ impl System for FakeSystem {
     fn which(&self, name: &str) -> Option<String> {
         self.record("which", name);
         self.programs.get(&name.to_lowercase()).cloned()
+    }
+    fn desktop_wallpaper(&self) -> Option<String> {
+        self.record("desktop_wallpaper", "");
+        self.wallpaper.clone()
     }
 }

@@ -354,3 +354,15 @@ fn huge_gradient_coordinates_stay_finite() {
         assert!(v.is_finite() && v.abs() <= 10.0, "{v}");
     }
 }
+
+#[test]
+fn effect_tint_comes_from_the_effect_array() {
+    let sc = scenario(true, 22631);
+    let t = theme_of("theme{ background.effect = [3, #ff0000, 40] }", &sc);
+    assert_eq!(t.background_effect, 3);
+    assert_eq!(t.effect_tint, Some(with_alpha(hex("#ff0000"), alpha(40))));
+    let t = theme_of("theme{ background.effect = [4, #00ff00] }", &sc);
+    assert_eq!(t.effect_tint, Some(hex("#00ff00")));
+    let t = theme_of("theme{ background.effect = 3 }", &sc);
+    assert_eq!(t.effect_tint, None);
+}

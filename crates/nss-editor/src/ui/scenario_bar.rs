@@ -7,6 +7,7 @@ use eframe::egui::{self, UiBuilder};
 use nss_eval::{BackOf, DriveKind, Scenario, Target};
 
 use crate::app::App;
+use crate::config::Backdrop;
 use crate::workspace::REFRESH_DELAY;
 
 const TARGETS: [(Target, &str); 19] = [
@@ -77,6 +78,9 @@ fn windows_name(build: u32) -> String {
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let root = app.ws.as_ref().map(|ws| ws.root().to_path_buf());
+    let backdrop = app.backdrop.choice().clone();
+    let backdrop_note = app.backdrop.note().map(str::to_owned);
+    let mut new_backdrop = None;
     let p = &mut app.preview;
     let mut error = None;
     ui.scope_builder(UiBuilder::new().accessibility_label("Scenario"), |ui| {
@@ -202,11 +206,51 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
             }
+
+            new_backdrop = backdrop_picker(ui, &backdrop, backdrop_note.as_deref());
         });
     });
     if let Some(e) = error {
         app.status_error = Some(e);
     }
+    if let Some(b) = new_backdrop {
+        app.set_backdrop(b);
+    }
+}
+
+/// "Backdrop: Dark ▾" and "Image…", with the note when the chosen image isn't drawn.
+fn backdrop_picker(ui: &mut egui::Ui, current: &Backdrop, note: Option<&str>) -> Option<Backdrop> {
+    let mut picked = None;
+    let label = ui.label("Backdrop");
+    egui::ComboBox::from_id_salt("nss_backdrop")
+        .selected_text(current.title())
+        .show_ui(ui, |ui| {
+            for b in Backdrop::FIXED {
+                if ui.selectable_label(*current == b, b.title()).clicked() {
+                    picked = Some(b);
+                }
+            }
+            if let Backdrop::Image(_) = current {
+                let _ = ui.selectable_label(true, current.title());
+            }
+        })
+        .response
+        .labelled_by(label.id)
+        .on_hover_text("What the preview draws behind the menu");
+    if ui
+        .button("Image…")
+        .on_hover_text("Draw an image file behind the menu")
+        .clicked()
+        && let Some(file) = rfd::FileDialog::new()
+            .add_filter("Images", &["png", "jpg", "jpeg", "bmp"])
+            .pick_file()
+    {
+        picked = Some(Backdrop::Image(file));
+    }
+    if let Some(note) = note {
+        ui.colored_label(ui.visuals().warn_fg_color, note);
+    }
+    picked
 }
 
 #[cfg(test)]

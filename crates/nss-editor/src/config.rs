@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use crate::ui::backdrop::Backdrop;
+
 const MAX_RECENT: usize = 10;
 const FILE_NAME: &str = "recent.json";
 
@@ -51,6 +53,9 @@ const SETTINGS_FILE: &str = "settings.json";
 pub struct Settings {
     /// A Shell install folder the user picked by hand; tried before the registry.
     pub install_dir: Option<PathBuf>,
+    /// What the preview draws behind the menu.
+    #[serde(deserialize_with = "Backdrop::lenient")]
+    pub preview_backdrop: Backdrop,
 }
 
 /// The saved settings. A missing or corrupt file gives the defaults.

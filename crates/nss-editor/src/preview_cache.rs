@@ -211,6 +211,9 @@ impl System for FontsPending<'_> {
     fn which(&self, name: &str) -> Option<String> {
         self.0.which(name)
     }
+    fn desktop_wallpaper(&self) -> Option<String> {
+        self.0.desktop_wallpaper()
+    }
 }
 
 /// How the outline shows an entry of the current tree.

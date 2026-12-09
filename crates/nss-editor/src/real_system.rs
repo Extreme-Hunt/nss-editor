@@ -27,6 +27,7 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_StartMenu, FOLDERID_System, FOLDERID_SystemX86, FOLDERID_Templates,
     FOLDERID_UserProfiles, FOLDERID_Videos, FOLDERID_Windows, SHGetKnownFolderPath,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
 use windows_sys::core::GUID;
 
 pub struct RealSystem;
@@ -339,6 +340,28 @@ impl System for RealSystem {
             c.insert(key, found.clone());
         }
         Some(found)
+    }
+
+    /// `SPI_GETDESKWALLPAPER` (a get: nothing is changed). An empty answer (a solid-colour
+    /// desktop) is `None`.
+    fn desktop_wallpaper(&self) -> Option<String> {
+        let mut buf = [0u16; 1024];
+        // SAFETY: `buf` is a writable buffer of the length passed as `uiparam`; the call writes a
+        // NUL-terminated path of at most that many characters into it and reads nothing else.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETDESKWALLPAPER,
+                buf.len() as u32,
+                buf.as_mut_ptr().cast(),
+                0,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let path = String::from_utf16_lossy(&buf[..len]);
+        (!path.trim().is_empty()).then_some(path)
     }
 }
 

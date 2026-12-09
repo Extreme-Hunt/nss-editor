@@ -34,6 +34,7 @@ use crate::preview_cache::FontsPending;
 use crate::preview_cache::node_at;
 use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
+use crate::ui::backdrop::BackdropView;
 use crate::ui::scenario_bar;
 use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, row_menu};
 
@@ -69,6 +70,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let payload = drag_payload(&ctx);
     let dragging = payload.is_some();
     let p = &mut app.preview;
+    let backdrop = &mut app.backdrop;
     let fonts = resolve_fonts(&ctx, p);
     // Bottom-up, so the notes take what they need and the menu fills exactly the rest: the
     // panel's size never depends on an estimate of the notes' height.
@@ -76,6 +78,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         .with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             notes(ui, &p.notes);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                let area = ui.available_rect_before_wrap();
+                backdrop.paint(&ctx, ui.painter(), area, app.system.as_ref());
+                let backdrop = &*backdrop;
                 ui.scope_builder(UiBuilder::new().accessibility_label("Preview"), |ui| {
                     egui::ScrollArea::both()
                         .id_salt("nss_preview_scroll")
@@ -86,6 +91,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                                 delay,
                                 now: Instant::now(),
                                 dragging,
+                                backdrop,
                             };
                             paint_menu(ui, p, &mut app.icons, system, &fonts, &input, &stale)
                         })
@@ -208,13 +214,15 @@ fn clicked(app: &mut App, path: &NodePath) {
     }
 }
 
-struct FrameInput {
+struct FrameInput<'a> {
     /// The visible part of the scroll content, in content coordinates.
     viewport: Rect,
     delay: std::time::Duration,
     now: Instant,
     /// Something is being dragged.
     dragging: bool,
+    /// What the menu is drawn over (already painted).
+    backdrop: &'a BackdropView,
 }
 
 /// The egui families the preview draws with.
@@ -521,12 +529,6 @@ fn paint_menu(
     ui.expand_to_include_rect(Rect::from_min_size(origin.to_pos2(), extent));
 
     let painter = ui.painter().clone();
-    let desk = if theme.dark {
-        Color32::from_gray(40)
-    } else {
-        Color32::from_gray(225)
-    };
-    painter.rect_filled(ui.clip_rect(), 0.0, desk);
 
     let Some(tree) = p.tree.as_ref() else {
         return MenuOut::default();
@@ -536,7 +538,7 @@ fn paint_menu(
     let mut out = MenuOut::default();
     for panel in &list.panels {
         let prect = rect(panel.rect, origin);
-        paint_panel(&painter, prect, theme);
+        paint_panel(&painter, prect, theme, input.backdrop);
         for row in &panel.rows {
             let r = rect(row.rect, origin);
             if row.kind == NodeKind::Separator {
@@ -688,8 +690,9 @@ fn list_font_size(theme: &ResolvedTheme) -> f32 {
     }
 }
 
-/// Shadow, background (over a checker sample when it is translucent with an effect) and border.
-fn paint_panel(painter: &Painter, r: Rect, theme: &ResolvedTheme) {
+/// Shadow, background (over a blurred sample of the backdrop for a translucent acrylic or mica
+/// menu) and border.
+fn paint_panel(painter: &Painter, r: Rect, theme: &ResolvedTheme, backdrop: &BackdropView) {
     let rad = theme.border.map_or(0.0, |b| b.radius);
     if let Some(s) = theme.shadow.filter(|s| s.size > 0.0 && s.color.a > 0) {
         let base = r.translate(Vec2::splat(s.offset));
@@ -700,24 +703,14 @@ fn paint_panel(painter: &Painter, r: Rect, theme: &ResolvedTheme) {
             painter.rect_filled(base.expand(grow), radius(rad + grow), c);
         }
     }
-    if theme.background_effect > 0 && theme.background.a < 255 {
-        let checker = painter.with_clip_rect(r.intersect(painter.clip_rect()));
-        const CELL: f32 = 8.0;
-        let (cols, rows) = (
-            (r.width() / CELL).ceil() as i32,
-            (r.height() / CELL).ceil() as i32,
-        );
-        for y in 0..rows.min(512) {
-            for x in 0..cols.min(512) {
-                let gray = if (x + y) % 2 == 0 { 200 } else { 150 };
-                let cell = Rect::from_min_size(
-                    r.min + Vec2::new(x as f32 * CELL, y as f32 * CELL),
-                    Vec2::splat(CELL),
-                );
-                checker.rect_filled(cell, 0.0, Color32::from_gray(gray));
-            }
-        }
-    }
+    backdrop.paint_under(
+        painter,
+        r,
+        radius(rad),
+        theme.background_effect,
+        color(theme.background),
+        theme.effect_tint.map(color),
+    );
     painter.rect_filled(r, radius(rad), color(theme.background));
     if let Some(g) = &theme.gradient {
         // Clipped to the panel's rectangle; the rounded corners are not cut exactly.
@@ -1118,7 +1111,7 @@ mod tests {
         let mut out = Context::default().run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter().clone();
             let r = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
-            paint_panel(&painter, r, &t);
+            paint_panel(&painter, r, &t, &BackdropView::default());
         });
         out.textures_delta.clear();
         let marker = color(rgb(255, 0, 1));
