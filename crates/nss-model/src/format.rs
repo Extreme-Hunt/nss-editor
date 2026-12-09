@@ -11,8 +11,11 @@
 //! 3. Trailing whitespace goes; at most one blank line in a row (and before the first token);
 //!    no blank line right after `{` (optionally followed by a comment on its line) or right
 //!    before `}`.
-//! 4. Inside a property list, whitespace within a line becomes one space, or none after `(`
-//!    (unless a comment follows) and before `)`. Spacing elsewhere (around `=`, before a trailing comment) is kept.
+//! 4. Inside a property list, each whitespace run within a line between the list's own
+//!    elements (properties and comments, so a comment after a property too) becomes one space,
+//!    or none after `(` (unless a comment follows) and before `)`. Spacing around `=` inside a
+//!    property, and all spacing outside property lists (e.g. before a comment after an
+//!    `import`), is kept.
 //! 5. No line break is ever inserted, and none is removed except whole blank lines.
 //! 6. Every kept line break keeps its bytes (`\n` or `\r\n`), so line endings and the presence
 //!    of a final newline stay as they are. A leading BOM is kept.

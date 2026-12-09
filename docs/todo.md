@@ -93,15 +93,27 @@ Plans 1–8 are **done** (2026-12-09).
   spaces or 4 spaces; both are saved in `settings.json`.
   - **House style** (there is no official `.nss` standard, D1; formatting changes whitespace
     only and never reflows a line, D2):
-    1. Indent each line by block depth (`{…}`, and `[…]`/`(…)` that span lines).
+    1. Each line that starts with a token is indented one level per enclosing bracket (`{`,
+       `[`, `(`). Brackets opened on the same line count as one level (`foo([` indents its
+       continuation lines once), and a line starting with closers takes the depth outside them.
     2. Lines inside a multi-line string or comment keep their text exactly.
-    3. No trailing whitespace; at most one blank line in a row; none right after `{` or right
-       before `}`.
-    4. Between `item(...)`/`menu(...)` properties one space; none after `(` or before `)`; `=`
-       spacing is kept as written.
+    3. No trailing whitespace; at most one blank line in a row, and at most one before the first
+       token; no blank line right after `{` (also when a comment follows the `{` on its line)
+       or right before `}`.
+    4. Inside every property list (`item`, `menu`, `separator`, `modify`, `remove`, ...), any
+       run of spaces or tabs within a line between properties (or before a comment) becomes
+       one space, so **hand-aligned columns collapse**. There is no space after `(` or before
+       `)`, except that `( // note` keeps one space before the comment. Spacing around `=` and
+       everything outside property lists stays as written.
     5. No line breaks are inserted or joined (except removed blank lines); long lines are never
        reflowed.
     6. Line endings and the final newline (or its absence) stay as the file has them.
+  - **Indent: Detect** uses a tab if any indented code line starts with one, else the smallest
+    number of spaces per level found, else 4 spaces when nothing is indented.
+  - **Format all project files** skips, and lists in the status bar, files with parse errors,
+    files that changed on disk since the editor read them, and files that would be written
+    through a link out of the project. **Format on save** with parse errors still saves, just
+    unformatted, and the status bar says why.
   - The preview stays above the editor by default; the chosen position is remembered (D3).
 - **Preview fidelity (Plan 7):** the preview uses the font face for `font.weight`, Shell's own
   glyph font from the install's `shell.dll`, icons from `inherit`, commands and packages, the

@@ -574,15 +574,27 @@ impl App {
         self.indent
     }
 
-    /// Changes one setting in `settings.json`, keeping the others as saved (no config folder:
-    /// nothing is saved).
+    /// Changes one setting in `settings.json`, keeping the others as saved; a failure goes to
+    /// the status bar. No config folder: nothing is saved.
     fn save_setting(&mut self, change: impl FnOnce(&mut Settings)) {
-        let Some(dir) = &self.config_dir else { return };
+        if let Err(e) = self.update_settings(change) {
+            self.status_error = Some(e);
+        }
+    }
+
+    /// Loads `settings.json`, applies `change` and saves it; returns the saved settings.
+    /// `Ok(None)` without a config folder (nothing is saved).
+    pub(crate) fn update_settings(
+        &self,
+        change: impl FnOnce(&mut Settings),
+    ) -> Result<Option<Settings>, String> {
+        let Some(dir) = &self.config_dir else {
+            return Ok(None);
+        };
         let mut settings = load_settings(dir);
         change(&mut settings);
-        if let Err(e) = save_settings(dir, &settings) {
-            self.status_error = Some(format!("Could not save the settings: {e}"));
-        }
+        save_settings(dir, &settings).map_err(|e| format!("Could not save the settings: {e}"))?;
+        Ok(Some(settings))
     }
 
     /// Where the preview panel was drawn last frame; `None` when it is hidden.
@@ -1405,14 +1417,26 @@ fn neighbour(entry: &Entry) -> Option<Entry> {
         .or_else(|| node.ancestors().skip(1).find_map(Entry::cast))
 }
 
-/// Where the byte offset `byte` lands after `edits`; inside a replaced range, at the start of
-/// the first edit.
+/// Where the byte offset `byte` lands after `edits` (non-overlapping, any order). An insert at
+/// `byte` counts as before it. Inside a replaced range it keeps its distance from that edit's
+/// start, clamped to the end of the edit's new text: a caret at column 0 of a re-indented line
+/// (just past the `\n` of the whitespace replaced) stays at column 0 of that line.
 fn map_offset(byte: usize, edits: &[TextEdit]) -> usize {
-    let at = TextSize::new(u32::try_from(byte).unwrap_or(u32::MAX));
-    map_range(TextRange::empty(at), edits)
-        .map(|r| r.start())
-        .or_else(|| edits.iter().map(|e| e.range.start()).min())
-        .map_or(byte, usize::from)
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|e| (e.range.start(), e.range.end()));
+    let mut delta = 0isize;
+    for e in sorted {
+        let (start, end) = (usize::from(e.range.start()), usize::from(e.range.end()));
+        if end <= byte {
+            delta += e.insert.len() as isize - (end - start) as isize;
+        } else if start <= byte {
+            let into = (byte - start).min(e.insert.len());
+            return start.saturating_add_signed(delta) + into;
+        } else {
+            break;
+        }
+    }
+    byte.saturating_add_signed(delta)
 }
 
 impl eframe::App for App {

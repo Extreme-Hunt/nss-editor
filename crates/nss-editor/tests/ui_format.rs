@@ -316,3 +316,59 @@ fn indent_settings_map_to_the_formatter() {
     let labels: Vec<&str> = IndentSetting::ALL.iter().map(|i| i.label()).collect();
     assert_eq!(labels, ["Detect", "Tabs", "2 spaces", "4 spaces"]);
 }
+
+/// The line (0-based) the active editor's caret is on.
+fn caret_line(h: &H, path: &Path) -> usize {
+    let byte = h.state().caret_byte().expect("a caret");
+    doc_text(h, path)[..byte].matches('\n').count()
+}
+
+/// MESSY indented with spaces, the caret at column 0 of its re-indented `item(title='b')` line.
+fn caret_on_reindented_line() -> (tempfile::TempDir, H, std::path::PathBuf, usize) {
+    let spaces = MESSY.replace('\t', "    ");
+    let (td, mut h, file) = open_shell(&spaces);
+    h.state_mut().set_indent(IndentSetting::Tabs);
+    let col0 = spaces.find("    item(title='b')").unwrap();
+    h.state_mut().set_cursor_byte(col0);
+    h.run();
+    let line = spaces[..col0].matches('\n').count();
+    assert_eq!(caret_line(&h, &file), line);
+    (td, h, file, line)
+}
+
+#[test]
+fn the_caret_stays_on_its_line_through_format_document() {
+    let (_td, mut h, file, line) = caret_on_reindented_line();
+    format_key(&mut h);
+    // Two blank lines went above it.
+    assert_eq!(caret_line(&h, &file), line - 2);
+    assert!(
+        doc_text(&h, &file)
+            .lines()
+            .nth(line - 2)
+            .unwrap()
+            .contains("item(title='b')")
+    );
+}
+
+#[test]
+fn the_caret_stays_on_its_line_through_format_on_save() {
+    let (_td, mut h, file, line) = caret_on_reindented_line();
+    h.state_mut().set_format_on_save(true);
+    save_key(&mut h);
+    assert_eq!(caret_line(&h, &file), line - 2);
+}
+
+#[test]
+fn a_mistyped_format_on_save_is_off_and_keeps_the_rest() {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(
+        td.path().join("settings.json"),
+        r#"{"preview_pos":"Left","indent":"Tabs","format_on_save":"yes"}"#,
+    )
+    .unwrap();
+    let s = load_settings(td.path());
+    assert!(!s.format_on_save);
+    assert_eq!(s.indent, IndentSetting::Tabs);
+    assert_eq!(s.preview_pos, nss_editor::config::PreviewPos::Left);
+}

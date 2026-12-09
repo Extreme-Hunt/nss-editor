@@ -7,7 +7,6 @@ use std::path::Path;
 use eframe::egui;
 
 use crate::app::App;
-use crate::config::{load_settings, save_settings};
 use crate::install::FoundBy;
 
 #[derive(Default)]
@@ -96,14 +95,10 @@ fn set_install_dir(app: &mut App, dir: Option<&Path>) -> Result<(), String> {
     {
         return Err(format!("{} holds no shell.dll; not saved", dir.display()));
     }
-    let config_dir = app
-        .config_dir
-        .clone()
+    let install_dir = dir.map(Path::to_path_buf);
+    let settings = app
+        .update_settings(|s| s.install_dir = install_dir)?
         .ok_or("There is no settings folder (%APPDATA% is not set)")?;
-    let mut settings = load_settings(&config_dir);
-    settings.install_dir = dir.map(Path::to_path_buf);
-    save_settings(&config_dir, &settings)
-        .map_err(|e| format!("Could not save the settings: {e}"))?;
     let install = (app.detector)(&settings);
     app.set_install(install);
     Ok(())

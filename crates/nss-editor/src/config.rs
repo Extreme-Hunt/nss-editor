@@ -72,12 +72,6 @@ impl PreviewPos {
             PreviewPos::Right => "Right of the editor",
         }
     }
-
-    /// An unknown saved value is the default rather than a failure to read the settings.
-    fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PreviewPos, D::Error> {
-        let value = serde_json::Value::deserialize(d)?;
-        Ok(serde_json::from_value(value).unwrap_or_default())
-    }
 }
 
 /// The indent "Format document" uses; saved in `settings.json`.
@@ -117,15 +111,20 @@ impl IndentSetting {
             IndentSetting::Spaces4 => Indent::Spaces(4),
         }
     }
-
-    /// An unknown saved value is the default rather than a failure to read the settings.
-    fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<IndentSetting, D::Error> {
-        let value = serde_json::Value::deserialize(d)?;
-        Ok(serde_json::from_value(value).unwrap_or_default())
-    }
 }
 
 const SETTINGS_FILE: &str = "settings.json";
+
+/// Reads one setting; an unknown or mistyped saved value is that setting's default rather than
+/// a failure to read the whole file.
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
 
 /// The user's saved choices, stored as `settings.json` next to `recent.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -137,12 +136,13 @@ pub struct Settings {
     #[serde(deserialize_with = "Backdrop::lenient")]
     pub preview_backdrop: Backdrop,
     /// Which side of the editor the preview is docked to.
-    #[serde(deserialize_with = "PreviewPos::lenient")]
+    #[serde(deserialize_with = "or_default")]
     pub preview_pos: PreviewPos,
     /// Saving formats the file first (off by default).
+    #[serde(deserialize_with = "or_default")]
     pub format_on_save: bool,
     /// The indent formatting uses.
-    #[serde(deserialize_with = "IndentSetting::lenient")]
+    #[serde(deserialize_with = "or_default")]
     pub indent: IndentSetting,
 }
 

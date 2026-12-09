@@ -268,6 +268,11 @@ fn property_spacing() {
         fmt("item(  title = 'a'\t\tcmd='b'  )\n"),
         "item(title = 'a' cmd='b')\n"
     );
+    // Around `=` the spacing is kept as written, however wide; between properties it is one.
+    assert_eq!(
+        fmt("item(title   =  'a'     cmd='b' // c\n)\n"),
+        "item(title   =  'a' cmd='b' // c\n)\n"
+    );
     // Outside property lists horizontal spacing is kept.
     assert_eq!(
         fmt("import 'a.nss'      // why\n"),
