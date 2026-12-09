@@ -10,7 +10,7 @@ use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    FILE_ATTRIBUTE_DIRECTORY, GetDriveTypeW, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::Packaging::Appx::{
     GetPackagePathByFullName, GetPackagesByPackageFamily,
@@ -88,17 +88,25 @@ fn hive(name: &str) -> Option<HKEY> {
     })
 }
 
-/// A folder under `root` whose name contains `name`, case-insensitively; unreadable is fine.
+/// A folder under `root` named after the package `name`, case-insensitively; unreadable is fine.
+/// An exact package name (`<name>_…` or `<publisher>.<name>_…`) wins over one that only contains
+/// `name`, so `WindowsTerminal` finds `Microsoft.WindowsTerminal_…`, not
+/// `Microsoft.WindowsTerminalPreview_…`.
 fn find_package_dir(root: &str, name: &str) -> Option<PathBuf> {
     let needle = name.to_lowercase();
-    std::fs::read_dir(root).ok()?.flatten().find_map(|e| {
-        let is_match = e
-            .file_name()
-            .to_string_lossy()
-            .to_lowercase()
-            .contains(&needle);
-        is_match.then(|| e.path())
-    })
+    let exact_start = format!("{needle}_");
+    let exact_part = format!(".{needle}_");
+    let mut partial = None;
+    for e in std::fs::read_dir(root).ok()?.flatten() {
+        let folder = e.file_name().to_string_lossy().to_lowercase();
+        if folder.starts_with(&exact_start) || folder.contains(&exact_part) {
+            return Some(e.path());
+        }
+        if partial.is_none() && folder.contains(&needle) {
+            partial = Some(e.path());
+        }
+    }
+    partial
 }
 
 /// The install folder of the first package of `family` installed for the current user, through
@@ -317,25 +325,48 @@ impl System for RealSystem {
         path
     }
 
-    /// Answers from a session-wide cache after the first lookup of each name.
+    /// Programs found are kept for the session; a miss is asked again next time, so a program
+    /// installed while the editor runs is found on the next build.
     fn which(&self, name: &str) -> Option<String> {
-        static FOUND: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+        static FOUND: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
         let cache = FOUND.get_or_init(Default::default);
         let key = name.to_lowercase();
         if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
-            return hit;
+            return Some(hit);
         }
-        let found = self.find_program(name);
+        let found = self.find_program(name)?;
         if let Ok(mut c) = cache.lock() {
             c.insert(key, found.clone());
         }
-        found
+        Some(found)
     }
+}
+
+/// `GetDriveTypeW` answers (WindowsProgramming constants, not worth a feature for three).
+const DRIVE_UNKNOWN: u32 = 0;
+const DRIVE_NO_ROOT_DIR: u32 = 1;
+const DRIVE_REMOTE: u32 = 4;
+
+/// True when `path` starts with a drive letter whose drive is not a network share and exists:
+/// a disconnected mapped drive would stall every query for the SMB timeout.
+fn on_local_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+        return false;
+    }
+    let root = [u16::from(b[0]), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call; the call only
+    // reads it and looks up the drive's type.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    !matches!(kind, DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR | DRIVE_REMOTE)
 }
 
 impl RealSystem {
     /// `path` when it names an existing file (not a folder) on a local drive.
     fn local_file(&self, path: &str) -> Option<String> {
+        if !on_local_drive(path) {
+            return None;
+        }
         self.attributes(path)
             .is_some_and(|a| a & FILE_ATTRIBUTE_DIRECTORY == 0)
             .then(|| path.to_string())
@@ -360,7 +391,8 @@ impl RealSystem {
         let path = std::env::var_os("PATH").unwrap_or_default();
         for dir in std::env::split_paths(&path) {
             let dir = dir.to_string_lossy();
-            if dir.is_empty() || is_network_path(&dir) {
+            // Each folder's drive is checked before its files are (`local_file`).
+            if dir.is_empty() || is_network_path(&dir) || !on_local_drive(&dir) {
                 continue;
             }
             let dir = dir.trim_end_matches(['\\', '/']);

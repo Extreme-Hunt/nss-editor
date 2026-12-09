@@ -88,6 +88,24 @@ fn real_which_finds_programs() {
     assert_eq!(sys.which("no-such-program-xyz.exe"), None);
 }
 
+/// Read only, on this machine: programs registered only under `App Paths`, one as a plain
+/// path and one as a REG_EXPAND_SZ (`%ProgramFiles%\Windows Mail\wab.exe`) that must come back
+/// expanded.
+#[test]
+#[ignore = "reads the real machine's App Paths"]
+fn real_which_uses_app_paths() {
+    let sys = RealSystem;
+    let edge = sys.which("msedge.exe").expect("msedge.exe");
+    assert!(edge.to_lowercase().ends_with(r"\msedge.exe"), "{edge}");
+    let wab = sys.which("wab.exe").expect("wab.exe");
+    assert!(!wab.contains('%'), "{wab}");
+    assert!(std::path::Path::new(&wab).is_file(), "{wab}");
+    assert!(
+        wab.to_lowercase().ends_with(r"\windows mail\wab.exe"),
+        "{wab}"
+    );
+}
+
 #[test]
 fn which_refuses_paths_and_network_names() {
     let sys = RealSystem;

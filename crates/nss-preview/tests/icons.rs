@@ -1,4 +1,4 @@
-use nss_eval::{FakeSystem, IconRef, Rgba, Scenario, Value, builtin_scenarios};
+use nss_eval::{FakeSystem, IconRef, MemoSystem, Rgba, Scenario, System, Value, builtin_scenarios};
 use nss_model::project::Project;
 use nss_preview::{
     IconSource, MenuNode, MenuTree, NodeKind, PreviewEnv, VisState, build_menu_with_budget,
@@ -261,7 +261,7 @@ fn named_scenario(name: &str) -> Scenario {
         .unwrap()
 }
 
-fn build_text(shell: &str, system: &FakeSystem) -> MenuTree {
+fn build_text(shell: &str, system: &dyn System) -> MenuTree {
     let td = tempfile::tempdir().unwrap();
     std::fs::write(td.path().join("shell.nss"), shell).unwrap();
     let project = Project::open(td.path()).unwrap();
@@ -374,10 +374,24 @@ item(title='by name' image cmd='pwsh.exe' args='-noexit')
 item(title='quoted' image cmd='"C:\Program Files\ShareX\ShareX.exe"')
 item(title='quoted args' image cmd='"x y.exe" -a')
 item(title='on path' image cmd='regedit.exe')
+item(title='alias' image command='pwsh.exe')
+item(title='image=cmd' image=cmd cmd='regedit.exe')
+item(title='bare cmd' image cmd args='/c dir')
+item(title='shell' image cmd-shell='shell:appsfolder')
+item(title='explorer' image cmd-explorer='C:\')
+item(title='env' image cmd='%Tools%\x y.exe')
 "#,
-        &exe_system(),
+        &exe_system()
+            .with_env("Tools", r"C:\Tools")
+            .with_path(r"C:\Windows\explorer.exe", false),
     );
     let want = [
+        ("alias", r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        ("image=cmd", r"C:\Windows\regedit.exe"),
+        ("bare cmd", r"C:\Windows\System32\cmd.exe"),
+        ("shell", r"C:\Windows\explorer.exe"),
+        ("explorer", r"C:\Windows\explorer.exe"),
+        ("env", r"C:\Tools\x y.exe"),
         ("prompt", r"C:\Windows\System32\cmd.exe"),
         (
             "ps",
@@ -415,10 +429,12 @@ item(title='relative' image cmd='bin\x.exe')
 item(title='quoted unknown' image cmd='"no such.exe" -a')
 item(title='empty' image cmd='')
 item(title='no cmd' image)
+item(title='side effect' image cmd='@command.copy("x")regedit.exe')
 "#,
         &exe_system(),
     );
     for title in [
+        "side effect",
         "unknown",
         "missing",
         "shortcut",
@@ -433,6 +449,28 @@ item(title='no cmd' image)
         assert_eq!(n.image, None, "{title}");
         assert!(n.image_from_cmd, "{title}");
     }
+}
+
+#[test]
+fn a_program_is_looked_up_once_per_build() {
+    let fake = exe_system();
+    let memo = MemoSystem::new(&fake);
+    let t = build_text(
+        r"
+item(title='one' image cmd='pwsh.exe')
+item(title='two' image cmd='pwsh.exe')
+",
+        &memo,
+    );
+    let path = Some(Value::Str(r"C:\Program Files\PowerShell\7\pwsh.exe".into()));
+    assert_eq!(node(&t.root, &["one"]).image, path);
+    assert_eq!(node(&t.root, &["two"]).image, path);
+    let lookups = fake
+        .calls()
+        .iter()
+        .filter(|c| c.as_str() == "which:pwsh.exe")
+        .count();
+    assert_eq!(lookups, 1);
 }
 
 #[test]

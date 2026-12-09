@@ -616,7 +616,12 @@ impl<'a> Builder<'a> {
             self.eval_title(&n, b);
         }
         match prop_of(entry, "image") {
+            // A bare `image` and `image=cmd` both take the icon from the command.
             Prop::Bare => {
+                b.n.image_from_cmd = true;
+                b.n.image = self.command_icon(entry).map(Value::Str);
+            }
+            Prop::Val(n) if raw(&n).eq_ignore_ascii_case("cmd") => {
                 b.n.image_from_cmd = true;
                 b.n.image = self.command_icon(entry).map(Value::Str);
             }
@@ -692,27 +697,36 @@ impl<'a> Builder<'a> {
     }
 
     /// The file a bare `image` takes its icon from: the program of the entry's command. The
-    /// typed commands name their shell; `cmd` is evaluated (quietly: a command that cannot be
-    /// decided just gives no icon) and resolved by [`command_exe`]. Runs once per build, through
-    /// the build's memoised system.
+    /// typed commands and a bare `cmd` (its args run through cmd.exe) name their shell; a `cmd`
+    /// value is evaluated (quietly: a command that cannot be decided, or that has a side effect,
+    /// just gives no icon) and resolved by [`command_exe`]. Runs once per build, through the
+    /// build's memoised system.
     fn command_icon(&mut self, entry: &Entry) -> Option<String> {
         let system = self.ctx.env.system;
-        let system32 = || system.env("SystemRoot").map(|r| format!(r"{r}\System32"));
-        if !matches!(prop_of(entry, "cmd-line"), Prop::Absent) {
-            return icon_file(&format!(r"{}\cmd.exe", system32()?), system);
+        let root = || system.env("SystemRoot");
+        let typed = |name| !matches!(prop_of(entry, name), Prop::Absent);
+        let cmd = prop_of(entry, "cmd");
+        if typed("cmd-line") || matches!(cmd, Prop::Bare) {
+            return icon_file(&format!(r"{}\System32\cmd.exe", root()?), system);
         }
-        if !matches!(prop_of(entry, "cmd-ps"), Prop::Absent) {
-            let ps = format!(r"{}\WindowsPowerShell\v1.0\powershell.exe", system32()?);
+        if typed("cmd-ps") {
+            let ps = format!(
+                r"{}\System32\WindowsPowerShell\v1.0\powershell.exe",
+                root()?
+            );
             return icon_file(&ps, system);
         }
-        if !matches!(prop_of(entry, "cmd-pwsh"), Prop::Absent) {
+        if typed("cmd-pwsh") {
             return icon_file(&system.which("pwsh.exe")?, system);
         }
-        let Prop::Val(n) = prop_of(entry, "cmd") else {
+        if typed("cmd-shell") || typed("cmd-explorer") {
+            return icon_file(&format!(r"{}\explorer.exe", root()?), system);
+        }
+        let Prop::Val(n) = cmd else {
             return None;
         };
         let out = self.ev.eval(&n);
-        if out.undetermined.is_some() {
+        if out.undetermined.is_some() || out.side_effect {
             return None;
         }
         command_exe(&out.value.to_text(), system)
