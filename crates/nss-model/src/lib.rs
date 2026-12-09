@@ -8,6 +8,7 @@ pub mod edit_entries;
 pub mod flatten;
 pub mod form;
 pub mod imports;
+pub mod keys;
 pub mod literal;
 pub mod locate;
 pub mod outline;

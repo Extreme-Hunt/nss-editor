@@ -42,6 +42,14 @@ pub enum Widget {
     Image,
     /// Always an expression (`where`, `id`).
     ExprOnly,
+    /// A colour token; alpha allowed.
+    Color,
+    /// `n`, `[x, y]` or `[l, r, t, b]`.
+    Sides,
+    /// An array of exactly this many colours.
+    ColorList(u8),
+    /// A gradient stop (`background.gradient.stop`).
+    Gradient,
 }
 
 #[derive(Debug, PartialEq)]
@@ -302,7 +310,12 @@ fn recognise(expr: &SyntaxNode, spec: &FieldSpec) -> Option<Literal> {
             LiteralValue::Glyph(c) => Some(Literal::Glyph(c)),
             _ => string_of(expr).map(|(s, _)| Literal::Text(s)),
         },
-        Widget::ExprOnly => None,
+        // The theme widgets read their own literals (Plan 5); here they stay expressions.
+        Widget::ExprOnly
+        | Widget::Color
+        | Widget::Sides
+        | Widget::ColorList(_)
+        | Widget::Gradient => None,
     }
 }
 

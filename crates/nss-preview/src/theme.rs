@@ -17,6 +17,7 @@
 use crate::tree::SourceRef;
 use nss_eval::{Evaluator, Rgba, Scenario, ScenarioCtx, System, Value};
 use nss_model::flatten_project;
+use nss_model::keys::canonical_key;
 use nss_model::project::Project;
 use std::collections::{BTreeMap, HashMap};
 
@@ -317,24 +318,6 @@ const DIRECT_STATES: [&str; 7] = [
     "bullet",
 ];
 
-/// The dotted, alias-free key for a path under a section.
-fn normalize(path: &[String]) -> String {
-    let key = path.join(".").replace("-disabled", ".disabled");
-    let key = ["chevron", "checkmark", "bullet"]
-        .iter()
-        .find_map(|sub| {
-            key.strip_prefix(&format!("symbol.{sub}"))
-                .map(|rest| format!("{sub}{rest}"))
-        })
-        .unwrap_or(key);
-    match key.as_str() {
-        "image.display" => "image.align".into(),
-        "layout.popup" => "layout.popup.align".into(),
-        "tip" => "tip.enabled".into(),
-        _ => key,
-    }
-}
-
 type Values = BTreeMap<String, Value>;
 
 fn is_reset(v: &Value) -> bool {
@@ -460,7 +443,7 @@ fn collect(
         if out.undetermined.is_some() {
             continue;
         }
-        let key = normalize(&pa.assign.path);
+        let key = canonical_key(&pa.assign.path);
         let keys: Vec<String> = if DIRECT_STATES.contains(&key.as_str()) {
             STATES.iter().map(|s| format!("{key}.{s}")).collect()
         } else {

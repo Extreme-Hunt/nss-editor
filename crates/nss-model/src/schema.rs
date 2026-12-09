@@ -211,7 +211,7 @@ pub fn prop_specs() -> &'static [PropSpec] {
     PROPS
 }
 
-const THEME_NAMES: &[&str] = &[
+pub(crate) const THEME_NAMES: &[&str] = &[
     "auto",
     "system",
     "classic",
@@ -335,6 +335,9 @@ const THEME_KEYS: &[(&str, ValueKind)] = &[
     ("separator.margin", ValueKind::BoxSides),
     ("image.enabled", BOOL),
     ("image.color", ARR),
+    ("image.color1", COLOR),
+    ("image.color2", COLOR),
+    ("image.color3", COLOR),
     ("image.gap", NUM),
     ("image.size", NUM),
     ("image.glyph", ValueKind::Str),
@@ -404,15 +407,23 @@ static THEME: LazyLock<Vec<KeySpec>> = LazyLock::new(|| {
     v
 });
 
-/// Looks up a key path (lowercase pieces, relative to `section`: "settings" or "theme").
-pub fn section_key(section: &str, path: &[String]) -> KeyLookup {
-    let table: &'static [KeySpec] = if section.eq_ignore_ascii_case("theme") {
+/// Every key of `section` ("settings" or "theme"; any other name has none).
+pub fn section_keys(section: &str) -> &'static [KeySpec] {
+    if section.eq_ignore_ascii_case("theme") {
         &THEME
     } else if section.eq_ignore_ascii_case("settings") {
         &SETTINGS
     } else {
+        &[]
+    }
+}
+
+/// Looks up a key path (lowercase pieces, relative to `section`: "settings" or "theme").
+pub fn section_key(section: &str, path: &[String]) -> KeyLookup {
+    let table = section_keys(section);
+    if table.is_empty() {
         return KeyLookup::Unknown { suggestion: None };
-    };
+    }
     let pieces: Vec<String> = path.iter().map(|s| s.to_lowercase()).collect();
     if pieces.is_empty() {
         // `theme = "modern"` assigns the theme name.

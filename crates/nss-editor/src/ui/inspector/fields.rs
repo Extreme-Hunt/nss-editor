@@ -190,7 +190,12 @@ fn default_literal(root: &Root, spec: &FieldSpec) -> Option<Literal> {
             preferred_choice_style(root, spec.name),
         ),
         Widget::TypeList => Literal::TypeList(vec![("file".into(), false)]),
-        Widget::ExprOnly => return None,
+        // The theme widgets come with the theme editor; until then they are ƒx-only.
+        Widget::ExprOnly
+        | Widget::Color
+        | Widget::Sides
+        | Widget::ColorList(_)
+        | Widget::Gradient => return None,
     })
 }
 
