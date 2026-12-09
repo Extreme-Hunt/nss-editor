@@ -77,7 +77,7 @@ pub fn entry_template(kind: NewEntry, root: &Root) -> String {
                     _ => Vec::new(),
                 })
                 .collect();
-            format!("@{} = {}", unique("new_image", &taken), s(""))
+            format!("@{} = \\uE115", unique("new_image", &taken))
         }
     }
 }

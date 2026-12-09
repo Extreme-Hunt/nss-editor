@@ -76,7 +76,7 @@ fn template_text() {
     assert_eq!(t(NewEntry::Modify), "modify(find='' vis=normal)");
     assert_eq!(t(NewEntry::Remove), "remove(find='')");
     assert_eq!(t(NewEntry::Variable), "$new_var = ''");
-    assert_eq!(t(NewEntry::Image), "@new_image = ''");
+    assert_eq!(t(NewEntry::Image), "@new_image = \\uE115");
     let (root, _) = Root::parse("item(title=\"a\")\nitem(title=\"b\")\n");
     assert_eq!(
         entry_template(NewEntry::Item, &root),
@@ -89,7 +89,10 @@ fn template_text() {
 fn unique_names() {
     let (root, _) = Root::parse("$New_Var = 1\n$new_var2 = 2\n@NEW_IMAGE = \\uE115\n");
     assert_eq!(entry_template(NewEntry::Variable, &root), "$new_var3 = ''");
-    assert_eq!(entry_template(NewEntry::Image, &root), "@new_image2 = ''");
+    assert_eq!(
+        entry_template(NewEntry::Image, &root),
+        "@new_image2 = \\uE115"
+    );
 }
 
 const SRC: &str = "menu(title='a') {\n    item(title='i')\n    menu(title='n') {\n        item(title='deep')\n    }\n}\nitem(title='z')\n";
@@ -134,5 +137,8 @@ fn insertion_rules() {
     let (c, i) = insertion_point(&root, at("item(title='deep')"), NewEntry::Image);
     let edits = insert_entry(&c, i, &entry_template(NewEntry::Image, &root)).unwrap();
     let out = apply_edits(SRC, &edits).unwrap();
-    assert!(out.contains("}\n@new_image = ''\nitem(title='z')"), "{out}");
+    assert!(
+        out.contains("}\n@new_image = \\uE115\nitem(title='z')"),
+        "{out}"
+    );
 }
