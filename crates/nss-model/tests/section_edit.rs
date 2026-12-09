@@ -189,3 +189,35 @@ fn remove_takes_line() {
         "theme{\n\tcolor = #fff\n}\n"
     );
 }
+
+#[test]
+fn set_new_section_rejects_multi_value_raw() {
+    for src in ["menu(title='a'){}\n", "theme{\n\tfont{\n\t}\n}\n"] {
+        let (root, _) = Root::parse(src);
+        for raw in ["1 other = 2", "", "1 }", "1\nx = 2"] {
+            for (section, key) in [("settings", "tip.width"), ("theme", "font.size")] {
+                assert!(
+                    set_key(&root, section, field(section, key), raw).is_empty(),
+                    "{raw:?} for {section}.{key} in {src:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn set_skips_a_section_without_a_block() {
+    // Past the parser's depth limit a section keeps its key but gets no block: the key goes
+    // into the deepest block that has one.
+    let depth = 140;
+    let src = format!("theme{{{}{}}}", "a{".repeat(depth), "}".repeat(depth));
+    let field = KeyField {
+        key: "x",
+        write_as: Box::leak(format!("{}x", "a.".repeat(depth)).into_boxed_str()),
+        ..*field("theme", "font.size")
+    };
+    let (root, _) = Root::parse(&src);
+    let edits = set_key(&root, "theme", &field, "1");
+    assert_eq!(edits.len(), 1, "planned nothing");
+    assert!(edits[0].insert.contains(".x = 1"), "{:?}", edits[0].insert);
+}

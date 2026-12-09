@@ -124,6 +124,10 @@ fn majority_eq(assigns: impl Iterator<Item = Assign>) -> Option<&'static str> {
 fn deepest_block(root: &Root, section: &str, key: &[String]) -> Option<(Section, usize)> {
     let mut best: Option<(Section, usize)> = None;
     for s in root.syntax().descendants().filter_map(Section::cast) {
+        // A section the parser gave no block (mid-edit, or past its depth limit) holds nothing.
+        if !s.syntax().children().any(|c| c.kind() == SyntaxKind::BLOCK) {
+            continue;
+        }
         let Some(path) = under_section(s.syntax(), section) else {
             continue;
         };
@@ -138,6 +142,17 @@ fn deepest_block(root: &Root, section: &str, key: &[String]) -> Option<(Section,
     best
 }
 
+/// True when `key = raw` parses, on its own, as exactly one assignment with a value and no
+/// syntax error: `raw` cannot smuggle in a second key or close a block.
+fn is_one_value(key: &[String], raw: &str) -> bool {
+    let (root, errors) = Root::parse(&format!("{} = {raw}", key.join(".")));
+    let mut entries = root.entries();
+    matches!(
+        (entries.next(), entries.next()),
+        (Some(Entry::Assign(a)), None) if a.value().is_some()
+    ) && errors.is_empty()
+}
+
 /// Add `field` to `section` with the value `raw`; call it only when the key is not yet in this
 /// file. The key goes, as the last entry, into the deepest block already on its path, spelled
 /// as `write_as` minus what the block gives, and indented like that block's entries. With no
@@ -146,8 +161,10 @@ fn deepest_block(root: &Root, section: &str, key: &[String]) -> Option<(Section,
 /// edits when `raw` is not a single value.
 pub fn set_key(root: &Root, section: &str, field: &KeyField, raw: &str) -> Vec<TextEdit> {
     let key: Vec<String> = field.write_as.split('.').map(str::to_string).collect();
-    let all_assigns = || root.syntax().descendants().filter_map(Assign::cast);
-    let file_eq = majority_eq(all_assigns());
+    if !is_one_value(&key, raw) {
+        return Vec::new();
+    }
+    let file_eq = majority_eq(root.syntax().descendants().filter_map(Assign::cast));
     let line = |rest: &[String], eq: Option<&str>| {
         format!("{}{}{raw}", rest.join("."), eq.or(file_eq).unwrap_or(" = "))
     };
