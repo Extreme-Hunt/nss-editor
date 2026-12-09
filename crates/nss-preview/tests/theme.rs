@@ -338,3 +338,19 @@ fn gradient_needs_enabled_and_two_stops() {
     );
     assert!(gradient_of(&format!("background.gradient.enabled = true {stops}")).is_some());
 }
+
+#[test]
+fn huge_gradient_coordinates_stay_finite() {
+    let g = gradient_of(
+        "background.gradient.enabled = true \
+         background.gradient.radial = [1000000000000000000000000000000000000000, -1000000000000000000000000000000000000000, 1000000000000000000000000000000000000000] \
+         background.gradient.stop = [[0, #FF0000], [1, #0000FF]]",
+    )
+    .expect("gradient");
+    let GradientShape::Radial { cx, cy, r } = g.shape else {
+        panic!("radial");
+    };
+    for v in [cx, cy, r] {
+        assert!(v.is_finite() && v.abs() <= 10.0, "{v}");
+    }
+}

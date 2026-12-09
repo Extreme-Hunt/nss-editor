@@ -4,6 +4,7 @@
 //! [`App::edit_file`], planned on the live text; looking never edits.
 
 mod fields;
+mod gradient;
 mod keys;
 mod widgets;
 

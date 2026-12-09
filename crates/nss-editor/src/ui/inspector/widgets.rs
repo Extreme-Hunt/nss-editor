@@ -36,7 +36,7 @@ pub(super) struct Change {
 }
 
 impl Change {
-    fn to(kind: EditKind, lit: Literal) -> Change {
+    pub(super) fn to(kind: EditKind, lit: Literal) -> Change {
         Change {
             kind,
             new: Box::new(move |_| Some(FieldState::Literal(lit))),
@@ -129,6 +129,9 @@ pub(super) fn value_widget(
             Some(Change::to(EditKind::Typing, Literal::Colors(new?)))
         }
         (Widget::Sides, Some(Literal::Sides(v))) => sides(app, ui, &label, v),
+        (Widget::Gradient, Some(Literal::Stops(stops))) => {
+            super::gradient::editor(app, ui, key, stops)
+        }
         _ => {
             ui.weak("(edit as ƒx)");
             None
@@ -139,7 +142,12 @@ pub(super) fn value_widget(
 /// A colour button opening egui's picker (with alpha); the new colour, `#rrggbbaa`, when the
 /// picker changed it. Changes while the picker is open commit as typing: opening it starts a
 /// new undo step. A token egui cannot show is left to ƒx.
-fn color_button(app: &mut App, ui: &mut egui::Ui, label: &str, current: &str) -> Option<String> {
+pub(super) fn color_button(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    label: &str,
+    current: &str,
+) -> Option<String> {
     let Some([r, g, b, a]) = parse_color(current) else {
         ui.weak("(edit as ƒx)");
         return None;

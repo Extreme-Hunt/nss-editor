@@ -1,0 +1,343 @@
+//! The gradient-stop editor of `background.gradient.stop`: a bar painted with the stops, a
+//! handle per stop (drag to move its offset, click to select it), and for the selected stop its
+//! colour, its opacity and Remove; Add inserts a stop at 50 %.
+//!
+//! Drawing never edits: a change is asked for only by a gesture. A handle drag commits as typing
+//! (one undo step per drag), adding and removing as other edits. The selected stop is remembered
+//! in egui's memory, not in the document.
+
+use eframe::egui::{self, Button, Checkbox, Color32, Pos2, Rect, Sense, Shape, Slider, Vec2};
+use nss_eval::Rgba;
+use nss_model::form::{Literal, Stop};
+use nss_model::literal::parse_color;
+use nss_preview::{Gradient, GradientShape};
+
+use super::FieldKey;
+use super::fields::value_id;
+use super::widgets::{Change, color_button};
+use crate::app::App;
+use crate::document::EditKind;
+use crate::ui::preview::gradient_mesh;
+
+const BAR_HEIGHT: f32 = 22.0;
+const HANDLE: Vec2 = Vec2::new(12.0, 14.0);
+/// Where Add puts a stop, as a fraction of the bar.
+const NEW_STOP_AT: f64 = 0.5;
+
+/// The editor for `stops`; the change a gesture asked for. `key` identifies the field (the
+/// selected stop is remembered per field).
+pub(super) fn editor(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    key: &FieldKey,
+    stops: &[Stop],
+) -> Option<Change> {
+    let selected_id = value_id(key).with("gradient selected stop");
+    let selected = ui
+        .data(|d| d.get_temp::<usize>(selected_id))
+        .unwrap_or(0)
+        .min(stops.len().saturating_sub(1));
+    let mut change = None;
+    let mut select = selected;
+    ui.vertical(|ui| {
+        let width = ui.available_width().clamp(160.0, 280.0);
+        let (bar, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
+        paint_bar(ui, bar, stops);
+        let (strip, _) = ui.allocate_exact_size(Vec2::new(width, HANDLE.y), Sense::hover());
+        if let Some(c) = handles(app, ui, key, bar, strip, stops, &mut select) {
+            change = Some(c);
+        }
+        let Some(stop) = stops.get(select) else {
+            return;
+        };
+        if let Some(c) = selected_stop(app, ui, stops, select, stop) {
+            change = Some(c);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add stop").clicked() {
+                app.end_typing();
+                let (index, new) = with_added(stops);
+                select = index;
+                change = Some(stops_change(EditKind::Other, new));
+            }
+            let removable = stops.len() > 1;
+            if ui
+                .add_enabled(removable, Button::new("Remove stop"))
+                .clicked()
+            {
+                app.end_typing();
+                let mut new = stops.to_vec();
+                new.remove(select);
+                select = select.min(new.len() - 1);
+                change = Some(stops_change(EditKind::Other, new));
+            }
+        });
+    });
+    if select != selected {
+        ui.data_mut(|d| d.insert_temp(selected_id, select));
+    }
+    change
+}
+
+fn stops_change(kind: EditKind, stops: Vec<Stop>) -> Change {
+    Change::to(kind, Literal::Stops(stops))
+}
+
+/// A stop's position along the bar, 0 to 1: an offset above 1 is a percentage.
+fn position(offset: f64) -> f64 {
+    let p = if offset > 1.0 { offset / 100.0 } else { offset };
+    p.clamp(0.0, 1.0)
+}
+
+/// The offset to write for `stop` moved to `pos` (0 to 1): in the unit it is written in
+/// (percent above 1, else a fraction), to two decimals.
+fn offset_at(stop: &Stop, pos: f64) -> f64 {
+    let percent = (pos * 100.0).round();
+    if stop.offset > 1.0 && percent > 1.0 {
+        percent
+    } else {
+        percent / 100.0
+    }
+}
+
+/// The colour of a stop as painted: its token with the opacity (percent) applied to its alpha.
+fn stop_rgba(stop: &Stop) -> Rgba {
+    let [r, g, b, a] = parse_color(&stop.color).unwrap_or([0, 0, 0, 255]);
+    let pct = stop.opacity.map_or(100, |o| o.clamp(0.0, 100.0) as u32);
+    Rgba {
+        r,
+        g,
+        b,
+        a: (u32::from(a) * pct / 100) as u8,
+    }
+}
+
+fn paint_bar(ui: &egui::Ui, bar: Rect, stops: &[Stop]) {
+    let painter = ui.painter_at(bar);
+    // A checkerboard shows through translucent stops.
+    const CELL: f32 = 6.0;
+    let mut y = 0;
+    while bar.min.y + y as f32 * CELL < bar.max.y {
+        let mut x = 0;
+        while bar.min.x + x as f32 * CELL < bar.max.x {
+            let gray = if (x + y) % 2 == 0 { 200 } else { 150 };
+            let cell = Rect::from_min_size(
+                bar.min + Vec2::new(x as f32 * CELL, y as f32 * CELL),
+                Vec2::splat(CELL),
+            );
+            painter.rect_filled(cell, 0.0, Color32::from_gray(gray));
+            x += 1;
+        }
+        y += 1;
+    }
+    let mut sorted: Vec<(f32, Rgba)> = stops
+        .iter()
+        .map(|s| (position(s.offset) as f32, stop_rgba(s)))
+        .collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let gradient = Gradient {
+        shape: GradientShape::Linear {
+            x1: 0.0,
+            x2: 1.0,
+            y1: 0.0,
+            y2: 0.0,
+        },
+        stops: sorted,
+    };
+    painter.add(Shape::mesh(gradient_mesh(bar, &gradient)));
+    painter.rect_stroke(
+        bar,
+        0.0,
+        ui.visuals().widgets.noninteractive.fg_stroke,
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// The handles below the bar: clicking selects, dragging moves the stop (typing).
+fn handles(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    key: &FieldKey,
+    bar: Rect,
+    strip: Rect,
+    stops: &[Stop],
+    select: &mut usize,
+) -> Option<Change> {
+    let mut change = None;
+    for (i, stop) in stops.iter().enumerate() {
+        let x = bar.min.x + position(stop.offset) as f32 * bar.width();
+        let rect = Rect::from_center_size(Pos2::new(x, strip.center().y), HANDLE);
+        let id = value_id(key).with(("gradient handle", i));
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let name = format!("gradient stop {}", i + 1);
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_label(name));
+        if response.drag_started() || response.clicked() {
+            app.end_typing();
+            *select = i;
+        }
+        if response.dragged()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            let pos = f64::from(((p.x - bar.min.x) / bar.width().max(1.0)).clamp(0.0, 1.0));
+            let offset = offset_at(stop, pos);
+            if offset != stop.offset {
+                let mut new = stops.to_vec();
+                new[i].offset = offset;
+                change = Some(stops_change(EditKind::Typing, new));
+            }
+        }
+        let rgba = stop_rgba(stop);
+        let fill = Color32::from_rgb(rgba.r, rgba.g, rgba.b);
+        let ring = if i == *select {
+            ui.visuals().selection.stroke
+        } else {
+            ui.visuals().widgets.noninteractive.fg_stroke
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 2.0, fill);
+        painter.rect_stroke(rect, 2.0, ring, egui::StrokeKind::Inside);
+    }
+    change
+}
+
+/// The selected stop: its colour, its opacity (a box to set it, then 0 to 100).
+fn selected_stop(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    stops: &[Stop],
+    i: usize,
+    stop: &Stop,
+) -> Option<Change> {
+    let mut change = None;
+    ui.horizontal(|ui| {
+        ui.label(format!("Stop {}", i + 1));
+        if let Some(c) = color_button(app, ui, "gradient stop color", &stop.color) {
+            let mut new = stops.to_vec();
+            new[i].color = c;
+            change = Some(stops_change(EditKind::Typing, new));
+        }
+        ui.label("opacity");
+        let mut has_opacity = stop.opacity.is_some();
+        let toggled = ui
+            .name_inputs("gradient stop opacity set", |ui| {
+                ui.add(Checkbox::without_text(&mut has_opacity))
+            })
+            .changed();
+        if toggled {
+            app.end_typing();
+            let mut new = stops.to_vec();
+            new[i].opacity = has_opacity.then_some(100.0);
+            change = Some(stops_change(EditKind::Other, new));
+        }
+        if let Some(o) = stop.opacity {
+            let mut v = o.clamp(0.0, 100.0);
+            let response = ui.name_inputs("gradient stop opacity", |ui| {
+                ui.add(Slider::new(&mut v, 0.0..=100.0).integer().show_value(true))
+            });
+            if response.drag_started() || response.clicked() || response.gained_focus() {
+                app.end_typing();
+            }
+            if response.changed() && v.round() != o {
+                let mut new = stops.to_vec();
+                new[i].opacity = Some(v.round());
+                change = Some(stops_change(EditKind::Typing, new));
+            }
+        }
+    });
+    change
+}
+
+/// `stops` with one more at 50 %, coloured by interpolating its neighbours, written after the
+/// neighbour before it; with its index.
+fn with_added(stops: &[Stop]) -> (usize, Vec<Stop>) {
+    let rgba = |s: &Stop| parse_color(&s.color).unwrap_or([0, 0, 0, 255]);
+    let below = stops
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| position(s.offset) <= NEW_STOP_AT)
+        .max_by(|a, b| position(a.1.offset).total_cmp(&position(b.1.offset)));
+    let above = stops
+        .iter()
+        .filter(|s| position(s.offset) >= NEW_STOP_AT)
+        .min_by(|a, b| position(a.offset).total_cmp(&position(b.offset)));
+    let color = match (below.map(|(_, s)| s), above) {
+        (Some(lo), Some(hi)) => {
+            let (p, q) = (position(lo.offset), position(hi.offset));
+            let t = if q > p {
+                (NEW_STOP_AT - p) / (q - p)
+            } else {
+                0.0
+            };
+            let (a, b) = (rgba(lo), rgba(hi));
+            let mix = |i: usize| {
+                (f64::from(a[i]) + (f64::from(b[i]) - f64::from(a[i])) * t).round() as u8
+            };
+            [mix(0), mix(1), mix(2), mix(3)]
+        }
+        (Some(s), None) | (None, Some(s)) => rgba(s),
+        (None, None) => [0, 0, 0, 255],
+    };
+    let color = if color[3] == 255 {
+        format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
+    } else {
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            color[0], color[1], color[2], color[3]
+        )
+    };
+    let percent = stops.iter().any(|s| s.offset > 1.0);
+    let index = below.map_or(stops.len(), |(i, _)| i + 1);
+    let mut new = stops.to_vec();
+    new.insert(
+        index,
+        Stop {
+            offset: if percent {
+                NEW_STOP_AT * 100.0
+            } else {
+                NEW_STOP_AT
+            },
+            color,
+            opacity: None,
+        },
+    );
+    (index, new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stop(offset: f64, color: &str) -> Stop {
+        Stop {
+            offset,
+            color: color.into(),
+            opacity: None,
+        }
+    }
+
+    #[test]
+    fn added_stop_interpolates_its_neighbours() {
+        let (i, new) = with_added(&[stop(0.0, "#000000"), stop(1.0, "#ffffff")]);
+        assert_eq!(i, 1);
+        assert_eq!(new.len(), 3);
+        assert_eq!(new[1].offset, 0.5);
+        assert_eq!(new[1].color, "#808080");
+    }
+
+    #[test]
+    fn added_stop_beside_one_neighbour_copies_it() {
+        let (i, new) = with_added(&[stop(0.0, "#102030"), stop(0.25, "#405060")]);
+        assert_eq!((i, new[2].color.as_str()), (2, "#405060"));
+        let (i, new) = with_added(&[stop(0.75, "#102030")]);
+        assert_eq!((i, new[1].color.as_str()), (1, "#102030"));
+    }
+
+    #[test]
+    fn offsets_keep_their_unit() {
+        assert_eq!(offset_at(&stop(0.25, "#000"), 0.4), 0.4);
+        assert_eq!(offset_at(&stop(50.0, "#000"), 0.4), 40.0);
+        // 1 would read as 100 %.
+        assert_eq!(offset_at(&stop(50.0, "#000"), 0.01), 0.01);
+    }
+}

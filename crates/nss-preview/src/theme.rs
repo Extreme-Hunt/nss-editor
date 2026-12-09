@@ -386,10 +386,16 @@ fn sides(m: &Values, key: &str) -> Option<Sides> {
     }
 }
 
-/// A fraction of the panel; values above 1 are percentages.
+/// The furthest a shape coordinate may lie from the panel, in panel sizes.
+const FRACTION_LIMIT: f64 = 10.0;
+
+/// A fraction of the panel; values above 1 are percentages. Kept within a sane range, so a huge
+/// number never becomes an infinite coordinate.
 fn fraction(v: &Value) -> Option<f32> {
     let n = v.as_number().filter(|n| n.is_finite())?;
-    Some(if n > 1.0 { n / 100.0 } else { n } as f32)
+    let n = if n > 1.0 { n / 100.0 } else { n };
+    let f = n.clamp(-FRACTION_LIMIT, FRACTION_LIMIT) as f32;
+    f.is_finite().then_some(f)
 }
 
 /// `[offset, color(, opacity)]`.

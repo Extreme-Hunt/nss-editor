@@ -537,3 +537,94 @@ fn chosen_target_gets_new_keys() {
     );
     assert_eq!(text_of(&harness, &theme_file(&td)), theme);
 }
+
+const GRADIENT: &str = "theme{\n\tbackground.gradient.stop = [[0, #ff0000], [1, #0000ff]]\n}\n";
+
+fn gradient_project(text: &str) -> (tempfile::TempDir, H) {
+    let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    (td, harness)
+}
+
+#[test]
+fn gradient_add_stop() {
+    let (td, mut harness) = gradient_project(GRADIENT);
+    let path = td.path().join("shell.nss");
+    // Opening the editor edits nothing.
+    assert_eq!(text_of(&harness, &path), GRADIENT);
+    assert!(
+        !harness
+            .state()
+            .workspace()
+            .unwrap()
+            .doc(&path)
+            .unwrap()
+            .can_undo()
+    );
+    click_in_row(&mut harness, "background.gradient.stop", "Add stop");
+    assert_eq!(
+        text_of(&harness, &path),
+        GRADIENT.replacen(
+            "[[0, #ff0000], [1, #0000ff]]",
+            "[[0, #ff0000], [0.5, #800080], [1, #0000ff]]",
+            1
+        )
+    );
+    let doc = harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .doc_mut(&path)
+        .unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), GRADIENT);
+    assert!(!doc.can_undo());
+}
+
+#[test]
+fn gradient_remove_stop_and_set_opacity() {
+    let (td, mut harness) = gradient_project(GRADIENT);
+    let path = td.path().join("shell.nss");
+    // The first stop is selected: give it an opacity, then remove it.
+    click_in_row(
+        &mut harness,
+        "background.gradient.stop",
+        "gradient stop opacity set",
+    );
+    assert_eq!(
+        text_of(&harness, &path),
+        GRADIENT.replacen("[0, #ff0000]", "[0, #ff0000, 100]", 1)
+    );
+    click_in_row(&mut harness, "background.gradient.stop", "Remove stop");
+    assert_eq!(
+        text_of(&harness, &path),
+        GRADIENT.replacen("[[0, #ff0000], [1, #0000ff]]", "[1, #0000ff]", 1)
+    );
+}
+
+#[test]
+fn gradient_expr_stays() {
+    let text = "theme{\n\tbackground.gradient.stop = $stops\n}\nvar{ stops = [[0, #ff0000], [1, #0000ff]] }\n";
+    let (td, harness) = gradient_project(text);
+    let path = td.path().join("shell.nss");
+    let row = harness
+        .get_by_label("Inspector")
+        .get_by_label("background.gradient.stop");
+    assert!(row.query_by_label("gradient stop 1").is_none());
+    assert!(row.query_by_label("Add stop").is_none());
+    assert!(
+        row.query_by_label("background.gradient.stop value")
+            .is_some()
+    );
+    assert_eq!(text_of(&harness, &path), text);
+    assert!(
+        !harness
+            .state()
+            .workspace()
+            .unwrap()
+            .doc(&path)
+            .unwrap()
+            .can_undo()
+    );
+}

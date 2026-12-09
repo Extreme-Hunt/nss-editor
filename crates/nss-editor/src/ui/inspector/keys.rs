@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Button, ComboBox, Layout, UiBuilder};
 use nss_model::ast::{Assign, AstNode, Section};
-use nss_model::form::{BoolStyle, FieldState, Literal, Widget, key_edits, value_state};
+use nss_model::form::{BoolStyle, FieldState, Literal, Stop, Widget, key_edits, value_state};
 use nss_model::keys::{KeyField, canonical_key, key_fields};
 use nss_model::locate::entry_starting_at;
 use nss_model::section_edit::{KeySite, key_sites};
@@ -479,8 +479,7 @@ fn mode_selector(
     if field.default_word {
         option(ui, Mode::Default, "default", None);
     }
-    // The gradient editor comes later: until then stops are ƒx only.
-    if !matches!(field.widget, Widget::ExprOnly | Widget::Gradient) {
+    if !matches!(field.widget, Widget::ExprOnly) {
         let why = (mode == Mode::Expr && matches!(state, FieldState::Expr(_)))
             .then_some("this expression can't be shown as a value");
         option(ui, Mode::Value, "value", why);
@@ -535,7 +534,19 @@ fn default_literal(field: &KeyField) -> Option<Literal> {
         Widget::Color => Literal::Color(BLACK.into()),
         Widget::Sides => Literal::Sides(vec![0.0]),
         Widget::ColorList(n) => Literal::Colors(vec![BLACK.into(); usize::from(n)]),
-        Widget::TypeList | Widget::ExprOnly | Widget::Gradient => return None,
+        Widget::Gradient => Literal::Stops(vec![
+            Stop {
+                offset: 0.0,
+                color: BLACK.into(),
+                opacity: None,
+            },
+            Stop {
+                offset: 1.0,
+                color: "#ffffff".into(),
+                opacity: None,
+            },
+        ]),
+        Widget::TypeList | Widget::ExprOnly => return None,
     })
 }
 

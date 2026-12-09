@@ -694,6 +694,17 @@ fn paint_panel(painter: &Painter, r: Rect, theme: &ResolvedTheme) {
 /// Segments in one ring of a radial gradient.
 const RADIAL_SEGMENTS: u32 = 32;
 
+/// Whether `rect` and the shape's numbers are all finite and the radius is not negative: the
+/// mesh of anything else would be garbage, so it is empty.
+fn finite_shape(rect: Rect, shape: &GradientShape) -> bool {
+    let nums = match *shape {
+        GradientShape::Linear { x1, x2, y1, y2 } => [x1, x2, y1, y2],
+        GradientShape::Radial { cx, cy, r } => [cx, cy, r, 0.0],
+    };
+    let radius_ok = !matches!(*shape, GradientShape::Radial { r, .. } if r < 0.0);
+    radius_ok && nums.iter().all(|n| n.is_finite()) && rect.min.is_finite() && rect.max.is_finite()
+}
+
 /// The gradient as a mesh over `rect`, which may extend past it (paint it clipped to `rect`).
 ///
 /// Linear: a band across the axis per stop interval, plus flat bands before the first and after
@@ -704,6 +715,9 @@ pub(crate) fn gradient_mesh(rect: Rect, g: &Gradient) -> egui::Mesh {
     let (Some(&(_, first)), Some(&(_, last))) = (g.stops.first(), g.stops.last()) else {
         return mesh;
     };
+    if !finite_shape(rect, &g.shape) {
+        return mesh;
+    }
     let at = |fx: f32, fy: f32| rect.min + Vec2::new(fx * rect.width(), fy * rect.height());
     let reach = rect.size().length().max(1.0);
     match g.shape {
@@ -1068,6 +1082,83 @@ mod tests {
             |s| matches!(&s.shape, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == marker)),
         );
         assert!(painted);
+        let clip = out
+            .shapes
+            .iter()
+            .find(|s| matches!(&s.shape, Shape::Mesh(m) if m.vertices.iter().any(|v| v.color == marker)))
+            .map(|s| s.clip_rect)
+            .unwrap();
+        assert!(
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)).contains_rect(clip),
+            "{clip:?}"
+        );
+    }
+
+    #[test]
+    fn gradient_mesh_survives_degenerate_input() {
+        let stops = vec![(0.0, rgb(255, 0, 0)), (1.0, rgb(0, 0, 255))];
+        let rects = [
+            Rect::from_min_size(Pos2::ZERO, Vec2::ZERO),
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 0.0)),
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0)),
+            Rect::from_min_size(Pos2::new(f32::NAN, 0.0), Vec2::splat(100.0)),
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(f32::INFINITY)),
+        ];
+        let bad = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e30];
+        let mut shapes = vec![
+            GradientShape::Linear {
+                x1: 0.5,
+                x2: 0.5,
+                y1: 0.5,
+                y2: 0.5,
+            },
+            GradientShape::Radial {
+                cx: 0.5,
+                cy: 0.5,
+                r: 0.0,
+            },
+            GradientShape::Radial {
+                cx: 0.5,
+                cy: 0.5,
+                r: -1.0,
+            },
+        ];
+        for b in bad {
+            shapes.push(GradientShape::Linear {
+                x1: b,
+                x2: 1.0,
+                y1: 0.0,
+                y2: b,
+            });
+            shapes.push(GradientShape::Radial {
+                cx: b,
+                cy: 0.5,
+                r: b,
+            });
+        }
+        for rect in rects {
+            for &shape in &shapes {
+                let mesh = gradient_mesh(
+                    rect,
+                    &Gradient {
+                        shape,
+                        stops: stops.clone(),
+                    },
+                );
+                assert!(mesh.indices.len().is_multiple_of(3));
+                assert!(
+                    mesh.indices
+                        .iter()
+                        .all(|&i| (i as usize) < mesh.vertices.len())
+                );
+                assert!(
+                    mesh.vertices
+                        .iter()
+                        .all(|v| v.pos.x.is_finite() && v.pos.y.is_finite()),
+                    "{rect:?} {shape:?}"
+                );
+            }
+        }
     }
 
     fn theme() -> ResolvedTheme {
