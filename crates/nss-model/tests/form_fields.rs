@@ -122,6 +122,29 @@ fn unrepresentable_is_expr() {
 }
 
 #[test]
+fn env_var_strings_are_expr() {
+    // `'…'` and backtick strings expand `%NAME%`; rewriting them would change the meaning.
+    let text = "item(cmd='%windir%\\x' image=`%x%.ico` type='file|%t%' tip=\"%a%\")";
+    assert_eq!(
+        state_of(text, 0, "cmd"),
+        FieldState::Expr("'%windir%\\x'".into())
+    );
+    assert_eq!(
+        state_of(text, 0, "image"),
+        FieldState::Expr("`%x%.ico`".into())
+    );
+    assert_eq!(
+        state_of(text, 0, "type"),
+        FieldState::Expr("'file|%t%'".into())
+    );
+    // `"…"` strings do not expand it.
+    assert_eq!(
+        state_of(text, 0, "tip"),
+        FieldState::Literal(Literal::Text("%a%".into()))
+    );
+}
+
+#[test]
 fn recognises_literal_kinds() {
     let text = "item(title='a' col=2 checked=3 admin=YES wait=0 pos=-1 image=\\uE0B4 \
                 type='file | ~drive' default=1.5)";

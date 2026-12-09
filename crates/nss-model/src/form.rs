@@ -318,6 +318,10 @@ fn string_of(expr: &SyntaxNode) -> Option<(String, QuoteStyle)> {
         SyntaxKind::DQ_STRING => QuoteStyle::Double,
         _ => return None,
     };
+    // The evaluator expands `%NAME%` in `'…'` and backtick strings: that interpolates.
+    if quote != QuoteStyle::Double && tok.text().contains('%') {
+        return None;
+    }
     Some((string_value(tok.text())?, quote))
 }
 
