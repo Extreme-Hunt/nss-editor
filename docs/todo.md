@@ -79,7 +79,7 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1–6 are **done** (2026-12-09). Plans 7 (preview fidelity) and 8 (editor polish) are written and **awaiting review**.
+Plans 1–6 are **done** (2026-12-09). Plans 7 (preview fidelity) and 8 (editor polish) are approved; Plan 7 is in progress.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
