@@ -536,3 +536,39 @@ Preview fidelity, 6 tasks, reviewed per task plus a final whole-branch review (2
      Plan 6); choosing a backdrop rewrites a malformed `settings.json`, like the install
      folder does.
 - **Lessons:** the preview had never been compared with the real menu; see `docs/lessons.md`.
+
+## Review: Plan 8
+
+Editor polish, 4 tasks, reviewed per task plus a final whole-branch review (2026-12-09).
+- **What changed:** see "Editor (Plan 8)" under Current: gutter with line numbers, current line,
+  bracket match and problem markers; View → Preview position; Edit → Format document
+  (Shift+Alt+F) / Format all project files; settings for format on save (off) and indent.
+- **Decisions to check:**
+  - Formatting collapses hand-aligned columns inside property lists to one space (rule 4 as
+    approved). Your `imports/develop.nss` aligns some columns: Format document would change
+    those lines. Format is only run when you ask (format on save is off); say if you'd rather
+    keep alignment.
+  - Detect picks tabs for your files. A file with no indented lines falls back to 4 spaces.
+  - The preview panel's size is remembered per position while the app runs, but resets on
+    restart (the app doesn't keep egui's window state); the position itself is saved.
+  - Format all also saves open files that had no unsaved changes, so the project ends
+    formatted on disk; files with unsaved changes are formatted and left unsaved.
+  - A caret inside text an edit replaces now keeps its place in the new text (it used to jump
+    to the first edit in the file); this applies to every edit, not only formatting.
+- **Not checked by hand:** the gutter's look (the app opens no file at launch and manual runs
+  are launch + screenshot only), and whether Shift+Alt+F reaches the editor on real Windows
+  (Alt may focus the menu bar; Edit → Format document always works).
+- **Follow-ups (from reviews):**
+  1. Gutter: unfocused files lay out the caret row every frame; marker texts are rebuilt every
+     frame; bracket matching re-parses once per edit on the UI thread; no tests for line numbers
+     in CRLF files, numbering mid-scroll, or the bracket boxes.
+  2. Layout: the narrow-window test barely asserts; default panel sizes are inline numbers; the
+     editor can be a few pixels under its 240 px minimum.
+  3. Formatter: a 5-spaces-per-level file detects a unit of 2 (stable, but odd).
+  4. Format commands: the "Formatted …" note stays until the next format; the Reload prompt after
+     Format all and the could-not-apply path are untested; Ctrl+S with format on save has no
+     disk re-check (Format all has one); "Already formatted" when no document is open (the menu
+     item is disabled then).
+  5. Tests: `ui_add_delete::stale_row_left_click_changes_nothing` depends on timing (failed once
+     under full-suite load); `settle()` copies remain in three test files.
+- **Lessons:** no corrections from the user.
