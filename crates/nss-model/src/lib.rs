@@ -7,10 +7,12 @@ pub mod edit;
 pub mod edit_entries;
 pub mod flatten;
 pub mod form;
+pub mod imports;
 pub mod literal;
 pub mod outline;
 pub mod project;
 pub mod schema;
+pub mod templates;
 
 pub use ast::*;
 pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project, walk_entries};
