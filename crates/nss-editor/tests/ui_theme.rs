@@ -628,3 +628,66 @@ fn gradient_expr_stays() {
             .can_undo()
     );
 }
+
+#[test]
+fn gradient_looking_never_edits() {
+    let text = "theme{\n\tbackground.gradient.enabled = true\n\tbackground.gradient.stop = [[0, #000000, 50.5],[1, #ffffff]]\n}\n";
+    let (_td, mut harness) = gradient_project(text);
+    expand_every_group(&mut harness, "theme");
+    settle(&mut harness);
+    assert_untouched(&harness);
+    let (_td, mut harness) = gradient_project(GRADIENT);
+    expand_every_group(&mut harness, "theme");
+    settle(&mut harness);
+    assert_untouched(&harness);
+}
+
+#[test]
+fn gradient_handle_drag_is_one_undo() {
+    let (td, mut harness) = gradient_project(GRADIENT);
+    let path = td.path().join("shell.nss");
+    let row = "background.gradient.stop";
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label("gradient stop 1")
+        .scroll_to_me();
+    harness.run();
+    let start = harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label("gradient stop 1")
+        .rect()
+        .center();
+    harness.hover_at(start);
+    harness.step();
+    harness.drag_at(start);
+    harness.step();
+    let mut seen = Vec::new();
+    for i in 1..=5 {
+        harness.hover_at(start + egui::vec2(15.0 * i as f32, 0.0));
+        harness.step();
+        let text = text_of(&harness, &path);
+        if !seen.contains(&text) {
+            seen.push(text);
+        }
+    }
+    harness.drop_at(start + egui::vec2(75.0, 0.0));
+    harness.run();
+    assert!(seen.len() >= 3, "{seen:?}");
+    let after = text_of(&harness, &path);
+    assert_ne!(after, GRADIENT);
+    assert!(
+        after.contains("#ff0000]") && !after.contains("[0, #ff0000]"),
+        "{after}"
+    );
+    let doc = harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .doc_mut(&path)
+        .unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), GRADIENT);
+    assert!(!doc.can_undo());
+}

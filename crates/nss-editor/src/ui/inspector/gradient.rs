@@ -248,8 +248,8 @@ fn selected_stop(
     change
 }
 
-/// `stops` with one more at 50 %, coloured by interpolating its neighbours, written after the
-/// neighbour before it; with its index.
+/// `stops` with one more at 50 %, coloured by interpolating its neighbours (or copying the only
+/// one), written before the first stop beyond 50 % (else last); with its index.
 fn with_added(stops: &[Stop]) -> (usize, Vec<Stop>) {
     let rgba = |s: &Stop| parse_color(&s.color).unwrap_or([0, 0, 0, 255]);
     let below = stops
@@ -287,7 +287,10 @@ fn with_added(stops: &[Stop]) -> (usize, Vec<Stop>) {
         )
     };
     let percent = stops.iter().any(|s| s.offset > 1.0);
-    let index = below.map_or(stops.len(), |(i, _)| i + 1);
+    let index = stops
+        .iter()
+        .position(|s| position(s.offset) > NEW_STOP_AT)
+        .unwrap_or(stops.len());
     let mut new = stops.to_vec();
     new.insert(
         index,
@@ -330,7 +333,13 @@ mod tests {
         let (i, new) = with_added(&[stop(0.0, "#102030"), stop(0.25, "#405060")]);
         assert_eq!((i, new[2].color.as_str()), (2, "#405060"));
         let (i, new) = with_added(&[stop(0.75, "#102030")]);
-        assert_eq!((i, new[1].color.as_str()), (1, "#102030"));
+        assert_eq!(
+            (i, new[0].offset, new[0].color.as_str()),
+            (0, 0.5, "#102030")
+        );
+        let (i, new) = with_added(&[stop(0.8, "#102030"), stop(1.0, "#405060")]);
+        assert_eq!((i, new[0].offset), (0, 0.5));
+        assert_eq!(new[0].color, "#102030");
     }
 
     #[test]
