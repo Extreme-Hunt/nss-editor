@@ -96,8 +96,10 @@ pub fn execute(plan: &RelinkPlan, ops: &dyn LinkOps) -> ExecReport {
             continue;
         }
         ops.begin_step(i);
-        if let Err(why) = run_step(plan, step, ops, &mut undo) {
+        if let Err((why, damage)) = run_step(plan, step, ops, &mut undo) {
             report.failed = Some((step.name.clone(), why));
+            // A change the step could neither finish nor undo: the install is not as it was.
+            report.rollback_errors.extend(damage);
             rollback(ops, undo, &mut report);
             return report;
         }
@@ -119,16 +121,19 @@ fn check_expect(plan: &RelinkPlan, step: &Step, ops: &dyn LinkOps) -> Result<Ent
     }
 }
 
+/// Why a step failed, and what it left half done that rollback cannot restore.
+type StepError = (String, Option<String>);
+
 fn run_step(
     plan: &RelinkPlan,
     step: &Step,
     ops: &dyn LinkOps,
     undo: &mut Vec<Undo>,
-) -> Result<(), String> {
+) -> Result<(), StepError> {
     let path = plan.install_dir.join(&step.name);
-    let fail = |what: &str, e: io::Error| format!("{what}: {e}");
+    let fail = |what: &str, e: io::Error| (format!("{what}: {e}"), None);
     // Checked again right before the change, for the old link's kind as well.
-    let state = check_expect(plan, step, ops)?;
+    let state = check_expect(plan, step, ops).map_err(|why| (why, None))?;
     match &step.action {
         Action::Keep => {}
         Action::Link { target, dir } => {
@@ -137,8 +142,16 @@ fn run_step(
                     let to = plan.backup_dir.join(&step.name);
                     ops.create_dir_all(&plan.backup_dir)
                         .map_err(|e| fail("could not make the backup folder", e))?;
-                    ops.move_to(&path, &to)
-                        .map_err(|e| fail("could not move it to the backup", e))?;
+                    ops.move_to(&path, &to).map_err(|e| {
+                        let damage = is_partial_move(&e).then(|| {
+                            format!(
+                                "{} was partly moved: a full copy is in {}",
+                                path.display(),
+                                to.display()
+                            )
+                        });
+                        (format!("could not move it to the backup: {e}"), damage)
+                    })?;
                     undo.push(Undo::Moved {
                         from: path.clone(),
                         to,
@@ -167,7 +180,7 @@ fn run_step(
         }
         Action::Unlink => {
             let EntryState::Link { target, dir } = state else {
-                return Err("not a link, not removed".into());
+                return Err(("not a link, not removed".into(), None));
             };
             ops.unlink(&path, dir)
                 .map_err(|e| fail("could not remove the link", e))?;
@@ -203,6 +216,24 @@ fn rollback(ops: &dyn LinkOps, undo: Vec<Undo>, report: &mut ExecReport) {
         }
     }
     report.rolled_back = report.rollback_errors.is_empty();
+}
+
+/// The error of a move that copied everything but removed only part of the source (only
+/// across volumes): the source is partly gone and the full copy is at the destination.
+#[derive(Debug)]
+pub struct PartialMove(pub String);
+
+impl std::fmt::Display for PartialMove {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PartialMove {}
+
+/// Whether `e` is a [`PartialMove`].
+pub fn is_partial_move(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<PartialMove>())
 }
 
 // The real file system --------------------------------------------------------------------
@@ -283,7 +314,9 @@ fn crosses_devices(e: &io::Error) -> bool {
 
 /// A move across volumes: copy, then remove the source's real files and folders. A folder
 /// holding any link is refused before anything is copied, so nothing is ever copied or
-/// removed through a link. A failed copy removes the partial copy and leaves the source.
+/// removed through a link. A failed copy leaves the source as it was and the partial copy where
+/// it is: nothing in the backup folder (writable by the user, while this may run elevated) is
+/// ever deleted. A failed removal after a full copy is a [`PartialMove`].
 pub(crate) fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
     let ft = std::fs::symlink_metadata(from)?.file_type();
     if ft.is_symlink() {
@@ -294,7 +327,14 @@ pub(crate) fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
     }
     if !ft.is_dir() {
         std::fs::copy(from, to)?;
-        return std::fs::remove_file(from);
+        // A file is removed whole or not at all, so a failure leaves the source as it was.
+        return std::fs::remove_file(from).map_err(|e| {
+            io::Error::other(format!(
+                "copied to {} but could not remove {}: {e}",
+                to.display(),
+                from.display()
+            ))
+        });
     }
     if let Some(link) = first_link(from)? {
         return Err(io::Error::other(format!(
@@ -304,12 +344,19 @@ pub(crate) fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
         )));
     }
     if let Err(e) = copy_tree(from, to) {
-        if exists_no_follow(to) {
-            let _ = remove_real_tree(to);
-        }
-        return Err(e);
+        return Err(io::Error::other(format!(
+            "{e}; {} is unchanged, a partial copy is left in {}",
+            from.display(),
+            to.display()
+        )));
     }
-    remove_real_tree(from)
+    remove_real_tree(from).map_err(|e| {
+        io::Error::other(PartialMove(format!(
+            "copied to {} but could not remove all of {}: {e}",
+            to.display(),
+            from.display()
+        )))
+    })
 }
 
 /// The first link anywhere under `dir`, without following any.
@@ -384,8 +431,8 @@ pub enum FakeNode {
 pub struct FakeLinks {
     nodes: RefCell<BTreeMap<PathBuf, FakeNode>>,
     log: RefCell<Vec<String>>,
-    /// (step, n): fail the n-th symlink, unlink or move of that step, once.
-    fail: Cell<Option<(usize, usize)>>,
+    /// (step, n, partly): fail the n-th symlink, unlink or move of that step, once each.
+    fail: RefCell<Vec<(usize, usize, bool)>>,
     step: Cell<Option<usize>>,
     ops_in_step: Cell<usize>,
 }
@@ -447,27 +494,37 @@ impl FakeLinks {
     }
 
     /// Fails the `n`-th change (from 0) of step `step`, once. Making the backup folder is not
-    /// counted and never fails.
+    /// counted and never fails. Rollback's changes after a failure count on from the failed
+    /// step's, so adding `fail_at_op(s, k + 1)` to `fail_at_op(s, k)` fails the first undo.
     pub fn fail_at_op(&self, step: usize, n: usize) {
-        self.fail.set(Some((step, n)));
+        self.fail.borrow_mut().push((step, n, false));
+    }
+
+    /// Makes the first change of step `step`, which must be a move, a [`PartialMove`]: the
+    /// source's contents go to the destination and the source folder itself stays behind.
+    pub fn fail_move_partway_at(&self, step: usize) {
+        self.fail.borrow_mut().push((step, 0, true));
     }
 
     fn put(&self, p: &Path, node: FakeNode) {
         self.nodes.borrow_mut().insert(p.to_path_buf(), node);
     }
 
-    fn change(&self, what: String) -> io::Result<()> {
-        if let (Some(step), Some((fail_step, fail_n))) = (self.step.get(), self.fail.get())
-            && step == fail_step
-        {
-            let n = self.ops_in_step.get();
-            self.ops_in_step.set(n + 1);
-            if n == fail_n {
-                self.fail.set(None);
-                return Err(io::Error::other(format!("injected failure: {what}")));
-            }
+    /// The failure injected for this change, if any: Some(partly).
+    fn injected(&self) -> Option<bool> {
+        let step = self.step.get()?;
+        let n = self.ops_in_step.get();
+        self.ops_in_step.set(n + 1);
+        let mut fail = self.fail.borrow_mut();
+        let i = fail.iter().position(|&(s, k, _)| s == step && k == n)?;
+        Some(fail.remove(i).2)
+    }
+
+    fn change(&self, what: &str) -> io::Result<()> {
+        match self.injected() {
+            None => Ok(()),
+            Some(_) => Err(io::Error::other(format!("injected failure: {what}"))),
         }
-        Ok(())
     }
 
     fn fake_error(msg: String) -> io::Error {
@@ -490,7 +547,7 @@ impl LinkOps for FakeLinks {
 
     fn symlink(&self, target: &Path, link: &Path, dir: bool) -> io::Result<()> {
         let what = format!("symlink {} -> {}", link.display(), target.display());
-        self.change(what.clone())?;
+        self.change(&what)?;
         if self.nodes.borrow().contains_key(link) {
             return Err(already_exists(link));
         }
@@ -501,7 +558,7 @@ impl LinkOps for FakeLinks {
 
     fn unlink(&self, link: &Path, dir: bool) -> io::Result<()> {
         let what = format!("unlink {}", link.display());
-        self.change(what.clone())?;
+        self.change(&what)?;
         match self.nodes.borrow().get(link) {
             Some(FakeNode::Link { dir: d, .. }) if *d == dir => {}
             other => {
@@ -519,7 +576,11 @@ impl LinkOps for FakeLinks {
 
     fn move_to(&self, from: &Path, to: &Path) -> io::Result<()> {
         let what = format!("move {} -> {}", from.display(), to.display());
-        self.change(what.clone())?;
+        let partly = match self.injected() {
+            None => false,
+            Some(true) => true,
+            Some(false) => return Err(io::Error::other(format!("injected failure: {what}"))),
+        };
         let mut nodes = self.nodes.borrow_mut();
         if nodes.contains_key(to) {
             return Err(already_exists(to));
@@ -539,7 +600,15 @@ impl LinkOps for FakeLinks {
             let node = nodes.remove(&k).unwrap();
             nodes.insert(to.join(k.strip_prefix(from).unwrap()), node);
         }
-        self.log.borrow_mut().push(what);
+        self.log.borrow_mut().push(what.clone());
+        if partly {
+            // Copied whole, but the emptied source folder could not be removed.
+            let root = nodes[to].clone();
+            nodes.insert(from.to_path_buf(), root);
+            return Err(io::Error::other(PartialMove(format!(
+                "injected partial failure: {what}"
+            ))));
+        }
         Ok(())
     }
 

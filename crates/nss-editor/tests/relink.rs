@@ -466,6 +466,35 @@ fn helper_rejects_bad_plans() {
         "x.exe",
         "y.DLL",
         ".nss-editor",
+        // Names Windows maps onto other entries: trailing dots or spaces, 8.3 short names.
+        "shell.dll.",
+        "shell.dll ",
+        "LICENSE.",
+        ".nss-editor.",
+        "shell.nss..",
+        "NSS-ED~1",
+        "GIT~1",
+        "SHELL~1.DLL",
+        "~",
+        // Reserved device names, with or without an extension.
+        "CON",
+        "nul",
+        "NUL.txt",
+        "nul .txt",
+        "COM1",
+        "lpt9.nss",
+        "PRN",
+        "AUX",
+        "CONIN$",
+        // Characters Windows refuses or treats specially.
+        "a<b",
+        "a>b",
+        "a\"b",
+        "a|b",
+        "a?b",
+        "a*b",
+        "tab\there",
+        "nul\0byte",
     ] {
         let err = validate(&bad_name(name)).unwrap_err();
         assert!(
@@ -490,6 +519,40 @@ fn helper_rejects_bad_plans() {
         validate(&with_step("x.nss", link_to(&project.join("nope"), false))),
         Err(PlanError::Target(..))
     ));
+    // A link whose kind does not match its target: a file link to a folder, and back.
+    assert!(matches!(
+        validate(&with_step("x", link_to(&project.join("imports"), false))),
+        Err(PlanError::Target(..))
+    ));
+    assert!(matches!(
+        validate(&with_step(
+            "x.nss",
+            link_to(&project.join("shell.nss"), true)
+        )),
+        Err(PlanError::Target(..))
+    ));
+    // A target inside the install, also when reached through a junction.
+    assert!(matches!(
+        validate(&with_step(
+            "x.nss",
+            link_to(&install.dir.join("shell.exe"), false)
+        )),
+        Err(PlanError::Target(..))
+    ));
+    #[cfg(windows)]
+    {
+        let j = td.path().join("j");
+        assert!(common::make_junction(&install.dir, &j));
+        let err = validate(&with_step("x.nss", link_to(&j.join("shell.exe"), false)));
+        std::fs::remove_dir(&j).unwrap();
+        assert!(matches!(err, Err(PlanError::Target(..))), "{err:?}");
+    }
+    // Names that are fine.
+    for name in [
+        "x.nss", "my theme", "a.b.c", "console", "com10", "LPT", ".hidden",
+    ] {
+        assert_eq!(validate(&bad_name(name)), Ok(()), "{name:?}");
+    }
     // Unlink of anything but a link.
     assert!(matches!(
         validate(&with_step("x.nss", Action::Unlink)),
@@ -688,4 +751,127 @@ fn history_keeps_50_and_survives_garbage() {
         "also bad"
     );
     assert_eq!(history::load(&dir), [set(2)]);
+}
+
+// Review fixes ----------------------------------------------------------------------------
+
+/// When an undo itself fails, the report says so and never claims the install is as it was.
+#[test]
+fn failed_rollback_is_reported() {
+    let td = tempfile::tempdir().unwrap();
+    let (fake, plan) = fake_world(td.path());
+    // Step 2 fails, and so does the first undo (removing the link step 1 made).
+    fake.fail_at_op(2, 0);
+    fake.fail_at_op(2, 1);
+    let report = execute(&plan, &fake);
+    assert!(!report.ok);
+    assert_eq!(report.failed.as_ref().unwrap().0, "shell.nss");
+    assert!(!report.rolled_back);
+    assert!(!report.rollback_errors.is_empty());
+    let summary = report.summary();
+    assert!(summary.contains("rollback incomplete"), "{summary}");
+    assert!(!summary.contains("as it was"), "{summary}");
+    // The undo of step 0 still ran.
+    assert_eq!(
+        fake.state(&plan.install_dir.join("imports")),
+        EntryState::Link {
+            target: td.path().join("old").join("imports"),
+            dir: true
+        }
+    );
+}
+
+/// A move that copied everything but removed only part of the source (across volumes) is
+/// damage rollback cannot undo: the report says where the full copy is.
+#[test]
+fn partial_move_is_not_reported_as_rolled_back() {
+    let td = tempfile::tempdir().unwrap();
+    let (fake, plan) = fake_world(td.path());
+    fake.fail_move_partway_at(1);
+    let report = execute(&plan, &fake);
+    assert!(!report.ok);
+    assert_eq!(report.failed.as_ref().unwrap().0, "scripts");
+    assert!(!report.rolled_back);
+    let copy = plan.backup_dir.join("scripts").display().to_string();
+    assert!(
+        report
+            .rollback_errors
+            .iter()
+            .any(|e| e.contains("partly moved") && e.contains(&copy)),
+        "{report:?}"
+    );
+    assert!(report.summary().contains("rollback incomplete"));
+    assert_eq!(
+        fake.read(&plan.backup_dir.join("scripts").join("s.ps1")),
+        Some(b"script".to_vec())
+    );
+    // The earlier step was still undone.
+    assert_eq!(
+        fake.state(&plan.install_dir.join("imports")),
+        EntryState::Link {
+            target: td.path().join("old").join("imports"),
+            dir: true
+        }
+    );
+}
+
+/// The JSON the helper reads, pinned; anything it does not know is refused.
+#[test]
+fn plan_json_shape_is_pinned() {
+    let plan = RelinkPlan {
+        version: 1,
+        install_dir: PathBuf::from(r"C:\i"),
+        backup_dir: PathBuf::from(r"C:\b"),
+        steps: vec![
+            step(
+                "shell.nss",
+                Expect::RealFile,
+                link_to(Path::new(r"C:\p\shell.nss"), false),
+            ),
+            step("old", Expect::Link(PathBuf::from(r"C:\o")), Action::Unlink),
+            step("themes", Expect::Missing, Action::Keep),
+        ],
+    };
+    let expected = serde_json::json!({
+        "version": 1,
+        "install_dir": r"C:\i",
+        "backup_dir": r"C:\b",
+        "steps": [
+            {"name": "shell.nss", "expect": "RealFile",
+             "action": {"Link": {"target": r"C:\p\shell.nss", "dir": false}}},
+            {"name": "old", "expect": {"Link": r"C:\o"}, "action": "Unlink"},
+            {"name": "themes", "expect": "Missing", "action": "Keep"},
+        ],
+    });
+    assert_eq!(serde_json::to_value(&plan).unwrap(), expected);
+    assert_eq!(
+        serde_json::from_value::<RelinkPlan>(expected.clone()).unwrap(),
+        plan
+    );
+
+    let refused = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut v = expected.clone();
+        edit(&mut v);
+        serde_json::from_value::<RelinkPlan>(v).is_err()
+    };
+    assert!(refused(&|v| v["extra"] = 1.into()));
+    assert!(refused(&|v| v["steps"][2]["extra"] = 1.into()));
+    assert!(refused(
+        &|v| v["steps"][0]["action"]["Link"]["extra"] = 1.into()
+    ));
+    assert!(refused(&|v| v["steps"][2]["action"] = "Delete".into()));
+    assert!(refused(&|v| v["steps"][2]["expect"] = "Anything".into()));
+}
+
+/// A history file that cannot be read (here: a folder in its place) is left alone, not moved
+/// to `.bad`, and nothing is recorded.
+#[test]
+fn unreadable_history_is_left_alone() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path().join("data");
+    std::fs::create_dir_all(dir.join("link-history.json")).unwrap();
+    assert!(history::load(&dir).is_empty());
+    assert!(history::record(&dir, set(1)).is_err());
+    assert!(dir.join("link-history.json").is_dir());
+    assert!(!dir.join("link-history.json.bad").exists());
 }

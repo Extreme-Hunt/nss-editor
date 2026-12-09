@@ -17,28 +17,38 @@ pub struct LinkSet {
     pub links: BTreeMap<String, Option<PathBuf>>,
 }
 
-/// Every recorded set, oldest first. Missing or unreadable history reads as empty.
-pub fn load(dir: &Path) -> Vec<LinkSet> {
-    read(dir).ok().flatten().unwrap_or_default()
+enum Read {
+    Sets(Vec<LinkSet>),
+    /// The file exists but is not history.
+    Malformed,
 }
 
-/// Ok(None) when there is no history file; Err when it exists but cannot be read as history.
-fn read(dir: &Path) -> Result<Option<Vec<LinkSet>>, ()> {
-    match std::fs::read_to_string(dir.join(FILE)) {
-        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|_| ()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(()),
+/// Every recorded set, oldest first. Missing, unreadable or malformed history reads as empty.
+pub fn load(dir: &Path) -> Vec<LinkSet> {
+    match read(dir) {
+        Ok(Read::Sets(sets)) => sets,
+        _ => Vec::new(),
     }
 }
 
-/// Appends `set`, keeping the newest 50. An unreadable history file is first moved to
+/// A missing file is no history; a file that cannot be opened (in use, say) is an error.
+fn read(dir: &Path) -> io::Result<Read> {
+    match std::fs::read_to_string(dir.join(FILE)) {
+        Ok(text) => Ok(serde_json::from_str(&text).map_or(Read::Malformed, Read::Sets)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Read::Sets(Vec::new())),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(Read::Malformed),
+        Err(e) => Err(e),
+    }
+}
+
+/// Appends `set`, keeping the newest 50. A malformed history file is first moved to
 /// `link-history.json.bad` (or `.bad.1`, ... : never onto an earlier one), so it is never
-/// overwritten.
+/// overwritten. A file that cannot be read is left alone, and nothing is recorded.
 pub fn record(dir: &Path, set: LinkSet) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let mut sets = match read(dir) {
-        Ok(sets) => sets.unwrap_or_default(),
-        Err(()) => {
+    let mut sets = match read(dir)? {
+        Read::Sets(sets) => sets,
+        Read::Malformed => {
             move_aside(dir)?;
             Vec::new()
         }

@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const PLAN_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RelinkPlan {
     pub version: u32,
     pub install_dir: PathBuf,
@@ -19,6 +20,7 @@ pub struct RelinkPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     pub name: String,
     pub expect: Expect,
@@ -28,6 +30,7 @@ pub struct Step {
 /// The state of the entry when the plan was built. The executor refuses the plan when any
 /// entry no longer matches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Expect {
     Link(PathBuf),
     RealFile,
@@ -36,6 +39,7 @@ pub enum Expect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Action {
     /// Make the entry a link to `target`, a directory link when `dir`.
     Link {
@@ -188,18 +192,41 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
             inst.display()
         )));
     }
+    // The entry a name opens must be the entry of that name: Windows quietly maps some names
+    // (trailing dots or spaces, 8.3 short names) onto others.
+    let on_disk: HashSet<String> = std::fs::read_dir(inst)
+        .map_err(|e| PlanError::InstallDir(format!("{} cannot be read: {e}", inst.display())))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect();
+    let real_inst = resolve(inst);
     for step in &plan.steps {
-        if let Action::Link { target, .. } = &step.action
-            && !target.exists()
-        {
-            return Err(PlanError::Target(
-                step.name.clone(),
-                format!("{} does not exist", target.display()),
-            ));
+        let name = &step.name;
+        if !opens_itself(inst, &on_disk, name) {
+            return Err(PlanError::BadName(name.clone()));
         }
+        let Action::Link { target, dir } = &step.action else {
+            continue;
+        };
+        let kind = |d: bool| if d { "a folder" } else { "a file" };
+        let why = if !target.exists() {
+            format!("{} does not exist", target.display())
+        } else if target.is_dir() != *dir {
+            format!(
+                "{} is {}, but the link is for {}",
+                target.display(),
+                kind(target.is_dir()),
+                kind(*dir)
+            )
+        } else if is_within(&resolve(target), &real_inst) {
+            format!("{} is inside the install folder", target.display())
+        } else {
+            continue;
+        };
+        return Err(PlanError::Target(name.clone(), why));
     }
     // Through any link or junction on the way, too.
-    if is_within(&resolve(&plan.backup_dir), &resolve(inst)) {
+    if is_within(&resolve(&plan.backup_dir), &real_inst) {
         return Err(PlanError::BackupDir(
             "it is inside the install folder".into(),
         ));
@@ -273,16 +300,53 @@ pub(crate) fn validate_shape(plan: &RelinkPlan) -> Result<(), PlanError> {
     Ok(())
 }
 
-/// One normal path component: not empty, no separator, drive colon, `.` or `..`.
+/// Whether `inst/name`, when it opens anything, opens the entry listed under `name` (any
+/// case) in `on_disk`, the lower-cased names `read_dir` gives.
+fn opens_itself(inst: &Path, on_disk: &HashSet<String>, name: &str) -> bool {
+    std::fs::symlink_metadata(inst.join(name)).is_err() || on_disk.contains(&name.to_lowercase())
+}
+
+/// One normal path component that Windows opens as exactly that name: not empty, `.` or `..`;
+/// no separator, drive colon, wildcard, quote, pipe, angle bracket or control character; no
+/// `~` (an 8.3 short name could alias another entry); no trailing dot or space (Windows strips
+/// them, so `shell.dll.` would open `shell.dll`); and no reserved device name (`CON`, `NUL`,
+/// `COM1`, ...), with or without an extension.
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
-        && !name.contains(['\\', '/', ':', '\0'])
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|c| c.is_control() || r#"<>:"/\|?*~"#.contains(c))
+        && !is_device_name(name)
         && matches!(
             Path::new(name).components().collect::<Vec<_>>().as_slice(),
             [Component::Normal(_)]
         )
+}
+
+/// Whether the part before the first dot (trailing spaces ignored) is a reserved device name:
+/// CON, PRN, AUX, NUL, CONIN$, CONOUT$, or COM/LPT with one digit (superscript 1-3 included).
+fn is_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    let is_digit = |c: char| c.is_ascii_digit() || matches!(c as u32, 0xB9 | 0xB2 | 0xB3);
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            let mut c = n.chars();
+            c.next().is_some_and(is_digit) && c.next().is_none()
+        })
+    };
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT")
 }
 
 /// Whether `path` is `dir` or inside it, comparing components case-insensitively.
@@ -319,6 +383,20 @@ fn resolve(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The disk check alone: Windows opens `shell.dll.` as `shell.dll`.
+    #[cfg(windows)]
+    #[test]
+    fn a_name_must_open_its_own_entry() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("shell.dll"), "x").unwrap();
+        let on_disk = HashSet::from(["shell.dll".to_string()]);
+        assert!(opens_itself(td.path(), &on_disk, "shell.dll"));
+        assert!(opens_itself(td.path(), &on_disk, "SHELL.DLL"));
+        assert!(opens_itself(td.path(), &on_disk, "missing"));
+        assert!(!opens_itself(td.path(), &on_disk, "shell.dll."));
+        assert!(!opens_itself(td.path(), &on_disk, "shell.dll "));
+    }
 
     #[test]
     fn timestamps_are_utc() {
