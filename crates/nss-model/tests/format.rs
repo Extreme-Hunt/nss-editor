@@ -48,7 +48,7 @@ fn clean_fixtures() -> Vec<(String, String)> {
             println!("skipped {name}: {errors} parse errors");
             assert_eq!(
                 format(&text, &FormatOptions::default()),
-                Err(FormatError { errors })
+                Err(FormatError::ParseErrors { errors })
             );
         }
     }
@@ -63,7 +63,12 @@ fn clean_fixtures() -> Vec<(String, String)> {
 fn fmt_with(src: &str, opts: &FormatOptions) -> String {
     let edits = format(src, opts).expect("formats");
     assert_minimal(src, &edits);
-    apply_edits(src, &edits).unwrap()
+    let out = apply_edits(src, &edits).unwrap();
+    assert!(
+        parse(&out).errors().is_empty(),
+        "formatting broke the parse:\n{out}"
+    );
+    out
 }
 
 fn fmt(src: &str) -> String {
@@ -372,7 +377,7 @@ fn refuses_parse_errors() {
     let errors = parse(src).errors().len();
     assert!(errors > 0);
     let err = format(src, &TABS).unwrap_err();
-    assert_eq!(err, FormatError { errors });
+    assert_eq!(err, FormatError::ParseErrors { errors });
     assert_eq!(
         err.to_string(),
         format!(
@@ -381,11 +386,11 @@ fn refuses_parse_errors() {
         )
     );
     assert_eq!(
-        FormatError { errors: 3 }.to_string(),
+        FormatError::ParseErrors { errors: 3 }.to_string(),
         "Fix 3 errors before formatting"
     );
     assert_eq!(
-        FormatError { errors: 1 }.to_string(),
+        FormatError::ParseErrors { errors: 1 }.to_string(),
         "Fix 1 error before formatting"
     );
     // Fixtures with errors are refused (checked inside).
@@ -414,4 +419,69 @@ fn truncated_fixtures_never_panic() {
             }
         }
     }
+}
+
+const DETECT: FormatOptions = FormatOptions {
+    indent: Indent::Detect,
+};
+
+#[test]
+fn detect_ignores_block_comment_lines() {
+    // ` * ` lines inside the comment must not make the unit one space.
+    let src = "/*\n * header\n */\nmenu(title='a') {\n    item(title='b')\n}\n";
+    assert_eq!(format(src, &DETECT).unwrap(), Vec::new());
+    // A tab inside a block comment of a space file does not switch it to tabs.
+    let src = "menu(title='a') {\n    /*\n\tnote\n    */\n  item(title='b')\n}\n";
+    assert_eq!(
+        fmt_with(src, &DETECT),
+        "menu(title='a') {\n  /*\n\tnote\n    */\n  item(title='b')\n}\n"
+    );
+}
+
+#[test]
+fn detect_divides_by_level() {
+    // Only the depth-2 line is indented, with 8 spaces: the unit is 4, and a second pass
+    // changes nothing.
+    let src = "menu(title='a') {\nmenu(title='b') {\n        item(title='c')\n}\n}\n";
+    let out = fmt_with(src, &DETECT);
+    assert_eq!(
+        out,
+        "menu(title='a') {\n    menu(title='b') {\n        item(title='c')\n    }\n}\n"
+    );
+    assert_eq!(format(&out, &DETECT).unwrap(), Vec::new());
+    // No indented line: four spaces, as edit_entries::indent_unit gives.
+    assert_eq!(
+        fmt_with("menu(title='a') {\nitem(title='b')\n}\n", &DETECT),
+        "menu(title='a') {\n    item(title='b')\n}\n"
+    );
+}
+
+#[test]
+fn at_most_one_blank_line_at_start() {
+    assert_eq!(fmt("\n\n\nitem(title='a')\n"), "\nitem(title='a')\n");
+    assert_eq!(
+        fmt("\u{FEFF}\r\n\r\n  item(title='a')\n"),
+        "\u{FEFF}\r\nitem(title='a')\n"
+    );
+}
+
+#[test]
+fn space_before_comment_after_paren_kept() {
+    let src = "item( // note\n\ttitle='a')\n";
+    assert_eq!(fmt(src), src);
+    assert_eq!(
+        fmt("item(   /* c */ title='a')\n"),
+        "item( /* c */ title='a')\n"
+    );
+}
+
+#[test]
+fn zero_space_indent_refused() {
+    let zero = FormatOptions {
+        indent: Indent::Spaces(0),
+    };
+    assert_eq!(
+        format("item(title='a')\n", &zero),
+        Err(FormatError::BadIndent)
+    );
 }

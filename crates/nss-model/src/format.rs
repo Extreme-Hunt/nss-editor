@@ -8,23 +8,24 @@
 //!    one level). A line starting with closers takes the depth outside them.
 //! 2. Lines starting inside a multi-line string or block comment are part of that token and
 //!    are never touched.
-//! 3. Trailing whitespace goes; at most one blank line in a row; no blank line right after `{`
-//!    (optionally followed by a comment on its line) or right before `}`.
-//! 4. Inside a property list, whitespace within a line becomes one space, or none after `(` and
-//!    before `)`. Spacing elsewhere (around `=`, before a trailing comment) is kept.
+//! 3. Trailing whitespace goes; at most one blank line in a row (and before the first token);
+//!    no blank line right after `{` (optionally followed by a comment on its line) or right
+//!    before `}`.
+//! 4. Inside a property list, whitespace within a line becomes one space, or none after `(`
+//!    (unless a comment follows) and before `)`. Spacing elsewhere (around `=`, before a trailing comment) is kept.
 //! 5. No line break is ever inserted, and none is removed except whole blank lines.
 //! 6. Every kept line break keeps its bytes (`\n` or `\r\n`), so line endings and the presence
 //!    of a final newline stay as they are. A leading BOM is kept.
 
 use crate::edit::{TextEdit, diff_edit};
-use crate::edit_entries::indent_unit;
 use nss_syntax::{SyntaxKind, SyntaxToken};
 use rowan::TextSize;
 
 /// The indent unit to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Indent {
-    /// The file's own unit: a tab if any line starts with one, else its smallest space run.
+    /// The file's own unit, from its indented token lines: a tab if any starts with one, else
+    /// the smallest space run per level.
     #[default]
     Detect,
     Tabs,
@@ -36,48 +37,68 @@ pub struct FormatOptions {
     pub indent: Indent,
 }
 
-/// The file has syntax errors; formatting it could misplace text.
+/// Why a file was not formatted.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FormatError {
-    pub errors: usize,
+pub enum FormatError {
+    /// The file has syntax errors; formatting it could misplace text.
+    ParseErrors { errors: usize },
+    /// `Indent::Spaces(0)`.
+    BadIndent,
 }
 
 impl std::fmt::Display for FormatError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = if self.errors == 1 { "" } else { "s" };
-        write!(f, "Fix {} error{s} before formatting", self.errors)
+        match self {
+            FormatError::ParseErrors { errors } => {
+                let s = if *errors == 1 { "" } else { "s" };
+                write!(f, "Fix {errors} error{s} before formatting")
+            }
+            FormatError::BadIndent => write!(f, "The indent must be at least one space"),
+        }
     }
 }
 
 impl std::error::Error for FormatError {}
 
 /// Edits (sorted, non-overlapping, one per whitespace run that changes) that bring `src` to
-/// the house style. Empty when it already is; an error when `src` does not parse cleanly.
+/// the house style. Empty when it already is; an error when `src` does not parse cleanly or
+/// the indent is zero spaces.
 pub fn format(src: &str, opts: &FormatOptions) -> Result<Vec<TextEdit>, FormatError> {
     let parse = nss_syntax::parse(src);
     let errors = parse.errors().len();
     if errors > 0 {
-        return Err(FormatError { errors });
+        return Err(FormatError::ParseErrors { errors });
     }
-    let unit = match opts.indent {
-        Indent::Detect => indent_unit(src),
-        Indent::Tabs => "\t".to_string(),
-        Indent::Spaces(n) => " ".repeat(usize::from(n)),
-    };
     let tokens: Vec<SyntaxToken> = parse
         .syntax()
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
         .collect();
+    let levels = line_levels(&tokens);
+    let unit = match opts.indent {
+        Indent::Detect => detect_unit(&tokens, &levels),
+        Indent::Tabs => "\t".to_string(),
+        Indent::Spaces(0) => return Err(FormatError::BadIndent),
+        Indent::Spaces(n) => " ".repeat(usize::from(n)),
+    };
+    let edits = (0..tokens.len())
+        .filter(|&i| tokens[i].kind() == SyntaxKind::WHITESPACE)
+        .filter_map(|i| whitespace_edit(&tokens, i, levels[i], &unit))
+        .collect();
+    Ok(edits)
+}
 
-    let mut edits = Vec::new();
+/// For each whitespace token followed by a token, the indent level of the line that token would
+/// start (0 for every other token).
+fn line_levels(tokens: &[SyntaxToken]) -> Vec<usize> {
+    let mut levels = vec![0; tokens.len()];
     let mut open: Vec<Open> = Vec::new();
     let mut line = 0usize;
     for (i, tok) in tokens.iter().enumerate() {
         let kind = tok.kind();
         if kind == SyntaxKind::WHITESPACE {
-            if let Some(edit) = whitespace_edit(&tokens, i, &open, &unit) {
-                edits.push(edit);
+            if i + 1 < tokens.len() {
+                levels[i] = line_level(tokens, i + 1, &open);
             }
         } else if let Some(close) = closer_of(kind) {
             let level = match open.last() {
@@ -91,7 +112,35 @@ pub fn format(src: &str, opts: &FormatOptions) -> Result<Vec<TextEdit>, FormatEr
         }
         line += tok.text().bytes().filter(|b| *b == b'\n').count();
     }
-    Ok(edits)
+    levels
+}
+
+/// The file's indent unit, judged only from lines that start with a token (not lines inside
+/// strings or block comments) at level 1 or deeper: a tab if any starts with one, else the
+/// smallest space run per level. A file with no such line gets four spaces, as
+/// [`indent_unit`](crate::edit_entries::indent_unit) gives an unindented file.
+fn detect_unit(tokens: &[SyntaxToken], levels: &[usize]) -> String {
+    let mut per_level: Option<usize> = None;
+    for (i, tok) in tokens.iter().enumerate() {
+        let text = tok.text();
+        if tok.kind() != SyntaxKind::WHITESPACE || levels[i] == 0 || i + 1 == tokens.len() {
+            continue;
+        }
+        let Some(nl) = text.rfind('\n') else {
+            continue;
+        };
+        let indent = &text[nl + 1..];
+        if indent.starts_with('\t') {
+            return "\t".to_string();
+        }
+        let spaces = indent.bytes().take_while(|b| *b == b' ').count();
+        // An unindented line inside a block says nothing about the unit.
+        if spaces > 0 {
+            let unit = (spaces / levels[i]).max(1);
+            per_level = Some(per_level.map_or(unit, |u| u.min(unit)));
+        }
+    }
+    " ".repeat(per_level.unwrap_or(4))
 }
 
 /// A bracket still open: the kind that closes it, the line it is on, and the indent level of
@@ -142,12 +191,7 @@ fn line_breaks(text: &str) -> Option<Vec<&str>> {
 }
 
 /// The edit for whitespace token `tokens[i]`, if it changes.
-fn whitespace_edit(
-    tokens: &[SyntaxToken],
-    i: usize,
-    open: &[Open],
-    unit: &str,
-) -> Option<TextEdit> {
+fn whitespace_edit(tokens: &[SyntaxToken], i: usize, level: usize, unit: &str) -> Option<TextEdit> {
     let tok = &tokens[i];
     let mut start = tok.text_range().start();
     let mut old = tok.text();
@@ -161,27 +205,26 @@ fn whitespace_edit(
     let prev = i.checked_sub(1).map(|j| &tokens[j]);
     let next = tokens.get(i + 1);
 
+    // At most one blank line: two breaks between tokens, one before the first token, one
+    // right after `{` or before `}`.
+    let max_breaks = match next {
+        _ if prev.is_none() => 1,
+        Some(next) if next.kind() == SyntaxKind::R_BRACE || after_open_brace(tokens, i) => 1,
+        _ => 2,
+    };
+    let kept = breaks[..breaks.len().min(max_breaks)].concat();
     let new = match next {
-        // End of file: trailing whitespace goes, line breaks stay (at most one blank line).
-        None => breaks[..breaks.len().min(2)].concat(),
-        Some(next) if !breaks.is_empty() || prev.is_none() => {
-            let max = if next.kind() == SyntaxKind::R_BRACE || after_open_brace(tokens, i) {
-                1
-            } else {
-                2
-            };
-            let mut new = breaks[..breaks.len().min(max)].concat();
-            for _ in 0..line_level(tokens, i + 1, open) {
-                new.push_str(unit);
-            }
-            new
-        }
+        // End of file: trailing whitespace goes, line breaks stay.
+        None => kept,
+        Some(_) if !breaks.is_empty() || prev.is_none() => kept + &unit.repeat(level),
         // Within a line: only property lists are respaced.
         Some(next) => {
             let list = tok.parent().filter(|p| p.kind() == SyntaxKind::PROP_LIST)?;
             let in_list = |t: &SyntaxToken| t.parent().as_ref() == Some(&list);
-            let hugs_paren = prev.is_some_and(|p| p.kind() == SyntaxKind::L_PAREN && in_list(p))
-                || (next.kind() == SyntaxKind::R_PAREN && in_list(next));
+            // `item( // note` keeps its space before the comment.
+            let hugs_paren = prev.is_some_and(|p| {
+                p.kind() == SyntaxKind::L_PAREN && in_list(p) && !is_comment(next.kind())
+            }) || (next.kind() == SyntaxKind::R_PAREN && in_list(next));
             if hugs_paren { "" } else { " " }.to_string()
         }
     };
