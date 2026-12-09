@@ -72,10 +72,14 @@ document is written when the previous plan is done, so it can build on the real 
   - Windows 11 item tables, `this.count`, default position; Shift-only items; Windows version and
     mouse buttons in the scenario bar.
   - Preview backdrops (dark, light, checkered, image, wallpaper) and translucency.
+- [ ] **Plan 8: Code editor polish, preview layout and formatting** ([plan](plans/2026-12-09-plan-8-editor-polish.md))
+  - Line numbers always shown, current line, bracket match, problem markers.
+  - Preview above, below, left or right of the editor.
+  - Whitespace-only formatter: Format document (Shift+Alt+F), optional format on save.
 
 ## Current
 
-Plans 1–6 are **done** (2026-12-09). Plan 7 (preview fidelity) is written and **awaiting review**.
+Plans 1–6 are **done** (2026-12-09). Plans 7 (preview fidelity) and 8 (editor polish) are written and **awaiting review**.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
