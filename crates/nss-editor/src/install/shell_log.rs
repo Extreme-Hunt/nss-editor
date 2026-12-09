@@ -7,9 +7,10 @@ use std::path::Path;
 /// The most bytes read from the log in one check.
 pub const MAX_LOG_READ: u64 = 1 << 20;
 
-/// The lines of `path` after its first `from_len` bytes (at most [`MAX_LOG_READ`] bytes of
-/// them), without line ends or blank lines. A file shorter than `from_len` was rotated, so all
-/// of it is new. The text is UTF-16LE when the file starts with its BOM, else UTF-8; both are
+/// The lines of `path` after its first `from_len` bytes, without line ends or blank lines. A
+/// file shorter than `from_len` was rotated, so all of it is new. When more than
+/// [`MAX_LOG_READ`] bytes are new, only the full lines in the last [`MAX_LOG_READ`] bytes are
+/// read, after an [`OLDER_SKIPPED`] line. The text is UTF-16LE when the file starts with its BOM, else UTF-8; both are
 /// decoded lossily.
 pub fn new_log_lines(path: &Path, from_len: u64) -> io::Result<Vec<String>> {
     let mut file = File::open(path)?;
@@ -30,10 +31,43 @@ pub fn new_log_lines(path: &Path, from_len: u64) -> io::Result<Vec<String>> {
     if utf16 && start % 2 == 1 {
         start += 1;
     }
+    // More than the cap is new: read the last MAX_LOG_READ bytes, from one code unit before
+    // the cut, so the partial line before the first line end can be dropped (and a line that
+    // starts right at the cut is kept).
+    let unit = if utf16 { 2 } else { 1 };
+    let skipped = len - start > MAX_LOG_READ;
+    if skipped {
+        start = len - MAX_LOG_READ - unit;
+        if utf16 && start % 2 == 1 {
+            start += 1;
+        }
+    }
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
-    file.take(MAX_LOG_READ).read_to_end(&mut bytes)?;
-    let text = if utf16 {
+    file.take(MAX_LOG_READ + unit).read_to_end(&mut bytes)?;
+    let text = decode(&bytes, utf16);
+    let text = if skipped {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
+    let lines = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string);
+    Ok(skipped
+        .then(|| OLDER_SKIPPED.to_string())
+        .into_iter()
+        .chain(lines)
+        .collect())
+}
+
+/// The first line when more than [`MAX_LOG_READ`] bytes were new.
+pub const OLDER_SKIPPED: &str = "(older lines skipped)";
+
+fn decode(bytes: &[u8], utf16: bool) -> String {
+    if utf16 {
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
             .0
@@ -42,14 +76,8 @@ pub fn new_log_lines(path: &Path, from_len: u64) -> io::Result<Vec<String>> {
             .collect();
         String::from_utf16_lossy(&units)
     } else {
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    Ok(text
-        .lines()
-        .map(str::trim_end)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect())
+        String::from_utf8_lossy(bytes).into_owned()
+    }
 }
 
 /// Fills as much of `buf` as the file has; the count read.

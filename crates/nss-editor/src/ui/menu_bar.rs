@@ -179,7 +179,11 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
     let switch = egui::Button::new("Switch back…");
     if ui
         .add_enabled(switch_back::can_open(app), switch)
-        .on_disabled_hover_text("Needs a Shell install")
+        .on_disabled_hover_text(if app.install.is_none() {
+            "No Shell install was found"
+        } else {
+            "There is no folder for the link history (%LOCALAPPDATA% is not set)"
+        })
         .clicked()
     {
         ui.close();

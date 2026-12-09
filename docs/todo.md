@@ -119,8 +119,9 @@ Plans 1–6 are **done** (2026-12-09).
     Restart Explorer on this machine; the tests use tempdir installs and a fake elevator.
   - **What Apply changes:** only the Shell install folder, and only after you confirm the table
     and the UAC prompt.
-    - Each `.nss` file and folder of the project (plus `shell.nss`, `imports`, `themes`,
-      `scripts`) becomes a symlink into the project.
+    - Each top-level `.nss` file and folder of the project (plus `shell.nss`, `imports`,
+      `themes`, `scripts`) becomes a symlink into the project. Other files, folders ending in
+      `.local`, and the protected names below are never linked.
     - An install link the project lacks stays unless you tick "remove link (target kept)".
     - Real files and folders that a link replaces are first moved to the backup.
     - `shell.exe`, `shell.dll`, `shell.log`, `LICENSE`, `readme.txt`, any `.exe` or `.dll`,
@@ -141,7 +142,7 @@ Plans 1–6 are **done** (2026-12-09).
   - **Reload Shell** opens after a successful Apply or Restore, after saving the active
     project (tick "Don't ask again after saving" to stop that for the session), and from the
     Project menu. "I'll Ctrl+right-click myself" only closes it; "Restart Explorer" runs
-    `shell.exe -restart` as administrator. "Check shell.log" shows what Shell wrote since the
+    `shell.exe -restart` as administrator (not for a hand-picked install folder). "Check shell.log" shows what Shell wrote since the
     prompt opened as "Shell: …" rows in the problems list (automatically 3 s after Restart
     Explorer); they stay until the next check.
   - **Install folder:** Project → Install folder… shows the install and how it was found

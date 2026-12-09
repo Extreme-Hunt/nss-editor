@@ -405,6 +405,65 @@ fn shell_log_in_problems() {
 }
 
 #[test]
+fn no_restart_for_a_hand_picked_install() {
+    let mut s = setup();
+    let mut install = install_at(&s.inst);
+    install.found_by = FoundBy::Manual;
+    s.h.state_mut().set_install(Some(install));
+    s.h.run();
+    menu_item(&mut s.h, "Reload Shell…");
+    let button = s.h.get_by_label("Restart Explorer");
+    assert!(button.accesskit_node().is_disabled());
+    button.click();
+    for _ in 0..10 {
+        s.h.step();
+    }
+    assert!(s.seen.lock().unwrap().restarts.is_empty());
+}
+
+#[test]
+fn a_failed_log_read_clears_the_shell_rows() {
+    let mut s = setup();
+    let log = s.inst.join("shell.log");
+    menu_item(&mut s.h, "Reload Shell…");
+    append(&log, "boom\n");
+    s.h.get_by_label("Check shell.log").click();
+    s.h.run();
+    s.h.get_by_label("Shell: boom");
+
+    // A folder where the log was: it can't be read, and it is no missing log.
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    menu_item(&mut s.h, "Check shell.log");
+    assert!(s.h.query_by_label("Shell: boom").is_none());
+    let status = common::status_text(&s.h);
+    assert!(status.contains("Could not read"), "{status}");
+}
+
+#[test]
+fn changing_the_install_forgets_the_log_mark() {
+    let mut s = setup();
+    menu_item(&mut s.h, "Reload Shell…");
+    s.h.get_by_label("I'll Ctrl+right-click myself").click();
+    s.h.run();
+    let check_enabled = |h: &mut H| {
+        open_project_menu(h);
+        let on = !h
+            .get_by_label("Check shell.log")
+            .accesskit_node()
+            .is_disabled();
+        h.key_press(eframe::egui::Key::Escape);
+        h.run();
+        on
+    };
+    assert!(check_enabled(&mut s.h));
+    let inst = s.inst.clone();
+    s.h.state_mut().set_install(Some(install_at(&inst)));
+    s.h.run();
+    assert!(!check_enabled(&mut s.h));
+}
+
+#[test]
 fn restart_explorer_checks_the_log_after_3_s() {
     let mut s = setup();
     let log = s.inst.join("shell.log");

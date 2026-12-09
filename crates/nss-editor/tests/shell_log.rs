@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use nss_editor::install::new_log_lines;
+use nss_editor::install::{MAX_LOG_READ, OLDER_SKIPPED, new_log_lines};
 
 fn append(path: &std::path::Path, bytes: &[u8]) {
     std::fs::OpenOptions::new()
@@ -61,15 +61,61 @@ fn log_lines_after_offset() {
     assert!(new_log_lines(&td.path().join("missing.log"), 0).is_err());
 }
 
+/// Numbered lines of exactly 100 bytes (with the `\n`): `line 00000 xxx…`.
+fn numbered(n: usize) -> String {
+    (0..n)
+        .map(|i| format!("line {i:05} {}\n", "x".repeat(88)))
+        .collect()
+}
+
 #[test]
-fn log_reads_are_capped() {
+fn log_reads_keep_the_newest_lines() {
     let td = tempfile::tempdir().unwrap();
     let log = td.path().join("shell.log");
-    let line = "x".repeat(99) + "\n";
-    std::fs::write(&log, line.repeat(20_000)).unwrap(); // 2 MB
+    let text = numbered(20_000); // 2 MB, all new
+    std::fs::write(&log, &text).unwrap();
     let lines = new_log_lines(&log, 0).unwrap();
-    // At most 1 MiB read from the offset.
-    let read: usize = lines.iter().map(|l| l.len() + 1).sum();
-    assert!(read <= (1 << 20) + 1, "{read}");
-    assert!(lines.len() > 10_000);
+    assert_eq!(lines[0], OLDER_SKIPPED);
+    let rest = &lines[1..];
+    // Only full lines, from the last MAX_LOG_READ bytes, through the very last line.
+    assert!(
+        rest.iter().all(|l| l.len() == 99 && l.starts_with("line ")),
+        "{:?}",
+        &rest[..2]
+    );
+    assert_eq!(
+        rest.last().unwrap(),
+        &format!("line 19999 {}", "x".repeat(88))
+    );
+    let read: u64 = rest.iter().map(|l| l.len() as u64 + 1).sum();
+    assert!(read <= MAX_LOG_READ && read > MAX_LOG_READ - 100, "{read}");
+
+    // A cut right at a line start keeps that line: 1 MiB is not a multiple of 100, so build a
+    // log whose last MAX_LOG_READ bytes are exactly whole lines (16-byte lines).
+    let line16 = |i: usize| format!("entry {i:09}\n"); // 15 chars + \n
+    let text: String = (0..(MAX_LOG_READ as usize / 16) * 2).map(line16).collect();
+    std::fs::write(&log, &text).unwrap();
+    let lines = new_log_lines(&log, 0).unwrap();
+    assert_eq!(lines.len() - 1, MAX_LOG_READ as usize / 16);
+    assert_eq!(lines[1], line16(MAX_LOG_READ as usize / 16).trim_end());
+
+    // Under the cap: everything after the mark, and no note.
+    std::fs::write(&log, numbered(10)).unwrap();
+    assert_eq!(new_log_lines(&log, 500).unwrap().len(), 5);
+
+    // UTF-16LE: the cut stays on a code unit, and the lines decode.
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(utf16(&numbered(12_000))); // 2.4 MB
+    std::fs::write(&log, &bytes).unwrap();
+    let lines = new_log_lines(&log, 2).unwrap();
+    assert_eq!(lines[0], OLDER_SKIPPED);
+    assert!(
+        lines[1..]
+            .iter()
+            .all(|l| l.len() == 99 && l.starts_with("line "))
+    );
+    assert_eq!(
+        lines.last().unwrap(),
+        &format!("line 11999 {}", "x".repeat(88))
+    );
 }

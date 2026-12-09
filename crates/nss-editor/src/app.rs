@@ -294,6 +294,8 @@ impl App {
     /// Replaces the detected Shell install (e.g. after the user picks another).
     pub fn set_install(&mut self, install: Option<Install>) {
         self.install = install;
+        // The recorded length was of the old install's shell.log.
+        self.shell_log.forget_mark();
         self.refresh_active();
     }
 

@@ -22,7 +22,7 @@ pub use plan::{
     Action, Expect, PLAN_VERSION, PlanError, RelinkPlan, Step, build_plan, build_restore_plan,
     timestamp, validate,
 };
-pub use shell_log::{MAX_LOG_READ, new_log_lines};
+pub use shell_log::{MAX_LOG_READ, OLDER_SKIPPED, new_log_lines};
 pub use state::{
     EntryState, active_project, entry_state, is_linkable, is_protected, managed_names,
 };

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::app::App;
-use crate::install::new_log_lines;
+use crate::install::{FoundBy, new_log_lines};
 
 /// How long after Explorer's restart started the log is checked.
 pub(crate) const RESTART_CHECK_DELAY: Duration = Duration::from_secs(3);
@@ -35,6 +35,13 @@ impl ShellLog {
     /// Whether "Check shell.log" has a length to read from.
     pub(crate) fn can_check(&self) -> bool {
         self.mark.is_some()
+    }
+
+    /// Forgets the recorded log (the install changed): "Check shell.log" needs the prompt
+    /// again, and a scheduled check is dropped.
+    pub(crate) fn forget_mark(&mut self) {
+        self.mark = None;
+        self.check_at = None;
     }
 }
 
@@ -69,7 +76,10 @@ pub(crate) fn check(app: &mut App) {
             app.shell_log.lines.clear();
             app.status_note = Some(format!("There is no {}", log.display()));
         }
-        Err(e) => app.status_error = Some(format!("Could not read {}: {e}", log.display())),
+        Err(e) => {
+            app.shell_log.lines.clear();
+            app.status_error = Some(format!("Could not read {}: {e}", log.display()));
+        }
     }
 }
 
@@ -109,8 +119,20 @@ pub(crate) fn tick(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Whether Explorer may be restarted through this install's `shell.exe`: only one found
+/// through the registry or the default folder. A hand-picked folder is never run elevated, as
+/// the relink helper never applies to one.
+fn can_restart(app: &App) -> bool {
+    app.install
+        .as_ref()
+        .is_some_and(|i| i.found_by != FoundBy::Manual)
+}
+
 /// Starts `<install>\shell.exe -restart` through the elevator, on a thread (UAC asks).
 fn restart_explorer(app: &mut App, ctx: &egui::Context) {
+    if !can_restart(app) {
+        return;
+    }
     let Some(install) = app.install.as_ref() else {
         return;
     };
@@ -156,8 +178,16 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         }
         let running = app.shell_log.restarting.is_some();
         if ui
-            .add_enabled(!running, egui::Button::new("Restart Explorer"))
+            .add_enabled(
+                !running && can_restart(app),
+                egui::Button::new("Restart Explorer"),
+            )
             .on_hover_text("Runs shell.exe -restart as administrator")
+            .on_disabled_hover_text(if running {
+                "Explorer is being restarted"
+            } else {
+                "Only for an install found through the registry or the default folder"
+            })
             .clicked()
         {
             choice = Some(Choice::Restart);
