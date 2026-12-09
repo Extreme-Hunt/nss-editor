@@ -13,6 +13,7 @@ use eframe::egui;
 use nss_model::Entry;
 use nss_model::ast::{AstNode, entry_at};
 use nss_model::form::{Section, fields_for};
+use nss_model::imports::import_lines;
 use nss_model::outline::entry_label;
 use nss_preview::Explain;
 use rowan::{TextRange, TextSize};
@@ -187,9 +188,26 @@ fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                     };
                     ui.end_row();
                 });
+            // The entry is in the live parse, so it is an enabled import there: its place among
+            // the file's imports is where `toggle_import` looks.
             let mut enabled = true;
-            ui.add_enabled(false, egui::Checkbox::new(&mut enabled, "Enabled"))
-                .on_disabled_hover_text("arrives with import toggles");
+            if ui.checkbox(&mut enabled, "Enabled").changed() {
+                let range = cx.entry.syntax().text_range();
+                let place = app
+                    .ws
+                    .as_mut()
+                    .and_then(|ws| ws.doc_mut(&cx.file))
+                    .and_then(|doc| {
+                        import_lines(&doc.parsed().root)
+                            .into_iter()
+                            .enumerate()
+                            .find(|(_, l)| l.enabled && l.range == range)
+                    });
+                match place {
+                    Some((index, line)) => app.toggle_import(&cx.file, index, &line.path, enabled),
+                    None => app.status_note = Some(crate::drop::FILE_CHANGED.into()),
+                }
+            }
         }
         Entry::Section(_) | Entry::Assign(_) | Entry::Error(_) => {
             read_only_grid(ui, &cx.entry);

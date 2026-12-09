@@ -46,7 +46,7 @@ document is written when the previous plan is done, so it can build on the real 
   - Theme-driven painting, including fonts and icons (SVG via resvg, exe/ico icons, glyphs).
   - Hover submenus and click-to-select.
   - **Delivers:** a live preview of the user's real config for any scenario.
-- [ ] **Plan 4: Inspector forms** ([plan](plans/2026-12-09-plan-4-inspector-forms.md))
+- [x] **Plan 4: Inspector forms** ([plan](plans/2026-12-09-plan-4-inspector-forms.md))
   - Per-entry forms, with an unset / literal / expression mode on every field.
   - Evaluated values shown next to each field.
   - Add, delete and drag-to-move entries in the outline and the preview, following the `pos=`/`menu=`
@@ -78,6 +78,19 @@ review** before implementation starts. It opens with the Plan 3 backlog below.
   The outline greys entries the scenario hides (tooltip: the reason) and marks undetermined ones
   with `?`. The inspector's "In the preview" section says why the selected entry is shown or hidden.
   Toggle the panel under the View menu ("Preview").
+- **Editing:** select an entry and the inspector shows its form.
+  - **Forms:** every field is unset, a flag, a value or ƒx (an expression), with what it evaluates
+    to in the scenario beside it. Nothing is rewritten until you change that field, and
+    undo covers every edit.
+  - **Add and delete:** "Add ▾" in the outline and inspector headers, or right-click a row for
+    Add after / Add inside / Delete. The Del key deletes the selected entry only when no text
+    field has keyboard focus. Clicking an outline or preview row focuses the text editor, so
+    there use Edit → Delete entry or right-click → Delete.
+  - **Drag and drop:** drag a row in the outline or the preview. The tooltip says what will
+    change. A drop into a menu you don't control edits `menu=`/`pos=`, or adds a `modify` rule in
+    the file that holds your modify rules.
+  - **Imports:** the outline's "imports" group and the inspector have a checkbox per import.
+    Toggling comments or uncomments the `import` line (adds or removes `// `).
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
 

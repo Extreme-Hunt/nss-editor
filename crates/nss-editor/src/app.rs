@@ -11,6 +11,7 @@ use nss_eval::System;
 use nss_model::ast::entry_at;
 use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
 use nss_model::edit_entries::{Container, FileMove, allowed_in, delete_entry, insert_entry};
+use nss_model::imports::{import_lines, set_import_enabled};
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
 use nss_syntax::SyntaxKind;
@@ -547,6 +548,29 @@ impl App {
                 Some(offset) => self.select_after_edit(&sel.file, offset),
                 None => self.selection = None,
             }
+        }
+    }
+
+    /// Switches the import that is number `index` among the file's `import_lines` (and has
+    /// `path`) on or off, as one undo step. The import is found again in the live parse by both
+    /// its position and its path, never by a range from an earlier frame: when they disagree
+    /// (the text changed since the row was drawn) nothing is edited and the status bar says so.
+    pub fn toggle_import(&mut self, file: &Path, index: usize, path: &str, enabled: bool) {
+        let mut found = false;
+        let result = self.edit_file(file, EditKind::Other, |root| {
+            let lines = import_lines(root);
+            match lines.get(index).filter(|l| l.path == path) {
+                Some(line) => {
+                    found = true;
+                    set_import_enabled(root, line, enabled)
+                }
+                None => Vec::new(),
+            }
+        });
+        if let Err(e) = result {
+            self.status_error = Some(format!("Could not switch the import: {e}"));
+        } else if !found {
+            self.status_note = Some(crate::drop::FILE_CHANGED.into());
         }
     }
 
