@@ -72,7 +72,11 @@ fn be16(b: &[u8], at: usize) -> Option<u16> {
 /// `fvar` table (a variable font).
 fn read_style(f: &mut File, off: u64) -> (u16, bool, bool) {
     let os2 = read_table(f, off, b"OS/2", 1 << 16);
-    let weight = os2.as_deref().and_then(|t| be16(t, 4)).unwrap_or(400);
+    let weight = os2
+        .as_deref()
+        .and_then(|t| be16(t, 4))
+        .filter(|&w| w != 0)
+        .unwrap_or(400);
     let italic = os2
         .as_deref()
         .and_then(|t| be16(t, 62))
@@ -345,7 +349,7 @@ impl FontIndex {
                 } else {
                     f.weight.abs_diff(weight)
                 };
-                (f.italic != italic, distance, f.weight)
+                (f.italic != italic, distance, f.variable, f.weight)
             })?;
             Some((pick.path.clone(), pick.index))
         };
@@ -468,7 +472,8 @@ fn style_key(family: &str, weight: u16, italic: bool) -> String {
 }
 
 /// Registers the installed font `family` in `weight` and slant with egui once, under
-/// `FontFamily::Name(..)`. Another spelling of a font already registered returns that font's family, so one file is loaded once.
+/// `FontFamily::Name(..)`. Another spelling of a font already registered returns that font's
+/// family, so one file is loaded once.
 /// A font that is missing or unreadable gives `Proportional` (Segoe UI) and a note; the miss is
 /// remembered, so a repeated call costs a map lookup.
 pub fn ensure_font(
@@ -604,6 +609,18 @@ mod face_choice {
         assert_eq!(pick(&index, 400, true), "Italic");
         assert_eq!(pick(&index, 700, true), "BoldItalic");
         assert_eq!(pick(&index, 600, true), "BoldItalic");
+    }
+
+    #[test]
+    fn static_face_beats_variable_at_equal_distance() {
+        // egui cannot apply variation axes: an exact static Bold is better than a variable file.
+        let index = FontIndex {
+            faces: vec![
+                face("Var", 400, false, true),
+                face("Bold", 700, false, false),
+            ],
+        };
+        assert_eq!(pick(&index, 700, false), "Bold");
     }
 
     #[test]
