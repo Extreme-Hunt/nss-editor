@@ -13,6 +13,7 @@ use common::*;
 use eframe::egui::Key;
 use eframe::egui::accesskit::Toggled;
 use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::workspace::FsChange;
 
 const THREE_LINES: &[u8] = b"item(title='a')\nitem(title='b')\nitem(title='c')";
 
@@ -37,12 +38,6 @@ fn is_current(harness: &H, n: &str) -> bool {
         .accesskit_node()
         .toggled()
         == Some(Toggled::True)
-}
-
-/// Waits out the workspace refresh, so diagnostics match the text.
-fn settle(harness: &mut H) {
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    harness.run();
 }
 
 #[test]
@@ -115,4 +110,24 @@ fn error_line_has_a_marker() {
         harness.state().caret_byte(),
         Some(usize::from(diag.range.start()))
     );
+}
+
+#[test]
+fn a_recreated_file_gets_fresh_line_starts() {
+    let (_td, mut harness, file) = open_shell(&[("shell.nss", THREE_LINES)]);
+    assert!(has_line(&harness, "3"));
+    // Deleted and created again between two frames (e.g. by a branch checkout): the watcher
+    // builds a new document for the same path, and the editor still shows that path. Its
+    // error on line 6 is at a byte offset that was on line 2 of the old text.
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    std::fs::remove_file(&file).unwrap();
+    ws.handle_fs_change(FsChange::Removed(file.clone()));
+    std::fs::write(&file, "\n\n\n\n\nitem(title=)\n").unwrap();
+    ws.handle_fs_change(FsChange::Created(file.clone()));
+    assert_eq!(harness.state().active(), Some(file.as_path()));
+    settle(&mut harness);
+    assert!(has_line(&harness, "7"));
+    let gutter = harness.get_by_label("Line numbers");
+    assert!(gutter.query_by_label("Error on line 6").is_some());
+    assert!(gutter.query_by_label("Error on line 2").is_none());
 }

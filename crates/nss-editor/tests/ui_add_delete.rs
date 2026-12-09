@@ -53,12 +53,6 @@ fn selected_text(harness: &mut H) -> Option<String> {
     Some(entry.syntax().text().to_string())
 }
 
-/// Waits out the workspace refresh, so the outline's ranges match the text.
-fn settle(harness: &mut H) {
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    harness.run();
-}
-
 fn undo(harness: &mut H) {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     harness.run();

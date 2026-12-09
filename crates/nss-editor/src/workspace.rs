@@ -328,8 +328,9 @@ impl Workspace {
         let gone = matches!(change, FsChange::Removed(_)) && !path.exists();
         let Some(key) = self.key(&path) else {
             if !gone && let Ok(sf) = SourceFile::load(&path) {
-                self.synced.insert(path.clone(), 0);
-                self.docs.insert(path.clone(), Document::from_source(&sf));
+                let doc = Document::from_source(&sf);
+                self.synced.insert(path.clone(), doc.version());
+                self.docs.insert(path.clone(), doc);
                 self.project.insert_file(sf);
                 self.pending = Some(Instant::now());
             }

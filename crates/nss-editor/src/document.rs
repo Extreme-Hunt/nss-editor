@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use nss_model::Root;
@@ -11,6 +12,15 @@ use nss_model::edit::{EditError, TextEdit, apply_edits};
 use nss_model::edit_entries::newline_style;
 use nss_model::project::{Encoding, SourceFile};
 use nss_syntax::SyntaxError;
+
+/// Document versions are drawn from one process-wide counter, so no two documents (e.g. the
+/// old and the new one for a file deleted and created again) ever share a version: a cache
+/// keyed by (path, version) cannot mistake one for the other.
+static NEXT_VERSION: AtomicU64 = AtomicU64::new(0);
+
+fn next_version() -> u64 {
+    NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Maximum number of undo steps kept per file; the oldest are dropped.
 const MAX_HISTORY: usize = 500;
@@ -62,7 +72,7 @@ impl Document {
             undo: VecDeque::new(),
             redo: Vec::new(),
             last_typing: None,
-            version: 0,
+            version: next_version(),
             parsed: None,
         }
     }
@@ -75,7 +85,8 @@ impl Document {
         &self.text
     }
 
-    /// Increases by one on every text change (edit, undo, redo, reload).
+    /// Changes on every text change (edit, undo, redo, reload). Unique across all documents
+    /// of the process; not consecutive and not starting at 0.
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -217,7 +228,7 @@ impl Document {
 
     fn replace_text(&mut self, new: String) {
         self.text = new;
-        self.version += 1;
+        self.version = next_version();
         self.parsed = None;
     }
 }

@@ -327,13 +327,6 @@ fn type_at_start(harness: &mut H, f: &Path, insert: &str, delete: u32) {
         .unwrap();
 }
 
-/// Waits out the workspace refresh.
-fn settle(harness: &mut H) {
-    std::thread::sleep(Duration::from_millis(200));
-    harness.step();
-    harness.step();
-}
-
 #[test]
 fn a_row_out_of_date_is_not_picked_up() {
     let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);

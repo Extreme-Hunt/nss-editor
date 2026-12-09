@@ -215,7 +215,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         app.follow_edits(&path, &edits, false);
     }
 
-    let frame = gutter::Frame {
+    let frame = gutter::EditorFrame {
         path: &path,
         galley: &output.galley,
         galley_pos: output.galley_pos,

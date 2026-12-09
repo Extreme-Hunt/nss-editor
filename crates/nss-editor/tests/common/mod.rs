@@ -215,3 +215,9 @@ pub fn make_link(target: &Path, link: &Path, dir: bool) {
         std::os::unix::fs::symlink(target, link).unwrap();
     }
 }
+
+/// Waits out the workspace refresh debounce (and the preview rebuild after it).
+pub fn settle(harness: &mut H) {
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    harness.run();
+}

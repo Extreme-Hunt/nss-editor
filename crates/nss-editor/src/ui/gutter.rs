@@ -128,7 +128,7 @@ impl Behind {
 }
 
 /// One frame of the editor, as laid out.
-pub(crate) struct Frame<'a> {
+pub(crate) struct EditorFrame<'a> {
     pub path: &'a Path,
     pub galley: &'a Arc<Galley>,
     pub galley_pos: Pos2,
@@ -149,7 +149,7 @@ pub(crate) fn paint(
     markers: &[Marker],
     behind: &Behind,
     ui: &mut egui::Ui,
-    f: &Frame,
+    f: &EditorFrame,
 ) -> Option<TextRange> {
     // The bracket pair first: the rows below borrow the cache.
     let pair = f
@@ -235,7 +235,7 @@ pub(crate) fn markers(diagnostics: &[Diagnostic], path: &Path, starts: &[usize])
 
 fn gutter(
     ui: &mut egui::Ui,
-    f: &Frame,
+    f: &EditorFrame,
     viewport: Rect,
     line_rows: &[usize],
     current: Option<usize>,
