@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 /// `(alias, canonical)`; canonical names themselves are not listed.
-const ALIASES: &[(&str, &str)] = &[
+pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("text", "title"),
     ("visibility", "vis"),
     ("separator", "sep"),

@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod edit;
 pub mod edit_entries;
 pub mod flatten;
+pub mod form;
 pub mod literal;
 pub mod outline;
 pub mod project;
