@@ -16,13 +16,14 @@ use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
 use rowan::{Direction, TextRange, TextSize};
 
+use crate::config::{load_recent, push_recent};
 use crate::document::EditKind;
 use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
+use crate::install::Install;
 use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
-use crate::recent::{load_recent, push_recent};
 use crate::ui;
 use crate::watcher::{Watcher, watch_dirs};
 use crate::workspace::{REFRESH_DELAY, Workspace};
@@ -132,6 +133,8 @@ pub struct App {
     pub(crate) dialogs: Dialogs,
     pub(crate) recent: Vec<PathBuf>,
     config_dir: Option<PathBuf>,
+    /// The Shell install, detected by the caller (`with_install`); `new` never reads the registry.
+    pub(crate) install: Option<Install>,
     pub(crate) highlighter: Highlighter,
     pub(crate) panels: Panels,
     /// The last error, shown in the status bar.
@@ -193,6 +196,7 @@ impl App {
             dialogs: Dialogs::default(),
             recent,
             config_dir,
+            install: None,
             highlighter: Highlighter::default(),
             panels: Panels {
                 left: true,
@@ -215,6 +219,17 @@ impl App {
             let _ = app.open_project(&root);
         }
         app
+    }
+
+    /// Sets the detected Shell install (the caller detects it; see `install::detect`).
+    pub fn with_install(mut self, install: Option<Install>) -> App {
+        self.install = install;
+        self
+    }
+
+    /// The detected Shell install, when there is one.
+    pub fn install(&self) -> Option<&Install> {
+        self.install.as_ref()
     }
 
     /// Opens `root` as the project, replacing the current one. While the

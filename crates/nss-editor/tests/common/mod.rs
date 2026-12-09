@@ -162,3 +162,40 @@ pub fn change_on_disk(harness: &mut H, path: &Path, text: &str) {
         .handle_fs_change(FsChange::Modified(path.to_path_buf()));
     harness.run();
 }
+
+/// Whether this process may create symlinks inside `dir` (Windows needs developer mode or
+/// elevation). Tests that need a real link print "skipped: no symlink privilege" and return
+/// when this is false. Creates and removes a probe link inside `dir`.
+pub fn can_symlink(dir: &Path) -> bool {
+    let target = dir.join("symlink-probe-target");
+    let link = dir.join("symlink-probe-link");
+    if std::fs::create_dir_all(&target).is_err() {
+        return false;
+    }
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&target, &link).is_ok();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, &link).is_ok();
+    if made {
+        let _ = std::fs::remove_dir(&link);
+    }
+    let _ = std::fs::remove_dir(&target);
+    made
+}
+
+/// Creates a symlink at `link` to `target` (a directory link when `dir`). Only for tempdirs.
+pub fn make_link(target: &Path, link: &Path, dir: bool) {
+    #[cfg(windows)]
+    {
+        if dir {
+            std::os::windows::fs::symlink_dir(target, link).unwrap();
+        } else {
+            std::os::windows::fs::symlink_file(target, link).unwrap();
+        }
+    }
+    #[cfg(unix)]
+    {
+        let _ = dir;
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+}

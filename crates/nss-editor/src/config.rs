@@ -1,5 +1,6 @@
-//! The recent-projects list, persisted as JSON in the app's config folder.
+//! The recent-projects list and the settings, persisted as JSON in the app's config folder.
 
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -34,4 +35,28 @@ pub fn push_recent(dir: &Path, project: &Path) -> io::Result<Vec<PathBuf>> {
     let json = serde_json::to_string_pretty(&list).map_err(io::Error::other)?;
     std::fs::write(dir.join(FILE_NAME), json)?;
     Ok(list)
+}
+
+const SETTINGS_FILE: &str = "settings.json";
+
+/// The user's saved choices, stored as `settings.json` next to `recent.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// A Shell install folder the user picked by hand; tried before the registry.
+    pub install_dir: Option<PathBuf>,
+}
+
+/// The saved settings. A missing or corrupt file gives the defaults.
+pub fn load_settings(dir: &Path) -> Settings {
+    std::fs::read_to_string(dir.join(SETTINGS_FILE))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_settings(dir: &Path, settings: &Settings) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let json = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
+    std::fs::write(dir.join(SETTINGS_FILE), json)
 }

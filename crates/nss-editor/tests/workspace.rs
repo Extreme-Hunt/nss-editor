@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use nss_editor::config::{load_recent, push_recent};
 use nss_editor::document::EditKind;
-use nss_editor::recent::{load_recent, push_recent};
 use nss_editor::watcher::{Watcher, watch_dirs};
 use nss_editor::workspace::{ConflictKind, FsChange, Resolution, Workspace};
 use nss_model::AstNode;
