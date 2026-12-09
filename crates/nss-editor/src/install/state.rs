@@ -18,9 +18,10 @@ pub fn entry_state(path: &Path) -> EntryState {
         return EntryState::Missing;
     };
     let ft = meta.file_type();
-    if ft.is_symlink()
-        && let Ok(target) = std::fs::read_link(path)
-    {
+    if ft.is_symlink() {
+        // A link whose target can't be read (an unknown reparse tag) is still a link: Apply
+        // must unlink it, never move it to a backup as if it were a real entry.
+        let target = std::fs::read_link(path).unwrap_or_default();
         #[cfg(windows)]
         let dir = std::os::windows::fs::FileTypeExt::is_symlink_dir(&ft);
         #[cfg(not(windows))]
@@ -79,7 +80,41 @@ pub fn active_project(install: &Install) -> Option<PathBuf> {
         return file.parent().map(Path::to_path_buf);
     }
     match entry_state(&install.dir.join("shell.nss")) {
-        EntryState::Link { target, .. } => target.parent().map(Path::to_path_buf),
+        EntryState::Link { target, .. } => project_of(&install.dir, &target),
         _ => None,
+    }
+}
+
+/// The folder of the file a link at `link_dir` points to. `read_link` returns a relative
+/// target as stored, relative to the folder holding the link.
+fn project_of(link_dir: &Path, target: &Path) -> Option<PathBuf> {
+    link_dir
+        .join(target)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_link_targets_resolve_against_the_install() {
+        let inst = Path::new(r"C:\inst");
+        assert_eq!(
+            project_of(inst, Path::new(r"..\proj\shell.nss")),
+            Some(PathBuf::from(r"C:\inst\..\proj"))
+        );
+        // A bare name lives next to the link.
+        assert_eq!(
+            project_of(inst, Path::new("shell.nss")),
+            Some(PathBuf::from(r"C:\inst"))
+        );
+        // An absolute target is taken as is.
+        assert_eq!(
+            project_of(inst, Path::new(r"D:\p\shell.nss")),
+            Some(PathBuf::from(r"D:\p"))
+        );
     }
 }

@@ -91,22 +91,29 @@ fn config_override(reg: &dyn RegRead) -> Option<PathBuf> {
     .into_iter()
     .find_map(|(root, key)| reg.string(root, key, "config").filter(|s| !s.is_empty()))
     .map(PathBuf::from)
+    .filter(|p| p.is_absolute())
 }
 
 /// The install folder: the manual setting, then the registered `shell.dll`'s folder, then the
 /// default location. A folder counts only when it holds `shell.dll`.
 pub fn detect(settings: &Settings, reg: &dyn RegRead) -> Option<Install> {
+    detect_in(settings, reg, Path::new(DEFAULT_DIR))
+}
+
+/// [`detect`] with the default location given, so tests never depend on the machine's.
+/// Only absolute folders count: a relative one would depend on the working directory.
+pub fn detect_in(settings: &Settings, reg: &dyn RegRead, default_dir: &Path) -> Option<Install> {
     let registered = reg
         .string(RegRoot::Hkcr, CLSID_KEY, "")
         .and_then(|dll| Path::new(&dll).parent().map(Path::to_path_buf));
     let (dir, found_by) = [
         (settings.install_dir.clone(), FoundBy::Manual),
         (registered, FoundBy::Registry),
-        (Some(PathBuf::from(DEFAULT_DIR)), FoundBy::Default),
+        (Some(default_dir.to_path_buf()), FoundBy::Default),
     ]
     .into_iter()
     .filter_map(|(dir, by)| Some((dir?, by)))
-    .find(|(dir, _)| is_install(dir))?;
+    .find(|(dir, _)| dir.is_absolute() && is_install(dir))?;
     Some(Install {
         dir,
         found_by,

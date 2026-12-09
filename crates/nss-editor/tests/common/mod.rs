@@ -183,6 +183,18 @@ pub fn can_symlink(dir: &Path) -> bool {
     made
 }
 
+/// Creates a directory junction at `link` to `target` (no privilege needed). Only for
+/// tempdirs. Returns whether it worked.
+#[cfg(windows)]
+pub fn make_junction(target: &Path, link: &Path) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 /// Creates a symlink at `link` to `target` (a directory link when `dir`). Only for tempdirs.
 pub fn make_link(target: &Path, link: &Path, dir: bool) {
     #[cfg(windows)]

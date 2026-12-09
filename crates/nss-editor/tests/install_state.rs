@@ -3,7 +3,7 @@ mod common;
 use common::{can_symlink, make_link};
 use nss_editor::config::Settings;
 use nss_editor::install::{
-    EntryState, FakeReg, FoundBy, Install, RegRoot, active_project, detect, entry_state,
+    EntryState, FakeReg, FoundBy, Install, RegRoot, active_project, detect, detect_in, entry_state,
     managed_names,
 };
 use std::path::{Path, PathBuf};
@@ -30,37 +30,93 @@ fn registry_pointing_at(dir: &Path) -> FakeReg {
     reg
 }
 
+fn settings_with(dir: &Path) -> Settings {
+    Settings {
+        install_dir: Some(dir.to_path_buf()),
+    }
+}
+
+/// Every case uses tempdirs, including the "default" location.
 #[test]
 fn detect_order() {
     let td = tempfile::tempdir().unwrap();
     let manual = install_dir(td.path(), "manual", true);
     let registry = install_dir(td.path(), "registry", true);
-    let reg = registry_pointing_at(&registry);
-    let settings = Settings {
-        install_dir: Some(manual.clone()),
-    };
-
-    let found = detect(&settings, &reg).unwrap();
-    assert_eq!((found.dir, found.found_by), (manual, FoundBy::Manual));
-
-    let found = detect(&Settings::default(), &reg).unwrap();
-    assert_eq!(
-        (found.dir, found.found_by),
-        (registry.clone(), FoundBy::Registry)
-    );
-
-    // A manual folder without shell.dll is skipped in favor of the registry one.
+    let default = install_dir(td.path(), "default", true);
     let no_dll = install_dir(td.path(), "no-dll", false);
-    let settings = Settings {
-        install_dir: Some(no_dll.clone()),
-    };
-    let found = detect(&settings, &reg).unwrap();
-    assert_eq!((found.dir, found.found_by), (registry, FoundBy::Registry));
+    let found =
+        |s: &Settings, r: &FakeReg, d: &Path| detect_in(s, r, d).map(|i| (i.dir, i.found_by));
 
-    // A registry folder without shell.dll is skipped too; only the default location is left,
-    // and that one is the machine's own.
-    let found = detect(&settings, &registry_pointing_at(&no_dll));
-    assert!(found.is_none_or(|i| i.found_by == FoundBy::Default));
+    let reg = registry_pointing_at(&registry);
+    assert_eq!(
+        found(&settings_with(&manual), &reg, &default),
+        Some((manual.clone(), FoundBy::Manual))
+    );
+    assert_eq!(
+        found(&Settings::default(), &reg, &default),
+        Some((registry.clone(), FoundBy::Registry))
+    );
+    assert_eq!(
+        found(&Settings::default(), &FakeReg::default(), &default),
+        Some((default.clone(), FoundBy::Default))
+    );
+    // A manual folder without shell.dll is skipped in favor of the registry one.
+    assert_eq!(
+        found(&settings_with(&no_dll), &reg, &default),
+        Some((registry, FoundBy::Registry))
+    );
+    // A registry folder without shell.dll is skipped in favor of the default.
+    assert_eq!(
+        found(
+            &Settings::default(),
+            &registry_pointing_at(&no_dll),
+            &default
+        ),
+        Some((default, FoundBy::Default))
+    );
+    // Nothing valid anywhere.
+    assert_eq!(
+        found(
+            &settings_with(&no_dll),
+            &registry_pointing_at(&no_dll),
+            &no_dll
+        ),
+        None
+    );
+}
+
+#[test]
+fn relative_candidates_and_override_are_ignored() {
+    let td = tempfile::tempdir().unwrap();
+    let default = install_dir(td.path(), "default", true);
+    // A relative registry value has a relative parent; a relative manual folder too.
+    let mut reg = FakeReg::default();
+    reg.set(RegRoot::Hkcr, CLSID_KEY, "", "shell.dll");
+    let relative = Settings {
+        install_dir: Some(PathBuf::from("rel")),
+    };
+    let found = detect_in(&relative, &reg, &default).unwrap();
+    assert_eq!(found.found_by, FoundBy::Default);
+
+    reg.set(
+        RegRoot::Hklm,
+        r"SOFTWARE\Nilesoft\Shell",
+        "config",
+        r"rel\shell.nss",
+    );
+    assert_eq!(
+        detect_in(&relative, &reg, &default)
+            .unwrap()
+            .config_override,
+        None
+    );
+    reg.set(RegRoot::Hklm, r"SOFTWARE\Nilesoft\Shell", "config", "");
+    assert_eq!(
+        detect_in(&relative, &reg, &default)
+            .unwrap()
+            .config_override,
+        None
+    );
 }
 
 #[test]
@@ -196,6 +252,80 @@ fn active_project_follows_shell_nss_link() {
     std::fs::write(project.join("shell.nss"), "x").unwrap();
     make_link(&project.join("shell.nss"), &inst.join("shell.nss"), false);
     assert_eq!(active_project(&make(None)), Some(project));
+}
+
+/// Directory junctions need no privilege, so these run everywhere on Windows.
+#[cfg(windows)]
+mod junctions {
+    use super::*;
+    use common::make_junction;
+
+    #[test]
+    fn entry_state_of_junctions() {
+        let td = tempfile::tempdir().unwrap();
+        let target = td.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let live = td.path().join("live");
+        assert!(make_junction(&target, &live));
+        match entry_state(&live) {
+            EntryState::Link { target: t, dir } => {
+                assert!(dir);
+                assert!(t.ends_with("target"), "{t:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Reading never follows or touches the target.
+        assert!(target.is_dir());
+
+        // Dangling: the target is gone, the junction is still a link.
+        let gone = td.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let dangling = td.path().join("dangling");
+        assert!(make_junction(&gone, &dangling));
+        std::fs::remove_dir(&gone).unwrap();
+        assert!(matches!(
+            entry_state(&dangling),
+            EntryState::Link { dir: true, .. }
+        ));
+    }
+
+    #[test]
+    fn managed_names_lists_install_junctions() {
+        let td = tempfile::tempdir().unwrap();
+        let project = td.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let inst = install_dir(td.path(), "inst", true);
+        let gone = td.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        assert!(make_junction(&gone, &inst.join("old")));
+        std::fs::remove_dir(&gone).unwrap();
+        // A real folder in the install is not a link, so the project does not own it.
+        std::fs::create_dir(inst.join("real")).unwrap();
+        assert_eq!(
+            managed_names(&project, &inst),
+            ["imports", "old", "scripts", "shell.nss", "themes"]
+        );
+    }
+
+    #[test]
+    fn active_project_resolves_a_link_target_from_the_install() {
+        // A junction can only point at a folder, but it still exercises the link branch of
+        // active_project end to end: the answer is the parent of the (absolute) target.
+        let td = tempfile::tempdir().unwrap();
+        let inst = install_dir(td.path(), "inst", true);
+        let project = td.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        assert!(make_junction(&project, &inst.join("shell.nss")));
+        let install = Install {
+            dir: inst,
+            found_by: FoundBy::Manual,
+            config_override: None,
+        };
+        assert_eq!(
+            active_project(&install).map(|p| p.canonicalize().unwrap()),
+            Some(td.path().canonicalize().unwrap())
+        );
+    }
 }
 
 /// Read only: looks at this machine's registry and folder.
