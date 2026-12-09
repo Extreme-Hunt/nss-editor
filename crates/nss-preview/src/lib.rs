@@ -22,5 +22,6 @@ pub use theme::{
     TipStyle, View, metrics, resolve_theme,
 };
 pub use tree::{
-    Explain, Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState, explain,
+    Explain, FieldValue, Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState,
+    explain, field_value,
 };

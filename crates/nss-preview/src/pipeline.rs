@@ -12,7 +12,9 @@ use nss_eval::{
     Context, EvalError, Evaluator, Rgba, Scenario, ScenarioCtx, System, Target, ThisItem, Value,
 };
 use nss_model::project::Project;
-use nss_model::{AstNode, Entry, LiteralValue, PropValue, Root, literal_value, walk_entries};
+use nss_model::{
+    AstNode, Entry, LiteralValue, PropValue, Root, VarDecl, literal_value, walk_entries,
+};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextRange;
 use std::cell::RefCell;
@@ -217,11 +219,29 @@ struct B {
 
 /// Where a node sits, for `this.pos`, `this.count`, `this.level` and `this.parent`.
 #[derive(Clone)]
-struct Info {
-    pos: usize,
-    count: usize,
-    level: u32,
-    parent_title: Option<String>,
+pub(crate) struct Info {
+    pub(crate) pos: usize,
+    pub(crate) count: usize,
+    pub(crate) level: u32,
+    pub(crate) parent_title: Option<String>,
+}
+
+/// The `this` an entry's expressions see.
+pub(crate) fn this_item(n: &MenuNode, info: &Info) -> ThisItem {
+    ThisItem {
+        id: n.sys_id.clone(),
+        title: n.title.clone(),
+        kind: match n.kind {
+            NodeKind::Item => 0,
+            NodeKind::Menu => 1,
+            NodeKind::Separator => 2,
+        },
+        pos: i32::try_from(info.pos).unwrap_or(i32::MAX),
+        count: info.count,
+        level: info.level,
+        parent_title: info.parent_title.clone(),
+        sys: n.source.is_none(),
+    }
 }
 
 /// A property as written.
@@ -465,20 +485,7 @@ impl<'a> Builder<'a> {
     }
 
     fn set_this(&self, n: &MenuNode, info: &Info) {
-        *self.ctx.this.borrow_mut() = Some(ThisItem {
-            id: n.sys_id.clone(),
-            title: n.title.clone(),
-            kind: match n.kind {
-                NodeKind::Item => 0,
-                NodeKind::Menu => 1,
-                NodeKind::Separator => 2,
-            },
-            pos: i32::try_from(info.pos).unwrap_or(i32::MAX),
-            count: info.count,
-            level: info.level,
-            parent_title: info.parent_title.clone(),
-            sys: n.source.is_none(),
-        });
+        *self.ctx.this.borrow_mut() = Some(this_item(n, info));
     }
 
     fn clear_this(&self) {
@@ -544,7 +551,7 @@ impl<'a> Builder<'a> {
 
     fn declare_var(&mut self, entry: &Entry, saved: &mut Saved) {
         let Entry::VarDecl(v) = entry else { return };
-        let value = v.value().map_or(Value::Null, |n| self.ev.eval(&n).value);
+        let value = var_value(&mut self.ev, v);
         self.declare(saved, &v.name(), value);
     }
 
@@ -1605,4 +1612,61 @@ pub(crate) fn eval_image_decl(
     }
     let out = ev.eval(node);
     (out.undetermined.is_none() && out.value != Value::Null).then_some(out.value)
+}
+
+/// The value a `$name = expr` declaration gives (`$name =` is null).
+fn var_value(ev: &mut Evaluator, v: &VarDecl) -> Value {
+    v.value().map_or(Value::Null, |n| ev.eval(&n).value)
+}
+
+/// The `$vars` the pipeline has declared when it reaches the entry that holds `expr`: for each
+/// enclosing menu, outermost first, the declarations written before the entry. Top-level
+/// variables are the globals and are not included.
+fn scoped_vars(expr: &SyntaxNode) -> Vec<VarDecl> {
+    let mut groups: Vec<Vec<VarDecl>> = Vec::new();
+    for a in expr.ancestors() {
+        if Entry::cast(a.clone()).is_none() {
+            continue;
+        }
+        let Some(parent) = a.parent() else { continue };
+        if !parent.ancestors().any(|p| p.kind() == SyntaxKind::MENU) {
+            continue;
+        }
+        groups.push(
+            parent
+                .children()
+                .take_while(|c| *c != a)
+                .filter_map(|c| match Entry::cast(c) {
+                    Some(Entry::VarDecl(v)) => Some(v),
+                    _ => None,
+                })
+                .collect(),
+        );
+    }
+    groups.into_iter().rev().flatten().collect()
+}
+
+/// Evaluates `expr` as the pipeline would for its entry: `globals` and the menu-scoped variables
+/// declared before the entry, with `this` as given. Under the per-expression caps only.
+pub(crate) fn eval_field(
+    expr: &SyntaxNode,
+    globals: &[(String, Value)],
+    loc: &HashMap<String, String>,
+    env: &PreviewEnv,
+    this: Option<ThisItem>,
+) -> nss_eval::Outcome {
+    let ctx = PreviewCtx {
+        env,
+        loc,
+        this: RefCell::new(this),
+    };
+    let mut ev = Evaluator::new(&ctx);
+    for (name, value) in globals {
+        ev.set_var(name, value.clone());
+    }
+    for v in scoped_vars(expr) {
+        let value = var_value(&mut ev, &v);
+        ev.set_var(&v.name(), value);
+    }
+    ev.eval(expr)
 }

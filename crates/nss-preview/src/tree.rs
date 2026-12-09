@@ -1,7 +1,9 @@
 //! The simulated menu: what [`crate::build_menu`] returns.
 
-use crate::pipeline::{GlobalDecl, PreviewEnv, eval_global_vars, eval_image_decl};
-use nss_eval::{Rgba, Value};
+use crate::pipeline::{
+    GlobalDecl, Info, PreviewEnv, eval_field, eval_global_vars, eval_image_decl, this_item,
+};
+use nss_eval::{Rgba, ThisItem, Value};
 use nss_syntax::SyntaxNode;
 use rowan::TextRange;
 use std::cell::RefCell;
@@ -254,13 +256,8 @@ impl MenuTree {
         }
     }
 
-    /// The value of the project's `@name` image declaration, evaluated on first use and memoised
-    /// per `env` (`theme_dark` and `image_colors`; the memo is dropped when they change).
-    /// `None` for an unknown name, or when the declaration is undetermined, hits an evaluation
-    /// cap, or yields nothing.
-    pub fn image_decl(&self, name: &str, env: &PreviewEnv) -> Option<Value> {
-        let key = name.to_lowercase().replace(' ', "_");
-        let (_, node) = self.image_decls.get(&key)?;
+    /// The memo, dropped first when `env`'s theme inputs differ from the ones it was filled for.
+    fn memo_for(&self, env: &PreviewEnv) -> std::cell::RefMut<'_, ImageMemo> {
         let want = EnvKey {
             theme_dark: env.theme_dark,
             image_colors: env.image_colors,
@@ -272,6 +269,25 @@ impl MenuTree {
                 ..ImageMemo::default()
             };
         }
+        memo
+    }
+
+    /// The evaluated top-level variables, from the memo the image declarations share.
+    fn global_vars(&self, env: &PreviewEnv) -> Vec<(String, Value)> {
+        self.memo_for(env)
+            .vars
+            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env))
+            .clone()
+    }
+
+    /// The value of the project's `@name` image declaration, evaluated on first use and memoised
+    /// per `env` (`theme_dark` and `image_colors`; the memo is dropped when they change).
+    /// `None` for an unknown name, or when the declaration is undetermined, hits an evaluation
+    /// cap, or yields nothing.
+    pub fn image_decl(&self, name: &str, env: &PreviewEnv) -> Option<Value> {
+        let key = name.to_lowercase().replace(' ', "_");
+        let (_, node) = self.image_decls.get(&key)?;
+        let mut memo = self.memo_for(env);
         if let Some(hit) = memo.values.get(&key) {
             return hit.clone();
         }
@@ -311,5 +327,111 @@ impl PartialEq for MenuTree {
             && decls(self) == decls(other)
             && globals(self) == globals(other)
             && self.loc == other.loc
+    }
+}
+
+/// What a property evaluates to in its entry's context, for the inspector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldValue {
+    Yes,
+    No,
+    Text(String),
+    CantEvaluate(String),
+    /// The expression calls something with side effects, which the preview skips.
+    SideEffect,
+}
+
+const TEXT_CAP: usize = 200;
+
+fn capped(text: String) -> String {
+    match text.char_indices().nth(TEXT_CAP) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text,
+    }
+}
+
+/// Maps a string the pipeline wrote to `evaluated`.
+fn recorded(evaluated: &[(String, String)], name: &str) -> Option<FieldValue> {
+    let (_, text) = evaluated.iter().find(|(k, _)| k == name)?;
+    Some(if text == "✓" {
+        FieldValue::Yes
+    } else if text.starts_with('✗') {
+        FieldValue::No
+    } else if text == "side effect skipped" {
+        FieldValue::SideEffect
+    } else if let Some(r) = text.strip_prefix("can't evaluate: ") {
+        FieldValue::CantEvaluate(r.to_string())
+    } else {
+        FieldValue::Text(text.clone())
+    })
+}
+
+/// The shown node at `source`, with where it sits (for `this`).
+fn find_shown<'t>(
+    nodes: &'t [MenuNode],
+    source: &SourceRef,
+    level: u32,
+    parent: Option<&'t MenuNode>,
+) -> Option<(&'t MenuNode, Info)> {
+    for (i, n) in nodes.iter().enumerate() {
+        if n.source.as_ref().is_some_and(|s| is_entry(s, source)) {
+            let info = Info {
+                pos: i,
+                count: n.children.len(),
+                level,
+                parent_title: parent.map(|p| p.title.clone()),
+            };
+            return Some((n, info));
+        }
+        if let Some(hit) = find_shown(&n.children, source, level + 1, Some(n)) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// What property `name` (canonical) of the entry at `source` evaluates to; `expr` is its value
+/// expression. A filter the pipeline already evaluated (`where`, `vis`, `checked`, `find`) is
+/// read back from the tree; anything else is evaluated once, with the scenario, the entry's
+/// `this` when it is shown, and the variables the pipeline gave that entry (the globals and the
+/// `$vars` of enclosing menus written before it; globals only when the scope cannot be read).
+/// Never executes anything.
+pub fn field_value(
+    tree: &MenuTree,
+    env: &PreviewEnv,
+    source: &SourceRef,
+    name: &str,
+    expr: &SyntaxNode,
+) -> FieldValue {
+    let shown = find_shown(&tree.root, source, 0, None);
+    let evaluated = match &shown {
+        Some((n, _)) => Some(&n.evaluated),
+        None => tree
+            .hidden
+            .iter()
+            .find(|h| h.sys_id.is_none() && is_entry(&h.source, source))
+            .map(|h| &h.evaluated)
+            .or_else(|| {
+                tree.rules
+                    .iter()
+                    .find(|r| is_entry(&r.source, source))
+                    .map(|r| &r.evaluated)
+            }),
+    };
+    if let Some(v) = evaluated.and_then(|e| recorded(e, name)) {
+        return v;
+    }
+    let this: Option<ThisItem> = shown.map(|(n, info)| this_item(n, &info));
+    let out = eval_field(expr, &tree.global_vars(env), &tree.loc, env, this);
+    if out.side_effect {
+        FieldValue::SideEffect
+    } else if let Some(r) = out.undetermined {
+        FieldValue::CantEvaluate(r)
+    } else {
+        match out.value {
+            Value::Bool(true) => FieldValue::Yes,
+            Value::Bool(false) => FieldValue::No,
+            v => FieldValue::Text(capped(v.to_text())),
+        }
     }
 }
