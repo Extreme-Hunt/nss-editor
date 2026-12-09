@@ -209,3 +209,14 @@ fn very_long_back_chain_does_not_overflow() {
     assert!(!f.matches(&Target::File));
     let _ = TypeFilter::parse(&format!("{}x", "x.back".repeat(100_000)));
 }
+
+#[test]
+fn quoted_phrase_find_matches() {
+    let p = FindPattern::parse("\"task manager\"");
+    assert!(p.matches("Task Manager"));
+    assert!(p.matches("Open task manager"));
+    assert!(p.matches("&Task &Manager"));
+    assert!(!p.matches("Task"));
+    assert!(!p.matches("manager tasks"));
+    assert!(!p.matches("Manager Task"));
+}

@@ -384,3 +384,22 @@ fn save_scenario_never_overwrites_a_broken_file() {
     assert_eq!(error, None);
     assert!(list.iter().any(|s| s.name == "File"));
 }
+
+#[test]
+fn harness_builds_have_no_wall_clock_budget() {
+    // Each `where` runs to its own cap; 60 of them outlast the real 250 ms build budget, so a
+    // build with that budget would mark the late items "preview time budget".
+    let shell: String = (0..60)
+        .map(|i| format!("item(title='i{i}' where=for(n=0, 1, n+=1))\n"))
+        .collect();
+    let (_td, harness) = project(&[("shell.nss", shell.as_bytes())]);
+    let tree = harness.state().preview().tree.as_ref().expect("a tree");
+    let reasons: Vec<&String> = tree
+        .root
+        .iter()
+        .flat_map(|n| &n.undetermined)
+        .filter(|r| r.contains("preview time budget"))
+        .collect();
+    assert!(reasons.is_empty(), "{reasons:?}");
+    assert_eq!(tree.root.iter().filter(|n| n.source.is_some()).count(), 60);
+}

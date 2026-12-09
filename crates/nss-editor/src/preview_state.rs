@@ -11,8 +11,8 @@ use nss_eval::{MemoSystem, Scenario, System, Value, load_scenarios, save_scenari
 use nss_model::flatten_project;
 use nss_model::literal::{LiteralValue, literal_value};
 use nss_preview::{
-    DrawList, Explain, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, ResolvedTheme,
-    build_menu, resolve_theme,
+    BUILD_BUDGET, DrawList, Explain, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv,
+    ResolvedTheme, build_menu_with_budget, resolve_theme,
 };
 
 use crate::app::Selection;
@@ -46,6 +46,8 @@ pub struct PreviewState {
     dirty: bool,
     /// Built while the font index was still loading (font checks answered false).
     provisional: bool,
+    /// The overall time budget of one build; `None` is unlimited.
+    budget: Option<Duration>,
     /// `settings.showdelay` of the last build.
     pub(crate) show_delay: Duration,
     /// When `hover` last changed, and whether its open chain has been applied.
@@ -154,6 +156,7 @@ impl PreviewState {
             load_error,
             dirty: true,
             provisional: false,
+            budget: Some(BUILD_BUDGET),
             show_delay: DEFAULT_SHOW_DELAY,
             hover_since: None,
             hover_applied: false,
@@ -261,6 +264,15 @@ impl PreviewState {
         self.dirty = true;
     }
 
+    pub fn build_budget(&self) -> Option<Duration> {
+        self.budget
+    }
+
+    /// The overall time budget of one build; `None` is unlimited.
+    pub fn set_build_budget(&mut self, budget: Option<Duration>) {
+        self.budget = budget;
+    }
+
     pub fn is_provisional(&self) -> bool {
         self.provisional
     }
@@ -276,6 +288,7 @@ impl PreviewState {
         let started = Instant::now();
         let project = ws.preview_project();
         let scenario = self.scenario().clone();
+        let budget = self.budget;
         // One build asks the real system each distinct question once.
         let memo = MemoSystem::new(system);
         let system: &dyn System = &memo;
@@ -287,7 +300,7 @@ impl PreviewState {
                 theme_dark: theme.dark,
                 image_colors: theme.image_colors,
             };
-            (theme, build_menu(&project, &env))
+            (theme, build_menu_with_budget(&project, &env, budget))
         }));
         self.build_time = started.elapsed();
         let Ok((theme, tree)) = built else {
@@ -348,6 +361,15 @@ impl PreviewState {
 
     pub(crate) fn set_provisional(&mut self, provisional: bool) {
         self.provisional = provisional;
+    }
+
+    /// Says (once, even when the build failed and kept the previous notes) that the font list is
+    /// still loading. It goes with the next successful build, which replaces the notes.
+    pub fn note_fonts_pending(&mut self) {
+        let note = "the font list is still loading; font checks answer false for now";
+        if !self.notes.iter().any(|n| n == note) {
+            self.notes.push(note.into());
+        }
     }
 
     /// Adds a note (once) that survives rebuilds, e.g. a missing font.

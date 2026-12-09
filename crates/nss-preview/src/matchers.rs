@@ -104,8 +104,8 @@ enum Piece {
     Contains(String),
     /// Wildcard pattern matched against the whole title.
     Glob(Vec<char>),
-    /// Whole-word match.
-    Word(String),
+    /// Whole consecutive words (a quoted pattern; one word for `"pin"`).
+    Phrase(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +122,14 @@ pub struct FindPattern {
 
 fn clean(s: &str) -> String {
     s.replace('&', "").to_lowercase()
+}
+
+/// The alphanumeric runs of `s`, in order.
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn glob_match(pat: &[char], text: &[char]) -> bool {
@@ -168,7 +176,7 @@ impl FindPattern {
                     .and_then(|r| r.strip_suffix('"'))
                     .filter(|_| rest.len() >= 2);
                 let piece = if let Some(word) = quoted {
-                    Piece::Word(clean(word))
+                    Piece::Phrase(words(&clean(word)))
                 } else if rest.contains('*') {
                     Piece::Glob(clean(rest).chars().collect())
                 } else {
@@ -183,13 +191,14 @@ impl FindPattern {
     pub fn matches(&self, title: &str) -> bool {
         let title = clean(title);
         let chars: Vec<char> = title.chars().collect();
+        let title_words = words(&title);
         self.alts.iter().any(|alt| {
             let hit = match &alt.piece {
                 Piece::Contains(s) => title.contains(s.as_str()),
                 Piece::Glob(g) => glob_match(g, &chars),
-                Piece::Word(w) => title
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|word| word == w),
+                Piece::Phrase(p) => {
+                    !p.is_empty() && title_words.windows(p.len()).any(|w| w == p.as_slice())
+                }
             };
             hit != alt.negated
         })

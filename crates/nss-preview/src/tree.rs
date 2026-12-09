@@ -225,6 +225,8 @@ pub struct MenuTree {
     /// The top-level `$name = expr` declarations in file order, which image declarations can
     /// read (`@color3`). Kept unevaluated: they depend on the env (`theme.islight`).
     pub global_decls: Vec<GlobalDecl>,
+    /// The `loc.key` texts the global variables may read.
+    pub(crate) loc: HashMap<String, String>,
     pub(crate) memo: RefCell<ImageMemo>,
 }
 
@@ -275,8 +277,8 @@ impl MenuTree {
         }
         let vars = memo
             .vars
-            .get_or_insert_with(|| eval_global_vars(&self.global_decls, env));
-        let value = eval_image_decl(node, vars, env);
+            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env));
+        let value = eval_image_decl(node, vars, &self.loc, env);
         memo.values.insert(key, value.clone());
         value
     }
@@ -291,10 +293,23 @@ impl PartialEq for MenuTree {
                 .map(|(k, (f, n))| (k.clone(), f.clone(), n.text_range(), n.text().to_string()))
                 .collect::<Vec<_>>()
         };
+        let globals = |t: &MenuTree| {
+            t.global_decls
+                .iter()
+                .map(|(k, n)| {
+                    (
+                        k.clone(),
+                        n.as_ref().map(|n| (n.text_range(), n.text().to_string())),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         self.root == other.root
             && self.hidden == other.hidden
             && self.rules == other.rules
             && self.notes == other.notes
             && decls(self) == decls(other)
+            && globals(self) == globals(other)
+            && self.loc == other.loc
     }
 }

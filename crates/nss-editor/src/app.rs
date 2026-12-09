@@ -202,7 +202,9 @@ impl App {
                 Err(e) => self.status_error = Some(format!("Could not save the recent list: {e}")),
             }
         }
+        let budget = self.preview.build_budget();
         self.preview = PreviewState::new(Some(ws.root()));
+        self.preview.set_build_budget(budget);
         self.icons.clear();
         self.status_note = None;
         self.ws = Some(ws);
@@ -265,6 +267,13 @@ impl App {
         &self.preview
     }
 
+    /// Sets the overall time budget of preview builds; `None` is unlimited (tests, so a slow
+    /// machine never changes what a build decides).
+    pub fn set_build_budget(&mut self, budget: Option<Duration>) {
+        self.preview.set_build_budget(budget);
+        self.preview.invalidate();
+    }
+
     /// Evaluates the preview against `system` from now on (tests use a fake).
     pub fn set_system(&mut self, system: Box<dyn System>) {
         self.system = system;
@@ -309,9 +318,7 @@ impl App {
         }
         self.preview.set_provisional(fonts_pending);
         if fonts_pending {
-            self.preview
-                .notes
-                .push("the font list is still loading; font checks answer false for now".into());
+            self.preview.note_fonts_pending();
         } else if self.real_system && FontIndex::scan_failed() {
             self.preview
                 .add_note("the font scan failed; font checks answer false".into());

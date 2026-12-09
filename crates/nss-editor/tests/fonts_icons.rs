@@ -5,7 +5,7 @@ use nss_editor::fonts::{FontIndex, ensure_font, font_registered};
 use nss_editor::icons::IconCache;
 use nss_eval::{FakeSystem, IconRef, Rgba, Scenario, Value, builtin_scenarios};
 use nss_model::project::Project;
-use nss_preview::{IconSource, PreviewEnv, build_menu, icon_source, resolve_theme};
+use nss_preview::{IconSource, PreviewEnv, build_menu_with_budget, icon_source, resolve_theme};
 use std::path::Path;
 
 fn fonts_readable() -> bool {
@@ -94,7 +94,7 @@ fn declared_svg(name: &str) -> String {
         theme_dark: th.dark,
         image_colors: th.image_colors,
     };
-    let tree = build_menu(&project, &env);
+    let tree = build_menu_with_budget(&project, &env, None);
     let icon = Value::Icon(IconRef {
         name: name.into(),
         args: vec![],

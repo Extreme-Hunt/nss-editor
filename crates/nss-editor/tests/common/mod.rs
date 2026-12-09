@@ -34,6 +34,8 @@ pub fn copy_dir(from: &Path, to: &Path) {
 pub fn harness(root: &Path) -> H {
     let mut app = App::new(Some(root.to_path_buf()), None);
     app.set_system(Box::new(FakeSystem::new()));
+    // No wall-clock budget: what a build decides must not depend on the machine's speed.
+    app.set_build_budget(None);
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
         // A refresh now also rebuilds the preview (~100 ms in a debug build), so the frame

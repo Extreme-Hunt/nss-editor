@@ -726,3 +726,127 @@ fn paint_icon(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nss_preview::{Panel, resolve_theme};
+
+    fn theme() -> ResolvedTheme {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("shell.nss"), "").unwrap();
+        let project = nss_model::project::Project::open(td.path()).unwrap();
+        let scenario = nss_eval::builtin_scenarios().remove(0);
+        resolve_theme(&project, &scenario, &nss_eval::FakeSystem::new())
+    }
+
+    fn row(kind: NodeKind, state: VisState, rect: PRect, path: &[usize]) -> Row {
+        Row {
+            rect,
+            path: NodePath(path.to_vec()),
+            kind,
+            text: String::new(),
+            mnemonic: None,
+            keys: None,
+            icon: None,
+            icon_rect: Some(rect),
+            chevron: false,
+            check: 0,
+            state,
+            dashed: false,
+            side_effect: false,
+        }
+    }
+
+    fn r(x: f32, y: f32, w: f32, h: f32) -> PRect {
+        PRect { x, y, w, h }
+    }
+
+    fn panel(rect: PRect, rows: Vec<Row>) -> Panel {
+        Panel {
+            rect,
+            rows,
+            path: NodePath::default(),
+        }
+    }
+
+    #[test]
+    fn hit_row_skips_separators_and_prefers_topmost() {
+        let normal = |rect, path: &[usize]| row(NodeKind::Item, VisState::Normal, rect, path);
+        let root = panel(
+            r(0.0, 0.0, 100.0, 100.0),
+            vec![
+                normal(r(0.0, 0.0, 100.0, 20.0), &[0]),
+                row(
+                    NodeKind::Separator,
+                    VisState::Normal,
+                    r(0.0, 20.0, 100.0, 10.0),
+                    &[1],
+                ),
+                row(
+                    NodeKind::Item,
+                    VisState::Disabled,
+                    r(0.0, 30.0, 100.0, 20.0),
+                    &[2],
+                ),
+                normal(r(0.0, 50.0, 100.0, 20.0), &[3]),
+            ],
+        );
+        // Overlaps the root panel for x in 50..100.
+        let sub = panel(
+            r(50.0, 0.0, 100.0, 40.0),
+            vec![normal(r(50.0, 0.0, 100.0, 20.0), &[0, 0])],
+        );
+        let list = DrawList {
+            panels: vec![root, sub],
+            theme: theme(),
+        };
+        let hit = |x, y| hit_row(&list, Pos2::new(x, y)).map(|(pi, row)| (pi, row.path.0.clone()));
+        assert_eq!(hit(10.0, 10.0), Some((0, vec![0])), "root only");
+        assert_eq!(hit(60.0, 10.0), Some((1, vec![0, 0])), "topmost panel wins");
+        assert_eq!(hit(10.0, 25.0), None, "separator");
+        assert_eq!(hit(10.0, 35.0), None, "disabled row");
+        assert_eq!(hit(10.0, 55.0), Some((0, vec![3])));
+        // Under the submenu panel but on none of its rows: no fall-through to the root row.
+        assert_eq!(hit(60.0, 30.0), None);
+        assert_eq!(hit(500.0, 500.0), None, "outside every panel");
+    }
+
+    fn placed(root: PRect, sub: PRect, view: Rect) -> Panel {
+        let mut list = DrawList {
+            panels: vec![
+                panel(root, vec![]),
+                panel(
+                    sub,
+                    vec![row(NodeKind::Item, VisState::Normal, sub, &[0, 0])],
+                ),
+            ],
+            theme: theme(),
+        };
+        place(&mut list, view);
+        list.panels.remove(1)
+    }
+
+    #[test]
+    fn place_flips_and_clamps() {
+        let view = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(300.0, 200.0));
+        let sub = r(0.0, 0.0, 100.0, 50.0);
+        // Room on the right: opens there, overlapping the parent.
+        let p = placed(r(10.0, 0.0, 100.0, 50.0), sub, view);
+        assert_eq!(p.rect.x, 10.0 + 100.0 - SUBMENU_OVERLAP);
+        // No room on the right: flips to the left of the parent.
+        let p = placed(r(150.0, 0.0, 100.0, 50.0), sub, view);
+        assert_eq!(p.rect.x, 150.0 - 100.0 + SUBMENU_OVERLAP);
+        // Room on neither side: clamped inside the view.
+        let narrow = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(120.0, 200.0));
+        let p = placed(r(10.0, 0.0, 100.0, 50.0), sub, narrow);
+        assert_eq!(p.rect.x, 20.0);
+        // Running off the bottom: moves up, and its rows and icons move with it.
+        let low = r(0.0, 180.0, 100.0, 50.0);
+        let p = placed(r(10.0, 0.0, 100.0, 50.0), low, view);
+        assert_eq!(p.rect.y, 150.0);
+        assert_eq!(p.rows[0].rect.y, 150.0);
+        assert_eq!(p.rows[0].icon_rect.unwrap().y, 150.0);
+        assert_eq!(p.rows[0].rect.x, p.rect.x);
+    }
+}

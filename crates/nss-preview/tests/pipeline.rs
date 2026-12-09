@@ -1,8 +1,10 @@
 use nss_eval::{FakeSystem, Keys, Rgba, Scenario, builtin_scenarios};
 use nss_model::project::Project;
-use nss_preview::{MenuNode, MenuTree, NodeKind, PreviewEnv, VisState, build_menu};
+use nss_preview::{
+    BUILD_BUDGET, MenuNode, MenuTree, NodeKind, PreviewEnv, VisState, build_menu_with_budget,
+};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const COLORS: [Rgba; 3] = [
     Rgba {
@@ -33,6 +35,11 @@ fn scenario(name: &str) -> Scenario {
 }
 
 fn build_with(project: &Project, sc: &Scenario) -> MenuTree {
+    build_with_budget(project, sc, None)
+}
+
+/// `None` is no wall-clock budget, so results never depend on how fast the machine is.
+fn build_with_budget(project: &Project, sc: &Scenario, budget: Option<Duration>) -> MenuTree {
     let system = FakeSystem::new().with_folder("bin", r"C:\Windows\System32");
     let env = PreviewEnv {
         scenario: sc,
@@ -40,7 +47,7 @@ fn build_with(project: &Project, sc: &Scenario) -> MenuTree {
         theme_dark: false,
         image_colors: COLORS,
     };
-    build_menu(project, &env)
+    build_menu_with_budget(project, &env, budget)
 }
 
 fn tmp_project(shell: &str, extra: &[(&str, &str)]) -> (tempfile::TempDir, Project) {
@@ -566,7 +573,7 @@ fn one_build_has_an_overall_time_budget() {
         .collect();
     let (_td, project) = tmp_project(&shell, &[]);
     let started = Instant::now();
-    let t = build_with(&project, &scenario("File"));
+    let t = build_with_budget(&project, &scenario("File"), Some(BUILD_BUDGET));
     let took = started.elapsed();
     assert!(took.as_secs_f64() < 1.0, "took {took:?}");
     // Every item is shown (undetermined never hides), and the late ones ran out of budget.
@@ -732,4 +739,35 @@ fn undecidable_rules_and_non_literal_types_leave_notes() {
         "{:?}",
         t.notes
     );
+}
+
+#[test]
+fn menu_tree_eq_sees_global_decls() {
+    // The same folder both times, so only the variable differs.
+    let (td, project) = tmp_project("$x = 1\nitem(title='a')", &[]);
+    let a = build_with(&project, &scenario("File"));
+    let same = build_with(&project, &scenario("File"));
+    std::fs::write(td.path().join("shell.nss"), "$x = 2\nitem(title='a')").unwrap();
+    let b = build_with(&Project::open(td.path()).unwrap(), &scenario("File"));
+    assert_eq!(a, same);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn global_vars_see_loc() {
+    let (_td, project) = tmp_project(
+        "lang{ foo='red' }\n$x = loc.foo\n@pic = $x\nitem(title='a')",
+        &[],
+    );
+    let sc = scenario("File");
+    let system = FakeSystem::new();
+    let env = PreviewEnv {
+        scenario: &sc,
+        system: &system,
+        theme_dark: false,
+        image_colors: COLORS,
+    };
+    let t = build_menu_with_budget(&project, &env, None);
+    let v = t.image_decl("pic", &env).expect("evaluates");
+    assert_eq!(v.to_text(), "red");
 }

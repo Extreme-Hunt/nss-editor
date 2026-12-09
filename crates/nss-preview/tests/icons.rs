@@ -1,7 +1,8 @@
 use nss_eval::{FakeSystem, IconRef, Rgba, Scenario, Value, builtin_scenarios};
 use nss_model::project::Project;
 use nss_preview::{
-    IconSource, PreviewEnv, build_menu, icon_source, resolve_theme, substitute_svg_colors,
+    IconSource, PreviewEnv, build_menu_with_budget, icon_source, resolve_theme,
+    substitute_svg_colors,
 };
 use std::path::Path;
 
@@ -167,7 +168,7 @@ fn image_decl_follows_the_env_it_is_given() {
         image_colors: colors,
     };
     let dark = env_for(true, th.image_colors);
-    let tree = build_menu(&project, &dark);
+    let tree = build_menu_with_budget(&project, &dark, None);
     let c3 = th.image_colors[2].to_hex().to_lowercase();
     // `$color3 = @if(theme.islight, image.color3, 'none')`.
     let in_dark = tree
@@ -227,7 +228,7 @@ fn project_icon_settings_is_declared_svg_with_theme_colors() {
         theme_dark: th.dark,
         image_colors: th.image_colors,
     };
-    let tree = build_menu(&project, &env);
+    let tree = build_menu_with_budget(&project, &env, None);
     let v = tree.image_decl("settings", &env).expect("declared");
     let got = icon_source(&icon("settings"), &mut |n| tree.image_decl(n, &env));
     let IconSource::Svg(svg) = got else {

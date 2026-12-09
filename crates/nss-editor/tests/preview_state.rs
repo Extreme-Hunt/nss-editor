@@ -72,6 +72,25 @@ fn a_panicking_build_keeps_the_previous_tree_and_says_so() {
 }
 
 #[test]
+fn font_note_is_not_duplicated() {
+    let (_td, ws) = open("item(title='a')");
+    let mut p = PreviewState::new(Some(ws.root()));
+    p.rebuild(&ws, &FakeSystem::new());
+    // Failed rebuilds keep the previous notes, so each one used to add the note again.
+    for _ in 0..2 {
+        p.invalidate();
+        p.rebuild(&ws, &Panicky);
+        p.note_fonts_pending();
+    }
+    let n = p
+        .notes
+        .iter()
+        .filter(|n| n.contains("font list is still loading"))
+        .count();
+    assert_eq!(n, 1, "{:?}", p.notes);
+}
+
+#[test]
 fn entries_inside_a_hidden_menu_are_greyed_in_the_outline() {
     let text = "menu(title='m' where=0)\n{\n\titem(title='c')\n}\nitem(title='d')";
     let (_td, ws) = open(text);

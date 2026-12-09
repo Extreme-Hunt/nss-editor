@@ -1498,8 +1498,19 @@ fn find_menu(root: &[B], name: &str) -> Option<Vec<usize>> {
 /// undetermined ("preview time budget"), so its entries are shown dashed, never hidden.
 pub const BUILD_BUDGET: Duration = Duration::from_millis(250);
 
-/// Builds the simulated menu for `env.scenario` from `project`'s in-memory text.
+/// Builds the simulated menu for `env.scenario` from `project`'s in-memory text, within
+/// [`BUILD_BUDGET`].
 pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
+    build_menu_with_budget(project, env, Some(BUILD_BUDGET))
+}
+
+/// [`build_menu`] with an explicit overall time budget. `None` is no overall deadline (the
+/// per-expression caps still apply), so the result does not depend on the machine's speed.
+pub fn build_menu_with_budget(
+    project: &Project,
+    env: &PreviewEnv,
+    budget: Option<Duration>,
+) -> MenuTree {
     let mut flat: Flat = Vec::new();
     walk_entries(project, &mut |file, entry, depth| {
         flat.push((file.to_path_buf(), entry.clone(), depth));
@@ -1521,7 +1532,7 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         next_uid: 0,
         next_seq: 0,
     };
-    b.ev.set_overall_deadline(Some(Instant::now() + BUILD_BUDGET));
+    b.ev.set_overall_deadline(budget.map(|d| Instant::now() + d));
 
     let (image_decls, global_decls) = b.globals(&flat);
     let decls = nest(&mut flat.into_iter().peekable(), 0);
@@ -1549,16 +1560,20 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
         notes: b.notes,
         image_decls,
         global_decls,
+        loc,
         ..MenuTree::default()
     }
 }
 
 /// Evaluates the top-level variables in file order under `env`.
-pub(crate) fn eval_global_vars(decls: &[GlobalDecl], env: &PreviewEnv) -> Vec<(String, Value)> {
-    let loc = HashMap::new();
+pub(crate) fn eval_global_vars(
+    decls: &[GlobalDecl],
+    loc: &HashMap<String, String>,
+    env: &PreviewEnv,
+) -> Vec<(String, Value)> {
     let ctx = PreviewCtx {
         env,
-        loc: &loc,
+        loc,
         this: RefCell::new(None),
     };
     let mut ev = Evaluator::new(&ctx);
@@ -1576,12 +1591,12 @@ pub(crate) fn eval_global_vars(decls: &[GlobalDecl], env: &PreviewEnv) -> Vec<(S
 pub(crate) fn eval_image_decl(
     node: &SyntaxNode,
     vars: &[(String, Value)],
+    loc: &HashMap<String, String>,
     env: &PreviewEnv,
 ) -> Option<Value> {
-    let loc = HashMap::new();
     let ctx = PreviewCtx {
         env,
-        loc: &loc,
+        loc,
         this: RefCell::new(None),
     };
     let mut ev = Evaluator::new(&ctx);
