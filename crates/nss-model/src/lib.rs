@@ -7,6 +7,7 @@ pub mod edit;
 pub mod edit_entries;
 pub mod flatten;
 pub mod form;
+pub mod format;
 pub mod image_raw;
 pub mod imports;
 pub mod keys;
