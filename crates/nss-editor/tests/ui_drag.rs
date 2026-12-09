@@ -165,15 +165,15 @@ fn first_child_row(harness: &H, menu: Rect) -> Rect {
         .expect("the submenu is open")
 }
 
-/// Drags the preview row `label` (in the root menu or the "Show more options" submenu) onto
-/// the top slot of the "Show more options" submenu.
+/// Drags the preview row `label` (in the root menu or the "More options" submenu) onto
+/// the top slot of the "More options" submenu.
 fn drag_to_top_of_show_more(harness: &mut H, label: &str) {
     harness
         .get_by_label("Preview")
-        .get_by_role_and_label(Role::MenuItem, "Show more options")
+        .get_by_role_and_label(Role::MenuItem, "More options")
         .scroll_to_me();
     harness.run();
-    let smo = preview_row(harness, "Show more options");
+    let smo = preview_row(harness, "More options");
     // Open the submenu, so its rows can be picked up too.
     pointer_to(harness, smo.center());
     let from = preview_row(harness, label);
@@ -196,7 +196,7 @@ fn preview_drag_into_show_more_options_sets_menu_pos() {
         after,
         before.replacen(
             "image=icon.run_with_powershell)",
-            "image=icon.run_with_powershell menu='Show more options' pos=top)",
+            "image=icon.run_with_powershell menu='More options' pos=top)",
             1
         )
     );
@@ -214,7 +214,7 @@ fn preview_drag_system_item_adds_modify_rule() {
     let before = text(&harness, &modify);
     drag_to_top_of_show_more(&mut harness, "Send to");
     let after = text(&harness, &modify);
-    let rule = "modify(find='\"send to\"' menu=\"Show more options\" pos=\"top\")";
+    let rule = "modify(find='\"send to\"' menu=\"More options\" pos=\"top\")";
     assert!(after.starts_with(&before), "only appended: {after:?}");
     assert!(after.ends_with(&format!("{rule}\n")), "{after:?}");
     assert_eq!(selected_text(&mut harness).as_deref(), Some(rule));

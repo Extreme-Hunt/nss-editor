@@ -3,7 +3,7 @@
 
 [[id]]
 name = "more_options"
-title = "Show more options"
+title = "More options"
 glyph = "E712"
 
 [[id]]
@@ -58,7 +58,7 @@ glyph = "E756"
 
 [[id]]
 name = "go_to"
-title = "Go to"
+title = "Go To"
 glyph = "E72A"
 
 [[id]]
@@ -310,6 +310,11 @@ glyph = "E77F"
 name = "undo"
 title = "Undo"
 glyph = "E7A7"
+
+[[id]]
+name = "paste_shortcut"
+title = "Paste shortcut"
+glyph = "E77F"
 
 [[id]]
 name = "open_in_terminal"

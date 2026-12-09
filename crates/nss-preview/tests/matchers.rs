@@ -17,9 +17,19 @@ fn walk(items: &[SysItem], out: &mut Vec<SysItem>) {
 
 #[test]
 fn system_items_ids_exist() {
-    for s in builtin_scenarios() {
-        let items = system_items(&s.target);
-        assert!(!items.is_empty(), "no items for {}", s.name);
+    for (s, build) in builtin_scenarios()
+        .into_iter()
+        .flat_map(|s| [(s.clone(), 19045), (s, 22631)])
+    {
+        let items = system_items(&s.target, build);
+        // Windows 11 gives Shell an empty classic taskbar menu.
+        let empty_ok = build >= 22000 && s.target == Target::Taskbar;
+        assert_eq!(
+            items.is_empty(),
+            empty_ok,
+            "items for {} on {build}",
+            s.name
+        );
         for i in &items {
             if i.sep {
                 continue;
@@ -33,7 +43,7 @@ fn system_items_ids_exist() {
         }
     }
     let mut all = Vec::new();
-    walk(&system_items(&Target::File), &mut all);
+    walk(&system_items(&Target::File, 22631), &mut all);
     assert!(
         all.iter()
             .any(|i| i.id.as_deref() == Some("send_to") && !i.sub.is_empty())
@@ -45,7 +55,7 @@ fn system_items_ids_exist() {
         Target::Taskbar,
         Target::RecycleBin,
     ] {
-        assert!(!system_items(&t).is_empty(), "{t:?}");
+        assert!(!system_items(&t, 19045).is_empty(), "{t:?}");
     }
 }
 

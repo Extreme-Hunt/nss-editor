@@ -203,8 +203,8 @@ fn preview_reorder_user_items_moves_source() {
         }
     );
 
-    // Terminal to just before "Go to": a move into goto.nss's root.
-    let go_to = path_of(&tree, "Go to").0[0];
+    // Terminal to just before "Go To": a move into goto.nss's root.
+    let go_to = path_of(&tree, "Go To").0[0];
     let plan = plan_drop(
         &project,
         &tree,
@@ -253,13 +253,13 @@ fn preview_into_system_menu_sets_placement() {
         &project,
         &tree,
         &Dragged::Entry(terminal.clone()),
-        &preview(&tree, "Show more options", 2),
+        &preview(&tree, "More options", 2),
     );
     assert_eq!(
         plan,
         DropPlan::SetPlacement {
             entry: terminal.clone(),
-            menu: set("Show more options"),
+            menu: set("More options"),
             pos: set("2"),
         }
     );
@@ -275,7 +275,7 @@ fn preview_into_system_menu_sets_placement() {
         plan,
         DropPlan::SetPlacement {
             entry: terminal,
-            menu: set("Show more options/Send to"),
+            menu: set("More options/Send to"),
             pos: set("top"),
         }
     );
@@ -382,14 +382,14 @@ fn system_item_new_modify_goes_to_modify_nss() {
         &project,
         &tree,
         &system(&tree, "Send to"),
-        &preview(&tree, "Show more options", 0),
+        &preview(&tree, "More options", 0),
     );
     assert_eq!(
         plan,
         DropPlan::NewModify {
             file: file(&project, "imports/modify.nss"),
             find: "\"send to\"".into(),
-            menu: set("Show more options"),
+            menu: set("More options"),
             pos: set("top"),
         }
     );
@@ -441,13 +441,13 @@ fn system_item_with_rule_edits_rule() {
         &project,
         &tree,
         &dragged,
-        &preview(&tree, "Show more options", 1),
+        &preview(&tree, "More options", 1),
     );
     assert_eq!(
         plan,
         DropPlan::EditRule {
             rule: rule.clone(),
-            menu: set("Show more options"),
+            menu: set("More options"),
             pos: set("1"),
         }
     );
@@ -557,7 +557,7 @@ fn refusals() {
             &project,
             &tree,
             &system(&tree, "Send to"),
-            &preview(&tree, "Show more options", index),
+            &preview(&tree, "More options", index),
         );
         assert!(refused(&plan), "{index}: {plan:?}");
     }
@@ -625,10 +625,10 @@ fn describe_names_the_rule() {
                 &project,
                 &tree,
                 &Dragged::Entry(source(&tree, "Terminal")),
-                &preview(&tree, "Show more options", 2),
+                &preview(&tree, "More options", 2),
             ),
             vec![
-                "menu='Show more options'",
+                "menu='More options'",
                 "pos=2",
                 "Terminal",
                 "imports/terminal.nss",
@@ -648,11 +648,11 @@ fn describe_names_the_rule() {
                 &project,
                 &tree,
                 &system(&tree, "Send to"),
-                &preview(&tree, "Show more options", 0),
+                &preview(&tree, "More options", 0),
             ),
             vec![
                 "modify(find='\"send to\"'",
-                "menu='Show more options'",
+                "menu='More options'",
                 "imports/modify.nss",
             ],
         ),

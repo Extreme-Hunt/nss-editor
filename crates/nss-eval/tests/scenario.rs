@@ -202,7 +202,7 @@ fn this_name_or_id_works_for_both_kinds_of_this() {
 
 #[test]
 fn ids_titles_and_icons() {
-    assert_eq!(val("File", "title.more_options"), s("Show more options"));
+    assert_eq!(val("File", "title.more_options"), s("More options"));
     assert_eq!(val("File", "id.copy_as_path.title"), s("Copy as path"));
     assert_eq!(val("File", "id.send_to"), Value::Id("send_to".into()));
     assert_eq!(
@@ -481,7 +481,7 @@ fn id_table_covers_the_required_ids() {
         assert!(!info.title.is_empty(), "{id}");
         assert!(info.glyph.is_some(), "{id}");
     }
-    assert_eq!(id_info("more_options").unwrap().title, "Show more options");
+    assert_eq!(id_info("more_options").unwrap().title, "More options");
 }
 
 fn with_build(build: u32, text: &str) -> Value {

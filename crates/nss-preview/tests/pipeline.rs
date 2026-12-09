@@ -226,7 +226,11 @@ fn pos_integer_indexof_and_sep() {
     assert_eq!(t.root[3].kind, NodeKind::Separator);
     let cut = names.iter().position(|n| *n == "Cut").unwrap();
     assert_eq!(names[cut + 1], "after cut");
-    assert_eq!(*names.last().unwrap(), "lost");
+    // indexof found nothing: the entry stays at the default position, after the first group
+    // of Windows items (Open ... Print, separator).
+    let print = names.iter().position(|n| *n == "Print").unwrap();
+    assert_eq!(t.root[print + 1].kind, NodeKind::Separator, "{names:?}");
+    assert_eq!(names[print + 2], "lost", "{names:?}");
 }
 
 #[test]
@@ -317,27 +321,20 @@ fn user_file_scenario() {
     let project = user_project();
     let t = build_with(&project, &scenario("File"));
     // The whole top level, written from a first run and checked by hand against the fixture.
-    // "" is a separator. System items come first, in Windows' order, minus what rules moved.
+    // "" is a separator. System items in Windows' order, minus what rules moved; the config's
+    // entries go after the first group of them (Open ... Print, separator).
     assert_eq!(
         titles(&t.root),
         [
             "Open",
             "Open with",
             "Edit",
-            // Separators whose neighbours (cast_to_device, share, give_access_to,
-            // restore_previous_versions) were hidden or moved away collapse to one (R10).
+            // The first group's separator (Print moved into More options).
             "",
-            "Cut",
-            "Copy",
-            "",
-            "Delete",
-            "Rename",
-            "",
-            "Properties",
-            // shell.nss: menu "Pin/Unpin", after the system items. modify.nss pin* rules fill it.
+            // shell.nss: menu "Pin/Unpin". modify.nss pin* rules fill it.
             "Pin/Unpin",
             // shell.nss: menu title.more_options. modify.nss moves send_to, share, ... into it.
-            "Show more options",
+            "More options",
             // terminal.nss: sep=sep.top
             "",
             "Terminal",
@@ -349,14 +346,24 @@ fn user_file_scenario() {
             // develop.nss: menu(title='&Develop' sep=sep.bottom).
             "&Develop",
             "",
-            // goto.nss: type='*', sel.count is 1; sep=sep.both merges with the separator above.
-            "Go to",
+            // goto.nss: type='*', sel.count is 1; sep=sep.both merges with the separator above
+            // and below. Separators whose neighbours (cast_to_device, share, give_access_to,
+            // restore_previous_versions) were hidden or moved away collapse to one (R10).
+            "Go To",
+            "",
+            "Cut",
+            "Copy",
+            "",
+            "Delete",
+            "Rename",
+            "",
+            "Properties",
         ]
     );
     let menu = |title: &str| t.root.iter().find(|n| n.title == title).unwrap();
 
     // modify.nss: this.id(id.send_to, id.share, ...) pos=1 menu=title.more_options.
-    let more = menu("Show more options");
+    let more = menu("More options");
     for moved in [
         "Send to",
         "Share",
@@ -446,7 +453,7 @@ fn user_taskbar_scenario() {
     // terminal.nss and goto.nss use type='*' and a where that is true on the taskbar.
     let top = titles(&t.root);
     assert!(
-        top.contains(&"Terminal") && top.contains(&"Go to"),
+        top.contains(&"Terminal") && top.contains(&"Go To"),
         "{top:?}"
     );
     // User items typed for files and folders stay out of the taskbar menu.
@@ -626,7 +633,7 @@ fn separator_cleanup_runs_on_the_final_tree() {
 #[test]
 fn taskbar_settings_menu_shows_with_dynamic_count() {
     let t = build_with(&user_project(), &scenario("Taskbar"));
-    // taskbar.nss: where=@(this.count == 0) counts only Shell-added entries (R8). expanded=true
+    // taskbar.nss: where=@(this.count == 0) counts the Windows items, none on Windows 11. expanded=true
     // stays a flag on a top-level node; layout splices it inline.
     let m = t
         .root
@@ -770,4 +777,34 @@ fn global_vars_see_loc() {
     let t = build_menu_with_budget(&project, &env, None);
     let v = t.image_decl("pic", &env).expect("evaluates");
     assert_eq!(v.to_text(), "red");
+}
+
+#[test]
+fn this_count_and_duplicates_after_new_entries() {
+    let t = build(
+        "settings{ modify.remove.duplicate=1 }\n\
+         item(title='first' where=this.count==12)\n\
+         item(title='Dup' cmd='a.exe')\nitem(title='Dup' cmd='b.exe')\n\
+         menu(title='M'){ item(title='a') item(title='b' where=this.count==1) \
+         item(title='c' where=this.count==0) }",
+        "Desktop",
+    );
+    let names = titles(&t.root);
+    // Top level: this.count is the Windows desktop items (12 rows on Windows 11), not the
+    // config's earlier entries.
+    assert!(names.contains(&"first"), "{names:?}");
+    // remove.duplicate also covers added entries: the first 'Dup' stays.
+    assert_eq!(
+        names.iter().filter(|n| **n == "Dup").count(),
+        1,
+        "{names:?}"
+    );
+    assert!(
+        t.hidden
+            .iter()
+            .any(|h| h.title == "Dup" && h.reason == "removed by settings.modify.remove.duplicate")
+    );
+    // Inside a new menu: the entries already added to it.
+    let m = t.root.iter().find(|n| n.title == "M").unwrap();
+    assert_eq!(titles(&m.children), ["a", "b"]);
 }

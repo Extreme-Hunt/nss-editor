@@ -1,7 +1,10 @@
-# Windows 11 classic ("Show more options") menu per target. Keys are `Target::type_names`
-# style. Titles and glyphs come from nss-eval's ids.toml unless a `title` overrides them.
-# `sub` entries without an id in ids.toml become title-only entries.
-# The first table whose keys intersect the target's type names wins.
+# The classic Windows context menu per target (on Windows 11, what "Show more options" shows).
+# Keys are `Target::type_names` style. Titles and glyphs come from nss-eval's ids.toml unless a
+# `title` overrides them. `sub` entries without an id in ids.toml become title-only entries.
+# A table or row may carry `builds = "22000.."`, `"..21999"` or `"a..b"` (inclusive): it then
+# applies only to scenarios whose `windows_build` is in that range.
+# The first table whose keys intersect the target's type names, and whose range holds the
+# scenario's build, wins.
 
 [[menu]]
 target = ["file"]
@@ -73,8 +76,34 @@ item = [
   { id = "properties" },
 ]
 
+# Windows 11 folder background. The user's screenshot (2026-12-09) shows View, Sort by, Group by,
+# Refresh, then a separator, and New, separator, Properties at the end.
 [[menu]]
 target = ["back.dir", "back.drive", "back.namespace"]
+builds = "22000.."
+item = [
+  { id = "view", sub = ["large_icons", "medium_icons", "small_icons", "list", "details", "tiles", "content"] },
+  { id = "sort_by", sub = ["name", "date_modified", "type", "size"] },
+  { id = "group_by", sub = ["name", "date_modified", "type", "size", "none"] },
+  { id = "refresh" },
+  { sep = true },
+  { id = "customize_this_folder" },
+  { sep = true },
+  { id = "paste" },
+  { id = "paste_shortcut" },
+  { id = "undo" },
+  { sep = true },
+  { id = "open_in_terminal" },
+  { id = "give_access_to", sub = ["remove_access", "specific_people"] },
+  { sep = true },
+  { id = "new", sub = ["folder", "shortcut", "text_document"] },
+  { sep = true },
+  { id = "properties" },
+]
+
+[[menu]]
+target = ["back.dir", "back.drive", "back.namespace"]
+builds = "..21999"
 item = [
   { id = "view", sub = ["large_icons", "medium_icons", "small_icons", "list", "details", "tiles", "content"] },
   { id = "sort_by", sub = ["name", "date_modified", "type", "size"] },
@@ -93,8 +122,28 @@ item = [
   { id = "properties" },
 ]
 
+# Windows 11 desktop background.
 [[menu]]
 target = ["desktop", "back.desktop"]
+builds = "22000.."
+item = [
+  { id = "view", sub = ["large_icons", "medium_icons", "small_icons", "auto_arrange_icons", "align_icons_to_grid", "show_desktop_icons"] },
+  { id = "sort_by", sub = ["name", "size", "item_type", "date_modified"] },
+  { id = "refresh" },
+  { sep = true },
+  { id = "paste" },
+  { id = "paste_shortcut" },
+  { id = "undo" },
+  { sep = true },
+  { id = "new", sub = ["folder", "shortcut", "text_document"] },
+  { sep = true },
+  { id = "display_settings" },
+  { id = "personalize" },
+]
+
+[[menu]]
+target = ["desktop", "back.desktop"]
+builds = "..21999"
 item = [
   { id = "view", sub = ["large_icons", "medium_icons", "small_icons", "auto_arrange_icons", "align_icons_to_grid", "show_desktop_icons"] },
   { id = "sort_by", sub = ["name", "size", "item_type", "date_modified"] },
@@ -109,8 +158,15 @@ item = [
   { id = "personalize" },
 ]
 
+# Windows 11 hands Shell an empty classic taskbar menu: everything on it comes from the config.
 [[menu]]
 target = ["taskbar"]
+builds = "22000.."
+item = []
+
+[[menu]]
+target = ["taskbar"]
+builds = "..21999"
 item = [
   { id = "toolbars", sub = ["address", "links", "desktop", "new_toolbar"] },
   { id = "search", sub = ["hidden", "search_icon_only", "search_icon_and_label", "search_box"] },

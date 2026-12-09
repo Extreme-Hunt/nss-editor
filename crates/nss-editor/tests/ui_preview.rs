@@ -44,7 +44,7 @@ fn preview_shows_user_menu() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("File");
     harness.run();
-    for label in ["Develop", "Terminal", "Show more options"] {
+    for label in ["Develop", "Terminal", "More options"] {
         assert!(in_preview(&harness, label), "missing {label}");
     }
 }

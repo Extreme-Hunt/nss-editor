@@ -485,7 +485,7 @@ fn golden_taskbar_go_to_folder_rows_carry_the_folder_glyph() {
         image_colors: [hex("#000"); 3],
     };
     let t = build_menu_with_budget(&project, &env, None);
-    let folder = node(&t.root, &["Go to", "Folder"]);
+    let folder = node(&t.root, &["Go To", "Folder"]);
     let rows: Vec<_> = folder
         .children
         .iter()

@@ -167,6 +167,13 @@ Plans 1–6 are **done** (2026-12-09). Plans 7 (preview fidelity) and 8 (editor 
     privilege" without Developer Mode; turn it on to run them. Apply itself runs elevated.
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
+- **Open question (Plan 7, Task 4): `sep.top` / `sep.both` on the config's own entries.** Your
+  Windows 11 screenshots show no separator where terminal.nss (`sep=sep.top`) and goto.nss
+  (`sep=sep.both`) ask for one next to another Shell entry: taskbar Terminal — Go To — Apps, and
+  folder background More options — Terminal. `sep=sep.bottom` (develop.nss) and literal
+  `sep=both` (taskbar.nss) do show. The preview keeps the documented meaning and shows those
+  separators; `crates/nss-preview/tests/golden_user.rs` marks each spot. A quick check in real
+  Shell (e.g. change goto.nss to `sep='both'` and right-click the taskbar) would settle it.
 
 ## Review: Plan 1
 

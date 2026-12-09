@@ -7,7 +7,7 @@
 
 use crate::icons::{command_exe, icon_file};
 use crate::matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
-use crate::system_items::{SysItem, system_items};
+use crate::system_items::{SysItem, lookup};
 use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState};
 use nss_eval::{
     Context, EvalError, Evaluator, Rgba, Scenario, ScenarioCtx, System, Target, ThisItem, Value,
@@ -394,6 +394,10 @@ struct Builder<'a> {
     notes: Vec<String>,
     next_uid: u32,
     next_seq: u32,
+    /// Where the new top-level entries go, and how many items the top level holds while they
+    /// are evaluated (see [`Builder::add_top_level`]).
+    top_at: usize,
+    top_count: usize,
 }
 
 /// The literal `type` and `mode` a menu passes to the rules written inside it.
@@ -882,7 +886,9 @@ impl<'a> Builder<'a> {
 
     // ---- step 3: settings.modify.remove.* ----
 
-    fn settings_cleanup(&mut self, roots: &mut Vec<B>) {
+    /// Applies `settings.modify.remove.*` to the Windows items. Returns where
+    /// `remove.duplicate` is switched on, so it can run again over the finished menu.
+    fn settings_cleanup(&mut self, roots: &mut Vec<B>) -> Option<SourceRef> {
         let mut flags: BTreeMap<String, (bool, SourceRef)> = BTreeMap::new();
         for pa in nss_model::flatten_project(self.project, "settings") {
             let path = &pa.assign.path;
@@ -907,6 +913,9 @@ impl<'a> Builder<'a> {
         if flags.get("separator").is_some_and(|(on, _)| *on) {
             collapse_separators(roots);
         }
+        flags
+            .remove("duplicate")
+            .and_then(|(on, source)| on.then_some(source))
     }
 
     fn drop_where(&mut self, list: &mut Vec<B>, source: &SourceRef, key: &str) {
@@ -1003,9 +1012,12 @@ impl<'a> Builder<'a> {
                 Prop::Val(t) => literal_text(&t).unwrap_or_else(|| raw(&t)),
                 _ => String::new(),
             };
+            // A top-level menu sees the Windows items, as when it is added (step 5). Inside a
+            // menu body the earlier siblings are not tracked here.
+            let count = if outer.is_none() { roots.len() } else { 0 };
             let info = Info {
                 pos: 0,
-                count: 0,
+                count,
                 level: 0,
                 parent_title: None,
             };
@@ -1200,6 +1212,31 @@ impl<'a> Builder<'a> {
 
     // ---- step 5: new entries ----
 
+    /// Adds the config's top-level entries to the Windows items in `roots`.
+    ///
+    /// They are evaluated as one block and then inserted together, so a top-level entry's
+    /// `this.count` counts only the Windows items, not the config's earlier top-level entries
+    /// (the user's taskbar.nss shows its settings menu `where=this.count == 0`, which their
+    /// Windows 11 taskbar does next to Terminal and Go To). Inside a new menu, `this.count` is
+    /// the entries already added to it.
+    ///
+    /// Where the block goes (default `pos=auto`): when the menu has Windows items, after the
+    /// first group of them (the rows up to and including the first separator); otherwise at
+    /// the end. Derived from the user's Windows 11 folder-background screenshot (2026-12-09:
+    /// View, Sort by, Group by, Refresh, separator, then Shell's entries, then Paste ...);
+    /// Shell's exact rule is unverified.
+    fn add_top_level(&mut self, decls: &[Decl], roots: &mut Vec<B>) {
+        self.top_count = roots.len();
+        self.top_at = match roots.iter().position(|b| b.n.kind == NodeKind::Separator) {
+            Some(sep) => sep + 1,
+            None => roots.len(),
+        };
+        let mut block = Vec::new();
+        self.add_decls(decls, &mut block, None, 0);
+        let at = self.top_at;
+        roots.splice(at..at, block);
+    }
+
     fn add_decls(
         &mut self,
         decls: &[Decl],
@@ -1239,10 +1276,16 @@ impl<'a> Builder<'a> {
         if let Some(n) = &written_title {
             b.n.title = literal_text(n).unwrap_or_else(|| raw(n));
         }
+        // See `add_top_level`: the top level holds the Windows items while its entries are
+        // evaluated; a new menu holds the entries added to it so far.
+        let (pos, count) = if level == 0 {
+            (self.top_at + out.len(), self.top_count)
+        } else {
+            (out.len(), out.len())
+        };
         let info = Info {
-            pos: out.len(),
-            // R8: Shell-added entries placed inside `this`; its body is added after the filters run.
-            count: 0,
+            pos,
+            count,
             level,
             parent_title: parent_title.map(str::to_string),
         };
@@ -1599,26 +1642,32 @@ pub fn build_menu_with_budget(
         notes: Vec::new(),
         next_uid: 0,
         next_seq: 0,
+        top_at: 0,
+        top_count: 0,
     };
     b.ev.set_overall_deadline(budget.map(|d| Instant::now() + d));
 
     let (image_decls, global_decls) = b.globals(&flat);
     let decls = nest(&mut flat.into_iter().peekable(), 0);
 
-    let items = system_items(&env.scenario.target);
-    if items.is_empty() {
+    let items = lookup(&env.scenario.target, env.scenario.windows_build).unwrap_or_else(|| {
         b.notes.push(format!(
             "no Windows items are known for target {}",
             target_label(env.scenario.target)
         ));
-    }
+        Vec::new()
+    });
     let mut roots = b.system_nodes(&items);
-    b.settings_cleanup(&mut roots);
+    let remove_duplicate = b.settings_cleanup(&mut roots);
     b.rules_pass(&decls, &mut roots, None);
 
-    b.add_decls(&decls, &mut roots, None, 0);
+    b.add_top_level(&decls, &mut roots);
 
     b.place_all(&mut roots);
+    // settings.modify.remove.duplicate also covers what the config added.
+    if let Some(source) = remove_duplicate {
+        b.drop_where(&mut roots, &source, "duplicate");
+    }
     let mut root = b.finish(roots);
     inherit_images(&mut root, None);
 
