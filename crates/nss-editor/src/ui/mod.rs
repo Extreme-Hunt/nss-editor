@@ -90,9 +90,35 @@ pub(crate) fn row_menu(ui: &mut egui::Ui, is_menu: bool) -> Option<RowAction> {
 }
 
 impl App {
+    /// Whether a row of `file` (from the outline, or with `preview` from the preview tree) still
+    /// describes the live text: the document is what the last refresh (and the preview build)
+    /// saw, so the row's range points at the entry it shows.
+    pub(crate) fn row_is_current(&self, file: &std::path::Path, preview: bool) -> bool {
+        let Some(ws) = self.ws.as_ref() else {
+            return false;
+        };
+        let same_text = ws
+            .doc(file)
+            .zip(ws.refreshed_text(file))
+            .is_some_and(|(doc, refreshed)| doc.text() == refreshed);
+        same_text && (!preview || self.preview.built_for == ws.generation())
+    }
+
+    /// A right-click on a row selects its entry, unless the row is out of date.
+    pub(crate) fn select_row_for_menu(&mut self, sel: Selection, preview: bool) {
+        if self.row_is_current(&sel.file, preview) {
+            self.select(sel);
+        }
+    }
+
     /// Runs a row menu's `action` on the entry `sel` stands for: selects it first when it isn't
-    /// the selection.
-    pub(crate) fn run_row_action(&mut self, sel: Selection, action: RowAction) {
+    /// the selection. A row that no longer matches the text (edited since the last refresh)
+    /// does nothing: its range could point at another entry.
+    pub(crate) fn run_row_action(&mut self, sel: Selection, action: RowAction, preview: bool) {
+        if !self.row_is_current(&sel.file, preview) {
+            self.status_note = Some("The file changed; try again".into());
+            return;
+        }
         if self.selection.as_ref() != Some(&sel) {
             self.select(sel);
         }

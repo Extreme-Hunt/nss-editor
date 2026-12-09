@@ -87,16 +87,21 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(path) = out.click {
         clicked(app, &path);
     }
+    if let Some(path) = out.right_click {
+        right_clicked(app, &path);
+    }
     if let Some((sel, action)) = out.action {
-        app.run_row_action(sel, action);
+        app.run_row_action(sel, action, true);
     }
 }
 
 /// What a frame of the menu asks for.
 #[derive(Default)]
 struct MenuOut {
-    /// A row clicked (either button).
+    /// A row clicked.
     click: Option<NodePath>,
+    /// A row right-clicked.
+    right_click: Option<NodePath>,
     /// A choice in a row's right-click menu, with the entry the row stands for.
     action: Option<(Selection, RowAction)>,
 }
@@ -112,6 +117,27 @@ fn notes(ui: &mut egui::Ui, notes: &[String]) {
     for note in notes.iter().take(MAX_NOTES_SHOWN).rev() {
         ui.small(note);
     }
+}
+
+/// A right-click selects the entry the row stands for, when the row is current (see
+/// `row_is_current`); it never toggles anything.
+fn right_clicked(app: &mut App, path: &NodePath) {
+    let Some(src) = app
+        .preview
+        .tree
+        .as_ref()
+        .and_then(|t| node_at(t, path))
+        .and_then(|n| n.source.clone())
+    else {
+        return;
+    };
+    app.select_row_for_menu(
+        Selection {
+            file: src.file,
+            range: src.range,
+        },
+        true,
+    );
 }
 
 /// Click-to-select: an entry selects its source; a system item selects the last rule that
@@ -495,8 +521,11 @@ fn paint_menu(
                 resp
             };
             // A right-click selects its row too, so the menu acts on it.
-            if ok && (resp.clicked() || resp.secondary_clicked()) {
+            if ok && resp.clicked() {
                 out.click = Some(row.path.clone());
+            }
+            if ok && resp.secondary_clicked() {
+                out.right_click = Some(row.path.clone());
             }
             // Only entries of the user's files, from a file the editor shows as the preview does;
             // system rows have no menu.

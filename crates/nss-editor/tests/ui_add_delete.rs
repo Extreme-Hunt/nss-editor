@@ -339,6 +339,56 @@ fn preview_context_menu_acts_on_its_own_row() {
 }
 
 #[test]
+fn stale_row_never_deletes_another_entry() {
+    let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+    let f = shell(&td);
+    // Text typed above the entries, with no refresh yet: the outline's ranges are out of date.
+    harness
+        .state_mut()
+        .edit_file(&f, nss_editor::document::EditKind::Typing, |_| {
+            vec![nss_model::edit::TextEdit {
+                range: rowan::TextRange::empty(TextSize::new(0)),
+                insert: "// some comment\n".into(),
+            }]
+        })
+        .unwrap();
+    let edited = text(&harness, &f);
+    harness.step();
+    harness
+        .get_by_label("Outline")
+        .get_by_label("b")
+        .click_secondary();
+    harness.step();
+    harness.step();
+    assert!(harness.state().workspace().unwrap().refresh_pending());
+    harness
+        .get_by_role_and_label(Role::Button, "Delete")
+        .click();
+    harness.step();
+    harness.step();
+    assert_eq!(text(&harness, &f), edited);
+    assert!(status_text(&harness).contains("The file changed"));
+}
+
+#[test]
+fn delete_key_in_a_form_field_is_a_text_delete() {
+    let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+    let f = shell(&td);
+    harness.get_by_label("Outline").get_by_label("a").click();
+    harness.run();
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("title")
+        .get_by_label("title value")
+        .focus();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    let t = text(&harness, &f);
+    assert_eq!(t.matches("item(").count(), 2, "{t:?}");
+}
+
+#[test]
 fn preview_system_rows_have_no_menu() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);

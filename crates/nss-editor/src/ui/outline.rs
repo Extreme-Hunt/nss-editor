@@ -17,6 +17,7 @@ struct Rows<'a> {
     /// scroll to it.
     reveal: bool,
     clicked: Option<Selection>,
+    right_clicked: Option<Selection>,
     /// A choice in a row's right-click menu, with the row's entry.
     action: Option<(Selection, RowAction)>,
 }
@@ -38,6 +39,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         sel: sel.as_ref(),
         reveal: sel.is_some() && sel != app.revealed,
         clicked: None,
+        right_clicked: None,
         action: None,
     };
     let mut add: Option<NewEntry> = None;
@@ -95,12 +97,15 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
         },
     );
-    let (clicked, action) = (rows.clicked, rows.action);
+    let (clicked, right_clicked, action) = (rows.clicked, rows.right_clicked, rows.action);
     if let Some(sel) = clicked {
         app.select(sel);
     }
+    if let Some(sel) = right_clicked {
+        app.select_row_for_menu(sel, false);
+    }
     if let Some((sel, action)) = action {
-        app.run_row_action(sel, action);
+        app.run_row_action(sel, action, false);
     }
     if let Some(kind) = add {
         app.add_entry(kind);
@@ -160,8 +165,11 @@ Can't tell: {}",
         range: n.range,
     };
     // A right-click acts on its own row, which becomes the selection.
-    if response.clicked() || response.secondary_clicked() {
+    if response.clicked() {
         rows.clicked = Some(sel.clone());
+    }
+    if response.secondary_clicked() {
+        rows.right_clicked = Some(sel.clone());
     }
     response.context_menu(|ui| {
         if let Some(action) = row_menu(ui, n.kind == OutlineKind::Menu) {
