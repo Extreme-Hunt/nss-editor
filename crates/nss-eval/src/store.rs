@@ -14,6 +14,11 @@ struct ScenarioFile {
     scenario: Vec<Scenario>,
 }
 
+/// Whether two scenario names are the same: names ignore case ("file" is the built-in "File").
+pub fn same_scenario_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// The built-in scenarios, then the saved ones; a saved scenario named like a built-in replaces
 /// it in place. A missing file is normal; an unreadable or broken one gives the built-ins and a
 /// message.
@@ -33,7 +38,10 @@ pub fn load_scenarios(project_root: &Path) -> (Vec<Scenario>, Option<String>) {
         }
     };
     for s in saved {
-        match list.iter_mut().find(|b| b.name == s.name) {
+        match list
+            .iter_mut()
+            .find(|b| same_scenario_name(&b.name, &s.name))
+        {
             Some(slot) => *slot = s,
             None => list.push(s),
         }

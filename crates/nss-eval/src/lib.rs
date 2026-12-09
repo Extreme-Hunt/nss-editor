@@ -15,6 +15,6 @@ pub use ctx::{ScenarioCtx, ThisItem};
 pub use eval::{Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIME_LIMIT};
 pub use ids::{IdInfo, id_info};
 pub use scenario::{BackOf, DriveKind, Keys, Scenario, Target, builtin_scenarios};
-pub use store::{load_scenarios, save_scenarios};
+pub use store::{load_scenarios, same_scenario_name, save_scenarios};
 pub use system::{FakeSystem, MemoSystem, NoSystem, System, is_network_path};
 pub use value::{IconRef, Rgba, Value};

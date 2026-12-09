@@ -450,3 +450,16 @@ fn memo_system_asks_the_inner_system_once_per_query() {
     // The method is part of the key: is_dir and path_exists of one path are separate queries.
     assert!(inner.calls().contains(&r"is_dir:C:\a".to_string()));
 }
+
+#[test]
+fn scenario_names_are_case_insensitive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut custom = builtin_scenarios();
+    custom[0].name = "file".into();
+    custom[0].windows_build = 19045;
+    save_scenarios(dir.path(), &custom).unwrap();
+    let (list, warn) = load_scenarios(dir.path());
+    assert_eq!(warn, None);
+    assert_eq!(list.len(), builtin_scenarios().len(), "no duplicate");
+    assert_eq!(list[0].windows_build, 19045);
+}

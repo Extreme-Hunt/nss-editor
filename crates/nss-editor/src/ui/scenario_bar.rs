@@ -1,10 +1,13 @@
 //! The scenario bar above the preview: which simulated right-click the preview evaluates.
 //! Edits change the current scenario in memory; "Save scenario as…" writes the list.
 
+use std::time::Instant;
+
 use eframe::egui::{self, UiBuilder};
 use nss_eval::{BackOf, DriveKind, Scenario, Target};
 
 use crate::app::App;
+use crate::workspace::REFRESH_DELAY;
 
 const TARGETS: [(Target, &str); 19] = [
     (Target::File, "File"),
@@ -93,15 +96,31 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 .labelled_by(label.id);
 
             let path_label = ui.label("Path");
-            let mut first = sc.paths.first().cloned().unwrap_or_default();
+            // Typing fills a draft; the scenario (and so the preview) takes it once typing has
+            // paused for the refresh delay, or the field loses focus.
+            let mut first = match &p.path_draft {
+                Some((draft, _)) => draft.clone(),
+                None => sc.paths.first().cloned().unwrap_or_default(),
+            };
             let edit = ui
                 .add(egui::TextEdit::singleline(&mut first).desired_width(220.0))
                 .labelled_by(path_label.id);
             if edit.changed() {
-                match sc.paths.first_mut() {
-                    Some(slot) => *slot = first,
-                    None if !first.is_empty() => sc.paths.push(first),
-                    None => {}
+                p.path_draft = Some((first, Instant::now()));
+            }
+            if let Some((draft, since)) = &p.path_draft {
+                let quiet = since.elapsed();
+                if edit.has_focus() && quiet < REFRESH_DELAY {
+                    ui.ctx().request_repaint_after(REFRESH_DELAY - quiet);
+                } else {
+                    match sc.paths.first_mut() {
+                        Some(slot) => *slot = draft.clone(),
+                        None if !draft.is_empty() => sc.paths.push(draft.clone()),
+                        None => {}
+                    }
+                    p.path_draft = None;
+                    // The build happens at the start of the next frame.
+                    ui.ctx().request_repaint();
                 }
             }
             let count_label = ui.label("Count");

@@ -22,7 +22,6 @@ use crate::workspace::{Workspace, norm};
 pub const DEFAULT_SHOW_DELAY: Duration = Duration::from_millis(200);
 /// `settings.showdelay`'s schema range, in milliseconds.
 const MAX_SHOW_DELAY_MS: f64 = 4000.0;
-
 pub struct PreviewState {
     pub scenarios: Vec<Scenario>,
     pub current: usize,
@@ -55,8 +54,11 @@ pub struct PreviewState {
     pub(crate) hover_applied: bool,
     /// What was last painted, in content coordinates, and what it was laid out for.
     pub(crate) drawn: Option<(LayoutKey, DrawList)>,
-    /// The selection (and build) the pinned chain was derived from.
+    /// The selection (and build) the pinned chain was derived from. A new selection re-opens
+    /// its chain; a new build only re-derives it.
     pinned_for: Option<(Option<Selection>, u64)>,
+    /// The scenario's first path as typed, and when it last changed, until it is applied.
+    pub(crate) path_draft: Option<(String, Instant)>,
     /// The open chain of the selected entry: it stays open while the user hovers elsewhere.
     pub(crate) pinned: Vec<NodePath>,
     /// The row of the selected entry.
@@ -162,6 +164,7 @@ impl PreviewState {
             hover_applied: false,
             drawn: None,
             pinned_for: None,
+            path_draft: None,
             pinned: Vec::new(),
             selected: None,
             extra_notes: Vec::new(),
@@ -233,13 +236,18 @@ impl PreviewState {
     pub fn select_scenario(&mut self, i: usize) {
         if i < self.scenarios.len() && i != self.current {
             self.current = i;
+            self.path_draft = None;
             self.dirty = true;
         }
     }
 
-    /// Makes the scenario named `name` current. False when there is none.
+    /// Makes the scenario named `name` (case-insensitive) current. False when there is none.
     pub fn select_scenario_named(&mut self, name: &str) -> bool {
-        match self.scenarios.iter().position(|s| s.name == name) {
+        match self
+            .scenarios
+            .iter()
+            .position(|s| nss_eval::same_scenario_name(&s.name, name))
+        {
             Some(i) => {
                 self.select_scenario(i);
                 true
@@ -340,7 +348,8 @@ impl PreviewState {
         self.hover = None;
         self.hover_since = None;
         self.drawn = None;
-        self.pinned_for = None;
+        // `pinned_for` keeps its selection half; its build half no longer matches, so the next
+        // sync re-derives the chain but only extends `open`, never replaces a hovered chain.
         self.marks = index_marks(&tree);
         self.hidden_menus = tree
             .hidden
@@ -420,18 +429,31 @@ impl PreviewState {
             let dir = root.join(".nss-editor");
             let file = dir.join("scenarios.toml");
             if file.exists() {
-                std::fs::rename(&file, dir.join("scenarios.toml.bad")).map_err(|e| {
+                // Never onto an earlier backup (a rename would replace it): the first free name.
+                let backup = (0..1000)
+                    .map(|n| match n {
+                        0 => "scenarios.toml.bad".to_string(),
+                        n => format!("scenarios.toml.bad.{n}"),
+                    })
+                    .find(|name| !dir.join(name).exists())
+                    .ok_or("scenario not saved: too many scenarios.toml backups")?;
+                std::fs::rename(&file, dir.join(&backup)).map_err(|e| {
                     format!("scenario not saved: could not move the unreadable scenarios.toml aside: {e}")
                 })?;
-                self.add_note("moved the unreadable scenarios.toml to scenarios.toml.bad".into());
+                self.add_note(format!("moved the unreadable scenarios.toml to {backup}"));
             }
             self.load_error = None;
         }
         let mut scenario = self.scenario().clone();
         scenario.name = name.to_string();
         let mut list = self.pristine.clone();
-        let index = match list.iter().position(|s| s.name == scenario.name) {
+        let index = match list
+            .iter()
+            .position(|s| nss_eval::same_scenario_name(&s.name, &scenario.name))
+        {
             Some(i) => {
+                // Replaced in place, keeping the name it already had.
+                scenario.name = list[i].name.clone();
                 list[i] = scenario;
                 i
             }

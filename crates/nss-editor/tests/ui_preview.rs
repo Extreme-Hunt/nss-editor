@@ -6,6 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::Selection;
 use nss_model::ast::entry_at;
@@ -402,4 +403,86 @@ fn harness_builds_have_no_wall_clock_budget() {
         .collect();
     assert!(reasons.is_empty(), "{reasons:?}");
     assert_eq!(tree.root.iter().filter(|n| n.source.is_some()).count(), 60);
+}
+
+#[test]
+fn rebuild_keeps_hover_opened_chain() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_show_delay(Duration::ZERO);
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    let git = find(&harness.state().workspace().unwrap().outline().menus, "git")
+        .unwrap()
+        .clone();
+    harness.state_mut().select(Selection {
+        file: git.file.clone(),
+        range: git.range,
+    });
+    harness.run();
+    assert!(in_preview(&harness, "tig"));
+    // Hover a sibling submenu of the selection's: it opens in place of the selection's.
+    reveal(&mut harness, "npm");
+    harness.get_by_label("Preview").get_by_label("npm").hover();
+    harness.step();
+    assert!(!in_preview(&harness, "tig"), "git's panel was replaced");
+    // The pointer leaves the preview, so a rebuild cannot re-open the chain by hovering.
+    harness.hover_at(egui::pos2(2.0, 2.0));
+    harness.step();
+    let open = harness.state().preview().open.clone();
+    let rebuilds = harness.state().preview().rebuild_count();
+    harness
+        .state_mut()
+        .set_system(Box::new(nss_eval::FakeSystem::new()));
+    harness.run();
+    assert!(harness.state().preview().rebuild_count() > rebuilds);
+    assert_eq!(harness.state().preview().open, open);
+}
+
+#[test]
+fn path_field_rebuilds_once_after_typing() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    let rebuilds = harness.state().preview().rebuild_count();
+    harness.get_by_label("Path").click();
+    harness.run();
+    harness.get_by_label("Path").type_text("abcde");
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().preview().rebuild_count(), rebuilds);
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run();
+    assert_eq!(harness.state().preview().rebuild_count(), rebuilds + 1);
+    assert!(harness.state().preview().scenario().paths[0].contains("abcde"));
+}
+
+#[test]
+fn stale_file_rows_do_not_select() {
+    let (td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    open_develop(&mut harness);
+    let len = active_text(&harness).len();
+    harness.state_mut().set_cursor_byte(len);
+    harness.run();
+    type_in_editor(&mut harness, "item(");
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run();
+    assert_eq!(
+        harness.state().workspace().unwrap().stale_files(),
+        vec![develop(&td)]
+    );
+    let before = harness.state().selection().cloned();
+    reveal(&mut harness, "Develop");
+    harness
+        .get_by_label("Preview")
+        .get_by_label("Develop")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().selection().cloned(), before);
+    let status = status_text(&harness);
+    assert!(
+        status.contains("develop.nss has errors; the preview shows its last good version"),
+        "{status}"
+    );
 }

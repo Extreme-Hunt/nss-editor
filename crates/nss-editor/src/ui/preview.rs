@@ -22,7 +22,7 @@ use nss_preview::{
 use nss_preview::{PreviewEnv, ResolvedTheme};
 
 use crate::app::{App, Selection};
-use crate::fonts::{FontIndex, ensure_font};
+use crate::fonts::{FontIndex, ensure_font, font_retry, take_gave_up};
 use crate::icons::{IconCache, builtin_glyph};
 use crate::preview_state::{FontsPending, LayoutKey, PreviewState, node_at};
 use crate::ui::scenario_bar;
@@ -109,6 +109,21 @@ fn clicked(app: &mut App, path: &NodePath) {
         .or_else(|| node.modified_by.last().cloned());
     match target {
         Some(src) => {
+            // The row comes from the file's last good text, which the editor no longer shows
+            // the same way: its range would point into the wrong place.
+            if let Some(ws) = &app.ws
+                && ws
+                    .stale_files()
+                    .iter()
+                    .any(|f| nss_model::project::key_of(f) == nss_model::project::key_of(&src.file))
+            {
+                let shown = src.file.strip_prefix(ws.root()).unwrap_or(&src.file);
+                app.status_note = Some(format!(
+                    "{} has errors; the preview shows its last good version",
+                    shown.display()
+                ));
+                return;
+            }
             app.status_note = None;
             app.select(Selection {
                 file: src.file,
@@ -162,6 +177,9 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
     if let Some(note) = note {
         p.add_note(note);
     }
+    for family in take_gave_up(ctx) {
+        p.add_note(format!("font '{family}' did not load, using Segoe UI"));
+    }
     Fonts { text, glyph }
 }
 
@@ -170,7 +188,11 @@ fn usable(ctx: &Context, family: FontFamily) -> Option<FontFamily> {
     if !matches!(family, FontFamily::Name(_)) || ctx.fonts(|f| f.families().contains(&family)) {
         return Some(family);
     }
-    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    if let FontFamily::Name(name) = &family
+        && font_retry(ctx, name)
+    {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
     None
 }
 

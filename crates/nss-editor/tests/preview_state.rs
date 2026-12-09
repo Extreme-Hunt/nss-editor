@@ -114,3 +114,54 @@ fn entries_inside_a_hidden_menu_are_greyed_in_the_outline() {
     let inspector = p.explain(&file, at("item(title='c')")).expect("explained");
     assert_eq!(inspector.reasons, ["inside hidden menu 'm'"]);
 }
+
+fn broken_scenarios(root: &std::path::Path) -> std::path::PathBuf {
+    let dir = root.join(".nss-editor");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("scenarios.toml"), "[[scenario\nbroken").unwrap();
+    dir
+}
+
+#[test]
+fn bad_backup_is_never_overwritten() {
+    let (_td, ws) = open("item(title='a')");
+    let dir = broken_scenarios(ws.root());
+    let mut p = PreviewState::new(Some(ws.root()));
+    p.save_as(ws.root(), "one").unwrap();
+    std::fs::write(dir.join("scenarios.toml"), "[[scenario\nsecond").unwrap();
+    let mut p = PreviewState::new(Some(ws.root()));
+    p.save_as(ws.root(), "two").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("scenarios.toml.bad")).unwrap(),
+        "[[scenario\nbroken"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("scenarios.toml.bad.1")).unwrap(),
+        "[[scenario\nsecond"
+    );
+}
+
+#[test]
+fn scenario_names_are_case_insensitive() {
+    let (_td, ws) = open("item(title='a')");
+    let mut p = PreviewState::new(Some(ws.root()));
+    let count = p.scenarios.len();
+    p.save_as(ws.root(), "file").unwrap();
+    assert_eq!(p.scenarios.len(), count);
+    assert_eq!(p.current, 0);
+    assert!(p.select_scenario_named("FILE"));
+}
+
+#[test]
+fn font_family_retry_is_capped() {
+    let ctx = eframe::egui::Context::default();
+    let tries = (0..40)
+        .filter(|_| nss_editor::fonts::font_retry(&ctx, "Nope Sans"))
+        .count();
+    assert_eq!(tries, 20);
+    // Reported once, for the preview to turn into a note.
+    assert_eq!(nss_editor::fonts::take_gave_up(&ctx), ["Nope Sans"]);
+    assert!(nss_editor::fonts::take_gave_up(&ctx).is_empty());
+    // Another family has its own tries.
+    assert!(nss_editor::fonts::font_retry(&ctx, "Other"));
+}

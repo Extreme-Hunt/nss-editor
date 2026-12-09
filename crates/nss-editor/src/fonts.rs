@@ -271,6 +271,40 @@ struct FontState {
     by_request: HashMap<String, Option<egui::FontFamily>>,
     /// Faces already handed to egui, so two spellings of one font share a single copy.
     loaded: HashMap<(PathBuf, u32), egui::FontFamily>,
+    /// Repaints asked for per family while waiting for egui to activate it.
+    tries: HashMap<String, u32>,
+    /// Families that used up their tries, not yet reported by [`take_gave_up`].
+    gave_up: Vec<String>,
+}
+
+/// How many repaints the preview asks for while egui activates a registered font.
+pub const MAX_FONT_TRIES: u32 = 20;
+
+/// Whether to keep waiting (with a repaint) for egui to activate `family`. The
+/// [`MAX_FONT_TRIES`]th try is the last: after it the family is given up on for good, and
+/// [`take_gave_up`] reports it once.
+pub fn font_retry(ctx: &egui::Context, family: &str) -> bool {
+    let guard = registered(ctx);
+    let Ok(mut state) = guard.lock() else {
+        return false;
+    };
+    let tries = state.tries.entry(family.to_string()).or_insert(0);
+    if *tries < MAX_FONT_TRIES {
+        *tries += 1;
+        return true;
+    }
+    if *tries == MAX_FONT_TRIES {
+        *tries += 1;
+        state.gave_up.push(family.to_string());
+    }
+    false
+}
+
+/// The families [`font_retry`] gave up on since the last call.
+pub fn take_gave_up(ctx: &egui::Context) -> Vec<String> {
+    registered(ctx)
+        .lock()
+        .map_or_else(|_| Vec::new(), |mut s| std::mem::take(&mut s.gave_up))
 }
 
 type Registered = Arc<Mutex<FontState>>;
