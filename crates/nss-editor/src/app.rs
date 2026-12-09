@@ -510,6 +510,7 @@ impl App {
     pub fn set_system(&mut self, system: Box<dyn System>) {
         self.system = system;
         self.real_system = false;
+        self.backdrop.reset();
         self.preview.invalidate();
     }
 

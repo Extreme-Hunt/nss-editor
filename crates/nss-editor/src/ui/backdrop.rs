@@ -193,6 +193,11 @@ impl BackdropView {
         };
     }
 
+    /// Forgets the resolved image so the same choice is resolved again (the system changed).
+    pub(crate) fn reset(&mut self) {
+        self.set(self.choice.clone());
+    }
+
     /// Why the chosen image is not drawn.
     pub(crate) fn note(&self) -> Option<&str> {
         match &self.file {

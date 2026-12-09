@@ -1498,8 +1498,9 @@ impl<'a> Builder<'a> {
 /// Replaces `image=inherit` (or `parent`) with the image of the menu the node is in. A menu
 /// without an image passes its own parent's on only when it is `expanded` (spliced inline);
 /// otherwise there is nothing to inherit and the node has no icon.
-fn inherit_images(list: &mut [MenuNode], parent: Option<&Value>) {
-    for n in list {
+fn inherit_images(list: &mut [B], parent: Option<&Value>) {
+    for b in list {
+        let n = &mut b.n;
         if let Some(Value::Str(s)) = &n.image
             && (s.eq_ignore_ascii_case("inherit") || s.eq_ignore_ascii_case("parent"))
         {
@@ -1510,7 +1511,7 @@ fn inherit_images(list: &mut [MenuNode], parent: Option<&Value>) {
             None if n.expanded => parent.cloned(),
             None => None,
         };
-        inherit_images(&mut n.children, passed.as_ref());
+        inherit_images(&mut b.kids, passed.as_ref());
     }
 }
 
@@ -1675,8 +1676,9 @@ pub fn build_menu_with_budget(
     if let Some(source) = remove_duplicate {
         b.drop_where(&mut roots, &source, "duplicate");
     }
-    let mut root = b.finish(roots);
-    inherit_images(&mut root, None);
+    // Before `finish`, so an entry whose inherited image is empty is dropped as blank.
+    inherit_images(&mut roots, None);
+    let root = b.finish(roots);
 
     MenuTree {
         root,

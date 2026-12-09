@@ -254,6 +254,21 @@ fn wallpaper_comes_from_the_system() {
 }
 
 #[test]
+fn changing_the_system_resolves_the_wallpaper_again() {
+    let (td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+    let png = td.path().join("wall.png");
+    write_png(&png, 32, 32);
+    harness.state_mut().set_backdrop(Backdrop::Wallpaper);
+    settle(&mut harness);
+    assert_eq!(harness.state().backdrop_note(), Some("No wallpaper image"));
+    harness.state_mut().set_system(Box::new(
+        nss_eval::FakeSystem::new().with_wallpaper(png.to_str().unwrap()),
+    ));
+    settle(&mut harness);
+    assert_eq!(harness.state().backdrop_note(), None);
+}
+
+#[test]
 fn switching_away_during_a_load_drops_the_image() {
     let (td, mut harness) = acrylic_project();
     let png = td.path().join("sea.png");

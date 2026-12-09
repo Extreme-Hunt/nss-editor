@@ -344,6 +344,21 @@ menu(title='M') {
     }
 }
 
+#[test]
+fn titleless_inherit_without_parent_image_is_dropped() {
+    let t = build_text(
+        r"
+menu(title='M') {
+    item(image=inherit)
+    item(title='a')
+}
+",
+        &FakeSystem::new(),
+    );
+    let m = node(&t.root, &["M"]);
+    assert_eq!(m.children.len(), 1, "{:?}", m.children);
+}
+
 fn exe_system() -> FakeSystem {
     FakeSystem::new()
         .with_env("SystemRoot", r"C:\Windows")
