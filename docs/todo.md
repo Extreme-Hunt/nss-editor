@@ -374,3 +374,59 @@ Plans 1–6 are **done** (2026-12-09).
 - **Lessons:** no corrections from the user. Process note: an editing tool turned a written
   backslash-u escape into the actual glyph character in `docs/todo.md`; check escapes in docs
   after editing.
+
+## Review: Plan 6
+
+- **Result:**
+  - Install detection (manual setting, registry, default folder) and the state of each install
+    entry, never following links.
+  - Projects: New, Copy, Open active, Export to folder and to zip; copies never contain links.
+    The title shows "(active)" and "•".
+  - Apply: a validated relink plan, link history recorded first, real files moved to a backup by
+    rename, and an all-or-nothing executor with rollback, run by the editor's own exe as an
+    elevated `--relink` helper.
+  - Switch back through the same pipeline, the Reload Shell prompt, `shell.log` lines in the
+    problems list, and the Install folder setting.
+- **Safety:**
+  - Only links are removed (`remove_file`/`remove_dir` after a link check); a link's target is
+    never written, deleted or followed; nothing in the backup is ever deleted.
+  - The helper trusts nothing: it reads a size-capped plan, refuses unknown fields, runs the full
+    validation, finds the install itself from `HKLM` and the default folder only, ties backups to
+    the data folder, and refuses links anywhere on its paths.
+  - Names Windows would alias (`shell.dll.`, `GIT~1`, `NUL`) are refused; only `.nss` files and
+    folders (not `.local`, not dot-names) are ever linked.
+  - No test or manual run touched your install, the registry or elevation. The UAC launch and
+    `shell.exe -restart` were checked by reading only.
+- **Process:**
+  - 5 tasks, each reviewed; every task needed one fix round, and Task 3 needed two.
+  - The whole-branch review (Opus) walked a real Apply and a Restore on your layout and found no
+    wrong refusal and no way to lose a real file. It found 2 Important issues (the helper's
+    registry lookup could be steered through `HKCU`; the backup folder wasn't tied to the data
+    folder) and a log-reader panic. Fixed in one wave, re-reviewed clean.
+  - 801 tests, clippy and fmt clean.
+- **Before your first Apply:**
+  - This machine has no symlink privilege, so tests with real file symlinks skipped themselves
+    (junction tests ran). Run `cargo test --workspace` once with Developer Mode on.
+  - "Restart Explorer" runs `shell.exe -restart` as administrator, as planned; the restarted
+    Explorer may run elevated. Ctrl+right-click is the default.
+- **Decisions to check:** a backup folder must be on the install's drive; Restore brings back
+  links only (backed-up real files: "Open the backup as a project"); Restore also removes links
+  the recorded set doesn't name; a hand-picked install that isn't the registry/default one can't
+  be applied.
+- **Plan 7 backlog (from reviews):**
+  1. Helper and Apply: no timeout on the helper wait (closing is blocked meanwhile); duplicate
+     history entry on retry; plan and result files never cleaned up; the backup folder is left
+     after a rollback; a junction is rolled back as a directory symlink; check-then-unlink race
+     (admin-only); folders named `*.manifest`/`*.config` are allowed; the normal instance still
+     reads `HKCR` (fails safe: the helper refuses).
+  2. Projects: copy and export block the window; a failed copy or zip leaves partial output; zip
+     drops empty folders; the copy note is lost when the unsaved prompt delays the open; a copy
+     destination through a link into another project is allowed.
+  3. Small: `FakeReg` exported from the library; a malformed `settings.json` is overwritten;
+     history temp file has a fixed name; `managed_names` uses `metadata` where others use
+     `entry_state` (fails safe); a bad top-level project name refuses the whole plan.
+  4. Tests: no test for `build_plan` keeping an unlinkable entry; `set_install_dir` untested
+     through the folder picker; one test waits 3 s.
+- **Lessons:** no corrections from the user. Process note: name-based safety checks on Windows
+  must account for path aliasing (trailing dots/spaces, 8.3 names, device names) and for
+  user-writable registry merges (`HKCR`).
