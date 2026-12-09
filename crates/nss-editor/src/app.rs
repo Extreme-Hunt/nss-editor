@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
@@ -21,7 +22,7 @@ use crate::document::EditKind;
 use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
-use crate::install::{Install, active_project};
+use crate::install::{Elevate, Install, RealElevate, active_project};
 use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
 use crate::projects::{same_folder, window_title};
@@ -62,6 +63,8 @@ pub(crate) struct Dialogs {
     pub closing: bool,
     /// The conflict prompt's "View diff", while shown.
     pub diff: Option<DiffView>,
+    /// The Apply dialog, while shown (and while its Apply runs).
+    pub apply: Option<ui::apply::ApplyDialog>,
 }
 
 /// A unified diff of a document against its file on disk.
@@ -136,6 +139,11 @@ pub struct App {
     config_dir: Option<PathBuf>,
     /// The Shell install, detected by the caller (`with_install`); `new` never reads the registry.
     pub(crate) install: Option<Install>,
+    /// `%LOCALAPPDATA%\nss-editor` (`with_data_dir`): link history, relink plans, backups.
+    /// `new` sets none, and Apply then refuses rather than guess.
+    pub(crate) data_dir: Option<PathBuf>,
+    /// Runs relink plans as administrator (`with_elevator`; tests pass a fake).
+    pub(crate) elevator: Arc<dyn Elevate>,
     pub(crate) highlighter: Highlighter,
     pub(crate) panels: Panels,
     /// The last error, shown in the status bar.
@@ -202,6 +210,8 @@ impl App {
             recent,
             config_dir,
             install: None,
+            data_dir: None,
+            elevator: Arc::new(RealElevate),
             highlighter: Highlighter::default(),
             panels: Panels {
                 left: true,
@@ -233,6 +243,23 @@ impl App {
         self.install = install;
         self.refresh_active();
         self
+    }
+
+    /// Sets the folder for the link history, relink plans and backups.
+    pub fn with_data_dir(mut self, dir: PathBuf) -> App {
+        self.data_dir = Some(dir);
+        self
+    }
+
+    /// Sets what runs relink plans as administrator (tests pass a fake that never elevates).
+    pub fn with_elevator(mut self, elevator: Box<dyn Elevate>) -> App {
+        self.elevator = Arc::from(elevator);
+        self
+    }
+
+    /// Whether Shell loads the open project (as of the last `refresh_active`).
+    pub(crate) fn project_is_active(&self) -> bool {
+        self.root_is_active
     }
 
     /// Replaces the detected Shell install (e.g. after the user picks another).
@@ -929,6 +956,8 @@ impl App {
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
             ui::unsaved_prompt(self, &ctx);
+        } else if self.dialogs.apply.is_some() {
+            ui::apply::show(self, &ctx);
         } else {
             ui::conflict::show(self, &ctx);
         }
@@ -948,9 +977,10 @@ impl App {
         }
     }
 
-    /// Whether the unsaved-changes or the conflict prompt is up.
+    /// Whether the unsaved-changes, Apply or conflict prompt is up.
     fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
+            || self.dialogs.apply.is_some()
             || self
                 .ws
                 .as_ref()

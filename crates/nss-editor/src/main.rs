@@ -19,9 +19,26 @@ fn detect_install(config_dir: Option<&std::path::Path>) -> Option<Install> {
     }
 }
 
+/// `--relink <plan.json>`: the elevated helper. Checks and runs the plan, writes
+/// `<plan>.result.json`, and exits 0 (applied), 1 (failed) or 2 (refused). Opens no window.
+fn relink(args: &[std::ffi::OsString]) -> i32 {
+    let [plan] = args else {
+        return 2;
+    };
+    nss_editor::install::relink_helper(
+        std::path::Path::new(plan),
+        || detect_install(config::config_dir().as_deref()),
+        &nss_editor::install::RealLinks,
+    )
+}
+
 fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--relink") {
+        std::process::exit(relink(&args[1..]));
+    }
     // The optional first argument is a project folder to open.
-    let project = std::env::args_os().nth(1).map(PathBuf::from);
+    let project = args.first().map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("NSS Editor")
@@ -30,13 +47,16 @@ fn main() -> eframe::Result {
     };
     let config_dir = config::config_dir();
     let install = detect_install(config_dir.as_deref());
+    let data_dir = config::data_dir();
     eframe::run_native(
         "NSS Editor",
         options,
         Box::new(|_cc| {
-            Ok(Box::new(
-                App::new(project, config_dir).with_install(install),
-            ))
+            let mut app = App::new(project, config_dir).with_install(install);
+            if let Some(dir) = data_dir {
+                app = app.with_data_dir(dir);
+            }
+            Ok(Box::new(app))
         }),
     )
 }

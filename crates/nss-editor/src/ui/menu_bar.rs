@@ -7,6 +7,7 @@ use eframe::egui;
 use crate::app::App;
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
+use crate::ui::apply;
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("menu_bar").show(ui, |ui| {
@@ -166,8 +167,15 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
         export(app, "zip", |root| export_zip(root, &file));
     }
     ui.separator();
-    // Wired up with Apply.
-    ui.add_enabled(false, egui::Button::new("Apply…"));
+    let apply = egui::Button::new("Apply…");
+    if ui
+        .add_enabled(apply::can_apply(app), apply)
+        .on_disabled_hover_text("Needs a Shell install and an open project that isn't active")
+        .clicked()
+    {
+        ui.close();
+        apply::open(app);
+    }
     ui.add_enabled(false, egui::Button::new("Switch back…"));
 }
 

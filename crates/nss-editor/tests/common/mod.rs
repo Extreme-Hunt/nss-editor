@@ -32,7 +32,11 @@ pub fn copy_dir(from: &Path, to: &Path) {
 /// A harness running `App::show` for a project folder. The preview evaluates against an
 /// empty `FakeSystem`, never the real machine.
 pub fn harness(root: &Path) -> H {
-    let mut app = App::new(Some(root.to_path_buf()), None);
+    harness_for(App::new(Some(root.to_path_buf()), None))
+}
+
+/// [`harness`] for an app the test built itself (e.g. with an install or an elevator).
+pub fn harness_for(mut app: App) -> H {
     app.set_system(Box::new(FakeSystem::new()));
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);

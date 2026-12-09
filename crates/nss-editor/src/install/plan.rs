@@ -19,6 +19,16 @@ pub struct RelinkPlan {
     pub steps: Vec<Step>,
 }
 
+impl RelinkPlan {
+    /// Whether any real install entry moves to the backup folder.
+    pub fn moves_real_entries(&self) -> bool {
+        self.steps.iter().any(|s| {
+            matches!(s.action, Action::Link { .. })
+                && matches!(s.expect, Expect::RealFile | Expect::RealDir)
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
@@ -233,11 +243,7 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
         ));
     }
     // Real entries are moved by a rename, which only works on one volume.
-    let moves_real_entries = plan.steps.iter().any(|s| {
-        matches!(s.action, Action::Link { .. })
-            && matches!(s.expect, Expect::RealFile | Expect::RealDir)
-    });
-    if moves_real_entries && volume(&real_backup) != volume(&real_inst) {
+    if plan.moves_real_entries() && volume(&real_backup) != volume(&real_inst) {
         return Err(PlanError::BackupDir(
             "the backup folder must be on the same drive as the install".into(),
         ));

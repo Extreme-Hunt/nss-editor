@@ -12,6 +12,12 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("nss-editor"))
 }
 
+/// `%LOCALAPPDATA%\nss-editor`: the link history, relink plans and backups. None when
+/// `%LOCALAPPDATA%` is unset.
+pub fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("nss-editor"))
+}
+
 /// The saved list, most recent first. A missing or corrupt file is an empty list.
 pub fn load_recent(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_to_string(dir.join(FILE_NAME))
