@@ -25,7 +25,7 @@ use nss_preview::{
 };
 use nss_preview::{PreviewEnv, ResolvedTheme};
 
-use crate::app::{App, DragPayload, Selection};
+use crate::app::{App, Selection};
 use crate::fonts::{FontIndex, ensure_font, font_retry, take_gave_up};
 use crate::icons::{IconCache, builtin_glyph};
 use crate::preview_state::{FontsPending, LayoutKey, PreviewState, node_at};
@@ -100,6 +100,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some((sel, action)) = out.action {
         app.run_row_action(sel, action, true);
     }
+    if let Some(dragged) = out.drag_started {
+        app.start_drag(&ctx, dragged, true);
+    }
     if let (Some(payload), Some((target, mark))) = (payload, out.drop) {
         drop_feedback(app, ui, &payload, target, mark);
     }
@@ -116,6 +119,8 @@ struct MenuOut {
     action: Option<(Selection, RowAction)>,
     /// While something is dragged: the slot under the pointer.
     drop: Option<(DropTarget, DropMark)>,
+    /// What a row whose drag started this frame stands for.
+    drag_started: Option<Dragged>,
 }
 
 /// The preview's notes, small, under the menu (called in a bottom-up layout); past
@@ -564,12 +569,7 @@ fn paint_menu(
                         modified_by: n.modified_by.clone(),
                     }),
                 };
-                if let Some(dragged) = dragged {
-                    resp.dnd_set_drag_payload(DragPayload {
-                        dragged,
-                        from_preview: true,
-                    });
-                }
+                out.drag_started = dragged.or(out.drag_started.take());
             }
             if ok && let Some(src) = user_source {
                 resp.context_menu(|ui| {

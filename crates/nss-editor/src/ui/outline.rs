@@ -13,7 +13,7 @@ use nss_model::{AstNode, Entry, Menu};
 use nss_preview::{Dragged, DropTarget, SourceRef};
 use nss_syntax::SyntaxKind;
 
-use crate::app::{App, DragPayload, OutlineMode, Selection};
+use crate::app::{App, OutlineMode, Selection};
 use crate::preview_state::PreviewState;
 use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, row_menu};
 
@@ -31,6 +31,8 @@ struct Rows<'a> {
     drag_pointer: Option<Pos2>,
     /// The drop slot under the pointer.
     slot: Option<Slot>,
+    /// A row whose drag started this frame.
+    drag_started: Option<Selection>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +72,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         action: None,
         drag_pointer: payload.as_ref().and_then(|_| ui.ctx().pointer_latest_pos()),
         slot: None,
+        drag_started: None,
     };
     let mut add: Option<NewEntry> = None;
     app.revealed = sel.clone();
@@ -126,8 +129,20 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
         },
     );
-    let (clicked, right_clicked, action, slot) =
-        (rows.clicked, rows.right_clicked, rows.action, rows.slot);
+    let (clicked, right_clicked, action, slot, drag_started) = (
+        rows.clicked,
+        rows.right_clicked,
+        rows.action,
+        rows.slot,
+        rows.drag_started,
+    );
+    if let Some(row) = drag_started {
+        let dragged = Dragged::Entry(SourceRef {
+            file: row.file,
+            range: row.range,
+        });
+        app.start_drag(ui.ctx(), dragged, false);
+    }
     if let Some(sel) = clicked {
         app.select(sel);
     }
@@ -234,13 +249,7 @@ Can't tell: {}",
         range: n.range,
     };
     if response.drag_started() {
-        response.dnd_set_drag_payload(DragPayload {
-            dragged: Dragged::Entry(SourceRef {
-                file: n.file.clone(),
-                range: n.range,
-            }),
-            from_preview: false,
-        });
+        rows.drag_started = Some(sel.clone());
     }
     if let Some(p) = rows.drag_pointer {
         rows.slot = slot_at(ui, &response.rect, p, n.kind == OutlineKind::Menu)

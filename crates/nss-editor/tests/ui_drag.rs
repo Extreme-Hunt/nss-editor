@@ -9,6 +9,7 @@ use common::*;
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::kittest::Queryable;
+use nss_editor::app::Selection;
 
 const THREE_ITEMS: &[u8] = b"item(title='a')\nitem(title='b')\nitem(title='c')\n";
 const ITEM_AND_MENU: &[u8] = b"item(title='a')\nmenu(title='m') {\n    item(title='b')\n}\n";
@@ -219,6 +220,16 @@ fn preview_drag_system_item_adds_modify_rule() {
     assert_eq!(selected_text(&mut harness).as_deref(), Some(rule));
 }
 
+/// Nothing was edited: the text is `original`, no file is dirty, there is nothing to undo
+/// and the selection is `selection`.
+fn unchanged(harness: &H, f: &Path, original: &[u8], selection: Option<&Selection>) {
+    assert_eq!(text(harness, f), String::from_utf8_lossy(original));
+    let ws = harness.state().workspace().unwrap();
+    assert!(ws.dirty_files().is_empty());
+    assert!(!ws.doc(f).unwrap().can_undo());
+    assert_eq!(harness.state().selection(), selection);
+}
+
 #[test]
 fn refused_drops_change_nothing() {
     // On its own slot.
@@ -233,7 +244,7 @@ fn refused_drops_change_nothing() {
         "Can't drop here: that is where it already is"
     ));
     release(&mut harness, upper(b));
-    assert_eq!(text(&harness, &f), String::from_utf8_lossy(THREE_ITEMS));
+    unchanged(&harness, &f, THREE_ITEMS, None);
 
     // A menu into itself.
     let (td, mut harness) = project(&[("shell.nss", ITEM_AND_MENU)]);
@@ -246,16 +257,7 @@ fn refused_drops_change_nothing() {
         "Can't drop here: a menu can't go inside itself"
     ));
     release(&mut harness, lower(m));
-    assert_eq!(text(&harness, &f), String::from_utf8_lossy(ITEM_AND_MENU));
-    assert!(
-        !harness
-            .state()
-            .workspace()
-            .unwrap()
-            .doc(&f)
-            .unwrap()
-            .can_undo()
-    );
+    unchanged(&harness, &f, ITEM_AND_MENU, None);
 }
 
 #[test]
@@ -313,26 +315,61 @@ fn outline_drag_between_files() {
     assert!(status_text(&harness).contains("moved between files"));
 }
 
+fn type_at_start(harness: &mut H, f: &Path, insert: &str, delete: u32) {
+    harness
+        .state_mut()
+        .edit_file(f, nss_editor::document::EditKind::Typing, |_| {
+            vec![nss_model::edit::TextEdit {
+                range: rowan::TextRange::new(0.into(), delete.into()),
+                insert: insert.into(),
+            }]
+        })
+        .unwrap();
+}
+
+/// Waits out the workspace refresh.
+fn settle(harness: &mut H) {
+    std::thread::sleep(Duration::from_millis(200));
+    harness.step();
+    harness.step();
+}
+
 #[test]
-fn drop_on_a_changed_file_does_nothing() {
+fn a_row_out_of_date_is_not_picked_up() {
     let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
     let f = shell(&td);
     let a = outline_row(&harness, "a");
     let c = outline_row(&harness, "c");
-    // Typed above the entries, not refreshed yet: the outline's ranges are out of date.
-    harness
-        .state_mut()
-        .edit_file(&f, nss_editor::document::EditKind::Typing, |_| {
-            vec![nss_model::edit::TextEdit {
-                range: rowan::TextRange::empty(rowan::TextSize::new(0)),
-                insert: "// note\n".into(),
-            }]
-        })
-        .unwrap();
+    // `item(title='a')` deleted, not refreshed yet: row `a` still shows, at offset 0, where
+    // `item(title='b')` is after the refresh.
+    type_at_start(&mut harness, &f, "", 16);
     let edited = text(&harness, &f);
     start_drag(&mut harness, a.center());
-    pointer_to(&mut harness, lower(c));
     assert!(harness.state().workspace().unwrap().refresh_pending());
+    assert!(status_text(&harness).contains("The file changed; try again"));
+    // The refresh lands mid-drag.
+    settle(&mut harness);
+    assert!(!harness.state().workspace().unwrap().refresh_pending());
+    pointer_to(&mut harness, lower(c));
+    assert!(!hint(&harness, "Move"));
+    release(&mut harness, lower(c));
+    assert_eq!(text(&harness, &f), edited);
+}
+
+#[test]
+fn a_refresh_during_the_drag_refuses_the_drop() {
+    let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
+    let f = shell(&td);
+    let a = outline_row(&harness, "a");
+    start_drag(&mut harness, a.center());
+    // Picked up from current text; then `item(title='a')` goes and the refresh lands: the
+    // file is current again, but offset 0 is now `item(title='b')`.
+    type_at_start(&mut harness, &f, "", 16);
+    let edited = text(&harness, &f);
+    settle(&mut harness);
+    // Without the stamp this would move `item(title='b')` after `c`.
+    let c = outline_row(&harness, "c");
+    pointer_to(&mut harness, lower(c));
     assert!(hint(&harness, "The file changed; try again"));
     release(&mut harness, lower(c));
     assert_eq!(text(&harness, &f), edited);

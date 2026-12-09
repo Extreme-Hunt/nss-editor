@@ -1,5 +1,6 @@
 pub mod app;
 pub mod document;
+mod drop;
 pub mod fonts;
 pub mod highlight;
 pub mod icons;

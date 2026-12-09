@@ -19,7 +19,8 @@ use eframe::egui;
 use nss_model::templates::NewEntry;
 use nss_preview::DropTarget;
 
-use crate::app::{App, DragPayload, Pending, Placement, Selection};
+use crate::app::{App, Pending, Placement, Selection};
+use crate::drop::DragPayload;
 
 /// What a row's right-click menu can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
