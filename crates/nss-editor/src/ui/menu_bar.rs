@@ -1,16 +1,19 @@
-//! File, Edit and View menus.
+//! File, Edit, View and Project menus.
 
 use std::time::Instant;
 
 use eframe::egui;
 
 use crate::app::App;
+use crate::install::active_project;
+use crate::projects::{CopyReport, copy_project, export_zip, new_project};
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("menu_bar").show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| file_menu(app, ui));
             ui.menu_button("Edit", |ui| edit_menu(app, ui));
+            ui.menu_button("Project", |ui| project_menu(app, ui));
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut app.panels.left, "Project panel");
                 ui.checkbox(&mut app.panels.right, "Inspector panel");
@@ -94,5 +97,92 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
     let delete = egui::Button::new("Delete entry").shortcut_text("Del");
     if ui.add_enabled(has_entry, delete).clicked() {
         app.delete_selected();
+    }
+}
+
+fn project_menu(app: &mut App, ui: &mut egui::Ui) {
+    let has_project = app.ws.is_some();
+    if ui.button("New project…").clicked()
+        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+    {
+        ui.close();
+        match new_project(&dir) {
+            Ok(()) => {
+                let _ = app.open_project(&dir);
+            }
+            Err(e) => app.status_error = Some(format!("Could not create a project: {e}")),
+        }
+    }
+    let copy = egui::Button::new("Copy project…");
+    if ui.add_enabled(has_project, copy).clicked()
+        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+        && let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf())
+    {
+        ui.close();
+        match copy_project(&root, &dir) {
+            Ok(_) => {
+                let _ = app.open_project(&dir);
+            }
+            Err(e) => app.status_error = Some(format!("Could not copy the project: {e}")),
+        }
+    }
+    if ui.button("Open active project").clicked() {
+        ui.close();
+        match app.install.as_ref().and_then(active_project) {
+            Some(dir) => {
+                let _ = app.open_project(&dir);
+            }
+            None => {
+                app.status_note =
+                    Some("The install holds real files; Apply a project to make one active".into());
+            }
+        }
+    }
+    ui.separator();
+    let to_folder = egui::Button::new("Export to folder…");
+    if ui.add_enabled(has_project, to_folder).clicked()
+        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+    {
+        ui.close();
+        export(app, "folder", |root| copy_project(root, &dir));
+    }
+    let to_zip = egui::Button::new("Export to zip…");
+    if ui.add_enabled(has_project, to_zip).clicked()
+        && let Some(file) = rfd::FileDialog::new()
+            .add_filter("Zip archive", &["zip"])
+            .set_file_name("project.zip")
+            .save_file()
+    {
+        ui.close();
+        export(app, "zip", |root| export_zip(root, &file));
+    }
+    ui.separator();
+    // Wired up with Apply.
+    ui.add_enabled(false, egui::Button::new("Apply…"));
+    ui.add_enabled(false, egui::Button::new("Switch back…"));
+}
+
+/// Runs an export of the open project and reports it in the status bar. It exports what is on
+/// disk, so unsaved changes are left out (and the note says so).
+fn export(
+    app: &mut App,
+    what: &str,
+    run: impl FnOnce(&std::path::Path) -> std::io::Result<CopyReport>,
+) {
+    let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf()) else {
+        return;
+    };
+    match run(&root) {
+        Ok(report) => {
+            let mut note = format!("Exported {} files to a {what}", report.files.len());
+            if !report.skipped.is_empty() {
+                note.push_str(&format!(", {} skipped", report.skipped.len()));
+            }
+            if app.dirty_count() > 0 {
+                note.push_str(" (unsaved changes are not included)");
+            }
+            app.status_note = Some(note);
+        }
+        Err(e) => app.status_error = Some(format!("Could not export: {e}")),
     }
 }

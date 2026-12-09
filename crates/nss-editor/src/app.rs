@@ -21,9 +21,10 @@ use crate::document::EditKind;
 use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
-use crate::install::Install;
+use crate::install::{Install, active_project};
 use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
+use crate::projects::window_title;
 use crate::ui;
 use crate::watcher::{Watcher, watch_dirs};
 use crate::workspace::{REFRESH_DELAY, Workspace};
@@ -143,6 +144,8 @@ pub struct App {
     pub(crate) save_error: Option<String>,
     /// A passing remark in the status bar (e.g. which system item was clicked).
     pub(crate) status_note: Option<String>,
+    /// The title last sent to the window (it is sent only when it changes).
+    sent_title: String,
     pub(crate) preview: PreviewState,
     /// What the preview's evaluation asks about the machine.
     pub(crate) system: Box<dyn System>,
@@ -207,6 +210,7 @@ impl App {
             status_error: None,
             save_error: None,
             status_note: None,
+            sent_title: String::new(),
             preview: PreviewState::new(None),
             system,
             real_system,
@@ -225,6 +229,21 @@ impl App {
     pub fn with_install(mut self, install: Option<Install>) -> App {
         self.install = install;
         self
+    }
+
+    /// Replaces the detected Shell install (e.g. after the user picks another).
+    pub fn set_install(&mut self, install: Option<Install>) {
+        self.install = install;
+    }
+
+    /// The window title: project, `(active)` when Shell loads it, `•` when unsaved.
+    pub fn window_title(&self) -> String {
+        let active = self.install.as_ref().and_then(active_project);
+        window_title(
+            self.ws.as_ref().map(Workspace::root),
+            active.as_deref(),
+            self.dirty_count() > 0,
+        )
     }
 
     /// The detected Shell install, when there is one.
@@ -852,6 +871,12 @@ impl App {
         self.sync_selection();
         self.update_preview(&ctx);
         self.preview.sync_selection(self.selection.as_ref());
+
+        let title = self.window_title();
+        if title != self.sent_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.sent_title = title;
+        }
 
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);

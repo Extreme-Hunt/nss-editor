@@ -8,6 +8,7 @@ pub mod icons;
 pub mod install;
 pub(crate) mod preview_cache;
 pub mod preview_state;
+pub mod projects;
 #[cfg(windows)]
 pub mod real_system;
 mod ui;

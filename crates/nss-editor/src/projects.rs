@@ -1,0 +1,226 @@
+//! Creating, copying and exporting projects, and the window title. No dialogs here: the
+//! menu asks for the paths and calls these.
+//!
+//! A project's files are read through links (a junctioned subfolder is followed) but only
+//! real files and folders are ever written, so a copy never points back into its source.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use zip::write::SimpleFileOptions;
+
+/// Folders that belong to tooling, not to the project: never copied or exported.
+const SKIPPED_NAMES: [&str; 2] = [".nss-editor", ".git"];
+
+const TEMPLATE: &str = "\
+settings
+{
+}
+
+// import 'imports/example.nss'
+
+item(title='Example item' cmd='cmd.exe')
+";
+
+/// What a copy or export did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CopyReport {
+    /// The files written, relative to the project root.
+    pub files: Vec<PathBuf>,
+    /// Entries left out (relative to the project root): link cycles and unreadable links.
+    pub skipped: Vec<PathBuf>,
+}
+
+fn invalid(msg: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg.into())
+}
+
+/// The title for the window: the project folder's name, `(active)` when Shell loads this
+/// project, `•` when a file has unsaved changes.
+pub fn window_title(root: Option<&Path>, active: Option<&Path>, dirty: bool) -> String {
+    let Some(root) = root else {
+        return "NSS Editor".to_string();
+    };
+    let name = root.file_name().map_or_else(
+        || root.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let mut title = format!("NSS Editor — {name}");
+    if active.is_some_and(|a| same_folder(a, root)) {
+        title.push_str(" (active)");
+    }
+    if dirty {
+        title.push_str(" •");
+    }
+    title
+}
+
+/// Whether two paths are the same folder, compared after `canonicalize` (as given when
+/// one cannot be resolved).
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Writes the template project into `dest` (created when missing); `dest` must be empty.
+pub fn new_project(dest: &Path) -> io::Result<()> {
+    require_empty(dest)?;
+    fs::create_dir_all(dest.join("imports"))?;
+    fs::create_dir_all(dest.join("themes"))?;
+    fs::write(dest.join("shell.nss"), TEMPLATE)
+}
+
+/// Copies every file under `src` into `dest` as real files and folders.
+pub fn copy_project(src: &Path, dest: &Path) -> io::Result<CopyReport> {
+    let src = src.canonicalize()?;
+    check_destination(&src, dest)?;
+    let listing = list(&src)?;
+    fs::create_dir_all(dest)?;
+    for dir in &listing.dirs {
+        fs::create_dir_all(dest.join(dir))?;
+    }
+    for file in &listing.report.files {
+        // `fs::copy` reads through a link and writes a regular file.
+        fs::copy(src.join(file), dest.join(file))?;
+    }
+    Ok(listing.report)
+}
+
+/// The same file set as [`copy_project`], deflated into a zip with `/` separated paths.
+pub fn export_zip(src: &Path, zip_path: &Path) -> io::Result<CopyReport> {
+    let src = src.canonicalize()?;
+    if resolve_future(zip_path)?.starts_with(&src) {
+        return Err(invalid("the zip would be inside the project"));
+    }
+    let listing = list(&src)?;
+    let mut zip = zip::ZipWriter::new(fs::File::create(zip_path)?);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for file in &listing.report.files {
+        let name: Vec<_> = file
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect();
+        zip.start_file(name.join("/"), options)
+            .map_err(io::Error::other)?;
+        zip.write_all(&fs::read(src.join(file))?)?;
+    }
+    zip.finish().map_err(io::Error::other)?;
+    Ok(listing.report)
+}
+
+fn require_empty(dest: &Path) -> io::Result<()> {
+    match fs::read_dir(dest) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Err(invalid(format!("{} is not empty", dest.display())));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `dest` must be empty and neither the source, inside it, nor contain it. Compared after
+/// resolving every link on the way, so a linked folder on the path to `dest` that leads into
+/// `src` is caught as "inside".
+fn check_destination(src: &Path, dest: &Path) -> io::Result<()> {
+    require_empty(dest)?;
+    let dest = resolve_future(dest)?;
+    if dest == src {
+        return Err(invalid("the destination is the project itself"));
+    }
+    if dest.starts_with(src) {
+        return Err(invalid("the destination is inside the project"));
+    }
+    if src.starts_with(&dest) {
+        return Err(invalid("the project is inside the destination"));
+    }
+    Ok(())
+}
+
+/// `path` made absolute with its deepest existing part canonicalized, so a path that does not
+/// exist yet still resolves through the links above it.
+fn resolve_future(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut rest = Vec::new();
+    let mut base = path.as_path();
+    loop {
+        match base.canonicalize() {
+            Ok(mut resolved) => {
+                resolved.extend(rest.iter().rev());
+                return Ok(resolved);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
+                    return Err(e);
+                };
+                rest.push(name.to_os_string());
+                base = parent;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+struct Listing {
+    dirs: Vec<PathBuf>,
+    report: CopyReport,
+}
+
+/// Every folder and file under `src` (canonical), links followed.
+fn list(src: &Path) -> io::Result<Listing> {
+    let mut listing = Listing {
+        dirs: Vec::new(),
+        report: CopyReport::default(),
+    };
+    let mut ancestors = HashSet::from([src.to_path_buf()]);
+    walk(src, Path::new(""), &mut ancestors, &mut listing)?;
+    Ok(listing)
+}
+
+fn walk(
+    root: &Path,
+    rel: &Path,
+    ancestors: &mut HashSet<PathBuf>,
+    out: &mut Listing,
+) -> io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(root.join(rel))?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        if SKIPPED_NAMES.iter().any(|s| name == *s) {
+            continue;
+        }
+        let rel = rel.join(&name);
+        let full = root.join(&rel);
+        // `metadata` follows links; a broken one cannot be read, so it is left out.
+        let Ok(meta) = fs::metadata(&full) else {
+            out.report.skipped.push(rel);
+            continue;
+        };
+        if meta.is_dir() {
+            let Ok(real) = full.canonicalize() else {
+                out.report.skipped.push(rel);
+                continue;
+            };
+            // A folder that resolves to one we are already inside is a cycle.
+            if !ancestors.insert(real.clone()) {
+                out.report.skipped.push(rel);
+                continue;
+            }
+            out.dirs.push(rel.clone());
+            walk(root, &rel, ancestors, out)?;
+            ancestors.remove(&real);
+        } else if meta.is_file() {
+            out.report.files.push(rel);
+        } else {
+            out.report.skipped.push(rel);
+        }
+    }
+    Ok(())
+}
