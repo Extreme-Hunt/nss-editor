@@ -1012,8 +1012,10 @@ impl<'a> Builder<'a> {
                 Prop::Val(t) => literal_text(&t).unwrap_or_else(|| raw(&t)),
                 _ => String::new(),
             };
-            // A top-level menu sees the Windows items, as when it is added (step 5). Inside a
-            // menu body the earlier siblings are not tracked here.
+            // A top-level menu sees the Windows items, as when it is added (step 5). Known
+            // mismatch: a nested menu sees 0 here, while step 5 gives it the siblings already
+            // added. Which siblings are added depends on their own filters, which only step 5
+            // evaluates, so this pass cannot know the count.
             let count = if outer.is_none() { roots.len() } else { 0 };
             let info = Info {
                 pos: 0,

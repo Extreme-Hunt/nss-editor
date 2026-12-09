@@ -186,7 +186,7 @@ fn desktop_windows_11_table() {
 
 /// Review Focus 5: a Windows 10 scenario keeps the Windows 10 tables.
 #[test]
-fn win10_taskbar_unchanged() {
+fn win10_taskbar_keeps_its_rows() {
     let sc = scenario("Taskbar", 19045);
     let native = [
         "Toolbars >",

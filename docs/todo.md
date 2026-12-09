@@ -172,8 +172,10 @@ Plans 1–6 are **done** (2026-12-09). Plans 7 (preview fidelity) and 8 (editor 
   (`sep=sep.both`) ask for one next to another Shell entry: taskbar Terminal — Go To — Apps, and
   folder background More options — Terminal. `sep=sep.bottom` (develop.nss) and literal
   `sep=both` (taskbar.nss) do show. The preview keeps the documented meaning and shows those
-  separators; `crates/nss-preview/tests/golden_user.rs` marks each spot. A quick check in real
-  Shell (e.g. change goto.nss to `sep='both'` and right-click the taskbar) would settle it.
+  separators; `crates/nss-preview/tests/golden_user.rs` marks each spot. The folder background
+  can't decide it: the separator between Develop and Go To may come from Develop's `sep.bottom`
+  rather than Go To's `sep.both`. The deciding check is the taskbar: change goto.nss to
+  `sep='both'` and right-click the taskbar; separators around Go To mean `sep.both` is the cause.
 
 ## Review: Plan 1
 
