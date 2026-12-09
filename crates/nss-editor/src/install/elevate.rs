@@ -25,21 +25,22 @@ pub enum Elevation {
 
 /// Runs a plan file as administrator. The app's seam: tests pass a fake that never elevates.
 pub trait Elevate: Send + Sync {
-    fn relink(&self, plan: &Path) -> Elevation;
+    /// `owner` is the raw handle (HWND) of the window the UAC prompt belongs to, when known.
+    fn relink(&self, plan: &Path, owner: Option<isize>) -> Elevation;
 }
 
 /// Elevation through UAC: [`run_elevated`].
 pub struct RealElevate;
 
 impl Elevate for RealElevate {
-    fn relink(&self, plan: &Path) -> Elevation {
+    fn relink(&self, plan: &Path, owner: Option<isize>) -> Elevation {
         #[cfg(windows)]
         {
-            run_elevated(plan).unwrap_or_else(|e| Elevation::Failed(e.to_string()))
+            run_elevated(plan, owner).unwrap_or_else(|e| Elevation::Failed(e.to_string()))
         }
         #[cfg(not(windows))]
         {
-            let _ = plan;
+            let _ = (plan, owner);
             Elevation::Failed("elevation needs Windows".into())
         }
     }
@@ -154,19 +155,24 @@ fn no_reparse_points(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The plan at `plan_path`, if every check passes: it is a plain file within the size cap,
-/// it parses, it passes the full [`validate`], its install is the one `detect` finds (compared
-/// after resolving both), and neither the install nor the backup folder is reached through a
-/// link. `detect` runs only once the plan itself is valid.
+/// The plan at `plan_path`, if every check passes: its folder is not reached through a link,
+/// it is a plain file within the size cap, it parses, it passes the full [`validate`], its
+/// install is the one `detect` finds (compared after resolving both), and neither the install
+/// nor the backup folder is reached through a link. `detect` runs only once the plan itself is
+/// valid.
 fn checked_plan(
     plan_path: &Path,
     detect: impl FnOnce() -> Option<Install>,
 ) -> Result<RelinkPlan, String> {
+    no_reparse_points(parent_of(plan_path)).map_err(|e| format!("plan folder: {e}"))?;
     let text = read_capped(plan_path).map_err(|e| format!("could not read the plan: {e}"))?;
     let plan: RelinkPlan =
         serde_json::from_str(&text).map_err(|e| format!("the plan is malformed: {e}"))?;
     validate(&plan).map_err(|e| e.to_string())?;
-    let detected = detect().ok_or("no Shell install was found")?;
+    const NOT_MANUAL: &str = "a manually set install folder can't be applied";
+    let detected = detect().ok_or(format!(
+        "no Shell install was found in the registry or the default folder; {NOT_MANUAL}"
+    ))?;
     let same = match (
         std::fs::canonicalize(&plan.install_dir),
         std::fs::canonicalize(&detected.dir),
@@ -176,7 +182,7 @@ fn checked_plan(
     };
     if !same {
         return Err(format!(
-            "the plan's install folder {} is not the detected install {}",
+            "the plan's install folder {} is not the install found in the registry or the default folder ({}); {NOT_MANUAL}",
             plan.install_dir.display(),
             detected.dir.display()
         ));
@@ -209,9 +215,18 @@ pub fn relink_helper(
             2,
         ),
     };
-    // A failure to report is only visible in the exit code.
-    let _ = write_result(&result_path(plan_path), &report);
+    // A failure to report (or a plan folder that became a link) is only visible in the exit
+    // code.
+    let result = result_path(plan_path);
+    if no_reparse_points(parent_of(&result)).is_ok() {
+        let _ = write_result(&result, &report);
+    }
     code
+}
+
+/// The folder holding `file` (the file itself when it has none).
+fn parent_of(file: &Path) -> &Path {
+    file.parent().unwrap_or(file)
 }
 
 fn write_result(path: &Path, report: &ExecReport) -> io::Result<()> {
@@ -222,7 +237,7 @@ fn write_result(path: &Path, report: &ExecReport) -> io::Result<()> {
 /// Starts this exe as administrator with `--relink "<plan_path>"` (UAC asks; no window), waits
 /// for it, and reads its report. Blocks: call it off the UI thread.
 #[cfg(windows)]
-pub fn run_elevated(plan_path: &Path) -> io::Result<Elevation> {
+pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevation> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
     use windows_sys::Win32::System::Com::{
@@ -232,7 +247,8 @@ pub fn run_elevated(plan_path: &Path) -> io::Result<Elevation> {
         GetExitCodeProcess, INFINITE, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Shell::{
-        SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+        ShellExecuteExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
@@ -259,7 +275,8 @@ pub fn run_elevated(plan_path: &Path) -> io::Result<Elevation> {
         );
         let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        info.hwnd = owner.map_or(std::ptr::null_mut(), |h| h as _);
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
         info.lpParameters = params.as_ptr();
@@ -292,16 +309,68 @@ pub fn run_elevated(plan_path: &Path) -> io::Result<Elevation> {
     let report = read_capped(&result)
         .ok()
         .and_then(|text| serde_json::from_str::<ExecReport>(&text).ok());
-    Ok(match report {
-        Some(r) if r.ok == (code == 0) => Elevation::Done(r),
-        Some(_) => Elevation::Failed(format!(
-            "the helper's report does not match its exit code {code}"
+    Ok(outcome(code, report))
+}
+
+/// What the helper's exit code and report (when it left a readable one) mean.
+fn outcome(code: u32, report: Option<ExecReport>) -> Elevation {
+    const CHECK: &str = "the install may be partly changed; check it";
+    match (code, report) {
+        (0, Some(r)) if r.ok => Elevation::Done(r),
+        (1 | 2, Some(r)) if !r.ok => Elevation::Done(r),
+        (code, Some(_)) => Elevation::Failed(format!(
+            "the helper's report does not match its exit code {code}; {CHECK}"
         )),
-        None => Elevation::Failed(match code {
-            0 => "the helper applied the plan but left no report".into(),
-            1 => "the helper failed and left no report; check the install".into(),
-            2 => "the helper refused the plan and left no report".into(),
-            c => format!("the helper exited with code {c} and left no report"),
-        }),
-    })
+        (0, None) => Elevation::Failed("the helper applied the plan but left no report".into()),
+        (2, None) => Elevation::Failed(
+            "the helper refused the plan and left no report; nothing was changed".into(),
+        ),
+        (code, None) => Elevation::Failed(format!(
+            "the helper exited with code {code} and left no report; {CHECK}"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(ok: bool) -> ExecReport {
+        ExecReport {
+            ok,
+            failed: (!ok).then(|| ("shell.nss".into(), "why".into())),
+            ..ExecReport::default()
+        }
+    }
+
+    fn failed(e: Elevation) -> String {
+        match e {
+            Elevation::Failed(why) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn exit_codes_and_reports() {
+        assert_eq!(
+            outcome(0, Some(report(true))),
+            Elevation::Done(report(true))
+        );
+        assert!(failed(outcome(0, Some(report(false)))).contains("does not match"));
+        assert_eq!(
+            outcome(1, Some(report(false))),
+            Elevation::Done(report(false))
+        );
+        assert!(failed(outcome(1, Some(report(true)))).contains("partly changed"));
+        assert_eq!(
+            outcome(2, Some(report(false))),
+            Elevation::Done(report(false))
+        );
+        assert!(failed(outcome(2, None)).contains("nothing was changed"));
+        assert!(failed(outcome(0, None)).contains("no report"));
+        assert!(failed(outcome(1, None)).contains("partly changed"));
+        let unknown = failed(outcome(3221225477, None));
+        assert!(unknown.contains("3221225477") && unknown.contains("partly changed"));
+        assert!(failed(outcome(7, Some(report(false)))).contains("partly changed"));
+    }
 }

@@ -502,6 +502,31 @@ fn helper_rejects_bad_plans() {
             "{name:?}: {err:?}"
         );
     }
+    // Links that could change how Shell's programs load: a `.local` folder (DLL redirection),
+    // a manifest or config file; any file that is no `.nss`.
+    let imports = project.join("imports");
+    for (name, action) in [
+        ("shell.exe.local", link_to(&imports, true)),
+        ("SHELL.EXE.LOCAL", link_to(&imports, true)),
+        ("shell.exe.manifest", link_to(&target, false)),
+        ("x.config", link_to(&target, false)),
+        ("notes.txt", link_to(&target, false)),
+    ] {
+        assert_eq!(
+            validate(&with_step(name, action.clone())),
+            Err(PlanError::NotLinkable(name.into())),
+            "{name}"
+        );
+    }
+    // Removing an existing link of such a name stays allowed.
+    let unlink = |name: &str| {
+        let mut p = good.clone();
+        p.steps
+            .push(step(name, Expect::Link(target.clone()), Action::Unlink));
+        p
+    };
+    assert_eq!(validate(&unlink("shell.exe.local")), Ok(()));
+    assert_eq!(validate(&unlink("old.txt")), Ok(()));
     // A duplicate, compared case-insensitively.
     assert!(matches!(
         validate(&bad_name("Shell.NSS")),
@@ -521,7 +546,10 @@ fn helper_rejects_bad_plans() {
     ));
     // A link whose kind does not match its target: a file link to a folder, and back.
     assert!(matches!(
-        validate(&with_step("x", link_to(&project.join("imports"), false))),
+        validate(&with_step(
+            "x.nss",
+            link_to(&project.join("imports"), false)
+        )),
         Err(PlanError::Target(..))
     ));
     assert!(matches!(
@@ -547,11 +575,14 @@ fn helper_rejects_bad_plans() {
         std::fs::remove_dir(&j).unwrap();
         assert!(matches!(err, Err(PlanError::Target(..))), "{err:?}");
     }
-    // Names that are fine.
-    for name in [
-        "x.nss", "my theme", "a.b.c", "console", "com10", "LPT", ".hidden",
-    ] {
-        assert_eq!(validate(&bad_name(name)), Ok(()), "{name:?}");
+    // Names that are fine (as folder links: a file link must be a `.nss`).
+    assert_eq!(validate(&bad_name("x.nss")), Ok(()));
+    for name in ["my theme", "a.b.c", "console", "com10", "LPT", ".hidden"] {
+        assert_eq!(
+            validate(&with_step(name, link_to(&imports, true))),
+            Ok(()),
+            "{name:?}"
+        );
     }
     // Unlink of anything but a link.
     assert!(matches!(

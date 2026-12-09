@@ -2224,6 +2224,7 @@ dependencies = [
  "nss-model",
  "nss-preview",
  "nss-syntax",
+ "raw-window-handle",
  "resvg",
  "rfd",
  "rowan",

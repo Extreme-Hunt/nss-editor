@@ -21,13 +21,15 @@ fn detect_install(config_dir: Option<&std::path::Path>) -> Option<Install> {
 
 /// `--relink <plan.json>`: the elevated helper. Checks and runs the plan, writes
 /// `<plan>.result.json`, and exits 0 (applied), 1 (failed) or 2 (refused). Opens no window.
+/// It finds the install by the registry or the default folder only: the user-writable
+/// settings (a manually set folder) are never read by the administrator.
 fn relink(args: &[std::ffi::OsString]) -> i32 {
     let [plan] = args else {
         return 2;
     };
     nss_editor::install::relink_helper(
         std::path::Path::new(plan),
-        || detect_install(config::config_dir().as_deref()),
+        || detect_install(None),
         &nss_editor::install::RealLinks,
     )
 }

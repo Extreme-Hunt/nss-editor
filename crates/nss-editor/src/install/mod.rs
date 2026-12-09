@@ -20,4 +20,6 @@ pub use exec::{ExecReport, FakeLinks, FakeNode, LinkOps, RealLinks, execute};
 pub use plan::{
     Action, Expect, PLAN_VERSION, PlanError, RelinkPlan, Step, build_plan, timestamp, validate,
 };
-pub use state::{EntryState, active_project, entry_state, is_protected, managed_names};
+pub use state::{
+    EntryState, active_project, entry_state, is_linkable, is_protected, managed_names,
+};

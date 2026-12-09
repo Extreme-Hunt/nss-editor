@@ -144,6 +144,8 @@ pub struct App {
     pub(crate) data_dir: Option<PathBuf>,
     /// Runs relink plans as administrator (`with_elevator`; tests pass a fake).
     pub(crate) elevator: Arc<dyn Elevate>,
+    /// The main window's raw handle (HWND), the owner of the UAC prompt; None in tests.
+    pub(crate) owner_window: Option<isize>,
     pub(crate) highlighter: Highlighter,
     pub(crate) panels: Panels,
     /// The last error, shown in the status bar.
@@ -212,6 +214,7 @@ impl App {
             install: None,
             data_dir: None,
             elevator: Arc::new(RealElevate),
+            owner_window: None,
             highlighter: Highlighter::default(),
             panels: Panels {
                 left: true,
@@ -1067,6 +1070,17 @@ impl App {
         if !ctx.input(|i| i.viewport().close_requested()) || self.dialogs.closing {
             return;
         }
+        // The elevated helper may be changing the install: its outcome must be seen.
+        if self
+            .dialogs
+            .apply
+            .as_ref()
+            .is_some_and(ui::apply::ApplyDialog::is_running)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.status_note = Some("Apply is still running; close once it has finished".into());
+            return;
+        }
         if self.dirty_count() > 0 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialogs.unsaved = Some(Pending::Close);
@@ -1129,7 +1143,23 @@ fn map_offset(byte: usize, edits: &[TextEdit]) -> usize {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if self.owner_window.is_none() {
+            self.owner_window = main_hwnd(frame);
+        }
+        #[cfg(not(windows))]
+        let _ = frame;
         self.show(ui)
+    }
+}
+
+/// The raw HWND of the app's window.
+#[cfg(windows)]
+fn main_hwnd(frame: &eframe::Frame) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
     }
 }

@@ -207,6 +207,11 @@ fn managed_names_union() {
     std::fs::write(project.join("tool.exe"), "x").unwrap();
     std::fs::write(project.join("LICENSE"), "x").unwrap();
     std::fs::write(inst.join("shell.exe"), "x").unwrap();
+    // Not linkable: files that are no `.nss`, and a `.local` folder.
+    std::fs::write(project.join("README.md"), "x").unwrap();
+    std::fs::write(project.join(".gitignore"), "x").unwrap();
+    std::fs::write(project.join("shell.exe.manifest"), "x").unwrap();
+    std::fs::create_dir_all(project.join("shell.exe.local")).unwrap();
 
     let names = managed_names(&project, &inst);
     assert_eq!(

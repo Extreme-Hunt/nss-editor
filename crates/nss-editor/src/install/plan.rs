@@ -1,7 +1,7 @@
 //! The relink plan: what Apply will do to each install entry, as JSON the elevated helper can
 //! read, and the rules both instances check before anything changes.
 
-use super::{EntryState, Install, entry_state, is_protected, managed_names};
+use super::{EntryState, Install, entry_state, is_linkable, is_protected, managed_names};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
@@ -73,6 +73,8 @@ pub enum PlanError {
     BackupDir(String),
     /// An unlink of an entry that is not a link.
     NotALink(String),
+    /// A link Apply never makes: a file that is no `.nss`, or a `.local` folder.
+    NotLinkable(String),
 }
 
 impl fmt::Display for PlanError {
@@ -86,6 +88,7 @@ impl fmt::Display for PlanError {
             Self::Target(n, why) => write!(f, "{n}: link target {why}"),
             Self::BackupDir(why) => write!(f, "backup folder: {why}"),
             Self::NotALink(n) => write!(f, "{n} can only be removed when it is a link"),
+            Self::NotLinkable(n) => write!(f, "{n} is never made a link"),
         }
     }
 }
@@ -134,6 +137,11 @@ pub fn build_plan(
                 EntryState::RealFile => Action::Link { target, dir: false },
                 EntryState::Link { dir, .. } => Action::Link { target, dir },
             }
+        };
+        // A project entry Apply may not link (a folder or other file of that name) is kept.
+        let action = match action {
+            Action::Link { dir, .. } if !is_linkable(name, dir) => Action::Keep,
+            action => action,
         };
         steps.push(Step {
             name: name.clone(),
@@ -295,7 +303,10 @@ pub(crate) fn validate_shape(plan: &RelinkPlan) -> Result<(), PlanError> {
             return Err(PlanError::Duplicate(name.clone()));
         }
         match &step.action {
-            Action::Link { target, .. } => {
+            Action::Link { target, dir } => {
+                if !is_linkable(name, *dir) {
+                    return Err(PlanError::NotLinkable(name.clone()));
+                }
                 if !target.is_absolute() {
                     return Err(PlanError::Target(name.clone(), "is not absolute".into()));
                 }

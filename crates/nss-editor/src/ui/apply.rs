@@ -15,8 +15,8 @@ use nss_model::diagnostics::Severity;
 use crate::app::App;
 use crate::install::history::{self, LinkSet};
 use crate::install::{
-    Elevation, EntryState, Expect, FoundBy, Install, build_plan, entry_state, managed_names,
-    timestamp, write_plan,
+    Elevation, EntryState, Expect, FoundBy, Install, build_plan, entry_state, is_linkable,
+    managed_names, timestamp, write_plan,
 };
 
 /// One install entry: its state now, and whether the project has an entry of that name.
@@ -65,12 +65,17 @@ pub(crate) struct ApplyDialog {
 }
 
 impl ApplyDialog {
+    /// Whether its Apply is running (the elevated helper may be changing the install).
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(self.phase, Phase::Running { .. })
+    }
+
     fn new(install: &Install, root: &Path, now: SystemTime) -> Self {
         let rows = managed_names(root, &install.dir)
             .into_iter()
             .map(|name| Row {
                 current: entry_state(&install.dir.join(&name)),
-                in_project: entry_state(&root.join(&name)) != EntryState::Missing,
+                in_project: links_into_project(&root.join(&name), &name),
                 name,
             })
             .collect();
@@ -82,6 +87,17 @@ impl ApplyDialog {
             error: None,
             phase: Phase::Confirm,
         }
+    }
+}
+
+/// Whether Apply links `name` to `entry`, the project's entry of that name (as `build_plan`
+/// decides it).
+fn links_into_project(entry: &Path, name: &str) -> bool {
+    match entry_state(entry) {
+        EntryState::Missing => false,
+        EntryState::RealFile => is_linkable(name, false),
+        EntryState::RealDir => is_linkable(name, true),
+        EntryState::Link { dir, .. } => is_linkable(name, dir),
     }
 }
 
@@ -251,7 +267,7 @@ fn confirm_ui(app: &App, d: &mut ApplyDialog, ui: &mut egui::Ui) -> Option<Act> 
         ui.colored_label(
             warn_color,
             format!(
-                "The registry `config` value points at {}; Shell reads that file, so these links won't take effect",
+                "The registry config value points at {}; Shell reads that file, so these links won't take effect",
                 file.display()
             ),
         );
@@ -269,7 +285,10 @@ fn confirm_ui(app: &App, d: &mut ApplyDialog, ui: &mut egui::Ui) -> Option<Act> 
     if unsaved > 0 {
         ui.colored_label(
             warn_color,
-            format!("Unsaved changes in {unsaved} files; Shell will read the saved versions"),
+            format!(
+                "Unsaved changes in {unsaved} file{}; Shell will read the saved versions",
+                if unsaved == 1 { "" } else { "s" }
+            ),
         );
         ui.checkbox(&mut d.save_first, "Save all first");
     }
@@ -358,9 +377,10 @@ fn start(app: &mut App, ctx: &egui::Context, d: &ApplyDialog) -> Result<Phase, S
     let backup = plan.moves_real_entries().then(|| plan.backup_dir.clone());
     let (tx, rx) = mpsc::channel();
     let elevator = Arc::clone(&app.elevator);
+    let owner = app.owner_window;
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(elevator.relink(&plan_path));
+        let _ = tx.send(elevator.relink(&plan_path, owner));
         ctx.request_repaint();
     });
     Ok(Phase::Running { rx, backup })

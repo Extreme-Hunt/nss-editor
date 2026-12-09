@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use common::{H, copy_dir, harness_for, make_junction};
+use eframe::egui::ViewportCommand;
 use eframe::egui::accesskit::Toggled;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::App;
@@ -27,6 +28,8 @@ enum Script {
     Cancel,
     /// Runs the plan on a fake copy of the install whose second change fails.
     FailSecondChange,
+    /// Waits until `Seen::release` is set, then cancels.
+    Block,
 }
 
 /// What the fake saw when it was called.
@@ -35,6 +38,10 @@ struct Seen {
     calls: usize,
     /// The number of history sets on disk at the moment of the call.
     history_at_call: Option<usize>,
+    /// The UAC prompt's owner window it was given.
+    owner: Option<isize>,
+    /// Lets a `Block` script finish.
+    release: bool,
 }
 
 struct FakeElevate {
@@ -44,14 +51,24 @@ struct FakeElevate {
 }
 
 impl Elevate for FakeElevate {
-    fn relink(&self, plan_path: &Path) -> Elevation {
+    fn relink(&self, plan_path: &Path, owner: Option<isize>) -> Elevation {
         {
             let mut seen = self.seen.lock().unwrap();
             seen.calls += 1;
             seen.history_at_call = Some(history::load(&self.data_dir).len());
+            seen.owner = owner;
         }
         match self.script {
             Script::Cancel => Elevation::Cancelled,
+            Script::Block => {
+                for _ in 0..1000 {
+                    if self.seen.lock().unwrap().release {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Elevation::Cancelled
+            }
             Script::FailSecondChange => {
                 let text = std::fs::read_to_string(plan_path).unwrap();
                 let plan: RelinkPlan = serde_json::from_str(&text).unwrap();
@@ -317,10 +334,35 @@ fn apply_cancelled_changes_nothing() {
     wait_for(&mut s.h, "Apply cancelled; nothing changed");
     assert_eq!(install_snapshot(&s.inst), before);
     assert_eq!(s.seen.lock().unwrap().calls, 1);
+    // A harness has no window: no owner for the UAC prompt.
+    assert_eq!(s.seen.lock().unwrap().owner, None);
     // Closing it leaves Apply available again.
     s.h.get_by_label("Close").click();
     s.h.run();
     assert!(!apply_button_disabled(&mut s.h));
+}
+
+#[test]
+fn closing_the_window_waits_for_a_running_apply() {
+    let mut s = setup(Options {
+        script: Script::Block,
+        ..Options::default()
+    });
+    open_apply(&mut s.h);
+    s.h.get_by_label("Apply (administrator)").click();
+    wait_for(&mut s.h, "Waiting for the administrator prompt");
+    common::request_close(&mut s.h);
+    assert!(common::sent_commands(&s.h).contains(&ViewportCommand::CancelClose));
+    s.h.step();
+    assert!(common::status_text(&s.h).contains("Apply is still running"));
+
+    s.seen.lock().unwrap().release = true;
+    wait_for(&mut s.h, "Apply cancelled; nothing changed");
+    // Once it has finished, a close goes through.
+    s.h.get_by_label("Close").click();
+    s.h.run();
+    common::request_close(&mut s.h);
+    assert!(!common::sent_commands(&s.h).contains(&ViewportCommand::CancelClose));
 }
 
 #[test]
@@ -350,7 +392,7 @@ fn apply_warns_on_override_and_errors() {
         "This project has {errors} errors; Shell may fail to load it"
     ));
     h.get_by_label(&format!(
-        "The registry `config` value points at {}; Shell reads that file, so these links won't take effect",
+        "The registry config value points at {}; Shell reads that file, so these links won't take effect",
         override_file.display()
     ));
     h.get_by_label(&format!(
@@ -367,7 +409,7 @@ fn apply_saves_first() {
     let edited = common::active_text(&s.h);
     let develop = s.project.join("imports").join("develop.nss");
     open_apply(&mut s.h);
-    s.h.get_by_label("Unsaved changes in 1 files; Shell will read the saved versions");
+    s.h.get_by_label("Unsaved changes in 1 file; Shell will read the saved versions");
     let cb = s.h.get_by_label("Save all first");
     assert_eq!(cb.accesskit_node().toggled(), Some(Toggled::True));
     s.h.get_by_label("Apply (administrator)").click();
@@ -481,6 +523,23 @@ fn read_result(plan_path: &Path) -> ExecReport {
     serde_json::from_str(&std::fs::read_to_string(result_path(plan_path)).unwrap()).unwrap()
 }
 
+/// Why the helper refused the plan, from its result file.
+fn refusal(plan_path: &Path) -> String {
+    let report = read_result(plan_path);
+    assert!(!report.ok && report.done.is_empty(), "{report:?}");
+    let (step, why) = report.failed.unwrap();
+    assert_eq!(step, "plan");
+    why
+}
+
+fn run_cli(plan_path: &Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_nss-editor"))
+        .arg("--relink")
+        .arg(plan_path)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn relink_cli_rejects_invalid() {
     let td = tempfile::tempdir().unwrap();
@@ -505,29 +564,24 @@ fn relink_cli_rejects_invalid() {
     // Fails `validate` before the helper looks for an install.
     plan.version = 2;
     let plan_path = write_plan(td.path(), &plan);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nss-editor"))
-        .arg("--relink")
-        .arg(&plan_path)
-        .output()
-        .unwrap();
+    let out = run_cli(&plan_path);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert_eq!(install_snapshot(&inst), before);
-    let report = read_result(&plan_path);
-    assert!(!report.ok);
-    assert!(report.done.is_empty());
+    assert_eq!(refusal(&plan_path), "plan version 2 is not 1");
 
     // A name with a separator, likewise.
     plan.version = 1;
     plan.steps[0].name = r"imports\x".into();
     std::fs::remove_file(result_path(&plan_path)).unwrap();
     let plan_path = write_plan(td.path(), &plan);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nss-editor"))
-        .arg("--relink")
-        .arg(&plan_path)
-        .output()
-        .unwrap();
+    let out = run_cli(&plan_path);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert_eq!(install_snapshot(&inst), before);
+    assert!(
+        refusal(&plan_path).contains("is not a plain entry name"),
+        "{}",
+        refusal(&plan_path)
+    );
 }
 
 #[test]
@@ -557,16 +611,18 @@ fn helper_refuses_another_install() {
         relink_helper(&plan_path, || Some(detected.clone()), &RealLinks),
         2
     );
-    let report = read_result(&plan_path);
-    assert!(!report.ok);
+    let why = refusal(&plan_path);
     assert!(
-        report.failed.as_ref().unwrap().1.contains("install"),
-        "{report:?}"
+        why.contains("is not the install found in the registry or the default folder")
+            && why.ends_with("a manually set install folder can't be applied"),
+        "{why}"
     );
 
     // No install found at all.
     std::fs::remove_file(result_path(&plan_path)).unwrap();
     assert_eq!(relink_helper(&plan_path, || None, &RealLinks), 2);
+    let why = refusal(&plan_path);
+    assert!(why.starts_with("no Shell install was found"), "{why}");
 }
 
 #[test]
@@ -583,7 +639,11 @@ fn helper_refuses_links_on_the_way_to_the_backup_or_install() {
         relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
         2
     );
-    assert!(read_result(&plan_path).failed.unwrap().1.contains("link"));
+    let why = refusal(&plan_path);
+    assert!(
+        why.starts_with("backup folder: ") && why.ends_with("is a link or junction"),
+        "{why}"
+    );
     assert!(!real_data.join("backups").exists());
 
     // The install reached through a junction: it resolves to the detected one, but is refused.
@@ -597,6 +657,26 @@ fn helper_refuses_links_on_the_way_to_the_backup_or_install() {
         relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
         2
     );
+    let why = refusal(&plan_path);
+    assert!(
+        why.starts_with("install folder: ") && why.ends_with("is a link or junction"),
+        "{why}"
+    );
+}
+
+#[test]
+fn helper_refuses_a_plan_reached_through_a_link() {
+    let td = tempfile::tempdir().unwrap();
+    let (install, plan) = keep_only_plan(td.path());
+    let real_plans = td.path().join("real-plans");
+    std::fs::create_dir_all(&real_plans).unwrap();
+    let plan_path = write_plan(&real_plans, &plan);
+    let linked = td.path().join("linked-plans");
+    assert!(make_junction(&real_plans, &linked));
+    let via = linked.join("plan.json");
+    assert_eq!(relink_helper(&via, || Some(install.clone()), &RealLinks), 2);
+    // Refused, and no result written through the junction either.
+    assert!(!result_path(&plan_path).exists());
 }
 
 #[test]
@@ -610,6 +690,11 @@ fn helper_refuses_an_oversized_plan() {
     assert_eq!(
         relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
         2
+    );
+    let why = refusal(&plan_path);
+    assert!(
+        why.starts_with("could not read the plan") && why.contains("is larger than"),
+        "{why}"
     );
 }
 

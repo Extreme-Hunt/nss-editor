@@ -46,9 +46,24 @@ pub fn is_protected(name: &str) -> bool {
         || n.ends_with(".dll")
 }
 
-/// The install entries a project owns: the four standard names, every other top-level entry
-/// of the project, and every link in the install (even one the project lacks). Protected names
-/// are never listed. Sorted, without duplicates (names compare case-insensitively).
+/// Whether Apply may make an install entry of this name a link (a folder link when `dir`): a
+/// file only when it is a `.nss` config, a folder unless it ends in `.local` (which would
+/// redirect `shell.exe`'s DLLs). Never a protected name. Other names (`shell.exe.manifest`,
+/// `*.config`, a project's `README.md`) could change how Shell's programs load.
+pub fn is_linkable(name: &str, dir: bool) -> bool {
+    let n = name.to_ascii_lowercase();
+    !is_protected(name)
+        && if dir {
+            !n.ends_with(".local")
+        } else {
+            n.ends_with(".nss")
+        }
+}
+
+/// The install entries a project owns: the four standard names, every other linkable
+/// top-level entry of the project (see [`is_linkable`]), and every link in the install (even
+/// one the project lacks). Protected names are never listed. Sorted, without duplicates (names
+/// compare case-insensitively).
 pub fn managed_names(project_root: &Path, install: &Path) -> Vec<String> {
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut add = |name: String| {
@@ -60,8 +75,13 @@ pub fn managed_names(project_root: &Path, install: &Path) -> Vec<String> {
         add(n.to_string());
     }
     if let Ok(rd) = std::fs::read_dir(project_root) {
-        rd.flatten()
-            .for_each(|e| add(e.file_name().to_string_lossy().into_owned()));
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
+            if is_linkable(&name, dir) {
+                add(name);
+            }
+        }
     }
     if let Ok(rd) = std::fs::read_dir(install) {
         for e in rd.flatten() {
