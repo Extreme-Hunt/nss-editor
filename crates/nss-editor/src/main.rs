@@ -21,15 +21,24 @@ fn detect_install(config_dir: Option<&std::path::Path>) -> Option<Install> {
 
 /// `--relink <plan.json>`: the elevated helper. Checks and runs the plan, writes
 /// `<plan>.result.json`, and exits 0 (applied), 1 (failed) or 2 (refused). Opens no window.
-/// It finds the install by the registry or the default folder only: the user-writable
-/// settings (a manually set folder) are never read by the administrator.
+/// It finds the install by the HKLM registration or the default folder only: nothing the user
+/// can write (the settings, HKCU, HKCR's per-user classes) is read by the administrator.
 fn relink(args: &[std::ffi::OsString]) -> i32 {
     let [plan] = args else {
         return 2;
     };
     nss_editor::install::relink_helper(
         std::path::Path::new(plan),
-        || detect_install(None),
+        || {
+            #[cfg(windows)]
+            {
+                nss_editor::install::detect_for_helper(&nss_editor::install::RealReg)
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        },
         &nss_editor::install::RealLinks,
     )
 }

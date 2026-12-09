@@ -22,7 +22,7 @@ use crate::document::EditKind;
 use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
-use crate::install::{Elevate, Install, RealElevate, active_project};
+use crate::install::{Elevate, FoundBy, Install, RealElevate, active_project};
 use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
 use crate::projects::{same_folder, window_title};
@@ -170,6 +170,10 @@ pub struct App {
     sent_title: String,
     /// Shell loads the open project (see `refresh_active`).
     root_is_active: bool,
+    /// The install is the one the elevated helper finds (see `install_is_detected`).
+    install_detected: bool,
+    /// The Project menu was open last frame (it refreshes the install's state as it opens).
+    pub(crate) project_menu_open: bool,
     pub(crate) preview: PreviewState,
     /// What the preview's evaluation asks about the machine.
     pub(crate) system: Box<dyn System>,
@@ -242,6 +246,8 @@ impl App {
             status_note: None,
             sent_title: String::new(),
             root_is_active: false,
+            install_detected: false,
+            project_menu_open: false,
             preview: PreviewState::new(None),
             system,
             real_system,
@@ -260,6 +266,7 @@ impl App {
     /// Sets the detected Shell install (the caller detects it; see `install::detect`).
     pub fn with_install(mut self, install: Option<Install>) -> App {
         self.install = install;
+        self.refresh_install_detected();
         self.refresh_active();
         self
     }
@@ -283,6 +290,7 @@ impl App {
         detector: impl Fn(&Settings) -> Option<Install> + 'static,
     ) -> App {
         self.detector = Box::new(detector);
+        self.refresh_install_detected();
         self
     }
 
@@ -291,11 +299,49 @@ impl App {
         self.root_is_active
     }
 
+    /// Whether the install is the one found through the registry or the default folder, the
+    /// only one the elevated helper applies to: Apply, Switch back and Restart Explorer need
+    /// it. A hand-picked folder counts when it is that same folder.
+    pub(crate) fn install_is_detected(&self) -> bool {
+        self.install_detected
+    }
+
+    /// Recomputes [`install_is_detected`](Self::install_is_detected). For a hand-picked
+    /// install this runs the detector with default settings, so it runs when the install or
+    /// detector changes, not every frame.
+    fn refresh_install_detected(&mut self) {
+        self.install_detected = match &self.install {
+            None => false,
+            Some(i) if i.found_by != FoundBy::Manual => true,
+            Some(i) => (self.detector)(&Settings::default())
+                .is_some_and(|d| d.found_by != FoundBy::Manual && same_folder(&d.dir, &i.dir)),
+        };
+    }
+
     /// Replaces the detected Shell install (e.g. after the user picks another).
     pub fn set_install(&mut self, install: Option<Install>) {
         self.install = install;
         // The recorded length was of the old install's shell.log.
         self.shell_log.forget_mark();
+        self.refresh_install_detected();
+        self.refresh_active();
+    }
+
+    /// Reads the install's state again: the registry's `config` override (through the
+    /// detector, for this install's folder) and whether Shell loads the open project (one link
+    /// read). Shell or another program may have changed either since; the Project menu calls
+    /// this as it opens.
+    pub(crate) fn refresh_install_state(&mut self) {
+        if let Some(install) = &mut self.install {
+            let settings = Settings {
+                install_dir: Some(install.dir.clone()),
+            };
+            if let Some(found) = (self.detector)(&settings)
+                && same_folder(&found.dir, &install.dir)
+            {
+                install.config_override = found.config_override;
+            }
+        }
         self.refresh_active();
     }
 

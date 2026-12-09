@@ -53,6 +53,14 @@ fn log_lines_after_offset() {
         ["äöü before", "Fehler: ünknown"]
     );
 
+    // A UTF-16 log of odd length (a half-written code unit) with nothing new: no lines, no
+    // panic; the half unit is not decoded either.
+    append(&log, b"x");
+    let len = std::fs::metadata(&log).unwrap().len();
+    assert_eq!(len % 2, 1);
+    assert!(new_log_lines(&log, len).unwrap().is_empty());
+    assert!(new_log_lines(&log, len - 1).unwrap().is_empty());
+
     // Invalid UTF-8 is decoded lossily, not refused.
     std::fs::write(&log, b"bad \xFF byte\n").unwrap();
     assert_eq!(new_log_lines(&log, 0).unwrap(), ["bad \u{FFFD} byte"]);

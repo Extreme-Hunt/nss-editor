@@ -327,11 +327,29 @@ fn restore_unlinks_links_made_since() {
     // A recorded link Apply never makes (a file that is no .nss) is refused.
     let notes = s.root.join("notes.txt");
     std::fs::write(&notes, "x").unwrap();
-    let mut bad = oldest;
+    let mut bad = oldest.clone();
     bad.links.insert("notes.txt".into(), Some(notes));
     assert_eq!(
         build_restore_plan(&install_at(&s.inst), &bad, SystemTime::now(), &s.data),
         Err(PlanError::NotLinkable("notes.txt".into()))
+    );
+    // Such a link that is already there, to exactly the recorded target, is kept: the set
+    // can still be restored.
+    let local = s.root.join("local_target");
+    std::fs::create_dir_all(&local).unwrap();
+    assert!(make_junction(&local, &s.inst.join("x.local")));
+    let mut kept = oldest.clone();
+    kept.links
+        .insert("x.local".into(), Some(link_target(&s.inst.join("x.local"))));
+    let plan = build_restore_plan(&install_at(&s.inst), &kept, SystemTime::now(), &s.data).unwrap();
+    let step = plan.steps.iter().find(|st| st.name == "x.local").unwrap();
+    assert_eq!(step.action, nss_editor::install::Action::Keep);
+    // A different recorded target would make a new such link: refused.
+    let mut moved = oldest;
+    moved.links.insert("x.local".into(), Some(extra));
+    assert_eq!(
+        build_restore_plan(&install_at(&s.inst), &moved, SystemTime::now(), &s.data),
+        Err(PlanError::NotLinkable("x.local".into()))
     );
 }
 
@@ -530,6 +548,121 @@ fn no_reload_prompt_after_saving_an_inactive_project() {
     s.h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::S);
     s.h.run();
     assert!(s.h.query_by_label("Reload Shell").is_none());
+}
+
+/// A hand-picked folder that is the detected install (the detector with default settings finds
+/// it) is trusted like it: Apply, Switch back and Restart Explorer work, and no warning shows.
+/// Any other hand-picked folder disables all three before any UAC prompt.
+#[test]
+fn hand_picked_install_is_trusted_only_when_it_is_the_detected_one() {
+    let mut s = setup_app(|root, _| {
+        let inst = root.join("inst");
+        App::new(None, None).with_detector(move |settings: &Settings| {
+            Some(match &settings.install_dir {
+                Some(dir) => Install {
+                    dir: dir.clone(),
+                    found_by: FoundBy::Manual,
+                    config_override: None,
+                },
+                None => install_at(&inst),
+            })
+        })
+    });
+    // A project that can be opened, and isn't active.
+    std::fs::write(s.a.join("shell.nss"), "// a\n").unwrap();
+    s.h.state_mut().open_project(&s.a).unwrap();
+    let other = s.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("shell.dll"), "dll").unwrap();
+    const WARNING: &str = "Apply and Switch back work only";
+
+    let manual = |dir: &Path| Install {
+        dir: dir.to_path_buf(),
+        found_by: FoundBy::Manual,
+        config_override: None,
+    };
+    for (dir, trusted) in [(s.inst.clone(), true), (other, false)] {
+        s.h.state_mut().set_install(Some(manual(&dir)));
+        s.h.run();
+        open_project_menu(&mut s.h);
+        for item in ["Apply…", "Switch back…"] {
+            assert_eq!(
+                s.h.get_by_label(item).accesskit_node().is_disabled(),
+                !trusted,
+                "{item} for {}",
+                dir.display()
+            );
+        }
+        s.h.get_by_label("Reload Shell…").click();
+        s.h.run();
+        assert_eq!(
+            s.h.get_by_label("Restart Explorer")
+                .accesskit_node()
+                .is_disabled(),
+            !trusted
+        );
+        s.h.get_by_label("I'll Ctrl+right-click myself").click();
+        s.h.run();
+        menu_item(&mut s.h, "Install folder…");
+        assert_eq!(
+            s.h.query_by_label_contains(WARNING).is_some(),
+            !trusted,
+            "{}",
+            dir.display()
+        );
+        s.h.get_by_label("Close").click();
+        s.h.run();
+    }
+    assert!(s.seen.lock().unwrap().restarts.is_empty());
+}
+
+/// The active marker and the registry's `config` override are read again as the Project menu
+/// opens (another program may have changed them), but not on other frames.
+#[test]
+fn project_menu_refreshes_the_active_marker() {
+    let config_override: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let shared = config_override.clone();
+    let mut s = setup_app(move |root, _| {
+        let inst = root.join("inst");
+        App::new(None, None).with_detector(move |settings: &Settings| {
+            Some(Install {
+                dir: settings.install_dir.clone().unwrap_or(inst.clone()),
+                found_by: FoundBy::Registry,
+                config_override: shared.lock().unwrap().clone(),
+            })
+        })
+    });
+    std::fs::write(s.a.join("shell.nss"), "// a\n").unwrap();
+    s.h.state_mut().open_project(&s.a).unwrap();
+    s.h.run();
+    let active = |s: &Setup| s.h.state().window_title().contains("(active)");
+    assert!(!active(&s));
+
+    *config_override.lock().unwrap() = Some(s.a.join("shell.nss"));
+    for _ in 0..5 {
+        s.h.step();
+    }
+    assert!(!active(&s), "read only as the menu opens");
+    open_project_menu(&mut s.h);
+    assert!(active(&s));
+    assert!(s.h.get_by_label("Apply…").accesskit_node().is_disabled());
+    s.h.key_press(eframe::egui::Key::Escape);
+    s.h.run();
+
+    *config_override.lock().unwrap() = None;
+    s.h.run();
+    assert!(active(&s));
+    open_project_menu(&mut s.h);
+    assert!(!active(&s));
+}
+
+/// With no install, "Open active project" says so instead of blaming the install's files.
+#[test]
+fn open_active_project_without_an_install() {
+    let mut h = harness_for(App::new(None, None));
+    menu_item(&mut h, "Open active project");
+    h.get_by_label("No Shell install was found");
+    assert!(h.query_by_label_contains("holds real files").is_none());
 }
 
 // The Install folder setting ---------------------------------------------------------------

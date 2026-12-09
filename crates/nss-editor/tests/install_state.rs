@@ -3,8 +3,8 @@ mod common;
 use common::{can_symlink, make_link};
 use nss_editor::config::Settings;
 use nss_editor::install::{
-    EntryState, FakeReg, FoundBy, Install, RegRoot, active_project, detect, detect_in, entry_state,
-    managed_names,
+    EntryState, FakeReg, FoundBy, Install, RegRoot, active_project, detect, detect_for_helper_in,
+    detect_in, entry_state, managed_names,
 };
 use std::path::{Path, PathBuf};
 
@@ -83,6 +83,42 @@ fn detect_order() {
         ),
         None
     );
+}
+
+/// The elevated helper trusts only HKLM: a CLSID value under HKCR (which merges the user's
+/// HKCU\Software\Classes over HKLM) or HKCU never steers it, and the manual setting is not read.
+#[test]
+fn helper_detection_reads_hklm_only() {
+    let td = tempfile::tempdir().unwrap();
+    let planted = install_dir(td.path(), "planted", true);
+    let machine = install_dir(td.path(), "machine", true);
+    let default = install_dir(td.path(), "default", true);
+    let dll = |dir: &Path| dir.join("shell.dll").display().to_string();
+
+    let mut reg = registry_pointing_at(&planted);
+    reg.set(
+        RegRoot::Hkcu,
+        &format!(r"Software\Classes\{CLSID_KEY}"),
+        "",
+        &dll(&planted),
+    );
+    let found = detect_for_helper_in(&reg, &default).unwrap();
+    assert_eq!(
+        (found.dir, found.found_by),
+        (default.clone(), FoundBy::Default)
+    );
+
+    reg.set(
+        RegRoot::Hklm,
+        &format!(r"SOFTWARE\Classes\{CLSID_KEY}"),
+        "",
+        &dll(&machine),
+    );
+    let found = detect_for_helper_in(&reg, &default).unwrap();
+    assert_eq!((found.dir, found.found_by), (machine, FoundBy::Registry));
+    // The normal instance keeps reading HKCR.
+    let found = detect_in(&Settings::default(), &reg, &default).unwrap();
+    assert_eq!(found.dir, planted);
 }
 
 #[test]
@@ -212,6 +248,10 @@ fn managed_names_union() {
     std::fs::write(project.join(".gitignore"), "x").unwrap();
     std::fs::write(project.join("shell.exe.manifest"), "x").unwrap();
     std::fs::create_dir_all(project.join("shell.exe.local")).unwrap();
+    // Nor dot-names: a project's tooling folders and hidden files.
+    std::fs::create_dir_all(project.join(".vscode")).unwrap();
+    std::fs::create_dir_all(project.join(".github")).unwrap();
+    std::fs::write(project.join(".hidden.nss"), "x").unwrap();
 
     let names = managed_names(&project, &inst);
     assert_eq!(

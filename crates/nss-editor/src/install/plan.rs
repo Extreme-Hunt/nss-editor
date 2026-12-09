@@ -168,7 +168,7 @@ pub fn build_plan(
 }
 
 /// The plan that puts back the links of `set`, a history entry of this install: each recorded
-/// target becomes a link to it again, and each entry that was no link then (or that the set
+/// target becomes a link to it again (an entry already linking there is kept), and each entry that was no link then (or that the set
 /// doesn't name) loses its link now; other entries are kept. Real entries a link replaces go
 /// to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as with [`build_plan`]. Real files an earlier
 /// Apply moved to a backup are not brought back.
@@ -212,6 +212,11 @@ pub fn build_restore_plan(
     for (name, recorded) in wanted.into_values() {
         let state = entry_state(&install.dir.join(name));
         let action = match recorded {
+            // Already a link to exactly the recorded target: nothing to make (and no new link,
+            // so a name Apply would never link, like `README.md`, doesn't refuse the set).
+            Some(recorded) if matches!(&state, EntryState::Link { target, .. } if target == recorded) => {
+                Action::Keep
+            }
             Some(recorded) => {
                 // A relative target was stored relative to the install folder.
                 let target = install.dir.join(recorded);
@@ -451,7 +456,7 @@ fn opens_itself(inst: &Path, on_disk: &HashSet<String>, name: &str) -> bool {
 /// `~` (an 8.3 short name could alias another entry); no trailing dot or space (Windows strips
 /// them, so `shell.dll.` would open `shell.dll`); and no reserved device name (`CON`, `NUL`,
 /// `COM1`, ...), with or without an extension.
-fn is_plain_name(name: &str) -> bool {
+pub(super) fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."

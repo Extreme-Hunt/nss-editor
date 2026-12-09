@@ -27,9 +27,10 @@ pub fn new_log_lines(path: &Path, from_len: u64) -> io::Result<Vec<String>> {
     };
     let from = if from_len > len { 0 } else { from_len };
     let mut start = from.max(bom_len);
-    // UTF-16 code units start at even offsets.
+    // UTF-16 code units start at even offsets; past the end (an odd-length file with nothing
+    // new) there is nothing to read.
     if utf16 && start % 2 == 1 {
-        start += 1;
+        start = (start + 1).min(len);
     }
     // More than the cap is new: read the last MAX_LOG_READ bytes, from one code unit before
     // the cut, so the partial line before the first line end can be dropped (and a line that

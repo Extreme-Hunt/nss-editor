@@ -121,11 +121,12 @@ Plans 1–6 are **done** (2026-12-09).
     and the UAC prompt.
     - Each top-level `.nss` file and folder of the project (plus `shell.nss`, `imports`,
       `themes`, `scripts`) becomes a symlink into the project. Other files, folders ending in
-      `.local`, and the protected names below are never linked.
+      `.local`, names starting with `.` (`.vscode`, `.github`, ...) and the protected names
+      below are never linked.
     - An install link the project lacks stays unless you tick "remove link (target kept)".
     - Real files and folders that a link replaces are first moved to the backup.
     - `shell.exe`, `shell.dll`, `shell.log`, `LICENSE`, `readme.txt`, any `.exe` or `.dll`,
-      and `.nss-editor` are never touched. Only links are ever removed, never their targets.
+      `.nss-editor` and `.git` are never touched. Only links are ever removed, never their targets.
     - If any step fails, everything done so far is undone and the dialog says so.
   - **Where things live:** `%LOCALAPPDATA%\nss-editor`.
     - `link-history.json`: the install's links before each Apply or Restore (the newest 50),
@@ -142,14 +143,16 @@ Plans 1–6 are **done** (2026-12-09).
   - **Reload Shell** opens after a successful Apply or Restore, after saving the active
     project (tick "Don't ask again after saving" to stop that for the session), and from the
     Project menu. "I'll Ctrl+right-click myself" only closes it; "Restart Explorer" runs
-    `shell.exe -restart` as administrator (not for a hand-picked install folder). "Check shell.log" shows what Shell wrote since the
-    prompt opened as "Shell: …" rows in the problems list (automatically 3 s after Restart
-    Explorer); they stay until the next check.
+    `shell.exe -restart` as administrator (not for a hand-picked install folder that isn't
+    the detected one). "Check shell.log" shows what Shell wrote since the prompt opened as
+    "Shell: …" rows in the problems list (automatically 3 s after Restart Explorer); they stay
+    until the next check.
   - **Install folder:** Project → Install folder… shows the install and how it was found
     (registry, default folder, or set by you), lets you pick one (saved in `settings.json` under
     `%APPDATA%\nss-editor`), and Reset goes back to detection. The elevated helper only accepts
-    the install found in the registry or the default folder, so a hand-picked one can't be
-    applied.
+    the install found in the registry (HKLM) or the default folder, so a hand-picked folder
+    that isn't that install can't be applied: Apply and Switch back are off for it. Picking
+    the detected folder by hand works like detection.
   - **Symlink privilege:** the tests that need real symlinks print "skipped: no symlink
     privilege" without Developer Mode; turn it on to run them. Apply itself runs elevated.
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe

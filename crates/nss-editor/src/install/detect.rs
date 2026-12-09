@@ -6,6 +6,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const CLSID_KEY: &str = r"CLSID\{BAE3934B-8A6A-4BFB-81BD-3FC599A1BAF1}\InprocServer32";
+/// The same registration under HKLM only. HKCR merges the user's `Software\Classes` over it, so
+/// the elevated helper must not read HKCR.
+const CLSID_KEY_HKLM: &str =
+    r"SOFTWARE\Classes\CLSID\{BAE3934B-8A6A-4BFB-81BD-3FC599A1BAF1}\InprocServer32";
 const SHELL_KEY_HKCU: &str = r"Software\Nilesoft\Shell";
 const SHELL_KEY_HKLM: &str = r"SOFTWARE\Nilesoft\Shell";
 const DEFAULT_DIR: &str = r"C:\Program Files\Nilesoft Shell";
@@ -103,11 +107,34 @@ pub fn detect(settings: &Settings, reg: &dyn RegRead) -> Option<Install> {
 /// [`detect`] with the default location given, so tests never depend on the machine's.
 /// Only absolute folders count: a relative one would depend on the working directory.
 pub fn detect_in(settings: &Settings, reg: &dyn RegRead, default_dir: &Path) -> Option<Install> {
-    let registered = reg
-        .string(RegRoot::Hkcr, CLSID_KEY, "")
-        .and_then(|dll| Path::new(&dll).parent().map(Path::to_path_buf));
+    let registered = reg.string(RegRoot::Hkcr, CLSID_KEY, "");
+    find(settings.install_dir.clone(), registered, reg, default_dir)
+}
+
+/// The install as the elevated `--relink` helper finds it: the `shell.dll` registered under
+/// HKLM only (never HKCR or HKCU, which a user-level program can write), then the default
+/// location. No settings are read: the user can write those too.
+pub fn detect_for_helper(reg: &dyn RegRead) -> Option<Install> {
+    detect_for_helper_in(reg, Path::new(DEFAULT_DIR))
+}
+
+/// [`detect_for_helper`] with the default location given, for tests.
+pub fn detect_for_helper_in(reg: &dyn RegRead, default_dir: &Path) -> Option<Install> {
+    let registered = reg.string(RegRoot::Hklm, CLSID_KEY_HKLM, "");
+    find(None, registered, reg, default_dir)
+}
+
+/// The first absolute candidate holding `shell.dll`: `manual`, the registered dll's folder,
+/// then `default_dir`.
+fn find(
+    manual: Option<PathBuf>,
+    registered_dll: Option<String>,
+    reg: &dyn RegRead,
+    default_dir: &Path,
+) -> Option<Install> {
+    let registered = registered_dll.and_then(|dll| Path::new(&dll).parent().map(Path::to_path_buf));
     let (dir, found_by) = [
-        (settings.install_dir.clone(), FoundBy::Manual),
+        (manual, FoundBy::Manual),
         (registered, FoundBy::Registry),
         (Some(default_dir.to_path_buf()), FoundBy::Default),
     ]

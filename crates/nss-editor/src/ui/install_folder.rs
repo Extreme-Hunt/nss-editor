@@ -42,7 +42,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     FoundBy::Default => "Found in the default folder",
                     FoundBy::Manual => "Set by you",
                 });
-                if install.found_by == FoundBy::Manual {
+                if !app.install_is_detected() {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         "Apply and Switch back work only with the install found in the registry \

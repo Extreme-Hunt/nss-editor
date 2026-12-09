@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::app::App;
-use crate::install::{FoundBy, new_log_lines};
+use crate::install::new_log_lines;
 
 /// How long after Explorer's restart started the log is checked.
 pub(crate) const RESTART_CHECK_DELAY: Duration = Duration::from_secs(3);
@@ -120,12 +120,10 @@ pub(crate) fn tick(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Whether Explorer may be restarted through this install's `shell.exe`: only one found
-/// through the registry or the default folder. A hand-picked folder is never run elevated, as
-/// the relink helper never applies to one.
+/// through the registry or the default folder (or hand-picked as that same folder). Any other
+/// hand-picked folder is never run elevated, as the relink helper never applies to one.
 fn can_restart(app: &App) -> bool {
-    app.install
-        .as_ref()
-        .is_some_and(|i| i.found_by != FoundBy::Manual)
+    app.install_is_detected()
 }
 
 /// Starts `<install>\shell.exe -restart` through the elevator, on a thread (UAC asks).

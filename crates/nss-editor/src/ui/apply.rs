@@ -201,11 +201,16 @@ fn no_data_dir() -> String {
     )
 }
 
-/// Whether Apply can start now: an install, an open project that isn't the active one, and
-/// no Apply already up.
+/// Why Apply and Switch back are off for a hand-picked install that isn't the detected one.
+pub(crate) const NOT_DETECTED: &str =
+    "The helper only applies to the install found through the registry or the default folder";
+
+/// Whether Apply can start now: the install the helper applies to (see
+/// `App::install_is_detected`), an open project that isn't the active one, and no Apply
+/// already up.
 pub(crate) fn can_apply(app: &App) -> bool {
     app.ws.is_some()
-        && app.install.is_some()
+        && app.install_is_detected()
         && !app.project_is_active()
         && app.dialogs.apply.is_none()
 }

@@ -11,7 +11,10 @@ mod state;
 
 #[cfg(windows)]
 pub use detect::RealReg;
-pub use detect::{FakeReg, FoundBy, Install, RegRead, RegRoot, detect, detect_in};
+pub use detect::{
+    FakeReg, FoundBy, Install, RegRead, RegRoot, detect, detect_for_helper, detect_for_helper_in,
+    detect_in,
+};
 pub use elevate::{
     Elevate, Elevation, MAX_PLAN_BYTES, RealElevate, relink_helper, result_path, write_plan,
 };

@@ -48,11 +48,14 @@ pub fn is_protected(name: &str) -> bool {
 
 /// Whether Apply may make an install entry of this name a link (a folder link when `dir`): a
 /// file only when it is a `.nss` config, a folder unless it ends in `.local` (which would
-/// redirect `shell.exe`'s DLLs). Never a protected name. Other names (`shell.exe.manifest`,
-/// `*.config`, a project's `README.md`) could change how Shell's programs load.
+/// redirect `shell.exe`'s DLLs). Never a protected name, nor one starting with `.` (a project's
+/// tooling, like `.vscode` or `.github`, doesn't belong in the install). Other names
+/// (`shell.exe.manifest`, `*.config`, a project's `README.md`) could change how Shell's
+/// programs load.
 pub fn is_linkable(name: &str, dir: bool) -> bool {
     let n = name.to_ascii_lowercase();
     !is_protected(name)
+        && !n.starts_with('.')
         && if dir {
             !n.ends_with(".local")
         } else {

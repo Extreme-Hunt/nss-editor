@@ -511,6 +511,10 @@ fn helper_rejects_bad_plans() {
         ("shell.exe.manifest", link_to(&target, false)),
         ("x.config", link_to(&target, false)),
         ("notes.txt", link_to(&target, false)),
+        // Dot-names (`.vscode`, `.github`, `.hidden.nss`) are a project's tooling, not config.
+        (".vscode", link_to(&imports, true)),
+        (".hidden", link_to(&imports, true)),
+        (".hidden.nss", link_to(&target, false)),
     ] {
         assert_eq!(
             validate(&with_step(name, action.clone())),
@@ -577,7 +581,7 @@ fn helper_rejects_bad_plans() {
     }
     // Names that are fine (as folder links: a file link must be a `.nss`).
     assert_eq!(validate(&bad_name("x.nss")), Ok(()));
-    for name in ["my theme", "a.b.c", "console", "com10", "LPT", ".hidden"] {
+    for name in ["my theme", "a.b.c", "console", "com10", "LPT"] {
         assert_eq!(
             validate(&with_step(name, link_to(&imports, true))),
             Ok(()),

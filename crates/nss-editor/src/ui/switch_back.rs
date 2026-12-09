@@ -24,9 +24,10 @@ struct Summary {
     diff: String,
 }
 
-/// Whether Switch back can open: an install and a folder for the history.
+/// Whether Switch back can open: the install the helper applies to (see
+/// `App::install_is_detected`) and a folder for the history.
 pub(crate) fn can_open(app: &App) -> bool {
-    app.install.is_some() && app.data_dir.is_some() && app.dialogs.apply.is_none()
+    app.install_is_detected() && app.data_dir.is_some() && app.dialogs.apply.is_none()
 }
 
 /// Opens the list, reading the history and the install's links now.

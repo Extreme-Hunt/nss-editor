@@ -175,8 +175,9 @@ fn no_reparse_points(path: &Path) -> Result<(), String> {
 /// The plan at `plan_path`, if every check passes: its folder is not reached through a link,
 /// it is a plain file within the size cap, it parses, it passes the full [`validate`], its
 /// install is the one `detect` finds (compared after resolving both), and neither the install
-/// nor the backup folder is reached through a link. `detect` runs only once the plan itself is
-/// valid.
+/// nor the backup folder is reached through a link, and the backup folder is in the data
+/// folder that holds the plan (see `backup_in_data_folder`). `detect` runs only once the plan
+/// itself is valid.
 fn checked_plan(
     plan_path: &Path,
     detect: impl FnOnce() -> Option<Install>,
@@ -206,7 +207,46 @@ fn checked_plan(
     }
     no_reparse_points(&plan.install_dir).map_err(|e| format!("install folder: {e}"))?;
     no_reparse_points(&plan.backup_dir).map_err(|e| format!("backup folder: {e}"))?;
+    backup_in_data_folder(plan_path, &plan.backup_dir)
+        .map_err(|e| format!("backup folder: {e}"))?;
     Ok(plan)
+}
+
+/// Requires `backup` to be `<data>\backups\<one plain name>`, where `<data>` is the folder that
+/// holds the plan's folder (plans are written to `<data>\plans`): a swapped plan must not make
+/// the administrator create folders, or move install entries, anywhere else. `<data>` is
+/// compared after resolving both sides; the plan's folder has already been checked for links.
+fn backup_in_data_folder(plan_path: &Path, backup: &Path) -> Result<(), String> {
+    let refuse = || {
+        format!(
+            "{} must be the data folder's backups\\<name>",
+            backup.display()
+        )
+    };
+    let data = parent_of(plan_path).parent().ok_or_else(refuse)?;
+    let plain = backup
+        .components()
+        .all(|c| !matches!(c, Component::CurDir | Component::ParentDir));
+    let name_ok = backup
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(super::plan::is_plain_name);
+    let backups = backup.parent().ok_or_else(refuse)?;
+    let in_backups = backups
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("backups"));
+    let same_data = match (
+        std::fs::canonicalize(data),
+        backups.parent().map(std::fs::canonicalize),
+    ) {
+        (Ok(a), Some(Ok(b))) => a == b,
+        _ => false,
+    };
+    if plain && name_ok && in_backups && same_data {
+        Ok(())
+    } else {
+        Err(refuse())
+    }
 }
 
 /// The `--relink` helper: checks the plan at `plan_path` (see `checked_plan`), runs it with

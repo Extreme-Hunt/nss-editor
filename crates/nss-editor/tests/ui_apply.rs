@@ -517,7 +517,11 @@ fn keep_only_plan(root: &Path) -> (Install, RelinkPlan) {
     (install, plan)
 }
 
-fn write_plan(dir: &Path, plan: &RelinkPlan) -> PathBuf {
+/// Writes `plan` where the editor does: `<root>\data\plans\plan.json`, so its backup folder
+/// (`<root>\data\backups\<stamp>`, from `keep_only_plan`) is the one the helper accepts.
+fn write_plan(root: &Path, plan: &RelinkPlan) -> PathBuf {
+    let dir = root.join("data").join("plans");
+    std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("plan.json");
     std::fs::write(&p, serde_json::to_string(plan).unwrap()).unwrap();
     p
@@ -629,6 +633,54 @@ fn helper_refuses_another_install() {
     assert!(why.starts_with("no Shell install was found"), "{why}");
 }
 
+/// The backup folder must be `<data>\backups\<one plain name>`, `<data>` being the folder that
+/// holds the plan's `plans` folder: a swapped plan can't send real entries anywhere else.
+#[test]
+fn helper_refuses_a_backup_outside_the_data_folder() {
+    let td = tempfile::tempdir().unwrap();
+    let (install, mut plan) = keep_only_plan(td.path());
+    let data = td.path().join("data");
+    let stamp = plan.backup_dir.file_name().unwrap().to_owned();
+    for backup in [
+        td.path().join("elsewhere").join("backups").join(&stamp),
+        data.join("other").join(&stamp),
+        data.join("backups"),
+        data.join("backups").join("a").join(&stamp),
+        data.join("backups").join("..").join("backups").join(&stamp),
+        data.join("plans").join("..").join("backups").join(&stamp),
+        data.join("backups").join("x."),
+    ] {
+        plan.backup_dir = backup.clone();
+        let plan_path = write_plan(td.path(), &plan);
+        let _ = std::fs::remove_file(result_path(&plan_path));
+        assert_eq!(
+            relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+            2,
+            "{backup:?}"
+        );
+        let why = refusal(&plan_path);
+        assert!(
+            // `validate` already refuses a `.` or `..` in it.
+            why.starts_with("backup folder: ")
+                && (why.contains("must be the data folder's") || why.contains(". or ..")),
+            "{backup:?}: {why}"
+        );
+    }
+    assert!(!td.path().join("elsewhere").exists());
+    assert!(!data.join("other").exists());
+
+    // The data folder named with a different case still counts as the same.
+    plan.backup_dir = PathBuf::from(data.to_string_lossy().to_uppercase())
+        .join("BACKUPS")
+        .join(&stamp);
+    let plan_path = write_plan(td.path(), &plan);
+    let _ = std::fs::remove_file(result_path(&plan_path));
+    assert_eq!(
+        relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+        0
+    );
+}
+
 #[test]
 fn helper_refuses_links_on_the_way_to_the_backup_or_install() {
     let td = tempfile::tempdir().unwrap();
@@ -677,7 +729,7 @@ fn helper_refuses_a_plan_reached_through_a_link() {
     let plan_path = write_plan(&real_plans, &plan);
     let linked = td.path().join("linked-plans");
     assert!(make_junction(&real_plans, &linked));
-    let via = linked.join("plan.json");
+    let via = linked.join("data").join("plans").join("plan.json");
     assert_eq!(relink_helper(&via, || Some(install.clone()), &RealLinks), 2);
     // Refused, and no result written through the junction either.
     assert!(!result_path(&plan_path).exists());

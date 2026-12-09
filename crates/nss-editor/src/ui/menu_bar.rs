@@ -14,7 +14,18 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| file_menu(app, ui));
             ui.menu_button("Edit", |ui| edit_menu(app, ui));
-            ui.menu_button("Project", |ui| project_menu(app, ui));
+            let project = ui.menu_button("Project", |ui| {
+                // Shell or another program may have changed the links or the registry since:
+                // read them again as the menu opens, not every frame it stays open.
+                if !app.project_menu_open {
+                    app.project_menu_open = true;
+                    app.refresh_install_state();
+                }
+                project_menu(app, ui)
+            });
+            if project.inner.is_none() {
+                app.project_menu_open = false;
+            }
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut app.panels.left, "Project panel");
                 ui.checkbox(&mut app.panels.right, "Inspector panel");
@@ -142,6 +153,9 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
             Some(dir) => {
                 let _ = app.open_project(&dir);
             }
+            None if app.install.is_none() => {
+                app.status_note = Some("No Shell install was found".into());
+            }
             None => {
                 app.status_note =
                     Some("The install holds real files; Apply a project to make one active".into());
@@ -167,10 +181,15 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
         export(app, "zip", |root| export_zip(root, &file));
     }
     ui.separator();
+    let foreign_install = app.install.is_some() && !app.install_is_detected();
     let apply = egui::Button::new("Apply…");
     if ui
         .add_enabled(apply::can_apply(app), apply)
-        .on_disabled_hover_text("Needs a Shell install and an open project that isn't active")
+        .on_disabled_hover_text(if foreign_install {
+            apply::NOT_DETECTED
+        } else {
+            "Needs a Shell install and an open project that isn't active"
+        })
         .clicked()
     {
         ui.close();
@@ -181,6 +200,8 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
         .add_enabled(switch_back::can_open(app), switch)
         .on_disabled_hover_text(if app.install.is_none() {
             "No Shell install was found"
+        } else if foreign_install {
+            apply::NOT_DETECTED
         } else {
             "There is no folder for the link history (%LOCALAPPDATA% is not set)"
         })
