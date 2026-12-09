@@ -69,7 +69,7 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1–5 are **done** (2026-12-09). Plan 6 (projects and Apply) is written and **awaiting review**.
+Plans 1–5 are **done** (2026-12-09). Plan 6 (projects and Apply) is approved and in progress.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
@@ -279,5 +279,56 @@ Plans 1–5 are **done** (2026-12-09). Plan 6 (projects and Apply) is written an
   7. Small: `WINDOW`/`VERB` lists duplicated from `schema.rs`; `choice()` has 8 parameters;
      `preview_state.rs` is ~700 lines (move the field/icon caches out); a stale-file preview row
      pickup gives no note; non-generation preview rebuilds refuse an in-flight drag.
-- **Lessons:** no corrections from the user. Process note: the brief extractor dropped a ``
+- **Lessons:** no corrections from the user. Process note: the brief extractor dropped a `\uE115`
   escape from the plan text; check briefs for lost backslash sequences.
+
+## Review: Plan 5
+
+- **Result:**
+  - `nss-model`: a key catalog for every `theme` and `settings` key (label, group, widget), one
+    `canonical_key` used by every crate, key sites, adding/changing/removing keys in place
+    (existing block first, then the dotted form), colour/sides/colour-list/stops/`default` states,
+    picker-to-text builders (`image_raw`), and one shared lookup module (`locate`).
+  - `nss-preview`: each key's sources in evaluation order with its evaluated winning value,
+    the target file for new keys, and background gradients.
+  - Editor: theme and settings forms with sources and overrides, the gradient-stop editor, the
+    image picker (icons, glyphs, files, SVG, swatches), and the variable and image lists.
+- **Safety:**
+  - Opening a form, the gradient editor, the picker or a list never edits; tested over the user
+    fixture, plus values that a widget would round or clamp (12.345, opacity 50.5, size 300).
+  - Edits change the line that wins; a key is never written twice; a moved key or variable is
+    found again by name in the live text.
+  - A broken font, SVG or gradient shows a placeholder or nothing, never a crash; at most 16 new
+    images are drawn per frame.
+- **Process:**
+  - 10 tasks, each reviewed; 6 needed one fix round.
+  - The whole-branch review (Opus) found 2 Critical issues (the gradient opacity slider rewrote
+    50.5 as 51 on display; the test meant to catch it never drew the editor) and 2 Important ones
+    (the form lost ƒx mode while typing above the selected key; a per-frame file walk). Fixed in
+    one wave, re-reviewed clean.
+  - 720 tests, clippy and fmt clean.
+- **Decisions to check:** new theme keys go to `imports/theme.nss` (changeable in the form);
+  Shell's own glyph font isn't extracted; theme fields have a `default` mode; separate
+  `stop =` lines keep only the last; a `.svg` file is written as `image.svgf('…')`.
+- **Plan 6 backlog (from reviews):**
+  1. Duplicate logic: key paths and partial-import prefixes in the editor (`keys.rs`) next to
+     nss-model's; the picker's declaration list (sorted by path, first wins) vs the outline
+     (evaluation order, last wins); `#rrggbb[aa]` formatting in 4 places; gradient stop maths in
+     the editor and the preview; `file:line` link formats.
+  2. Gradients: no cap on the number of stops before meshing; a far-off radial centre isn't fully
+     covered; `background.opacity` isn't applied to the gradient; an off-centre grab jumps the
+     handle; overlapping handles.
+  3. Per-frame costs: the key-value map clone and per-row work in the key form; a per-row
+     full-text currency check in the lists; the glyph grid has no budget.
+  4. Small: low-alpha colour precision in the colour button; `default_literal` ignores the
+     file's choice style; the resolver's `tip` filter compares a raw key piece;
+     `preview_state.rs` is 504 lines; `form.rs` and `image_picker.rs` are large; `same_file`
+     module cycle; `Container::entries` is public.
+  5. Semantics to check against Shell: whether a half-typed `size =` overrides; bare
+     `settings = x`; `default` on `image.color1–3`.
+  6. Test gaps: the outline group-header click; the variable Add path and its `shell.nss`
+     fallback; one-undo for list typing; a never-edits check over all files in the lists test;
+     the theme form's "New keys go to" pointer path (tested through accessibility only).
+- **Lessons:** no corrections from the user. Process note: an editing tool turned a written
+  backslash-u escape into the actual glyph character in `docs/todo.md`; check escapes in docs
+  after editing.
