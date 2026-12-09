@@ -181,7 +181,9 @@ fn live_number(
             // Typed digits commit once, on Enter or when focus leaves.
             .update_while_editing(false)
     }
-    let response: Response = match (min, max) {
+    // A new drag, a click on the slider or typing into a box starts a new undo step.
+    let starts = |r: &Response| r.drag_started() || r.clicked() || r.gained_focus();
+    let (response, new_step): (Response, bool) = match (min, max) {
         (Some(lo), Some(hi)) => {
             let mut slider = Slider::new(&mut v, lo..=hi).show_value(false);
             if int {
@@ -191,12 +193,21 @@ fn live_number(
             let boxed = ui.name_inputs(format!("{label} number"), |ui| {
                 ui.add(typed(&mut v, lo, hi, int))
             });
-            slid | boxed
+            let new_step = starts(&slid) || starts(&boxed);
+            (slid | boxed, new_step)
         }
-        _ => ui.name_inputs(label, |ui| ui.add(typed(&mut v, lo, hi, int))),
+        _ => {
+            let r = ui.name_inputs(label, |ui| ui.add(typed(&mut v, lo, hi, int)));
+            let new_step = starts(&r);
+            (r, new_step)
+        }
     };
-    if response.drag_started() {
+    if new_step {
         app.end_typing();
+    }
+    // Only what the user changed is rounded and written: looking never edits.
+    if !response.changed() {
+        return None;
     }
     v = if int {
         v.round()
@@ -226,10 +237,10 @@ fn sides(app: &mut App, ui: &mut egui::Ui, label: &str, v: &[f64]) -> Option<Cha
                     .update_while_editing(false),
             )
         });
-        if response.drag_started() {
+        if response.drag_started() || response.clicked() || response.gained_focus() {
             app.end_typing();
         }
-        if x2 != *x {
+        if response.changed() && x2 != *x {
             let mut new = v.to_vec();
             new[i] = (x2 * 100.0).round() / 100.0;
             change = Some(Change::to(EditKind::Typing, Literal::Sides(new)));

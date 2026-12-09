@@ -3,7 +3,8 @@
 //!
 //! Where a key comes from is the preview build's answer (`key_values`), so it can lag the text
 //! by a refresh. An edit therefore re-finds the winning assignment in the live text of its file
-//! (at the same start, with the same key) and is refused when it is not there. A key set nowhere
+//! (at the same start with the same key; in a file not imported inside a section, else the
+//! file's last assignment of the key) and is refused when it is not there. A key set nowhere
 //! is added to the target file, never to a file imported inside a section.
 
 use std::collections::HashMap;
@@ -135,6 +136,25 @@ fn added_site(root: &Root, section: &str, key: &str) -> Option<KeySite> {
         .rfind(|s| s.canonical == key)
 }
 
+/// The key's assignment in the live text of a file whose top level sits under `prefix`: the
+/// winner at `start` when it is still there, else (an edit earlier in a non-partial file moved
+/// it) the file's last assignment of the key. With no winner known, one added since the last
+/// build. `None`: not found (an edit then says `FILE_CHANGED`).
+fn live_site(
+    root: &Root,
+    section: &str,
+    prefix: &[String],
+    start: Option<TextSize>,
+    key: &str,
+) -> Option<KeySite> {
+    let found = start.and_then(|start| refind(root, section, prefix, start, key));
+    match found {
+        Some(site) => Some(site),
+        None if prefix.is_empty() => added_site(root, section, key),
+        None => None,
+    }
+}
+
 /// What one key row edits: the winning assignment (re-found in the live text), or the target
 /// file a new key goes to.
 struct Row {
@@ -174,11 +194,11 @@ impl Row {
             .as_mut()
             .and_then(|ws| ws.doc_mut(&file))
             .map(|doc| doc.parsed().root.clone());
-        let site = root.as_ref().and_then(|root| match (winner, &prefix) {
-            (Some(w), Some(prefix)) => refind(root, section, prefix, w.site_start, field.key),
-            (None, Some(prefix)) if prefix.is_empty() => added_site(root, section, field.key),
-            _ => None,
-        });
+        let start = winner.map(|w| w.site_start);
+        let site = root
+            .as_ref()
+            .zip(prefix.as_ref())
+            .and_then(|(root, prefix)| live_site(root, section, prefix, start, field.key));
         Row {
             file,
             winner: winner.map(|w| w.site_start),
@@ -243,8 +263,12 @@ pub(super) fn form(
             })
             .map(|kv| kv.canonical.clone())
     });
+    // Once per selection, and only once the build knows the assignment (one just added is
+    // revealed when the build catches up).
     let reveal = highlight.is_some() && !app.inspector.key_revealed;
-    app.inspector.key_revealed = true;
+    if reveal {
+        app.inspector.key_revealed = true;
+    }
     let fields = key_fields(section);
     let mut prefixes = HashMap::new();
     egui::ScrollArea::vertical()
@@ -553,8 +577,8 @@ fn expr_field(
 }
 
 /// Makes the key hold what `new` plans on the live parse of the row's file: the winning
-/// assignment, re-found there, is rewritten in place; with none the key is added. A winner that
-/// is not where the preview says is left alone (`FILE_CHANGED`).
+/// assignment, re-found there (see `live_site`), is rewritten in place; with none the key is
+/// added. A winner that can't be found is left alone (`FILE_CHANGED`).
 fn commit(
     app: &mut App,
     section: &'static str,
@@ -582,16 +606,11 @@ fn commit(
     let winner = row.winner;
     let mut moved = false;
     let result = app.edit_file(&row.file, kind, |root| {
-        let site = match winner {
-            Some(start) => match refind(root, section, &prefix, start, field.key) {
-                Some(site) => Some(site),
-                None => {
-                    moved = true;
-                    return Vec::new();
-                }
-            },
-            None => added_site(root, section, field.key),
-        };
+        let site = live_site(root, section, &prefix, winner, field.key);
+        if winner.is_some() && site.is_none() {
+            moved = true;
+            return Vec::new();
+        }
         match new(root) {
             Some(new) => key_edits(root, section, field, site.as_ref(), &new),
             None => Vec::new(),

@@ -439,3 +439,101 @@ fn settings_showdelay_drives_preview() {
             .is_some()
     );
 }
+
+#[test]
+fn looking_never_rounds_numbers() {
+    // In range, more decimals than a drag writes: drawn, never rewritten.
+    let (_td, mut harness) = project(&[(
+        "shell.nss",
+        b"theme{\n\tbackground.opacity = 12.345\n\tshadow.size = 1.2345\n\tfont.size = 9.001\n}\n",
+    )]);
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    expand_every_group(&mut harness, "theme");
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert_untouched(&harness);
+}
+
+/// Focuses the field `field` of row `row` and types `text`, stepping single frames only (no
+/// refresh comes in between).
+fn type_quickly(harness: &mut H, row: &str, field: &str, text: &str) {
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label(field)
+        .focus();
+    harness.step();
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label(field)
+        .type_text(text);
+    harness.step();
+}
+
+#[test]
+fn two_quick_edits_in_one_file_both_land() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    let path = theme_file(&td);
+    let before = text_of(&harness, &path);
+    type_quickly(
+        &mut harness,
+        "background.opacity",
+        "background.opacity value",
+        "0",
+    );
+    // The first edit moved everything after it, and the build has not seen it yet.
+    assert!(harness.state().workspace().unwrap().refresh_pending());
+    type_quickly(&mut harness, "font.name", "font.name value", "X");
+    let expected = before
+        .replacen(
+            "opacity = sys.is11 ? default : 65\n",
+            "opacity = sys.is11 ? default : 650\n",
+            1,
+        )
+        .replacen(
+            "name = \"JetBrainsMono NF\"",
+            "name = \"JetBrainsMono NFX\"",
+            1,
+        );
+    assert_eq!(text_of(&harness, &path), expected);
+    assert!(!status_text(&harness).contains("The file changed"));
+}
+
+#[test]
+fn chosen_target_gets_new_keys() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    let theme = text_of(&harness, &theme_file(&td));
+    let shell = td.path().join("shell.nss");
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("new keys target")
+        .click();
+    harness.run();
+    // The combo's entry, not the file tree's row of the same name.
+    harness
+        .query_all_by_label("shell.nss")
+        .find(|n| n.rect().left() > 600.0)
+        .expect("shell.nss in the combo")
+        .click_accesskit();
+    harness.run();
+    let target = harness
+        .get_by_label("Inspector")
+        .get_by_label("new keys target")
+        .value();
+    assert_eq!(target.as_deref(), Some("shell.nss"));
+    click_in_row(&mut harness, "shadow.offset", "value");
+    // A new `theme{}` block, in shell.nss's own style (four spaces, `key=value`).
+    assert!(
+        text_of(&harness, &shell).ends_with("\ntheme{\n    shadow.offset=0\n}\n"),
+        "{}",
+        text_of(&harness, &shell)
+    );
+    assert_eq!(text_of(&harness, &theme_file(&td)), theme);
+}
