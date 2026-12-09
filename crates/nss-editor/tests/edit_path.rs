@@ -117,13 +117,20 @@ fn selection_follows_entry() {
     app.edit_file(&path, EditKind::Other, |root| {
         let r = develop_menu(root).syntax().text_range();
         vec![TextEdit {
-            range: TextRange::at(r.start(), 4.into()),
-            insert: "menu".into(),
+            range: TextRange::at(r.start(), 5.into()),
+            insert: "menu (".into(),
         }]
     })
     .unwrap();
     let (_, entry) = app.current_entry().unwrap();
     assert!(matches!(entry, Entry::Menu(_)));
+    // The selection is the re-selected entry: same start, one byte longer.
+    let after = app.selection().unwrap().range;
+    assert_eq!(
+        after,
+        TextRange::at(moved.start(), moved.len() + rowan::TextSize::new(1))
+    );
+    assert_eq!(entry.syntax().text_range(), after);
 }
 
 #[test]
@@ -147,21 +154,91 @@ fn edit_file_edge_cases() {
 }
 
 #[test]
-fn edit_two_files_undoes_the_first_half_when_the_second_fails() {
-    let (td, mut harness) = fixture();
-    open_develop(&mut harness);
-    let path = develop(&td);
-    let before = active_text(&harness);
-    let insert = |text: &str| TextEdit {
-        range: TextRange::empty(0.into()),
+fn edit_two_files_changes_nothing_when_a_half_fails() {
+    let (td, mut harness) = project(&[
+        (
+            "shell.nss",
+            b"item(title='a')
+import 'imports/b.nss'
+",
+        ),
+        (
+            "imports/b.nss",
+            b"item(title='b')
+",
+        ),
+    ]);
+    let (a, b) = (
+        td.path().join("shell.nss"),
+        td.path().join("imports").join("b.nss"),
+    );
+    let at = |start: u32, end: u32, text: &str| TextEdit {
+        range: TextRange::new(start.into(), end.into()),
         insert: text.into(),
     };
-    let mv = nss_model::edit_entries::FileMove {
-        source: vec![insert("// moved\n")],
-        target: vec![insert("x")],
-    };
-    let nowhere = td.path().join("nope.nss");
     let app = harness.state_mut();
-    assert!(app.edit_two_files(mv, &path, &nowhere).is_err());
-    assert_eq!(active_text(&harness), before);
+    app.open_file(&a);
+    let range = TextRange::new(0.into(), 15.into());
+    let sel = Selection {
+        file: a.clone(),
+        range,
+    };
+    app.select(sel.clone());
+    let text_of = |app: &nss_editor::app::App, p: &std::path::Path| {
+        app.workspace().unwrap().doc(p).unwrap().text().to_string()
+    };
+    let (ta, tb) = (text_of(app, &a), text_of(app, &b));
+    let nowhere = td.path().join("nope.nss");
+    let failing = [
+        // The target is not a document.
+        (vec![at(0, 15, "")], vec![at(0, 0, "x")], nowhere),
+        // A target edit past the end of the text.
+        (vec![at(0, 15, "")], vec![at(100, 101, "x")], b.clone()),
+        // Overlapping target edits.
+        (
+            vec![at(0, 15, "")],
+            vec![at(0, 5, "x"), at(3, 8, "y")],
+            b.clone(),
+        ),
+    ];
+    for (source, target, target_path) in failing {
+        let mv = nss_model::edit_entries::FileMove { source, target };
+        assert!(app.edit_two_files(mv, &a, &target_path).is_err());
+        assert_eq!(text_of(app, &a), ta);
+        assert_eq!(text_of(app, &b), tb);
+        let ws = app.workspace_mut().unwrap();
+        // Nothing to undo and, above all, nothing to redo into a half-applied move.
+        assert!(!ws.doc_mut(&a).unwrap().undo());
+        assert!(!ws.doc_mut(&a).unwrap().redo());
+        assert!(!ws.doc_mut(&b).unwrap().redo());
+        assert_eq!(app.selection(), Some(&sel));
+    }
+
+    // Both halves valid: applied, one undo step in each file.
+    let mv = nss_model::edit_entries::FileMove {
+        source: vec![at(0, 15, "")],
+        target: vec![at(
+            16,
+            16,
+            "item(title='a')
+",
+        )],
+    };
+    app.edit_two_files(mv, &a, &b).unwrap();
+    assert_eq!(
+        text_of(app, &a),
+        "
+import 'imports/b.nss'
+"
+    );
+    assert_eq!(
+        text_of(app, &b),
+        "item(title='b')
+item(title='a')
+"
+    );
+    let ws = app.workspace_mut().unwrap();
+    assert!(ws.doc_mut(&a).unwrap().undo() && ws.doc_mut(&b).unwrap().undo());
+    assert_eq!(text_of(app, &a), ta);
+    assert_eq!(text_of(app, &b), tb);
 }

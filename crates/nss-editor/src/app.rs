@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
 use nss_model::ast::entry_at;
-use nss_model::edit::{EditError, TextEdit, map_range};
+use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
 use nss_model::edit_entries::FileMove;
 use nss_model::{Entry, Root};
 use rowan::{TextRange, TextSize};
@@ -426,26 +426,26 @@ impl App {
         self.apply_planned(file, &edits, kind, Instant::now())
     }
 
-    /// Applies a move between two files as one undo step in each, the source first. When the
-    /// target fails after the source went through, the source is undone.
+    /// Applies a move between two files as one undo step in each, the source first. Both halves
+    /// are checked against their documents before either is applied, so a failure changes
+    /// nothing (no half-applied move, no stray redo step).
     pub fn edit_two_files(
         &mut self,
         mv: FileMove,
         source: &Path,
         target: &Path,
     ) -> Result<(), EditError> {
-        let now = Instant::now();
-        let selection = self.selection.clone();
-        self.apply_planned(source, &mv.source, EditKind::Other, now)?;
-        if let Err(e) = self.apply_planned(target, &mv.target, EditKind::Other, now) {
-            if !mv.source.is_empty()
-                && let Some(doc) = self.ws.as_mut().and_then(|ws| ws.doc_mut(source))
-            {
-                doc.undo();
-            }
-            self.selection = selection;
-            return Err(e);
+        for (file, edits) in [(source, &mv.source), (target, &mv.target)] {
+            let doc = self
+                .ws
+                .as_ref()
+                .and_then(|ws| ws.doc(file))
+                .ok_or(EditError::UnknownFile)?;
+            apply_edits(doc.text(), edits)?;
         }
+        let now = Instant::now();
+        self.apply_planned(source, &mv.source, EditKind::Other, now)?;
+        self.apply_planned(target, &mv.target, EditKind::Other, now)?;
         self.status_note = Some("moved between files: undo in each file".into());
         Ok(())
     }
