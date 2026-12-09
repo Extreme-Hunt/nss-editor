@@ -691,3 +691,48 @@ fn gradient_handle_drag_is_one_undo() {
     assert_eq!(doc.text(), GRADIENT);
     assert!(!doc.can_undo());
 }
+
+#[test]
+fn gradient_last_handle_can_be_dragged() {
+    let (td, mut harness) = gradient_project(GRADIENT);
+    let path = td.path().join("shell.nss");
+    let row = "background.gradient.stop";
+    let handle = |h: &H| {
+        h.get_by_label("Inspector")
+            .get_by_label(row)
+            .get_by_label("gradient stop 2")
+            .rect()
+            .center()
+    };
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label("gradient stop 2")
+        .scroll_to_me();
+    harness.run();
+    let start = handle(&harness);
+    harness.hover_at(start);
+    harness.step();
+    harness.drag_at(start);
+    harness.step();
+    for i in 1..=5 {
+        harness.hover_at(start - egui::vec2(15.0 * i as f32, 0.0));
+        harness.step();
+    }
+    harness.drop_at(start - egui::vec2(75.0, 0.0));
+    harness.run();
+    let after = text_of(&harness, &path);
+    assert!(
+        after.contains("[0, #ff0000]") && !after.contains("[1, #0000ff]"),
+        "{after}"
+    );
+    let doc = harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .doc_mut(&path)
+        .unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), GRADIENT);
+    assert!(!doc.can_undo());
+}

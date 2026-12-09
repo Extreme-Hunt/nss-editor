@@ -41,7 +41,15 @@ pub(super) fn editor(
     let mut select = selected;
     ui.vertical(|ui| {
         let width = ui.available_width().clamp(160.0, 280.0);
-        let (bar, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
+        // The bar is inset so a handle at either end lies wholly inside the form, clear of the
+        // floating scroll bar on the right.
+        let left = HANDLE.x / 2.0;
+        let right = HANDLE.x / 2.0 + ui.spacing().scroll.bar_width;
+        let (outer, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
+        let bar = Rect::from_min_max(
+            Pos2::new(outer.min.x + left, outer.min.y),
+            Pos2::new(outer.max.x - right, outer.max.y),
+        );
         paint_bar(ui, bar, stops);
         let (strip, _) = ui.allocate_exact_size(Vec2::new(width, HANDLE.y), Sense::hover());
         if let Some(c) = handles(app, ui, key, bar, strip, stops, &mut select) {
