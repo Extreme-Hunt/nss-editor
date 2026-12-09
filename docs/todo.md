@@ -442,7 +442,7 @@ Plans 1–7 are **done** (2026-12-09). Plan 8 (editor polish) is approved and ne
   links only (backed-up real files: "Open the backup as a project"); Restore also removes links
   the recorded set doesn't name; a hand-picked install that isn't the registry/default one can't
   be applied.
-- **Plan 7 backlog (from reviews):**
+- **Backlog from Plan 6 reviews:**
   1. Helper and Apply: no timeout on the helper wait (closing is blocked meanwhile); duplicate
      history entry on retry; plan and result files never cleaned up; the backup folder is left
      after a rollback; a junction is rolled back as a directory symlink; check-then-unlink race
@@ -459,3 +459,46 @@ Plans 1–7 are **done** (2026-12-09). Plan 8 (editor polish) is approved and ne
 - **Lessons:** no corrections from the user. Process note: name-based safety checks on Windows
   must account for path aliasing (trailing dots/spaces, 8.3 names, device names) and for
   user-writable registry merges (`HKCR`).
+
+## Review: Plan 7
+
+Preview fidelity, 6 tasks, reviewed per task plus a final whole-branch review (2026-12-09).
+- **What changed:** see "Preview fidelity (Plan 7)" under Current. The preview was checked
+  against three of your real Windows 11 menus; they are tests now
+  (`crates/nss-preview/tests/golden_user.rs`): taskbar, taskbar › Go To › Folder, and a folder
+  background (third-party rows such as VS Code or Everything are not asserted).
+- **Decisions to check:**
+  - The background screenshot was read as an Explorer folder background (it has Group by and
+    Properties), not the desktop.
+  - New top-level entries go after the first group of Windows items (after Refresh) when a
+    menu has Windows items, otherwise at the end. Derived from your screenshot; Shell's exact
+    rule is undocumented.
+  - `this.count` at the top level counts Windows items only; inside your own menu it counts the
+    entries already added (fits both screenshots). Inside a nested menu, `modify` rules still
+    see 0 (commented in `pipeline.rs`).
+  - Windows 11 item rows after Paste (folder background, desktop) are partly guessed.
+  - Effect 5 (tabbed / Mica Alt) is drawn like mica. The backdrop defaults to Dark and no longer
+    follows the scenario's Light/Dark. The wallpaper is read when you pick Wallpaper (and at
+    start): pick it again after changing your Windows wallpaper.
+  - On Windows 10 the results change too: new entries sit after the first Windows group, and
+    "Copy as path" / "Open PowerShell window here" need Shift (your Terminal menu shows the
+    PowerShell row only with Shift, as on a real system).
+- **Open question:** separators from `sep.top` / `sep.both` (see Current).
+- **Follow-ups (from reviews):**
+  1. Fonts: the variable-font check reads at most 64 KiB and doesn't look for a weight axis;
+     font parsing is covered only by an ignored test; a theme naming `Nilesoft.Shell` as its
+     glyph font draws chevrons as boxes; the Shell font switch takes one frame; an old Shell
+     font stays loaded after an install switch.
+  2. Icons: `which` keeps only hits, so each rebuild rescans PATH for unknown commands (once per
+     build, not per frame); the inspector shows the raw `inherit` text.
+  3. Positions: the rules pass and the add pass can see different top-level counts when a
+     `remove` follows a `menu(where=this.count…)`; the folder-background test filters
+     "Open with VS Code" wherever it appears; whether `remove.duplicate` keeps the Windows item
+     or your copy is unverified.
+  4. Backdrop: the visible blur radius varies 18–24 px with the size bucket; UI tests check the
+     backdrop colour under a row but not the z-order; `desktop_wallpaper` sits on the
+     evaluator's `System` trait (move it editor-side).
+  5. Carried over: the Plan 6 backlog (now "Backlog from Plan 6 reviews" under Review:
+     Plan 6); choosing a backdrop rewrites a malformed `settings.json`, like the install
+     folder does.
+- **Lessons:** the preview had never been compared with the real menu; see `docs/lessons.md`.
