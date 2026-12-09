@@ -20,7 +20,7 @@ use nss_model::templates::NewEntry;
 use nss_preview::DropTarget;
 
 use crate::app::{App, Pending, Placement, Selection};
-use crate::drop::DragPayload;
+use crate::drop::{DragPayload, FILE_CHANGED};
 
 /// What a row's right-click menu can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +106,17 @@ impl App {
         same_text && (!preview || self.preview.built_for == ws.generation())
     }
 
+    /// A left click on a row selects its entry and moves the text caret there (without focusing
+    /// the editor, so Del deletes the entry). A row that no longer matches the text does nothing
+    /// but say so: its range could point at another entry.
+    pub(crate) fn click_row(&mut self, sel: Selection, preview: bool) {
+        if self.row_is_current(&sel.file, preview) {
+            self.select(sel);
+        } else {
+            self.status_note = Some(FILE_CHANGED.into());
+        }
+    }
+
     /// A right-click on a row selects its entry, unless the row is out of date.
     pub(crate) fn select_row_for_menu(&mut self, sel: Selection, preview: bool) {
         if self.row_is_current(&sel.file, preview) {
@@ -118,7 +129,7 @@ impl App {
     /// does nothing: its range could point at another entry.
     pub(crate) fn run_row_action(&mut self, sel: Selection, action: RowAction, preview: bool) {
         if !self.row_is_current(&sel.file, preview) {
-            self.status_note = Some("The file changed; try again".into());
+            self.status_note = Some(FILE_CHANGED.into());
             return;
         }
         if self.selection.as_ref() != Some(&sel) {

@@ -12,6 +12,7 @@ use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_model::ast::{HasProps, PropValue, entry_at};
+use nss_model::imports::import_lines;
 use nss_model::outline::OutlineNode;
 use nss_model::project::SourceFile;
 use nss_model::{Entry, Root};
@@ -129,11 +130,40 @@ fn inspecting_never_edits() {
         all_nodes(group, &mut nodes);
     }
     assert!(nodes.len() > 50, "{}", nodes.len());
-    for n in &nodes {
-        harness.state_mut().select(Selection {
+    let mut selections: Vec<Selection> = nodes
+        .iter()
+        .map(|n| Selection {
             file: n.file.clone(),
             range: n.range,
-        });
+        })
+        .collect();
+    // Imports are not in the project outline: every enabled one of every file.
+    let files: Vec<PathBuf> = harness
+        .state()
+        .workspace()
+        .unwrap()
+        .files()
+        .map(Path::to_path_buf)
+        .collect();
+    let mut imports = 0;
+    for file in files {
+        let root = harness
+            .state_mut()
+            .workspace_mut()
+            .unwrap()
+            .parsed(&file)
+            .unwrap();
+        for line in import_lines(&root).into_iter().filter(|l| l.enabled) {
+            imports += 1;
+            selections.push(Selection {
+                file: file.clone(),
+                range: line.range,
+            });
+        }
+    }
+    assert!(imports > 5, "{imports}");
+    for sel in selections {
+        harness.state_mut().select(sel);
         harness.run();
     }
     let ws = harness.state().workspace().unwrap();

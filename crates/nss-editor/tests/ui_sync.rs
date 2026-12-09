@@ -71,7 +71,9 @@ fn outline_click_selects_and_moves_cursor() {
         .find("menu(mode=\"multiple\" title='&Develop'")
         .unwrap();
     assert_eq!(sel.range.start(), at(start));
-    assert_eq!(harness.state().cursor_byte(), Some(start));
+    // The caret moves to the entry without taking keyboard focus: Del deletes the entry.
+    assert_eq!(harness.state().caret_byte(), Some(start));
+    assert!(!harness.ctx.egui_wants_keyboard_input());
 }
 
 #[test]
@@ -171,7 +173,8 @@ fn problem_click_jumps() {
 
     let app = harness.state();
     assert_eq!(app.active(), Some(shell.as_path()));
-    assert_eq!(app.cursor_byte(), Some(text.find("titel='x'").unwrap()));
+    assert_eq!(app.caret_byte(), Some(text.find("titel='x'").unwrap()));
+    assert!(!harness.ctx.egui_wants_keyboard_input());
 }
 
 /// A BOM, CRLF line ends and multi-byte characters before the entries.
@@ -185,7 +188,7 @@ fn outline_click_places_cursor_after_non_ascii() {
     let text = active_text(&harness);
     assert!(!text.starts_with('\u{feff}'));
     let i = text.find("item(title='x')").unwrap();
-    assert_eq!(harness.state().cursor_byte(), Some(i));
+    assert_eq!(harness.state().caret_byte(), Some(i));
     assert!(is_selected_row(&harness, "Outline", "x"));
 }
 
@@ -223,7 +226,7 @@ fn problem_after_non_ascii_jumps_to_the_property() {
     click_row(&mut harness, "Problems", &label);
     let text = active_text(&harness);
     assert_eq!(
-        harness.state().cursor_byte(),
+        harness.state().caret_byte(),
         Some(text.find("titel").unwrap())
     );
 }
@@ -239,7 +242,7 @@ fn stale_selection_range_is_clamped() {
     });
     harness.run();
     let len = active_text(&harness).len();
-    assert_eq!(harness.state().cursor_byte(), Some(len));
+    assert_eq!(harness.state().caret_byte(), Some(len));
 }
 
 #[test]
@@ -416,6 +419,11 @@ fn outline_nodes_stay_open_after_edit_above() {
 fn selection_follows_text_changed_under_cursor() {
     let (td, mut harness) = project(&[("shell.nss", b"item(title='x')\nitem(title='y')\n")]);
     click_row(&mut harness, "Outline", "x");
+    // The text changes under the focused editor's cursor, which does not move.
+    harness
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    harness.run();
     assert_eq!(harness.state().cursor_byte(), Some(0));
     let grown = "item(title='x' admin)";
     let path = td.path().join("shell.nss");

@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use nss_model::ast::entry_at;
-use nss_model::edit::{QuoteStyle, TextEdit, apply_edits, preferred_quote, string_literal_styled};
+use nss_model::edit::{
+    QuoteStyle, TextEdit, apply_edits, diff_edit, preferred_quote, string_literal_styled,
+};
 use nss_model::edit_entries::{Container, insert_entry, move_entry, move_entry_between};
 use nss_model::form::{
     FieldSpec, FieldState, Literal, field_edits, field_state, fields_for, preferred_choice_style,
@@ -17,7 +19,7 @@ use nss_model::{AstNode, Entry, Root};
 use nss_preview::{
     Dragged, DropPlan, DropTarget, MenuTree, Placement as DropPlace, describe, plan_drop,
 };
-use rowan::{TextRange, TextSize};
+use rowan::TextSize;
 
 use crate::app::App;
 use crate::document::EditKind;
@@ -123,7 +125,10 @@ impl App {
     }
 
     /// Whether the drop's offsets all describe the live text: the payload's stamp is the
-    /// current generation (and preview build), and every file of the drop is current.
+    /// current generation (and preview build), and every file of the drop is current. Both are
+    /// needed: the stamp alone does not see typing since the last refresh (the generation only
+    /// moves on a refresh), which `files_current` catches by comparing each document's text
+    /// with the refreshed one.
     fn drop_is_current(
         &self,
         payload: &DragPayload,
@@ -354,7 +359,7 @@ fn container_in(root: &Root, menu_start: Option<TextSize>) -> Option<Container> 
 
 /// Where the entry that `edits` insert (the edit with text) starts once they are applied: the
 /// first entry of the inserted text, shifted by the edits before it.
-fn inserted_entry_start(edits: &[TextEdit]) -> Option<TextSize> {
+pub(crate) fn inserted_entry_start(edits: &[TextEdit]) -> Option<TextSize> {
     let ins = edits.iter().find(|e| !e.insert.is_empty())?;
     let lead = Root::parse(&ins.insert)
         .0
@@ -445,37 +450,6 @@ fn placement_edits(
         .and_then(|done| diff_edit(&text, &done))
         .into_iter()
         .collect()
-}
-
-/// One edit turning `old` into `new`: the span between their common prefix and suffix.
-fn diff_edit(old: &str, new: &str) -> Option<TextEdit> {
-    if old == new {
-        return None;
-    }
-    let mut prefix = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let room = old.len().min(new.len()) - prefix;
-    let mut suffix = old
-        .bytes()
-        .rev()
-        .zip(new.bytes().rev())
-        .take(room)
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
-        suffix -= 1;
-    }
-    let size = |n: usize| TextSize::new(u32::try_from(n).unwrap_or(u32::MAX));
-    Some(TextEdit {
-        range: TextRange::new(size(prefix), size(old.len() - suffix)),
-        insert: new[prefix..new.len() - suffix].to_string(),
-    })
 }
 
 /// `modify(find=… menu=… pos=…)` for a new rule, without the parts it keeps or removes. Strings
@@ -574,17 +548,5 @@ mod tests {
             new_modify_text(&root, "\"x\"", &set("M"), &DropPlace::Keep),
             "modify(find='\"x\"' menu='M')"
         );
-    }
-
-    #[test]
-    fn diff_edit_is_minimal() {
-        let e = diff_edit("abcXdef", "abcYYdef").unwrap();
-        assert_eq!(u32::from(e.range.start()), 3);
-        assert_eq!(u32::from(e.range.end()), 4);
-        assert_eq!(e.insert, "YY");
-        assert_eq!(diff_edit("same", "same"), None);
-        // Never splits a character.
-        let e = diff_edit("aé", "aè").unwrap();
-        assert_eq!(apply_edits("aé", &[e]).unwrap(), "aè");
     }
 }

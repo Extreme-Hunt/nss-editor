@@ -87,7 +87,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     if let Some(sel) = clicked {
-        app.select(sel);
+        // Its range is from the last refresh, like an outline row's.
+        app.click_row(sel, false);
     }
 }
 

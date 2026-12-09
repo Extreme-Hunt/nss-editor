@@ -174,7 +174,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     );
     let (import_clicked, toggle) = (rows.import_clicked, rows.toggle);
     if let Some(sel) = import_clicked {
-        app.select_row_for_menu(sel, false);
+        app.click_row(sel, false);
     }
     if let Some((file, index, path, enabled)) = toggle {
         app.toggle_import(&file, index, &path, enabled);
@@ -187,7 +187,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         app.start_drag(ui.ctx(), dragged, false);
     }
     if let Some(sel) = clicked {
-        app.select(sel);
+        app.click_row(sel, false);
     }
     if let Some(sel) = right_clicked {
         app.select_row_for_menu(sel, false);

@@ -124,12 +124,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             ..InspectorState::default()
         };
     }
-    // What the preview's current scenario does with the entry (cached; not recomputed per frame).
-    let explain = current.as_ref().and_then(|(file, entry)| {
-        app.preview
-            .explain(file, entry.syntax().text_range())
-            .cloned()
-    });
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
@@ -148,6 +142,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 entry_label(&entry)
             ));
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());
+            // What the preview's current scenario does with the entry (cached; not recomputed
+            // per frame). Only once the preview was built from the live text: before that the
+            // range would name what used to be there.
+            let explain = refreshed
+                .as_ref()
+                .map(|e| app.preview.explain(&file, e.syntax().text_range()).cloned());
             let cx = FormCx {
                 file,
                 at,
@@ -160,7 +160,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 .show(ui, |ui| {
                     form(app, ui, &cx);
                     ui.separator();
-                    preview_section(ui, explain.as_ref());
+                    preview_section(ui, explain.as_ref().map(Option::as_ref));
                 });
         },
     );
@@ -189,7 +189,9 @@ fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                     ui.end_row();
                 });
             // The entry is in the live parse, so it is an enabled import there: its place among
-            // the file's imports is where `toggle_import` looks.
+            // the file's imports is where `toggle_import` looks. That re-find (place and path) is
+            // the guard, not `row_is_current`: the form is drawn from the live text, so there is
+            // no refresh to wait for.
             let mut enabled = true;
             if ui.checkbox(&mut enabled, "Enabled").changed() {
                 let range = cx.entry.syntax().text_range();
@@ -334,8 +336,13 @@ fn refreshed_entry(app: &mut App, file: &Path, start: TextSize) -> Option<Entry>
 }
 
 /// "In the preview": whether the entry is in the menu for the current scenario, and why.
-fn preview_section(ui: &mut egui::Ui, explain: Option<&Explain>) {
+/// `None` while the preview is not built from the live text yet.
+fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
     ui.strong("In the preview");
+    let Some(explain) = explain else {
+        ui.weak("…");
+        return;
+    };
     let Some(e) = explain else {
         ui.weak("No preview information for this entry");
         return;

@@ -83,8 +83,10 @@ fn click_selects_source() {
     let start = text
         .find("menu(mode=\"multiple\" title='&Develop'")
         .unwrap();
-    let cursor = harness.state().cursor_byte().unwrap();
+    // The caret moves there; the editor does not take keyboard focus (Del deletes the entry).
+    let cursor = harness.state().caret_byte().unwrap();
     assert_eq!(cursor, start);
+    assert!(!harness.ctx.egui_wants_keyboard_input());
     let root = harness
         .state_mut()
         .workspace_mut()
@@ -241,6 +243,42 @@ fn inspector_explains_where() {
     let inspector = harness.get_by_label("Inspector");
     assert!(inspector.query_by_label_contains("Shown").is_some());
     assert!(inspector.query_by_label_contains("where: ✓").is_some());
+}
+
+#[test]
+fn inspector_explains_only_from_the_live_text() {
+    // Two entries of the same length: once the first line is gone, `b` has `aa`'s old range.
+    let (td, mut harness) = project(&[(
+        "shell.nss",
+        b"item(title='aa' where=true)\nitem(title='b' where=false)\n",
+    )]);
+    let f = td.path().join("shell.nss");
+    harness.get_by_label("Outline").get_by_label("b").click();
+    harness.run();
+    let explains = |h: &H, what: &str| {
+        h.get_by_label("Inspector")
+            .query_by_label_contains(what)
+            .is_some()
+    };
+    assert!(explains(&harness, "Hidden"));
+    harness
+        .state_mut()
+        .edit_file(&f, nss_editor::document::EditKind::Other, |_| {
+            vec![nss_model::edit::TextEdit {
+                range: rowan::TextRange::new(TextSize::new(0), TextSize::new(28)),
+                insert: String::new(),
+            }]
+        })
+        .unwrap();
+    harness.step();
+    // No refresh yet: the preview's offsets are the old text's, so nothing is explained (not
+    // `aa`, whose old range `b` now has).
+    assert!(harness.state().workspace().unwrap().refresh_pending());
+    assert!(!explains(&harness, "Shown"));
+    assert!(!explains(&harness, "Hidden"));
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run();
+    assert!(explains(&harness, "Hidden"));
 }
 
 #[test]

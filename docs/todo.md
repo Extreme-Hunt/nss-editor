@@ -83,9 +83,9 @@ review** before implementation starts. It opens with the Plan 3 backlog below.
     to in the scenario beside it. Nothing is rewritten until you change that field, and
     undo covers every edit.
   - **Add and delete:** "Add ▾" in the outline and inspector headers, or right-click a row for
-    Add after / Add inside / Delete. The Del key deletes the selected entry only when no text
-    field has keyboard focus. Clicking an outline or preview row focuses the text editor, so
-    there use Edit → Delete entry or right-click → Delete.
+    Add after / Add inside / Delete. The Del key deletes the selected entry unless a text field
+    has keyboard focus. Clicking an outline, preview or problems row moves the text caret to the
+    entry without focusing the editor, so Del right after a row click deletes that entry.
   - **Drag and drop:** drag a row in the outline or the preview. The tooltip says what will
     change. A drop into a menu you don't control edits `menu=`/`pos=`, or adds a `modify` rule in
     the file that holds your modify rules.

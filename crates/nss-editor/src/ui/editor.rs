@@ -6,6 +6,7 @@ use std::time::Instant;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, TextBuffer};
 use nss_model::diagnostics::{Diagnostic, Severity};
+use nss_model::edit::diff_edit;
 use nss_model::edit_entries::newline_style;
 use rowan::{TextRange, TextSize};
 
@@ -59,7 +60,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
         state.cursor.set_char_range(Some(range));
         state.store(ui.ctx(), id);
-        ui.memory_mut(|m| m.request_focus(id));
+        // Only "Edit in text" and the like take focus: after a row click Del must still delete
+        // the selected entry, not a character.
+        if std::mem::take(&mut app.pending_focus) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
     }
     // An edit made elsewhere (a form) moved the text under the caret: the caret follows it,
     // without focus or scrolling.
@@ -177,12 +182,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     app.caret = caret.map(byte_of);
     if edited {
         app.typing_into(&path, id);
+        let mut edits = Vec::new();
         if let Some(ws) = app.ws.as_mut()
             && let Some(doc) = ws.doc_mut(&path)
         {
+            edits.extend(diff_edit(doc.text(), &buf));
             doc.set_text(buf, EditKind::Typing, now);
             ws.edited(now);
         }
+        // The caret is already in the new text; the selection moves with its entry.
+        app.follow_edits(&path, &edits, false);
     }
 }
 

@@ -188,10 +188,13 @@ fn clicked(app: &mut App, path: &NodePath) {
                 return;
             }
             app.status_note = None;
-            app.select(Selection {
-                file: src.file,
-                range: src.range,
-            });
+            app.click_row(
+                Selection {
+                    file: src.file,
+                    range: src.range,
+                },
+                true,
+            );
         }
         None => {
             let id = node.sys_id.clone().unwrap_or_else(|| node.title.clone());

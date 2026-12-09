@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
 use nss_model::ast::entry_at;
-use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
+use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit, map_range};
 use nss_model::edit_entries::{Container, FileMove, allowed_in, delete_entry, insert_entry};
 use nss_model::imports::{import_lines, set_import_enabled};
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
@@ -98,6 +98,9 @@ pub struct App {
     /// With `pending_cursor`: the other end of a text range to select (the caret stays at
     /// `pending_cursor`).
     pub(crate) pending_anchor: Option<(PathBuf, usize)>,
+    /// With `pending_cursor`: the editor also takes keyboard focus ("Edit in text"). A row click
+    /// only moves the caret, so Del still deletes the selected entry.
+    pub(crate) pending_focus: bool,
     /// The active editor's cursor as of the last frame, as a byte offset, while the editor
     /// has focus. This is what drives the cursor → selection sync.
     pub(crate) cursor: Option<(PathBuf, usize)>,
@@ -166,6 +169,7 @@ impl App {
             selection: None,
             pending_cursor: None,
             pending_anchor: None,
+            pending_focus: false,
             cursor: None,
             caret: None,
             synced_cursor: None,
@@ -245,6 +249,7 @@ impl App {
         self.selection = None;
         self.pending_cursor = None;
         self.pending_anchor = None;
+        self.pending_focus = false;
         self.cursor = None;
         self.caret = None;
         self.synced_cursor = None;
@@ -368,6 +373,15 @@ impl App {
         }
     }
 
+    /// The active editor's caret, focused or not, as a byte offset.
+    pub fn caret_byte(&self) -> Option<usize> {
+        match (&self.caret, &self.active) {
+            (Some((file, byte)), Some(active)) if file == active => Some(*byte),
+            _ => None,
+        }
+    }
+
+    /// The active editor's cursor while it has keyboard focus, as a byte offset.
     pub fn cursor_byte(&self) -> Option<usize> {
         match (&self.cursor, &self.active) {
             (Some((file, byte)), Some(active)) if file == active => Some(*byte),
@@ -376,8 +390,8 @@ impl App {
     }
 
     /// Selects an entry (or any range, e.g. a problem's): opens its file and
-    /// moves the cursor to the range's start (clamped to the text), scrolled
-    /// into view.
+    /// moves the text caret to the range's start (clamped to the text), scrolled
+    /// into view. The editor does not take keyboard focus.
     pub fn select(&mut self, sel: Selection) {
         let Some(file) = self
             .ws
@@ -391,18 +405,20 @@ impl App {
         let byte = usize::from(sel.range.start());
         self.pending_cursor = Some((file.clone(), byte));
         self.pending_anchor = None;
+        self.pending_focus = false;
         // The cursor arriving there must not re-derive the selection.
         self.synced_cursor = Some((file.clone(), byte));
         self.selection = Some(Selection { file, ..sel });
     }
 
-    /// [`Self::select`], and the range is also selected in the text (the caret at its start),
-    /// e.g. a value the inspector cannot edit.
+    /// [`Self::select`], and the range is also selected in the text (the caret at its start)
+    /// with the editor focused, e.g. a value the inspector cannot edit.
     pub fn select_text(&mut self, sel: Selection) {
         let end = usize::from(sel.range.end());
         self.select(sel);
         if let Some((file, _)) = &self.pending_cursor {
             self.pending_anchor = Some((file.clone(), end));
+            self.pending_focus = true;
         }
     }
 
@@ -501,11 +517,7 @@ impl App {
             let (container, index) = placement_point(root, at, kind, placement);
             match insert_entry(&container, index, &entry_template(kind, root)) {
                 Ok(edits) => {
-                    inserted_at = edits.first().map(|e| {
-                        // The entry starts after the newline and indentation the edit adds.
-                        let lead = e.insert.len() - e.insert.trim_start().len();
-                        e.range.start() + TextSize::new(u32::try_from(lead).unwrap_or(0))
-                    });
+                    inserted_at = crate::drop::inserted_entry_start(&edits);
                     edits
                 }
                 Err(e) => {
@@ -557,6 +569,10 @@ impl App {
     /// (the text changed since the row was drawn) nothing is edited and the status bar says so.
     pub fn toggle_import(&mut self, file: &Path, index: usize, path: &str, enabled: bool) {
         let mut found = false;
+        // Not `row_is_current`: that refuses any row while the file differs from the last
+        // refresh. An import line is found again in the live parse by its place and its path, so
+        // a toggle works right after typing elsewhere (no wait for the refresh) and still never
+        // switches another import.
         let result = self.edit_file(file, EditKind::Other, |root| {
             let lines = import_lines(root);
             match lines.get(index).filter(|l| l.path == path) {
@@ -613,45 +629,72 @@ impl App {
         doc.apply_as(edits, kind, now)?;
         let path = doc.path().to_path_buf();
         ws.edited(now);
-        // The caret moves with the text, so the cursor → selection sync never re-derives the
-        // selection from where the caret's old offset now points.
-        for slot in [
-            &mut self.cursor,
-            &mut self.caret,
-            &mut self.synced_cursor,
-            &mut self.pending_cursor,
-            &mut self.pending_anchor,
-        ] {
-            if let Some((f, byte)) = slot
-                && *f == path
-            {
-                *byte = map_offset(*byte, edits);
-            }
-        }
-        if self.caret.as_ref().is_some_and(|(f, _)| *f == path) {
-            self.cursor_fix = self.caret.clone();
-        }
-        let Some(sel) = self.selection.as_mut().filter(|s| s.file == path) else {
-            return Ok(());
-        };
-        match map_range(sel.range, edits) {
-            Some(range) => sel.range = range,
-            None => {
-                let first = edits
-                    .iter()
-                    .map(|e| e.range.start())
-                    .min()
-                    .unwrap_or_default();
-                self.select_after_edit(&path, first);
-            }
-        }
+        self.follow_edits(&path, edits, true);
         Ok(())
     }
 
+    /// After `edits` changed `file`'s text (an edit from the UI, undo, redo or typing in the
+    /// editor), what points into the old text moves with it. With `carets`, the editor's caret
+    /// and the cursor offsets do (typing in the editor has already put them in the new text):
+    /// the cursor → selection sync then never re-derives the selection from where an old offset
+    /// now points. The selection follows its entry; it is dropped when the entry did not
+    /// survive (an edit ran past its end, or no entry holds it any more), so nothing acts on
+    /// whatever took its place.
+    pub(crate) fn follow_edits(&mut self, file: &Path, edits: &[TextEdit], carets: bool) {
+        if edits.is_empty() {
+            return;
+        }
+        if carets {
+            for slot in [
+                &mut self.cursor,
+                &mut self.caret,
+                &mut self.synced_cursor,
+                &mut self.pending_cursor,
+                &mut self.pending_anchor,
+            ] {
+                if let Some((f, byte)) = slot
+                    && f == file
+                {
+                    *byte = map_offset(*byte, edits);
+                }
+            }
+            if self.caret.as_ref().is_some_and(|(f, _)| f == file) {
+                self.cursor_fix = self.caret.clone();
+            }
+        }
+        let Some(sel) = self.selection.clone().filter(|s| s.file == file) else {
+            return;
+        };
+        let Some(range) = map_range(sel.range, edits) else {
+            // An edit took the selection's start. An edit from the UI selects the entry at the
+            // edit; typing leaves it to the caret (the cursor → selection sync).
+            self.selection = None;
+            if carets {
+                let first = edits.iter().map(|e| e.range.start()).min();
+                self.select_after_edit(file, first.unwrap_or_default());
+            }
+            return;
+        };
+        let past_end = edits.iter().any(|e| {
+            let r = e.range;
+            r.start() < sel.range.end() && r.end() > sel.range.end()
+        });
+        let holds = !past_end
+            && self
+                .ws
+                .as_mut()
+                .and_then(|ws| ws.doc_mut(file))
+                .and_then(|doc| entry_at(&doc.parsed().root, range.start()))
+                .is_some_and(|e| e.syntax().text_range().contains_range(range));
+        self.selection = holds.then_some(Selection { range, ..sel });
+    }
+
+    /// Moves the active editor's caret to `byte` and focuses the editor.
     pub fn set_cursor_byte(&mut self, byte: usize) {
         if let Some(active) = &self.active {
             self.pending_cursor = Some((active.clone(), byte));
             self.pending_anchor = None;
+            self.pending_focus = true;
         }
     }
 
@@ -712,9 +755,17 @@ impl App {
         let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
             return;
         };
-        if ws.doc_mut(path).is_some_and(step) {
-            ws.edited(now);
+        let Some(doc) = ws.doc_mut(path) else {
+            return;
+        };
+        let old = doc.text().to_string();
+        if !step(doc) {
+            return;
         }
+        let edits: Vec<TextEdit> = diff_edit(&old, doc.text()).into_iter().collect();
+        let path = doc.path().to_path_buf();
+        ws.edited(now);
+        self.follow_edits(&path, &edits, true);
     }
 
     pub(crate) fn dirty_count(&self) -> usize {

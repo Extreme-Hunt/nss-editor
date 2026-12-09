@@ -202,34 +202,40 @@ fn delete_only_child_selects_the_parent_then_nothing() {
 }
 
 #[test]
-fn delete_key_without_keyboard_focus_deletes_the_entry() {
+fn delete_key_after_a_row_click_deletes_the_entry() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
+    // A row click moves the editor's caret, not the keyboard focus.
     harness.get_by_label("Outline").get_by_label("a").click();
-    harness.run();
-    // Selecting moves the editor's caret and focus; a click on a plain label drops that focus.
-    harness.get_by_label("INSPECTOR").click();
     harness.run();
     assert!(!harness.ctx.egui_wants_keyboard_input());
     harness.key_press(Key::Delete);
     harness.run();
-    assert_eq!(
-        text(&harness, &f),
-        "item(title='b')
-"
-    );
+    assert_eq!(text(&harness, &f), "item(title='b')\n");
+
+    // The same from the preview.
+    harness
+        .get_by_label("Preview")
+        .get_by_label("b")
+        .scroll_to_me();
+    harness.run();
+    harness.get_by_label("Preview").get_by_label("b").click();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(text(&harness, &f), "");
 }
 
 #[test]
 fn delete_key_in_text_editor_is_text_delete() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    open_in_tree(&mut harness, "shell.nss");
-    select_at(&mut harness, &f, "item(title='a')");
-    harness.state_mut().set_cursor_byte(0);
+    harness.get_by_label("Outline").get_by_label("a").click();
     harness.run();
+    // Focused by hand (as a click in the text would): Del is the editor's.
     harness.get_by_role(Role::MultilineTextInput).focus();
     harness.run();
+    assert!(harness.ctx.egui_wants_keyboard_input());
     harness.key_press(Key::Delete);
     harness.run();
     let t = text(&harness, &f);
@@ -402,4 +408,78 @@ fn preview_system_rows_have_no_menu() {
     harness.run();
     assert!(harness.query_by_label("Add after ▸").is_none());
     assert_eq!(text(&harness, &f), String::from_utf8_lossy(TWO_ITEMS));
+}
+
+#[test]
+fn undo_of_an_add_never_leaves_another_entry_selected() {
+    let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+    let f = shell(&td);
+    select_at(&mut harness, &f, "item(title='a')");
+    add(&mut harness, NewEntry::Item);
+    undo(&mut harness);
+    assert_eq!(text(&harness, &f), String::from_utf8_lossy(TWO_ITEMS));
+    // The new entry is gone: the selection is not moved onto `b`, which took its place.
+    let selected = selected_text(&mut harness);
+    assert!(
+        selected.is_none() || selected.as_deref() == Some("item(title='a')"),
+        "{selected:?}"
+    );
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert!(text(&harness, &f).contains("item(title='b')"));
+}
+
+#[test]
+fn typing_above_the_selection_then_delete_deletes_it() {
+    let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+    let f = shell(&td);
+    // The caret goes to `b`'s start; typing there puts the text above `b`.
+    harness.get_by_label("Outline").get_by_label("b").click();
+    harness.run();
+    type_in_editor(&mut harness, "// x\n");
+    assert_eq!(
+        text(&harness, &f),
+        "item(title='a')\n// x\nitem(title='b')\n"
+    );
+    assert_eq!(
+        selected_text(&mut harness).as_deref(),
+        Some("item(title='b')")
+    );
+    harness.get_by_role_and_label(Role::Button, "Edit").click();
+    harness.run();
+    harness.get_by_label("Delete entry Del").click();
+    harness.run();
+    assert_eq!(text(&harness, &f), "item(title='a')\n// x\n");
+}
+
+#[test]
+fn stale_row_left_click_changes_nothing() {
+    let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+    let f = shell(&td);
+    select_at(&mut harness, &f, "item(title='a')");
+    let before = harness.state().selection().cloned();
+    // Text typed above the entries, with no refresh yet: the rows' ranges are out of date.
+    harness
+        .state_mut()
+        .edit_file(&f, nss_editor::document::EditKind::Typing, |_| {
+            vec![nss_model::edit::TextEdit {
+                range: rowan::TextRange::empty(TextSize::new(0)),
+                insert: "// some comment\n".into(),
+            }]
+        })
+        .unwrap();
+    let mapped = harness.state().selection().cloned();
+    assert_ne!(mapped, before, "the selection moved with the text");
+    harness.step();
+    for region in ["Outline", "Preview"] {
+        harness.get_by_label(region).get_by_label("b").click();
+        harness.step();
+        harness.step();
+        assert!(harness.state().workspace().unwrap().refresh_pending());
+        assert_eq!(harness.state().selection().cloned(), mapped, "{region}");
+        assert!(
+            status_text(&harness).contains("The file changed"),
+            "{region}"
+        );
+    }
 }
