@@ -17,8 +17,13 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.panels.bottom, "Problems panel");
                 ui.checkbox(&mut app.panels.preview, "Preview");
                 ui.separator();
-                // The section's form in the inspector, as its outline group shows it.
-                for (label, section) in [("Theme", "theme"), ("Settings", "settings")] {
+                // The group's form or list in the inspector, as its outline group shows it.
+                for (label, section) in [
+                    ("Theme", "theme"),
+                    ("Settings", "settings"),
+                    ("Variables", "variables"),
+                    ("Images", "images"),
+                ] {
                     if ui
                         .add_enabled(app.ws.is_some(), egui::Button::new(label))
                         .clicked()

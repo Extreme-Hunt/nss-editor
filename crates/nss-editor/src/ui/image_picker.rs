@@ -21,7 +21,7 @@ use rowan::TextRange;
 
 use crate::app::App;
 use crate::fonts::{FontIndex, ensure_font, glyph_codes};
-use crate::icons::svg_problem;
+use crate::icons::{builtin_glyph, svg_problem};
 use crate::ui::preview::{paint_icon_at, usable};
 
 /// The most images a picker grid rasterises in one frame.
@@ -324,6 +324,50 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context, p: &mut ImagePicker) -> O
     outcome
 }
 
+/// What [`paint_budgeted`] did.
+pub(crate) enum Painted {
+    /// Drawn (or drawn as text).
+    Yes,
+    /// It would rasterise a new image and the frame's budget is spent: try next frame.
+    Later,
+    /// It cannot be drawn (a malformed SVG, an unreadable file); the failure is cached.
+    Failed,
+}
+
+/// Paints `src` into `rect` when that rasterises no more than `budget` new images this frame
+/// (each new one costs one); cached images and glyphs are free. Every grid of images goes
+/// through this, so none can stall a frame.
+pub(crate) fn paint_budgeted(
+    app: &mut App,
+    ui: &egui::Ui,
+    rect: Rect,
+    src: &IconSource,
+    budget: &mut usize,
+) -> Painted {
+    let ctx = ui.ctx();
+    let px = (rect.width() * ctx.pixels_per_point())
+        .round()
+        .clamp(1.0, 256.0) as u32;
+    let cached = app.icons.is_cached(src, px);
+    if !cached {
+        if *budget == 0 {
+            return Painted::Later;
+        }
+        *budget -= 1;
+    }
+    paint_icon_at(app, ui, rect, src);
+    // Text is always drawn; any other source drew a texture, or failed (and is remembered).
+    let text = match src {
+        IconSource::Glyph { .. } => true,
+        IconSource::Builtin(name) => builtin_glyph(name).is_some(),
+        _ => false,
+    };
+    if !text && app.icons.get(ctx, src, px).is_none() {
+        return Painted::Failed;
+    }
+    Painted::Yes
+}
+
 /// A cell of a grid: a square button named `label`; clicked?
 fn cell(ui: &mut egui::Ui, label: &str, hover: &str, selected: bool) -> (Rect, bool) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CELL), Sense::click());
@@ -385,9 +429,6 @@ fn icons_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker, budget: &mut
                 )
             }),
     );
-    let px = (ICON * ui.ctx().pixels_per_point())
-        .round()
-        .clamp(1.0, 256.0) as u32;
     let mut picked = None;
     grid(ui, "image_picker_icons", entries.len(), |ui, i| {
         let (choice, hover) = &entries[i];
@@ -408,19 +449,15 @@ fn icons_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker, budget: &mut
         if clicked {
             picked = Some(choice.clone());
         }
-        let Some(src) = src else { return };
-        if !app.icons.is_cached(&src, px) {
-            if *budget == 0 {
-                return;
-            }
-            *budget -= 1;
+        if let Some(src) = src {
+            paint_budgeted(
+                app,
+                ui,
+                Rect::from_center_size(rect.center(), Vec2::splat(ICON)),
+                &src,
+                budget,
+            );
         }
-        paint_icon_at(
-            app,
-            ui,
-            Rect::from_center_size(rect.center(), Vec2::splat(ICON)),
-            &src,
-        );
     });
     if let Some(c) = picked {
         p.icon = Some(c);

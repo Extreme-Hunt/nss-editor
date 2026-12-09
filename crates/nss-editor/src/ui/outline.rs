@@ -227,11 +227,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// The section whose form an outline group header shows (`theme`, `settings`).
+/// What an outline group header shows in the inspector: the form of `theme` or `settings`, or
+/// the list of `variables` or `images`.
 fn form_section(group: &str) -> Option<&'static str> {
     match group {
         "theme" => Some("theme"),
         "settings" => Some("settings"),
+        "vars" => Some("variables"),
+        "images" => Some("images"),
         _ => None,
     }
 }

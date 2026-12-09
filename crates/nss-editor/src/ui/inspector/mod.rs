@@ -6,6 +6,7 @@
 mod fields;
 mod gradient;
 mod keys;
+mod lists;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -39,6 +40,8 @@ pub(crate) struct InspectorState {
     expr_mode: HashSet<FieldKey>,
     /// The image picker, while open, and the field it was opened from.
     picker: Option<(FieldKey, ImagePicker)>,
+    /// The filter box of the variables and images lists.
+    list_filter: String,
 }
 
 /// One field of one entry: (file, entry start, canonical name). A theme or settings key is
@@ -150,6 +153,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 crate::ui::add_button(app, ui);
             });
             ui.separator();
+            if let Some(group @ (lists::VARIABLES | lists::IMAGES)) = key_form {
+                lists::show(app, ui, group);
+                return;
+            }
             if let Some(section) = key_form {
                 let assign = match &current {
                     Some((file, Entry::Assign(a))) => {

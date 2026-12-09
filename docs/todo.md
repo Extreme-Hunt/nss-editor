@@ -53,7 +53,7 @@ document is written when the previous plan is done, so it can build on the real 
     rule.
   - Import on/off toggles.
   - **Delivers:** click-to-edit, the main way of working.
-- [ ] **Plan 5: Theme, settings and image editors** ([plan](plans/2026-12-09-plan-5-theme-settings-images.md))
+- [x] **Plan 5: Theme, settings and image editors** ([plan](plans/2026-12-09-plan-5-theme-settings-images.md))
   - Full theme and settings forms showing each value's source location.
   - Gradient stops.
   - The image picker: built-ins, Shell glyph font, Segoe glyphs, files, inline SVG, color swatch.
@@ -69,9 +69,7 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1–4 are **done** (2026-12-09). Plans 5 (theme, settings and image editors) and 6 (projects and
-Apply) are written and **awaiting review**. Plan 5 opens with item 2 of
-the Plan 5 backlog in "Review: Plan 4" below.
+Plans 1–5 are **done** (2026-12-09). Plan 6 (projects and Apply) is written and **awaiting review**.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
@@ -92,6 +90,26 @@ the Plan 5 backlog in "Review: Plan 4" below.
     the file that holds your modify rules.
   - **Imports:** the outline's "imports" group and the inspector have a checkbox per import.
     Toggling comments or uncomments the `import` line (adds or removes `// `).
+  - **Theme and settings:** click "theme" or "settings" in the outline (or View > Theme /
+    Settings) for the section's form, a row per key, grouped.
+    - Each key shows its sources: the winning one, and the ones it overrides (greyed).
+    - Editing a key changes the winning source, never an overridden one.
+    - A key set nowhere is added to the file under "New keys go to" (by default the file with
+      the last write of that section, here `imports/theme.nss`). The combo changes it for the
+      session.
+    - A key can be unset, a value, ƒx, or `default` where Shell accepts it.
+  - **Gradients:** a colour field can be a gradient with a stop editor (colour, offset, opacity).
+    Stops stay in offset order. The focus point (`fx`, `fy`) is ignored in the preview.
+  - **Image picker:** the "…" next to an image field (items, menus and `@` declarations) has tabs
+    for built-in icons and the project's `@` images, font glyphs, files, inline SVG and colour
+    swatches. OK writes the value; Cancel, Escape and a click outside write nothing.
+  - **Lists:** click "variables" or "images" in the outline (or View > Variables / Images).
+    - Variables: a table of name, value (edit in place, ƒx), evaluated value and `file:line`
+      (click to select).
+    - Images: a grid of every `@` declaration at 32 px with its names; click a cell to select
+      it. At most 16 new images are drawn per frame; a broken SVG shows a placeholder.
+    - Both have a filter box and "Add", which appends to the file holding the last declaration
+      of that kind (else `shell.nss`).
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
 
