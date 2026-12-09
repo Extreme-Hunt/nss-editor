@@ -53,12 +53,12 @@ document is written when the previous plan is done, so it can build on the real 
     rule.
   - Import on/off toggles.
   - **Delivers:** click-to-edit, the main way of working.
-- [ ] **Plan 5: Theme, settings and image editors**
+- [ ] **Plan 5: Theme, settings and image editors** ([plan](plans/2026-12-09-plan-5-theme-settings-images.md))
   - Full theme and settings forms showing each value's source location.
   - Gradient stops.
   - The image picker: built-ins, Shell glyph font, Segoe glyphs, files, inline SVG, color swatch.
   - Variable and image-declaration lists.
-- [ ] **Plan 6: Projects and symlink Apply**
+- [ ] **Plan 6: Projects and symlink Apply** ([plan](plans/2026-12-09-plan-6-projects-apply.md))
   - New project, copy a project, and open the active project.
   - Detect the install folder and the registry `config` override.
   - Export to a folder or zip.
@@ -69,8 +69,9 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1–4 are **done** (2026-12-09). Next: write Plan 5 (theme, settings and image editors),
-opening with the Plan 5 backlog in "Review: Plan 4" below.
+Plans 1–4 are **done** (2026-12-09). Plans 5 (theme, settings and image editors) and 6 (projects and
+Apply) are written and **awaiting review**. Plan 5 opens with item 2 of
+the Plan 5 backlog in "Review: Plan 4" below.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
