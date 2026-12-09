@@ -116,6 +116,28 @@ fn variable_edit_in_list() {
     );
 }
 
+/// Focuses `field` and types `text`, stepping single frames only (no refresh in between).
+fn type_quickly(harness: &mut H, field: &str, text: &str) {
+    harness.get_by_label(field).focus();
+    harness.step();
+    harness.get_by_label(field).type_text(text);
+    harness.step();
+}
+
+#[test]
+fn variable_edit_after_an_edit_above_it() {
+    let text = "$a = 1\n$b = 2\n";
+    let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
+    let path = td.path().join("shell.nss");
+    show_list(&mut harness, "variables");
+    type_quickly(&mut harness, "$a value", "0");
+    // `$b` moved, and the list has not seen it yet.
+    assert!(harness.state().workspace().unwrap().refresh_pending());
+    type_quickly(&mut harness, "$b value", "9");
+    assert_eq!(text_of(&harness, &path), "$a = 10\n$b = 29\n");
+    assert!(!status_text(&harness).contains("The file changed"));
+}
+
 #[test]
 fn list_link_selects() {
     let (_td, mut harness) = fixture();

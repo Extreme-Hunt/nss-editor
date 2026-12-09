@@ -8,6 +8,7 @@
 //! is added to the target file, never to a file imported inside a section.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry as MapEntry;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Button, ComboBox, Layout, UiBuilder};
@@ -138,20 +139,86 @@ fn added_site(root: &Root, section: &str, key: &str) -> Option<KeySite> {
 
 /// The key's assignment in the live text of a file whose top level sits under `prefix`: the
 /// winner at `start` when it is still there, else (an edit earlier in a non-partial file moved
-/// it) the file's last assignment of the key. With no winner known, one added since the last
-/// build. `None`: not found (an edit then says `FILE_CHANGED`).
+/// it) the file's last assignment of the key, which `last` gives. With no winner known, one
+/// added since the last build. `None`: not found (an edit then says `FILE_CHANGED`).
 fn live_site(
     root: &Root,
     section: &str,
     prefix: &[String],
     start: Option<TextSize>,
     key: &str,
+    last: impl FnOnce() -> Option<KeySite>,
 ) -> Option<KeySite> {
     let found = start.and_then(|start| refind(root, section, prefix, start, key));
     match found {
         Some(site) => Some(site),
-        None if prefix.is_empty() => added_site(root, section, key),
+        None if prefix.is_empty() => last(),
         None => None,
+    }
+}
+
+/// What the rows of one frame share about one file: the section path its top level sits under,
+/// and (per document version) its live parse and the last assignment of each key in it.
+struct FileRead {
+    prefix: Option<Vec<String>>,
+    version: Option<u64>,
+    root: Option<Root>,
+    /// The last assignment of each key (canonical), built when a row first needs it.
+    last: Option<HashMap<String, KeySite>>,
+}
+
+impl FileRead {
+    /// The file's last assignment of `key` in `section`.
+    fn last_site(&mut self, section: &str, key: &str) -> Option<KeySite> {
+        let root = self.root.as_ref()?;
+        let last = self.last.get_or_insert_with(|| {
+            key_sites(root, section)
+                .into_iter()
+                .map(|s| (s.canonical.clone(), s))
+                .collect()
+        });
+        last.get(key).cloned()
+    }
+}
+
+/// One frame's [`FileRead`]s, so that no row walks a whole file.
+#[derive(Default)]
+struct FrameFiles(HashMap<PathBuf, FileRead>);
+
+impl FrameFiles {
+    fn read(&mut self, app: &mut App, file: &Path) -> &mut FileRead {
+        let version = app
+            .ws
+            .as_ref()
+            .and_then(|ws| ws.doc(file))
+            .map(|d| d.version());
+        let live = |app: &mut App| {
+            app.ws
+                .as_mut()
+                .and_then(|ws| ws.doc_mut(file))
+                .map(|d| d.parsed().root.clone())
+        };
+        match self.0.entry(file.to_path_buf()) {
+            MapEntry::Occupied(o) => {
+                let read = o.into_mut();
+                if read.version != version {
+                    // The file was edited this frame: read it again.
+                    read.version = version;
+                    read.root = live(app);
+                    read.last = None;
+                }
+                read
+            }
+            MapEntry::Vacant(v) => {
+                let prefix = app.ws.as_mut().and_then(|ws| partial_prefix(ws, file, 0));
+                v.insert(FileRead {
+                    prefix,
+                    version,
+                    root: live(app),
+                    last: None,
+                })
+            }
+        }
     }
 }
 
@@ -177,28 +244,22 @@ impl Row {
         field: &KeyField,
         kv: Option<&KeyValue>,
         target: &Path,
-        prefixes: &mut HashMap<PathBuf, Option<Vec<String>>>,
+        files: &mut FrameFiles,
     ) -> Row {
         let winner = kv.and_then(|kv| kv.sources.last());
         let file = winner.map_or_else(|| target.to_path_buf(), |w| w.file.clone());
-        let prefix = match prefixes.get(&file) {
-            Some(p) => p.clone(),
-            None => {
-                let p = app.ws.as_mut().and_then(|ws| partial_prefix(ws, &file, 0));
-                prefixes.insert(file.clone(), p.clone());
-                p
-            }
-        };
-        let root = app
-            .ws
-            .as_mut()
-            .and_then(|ws| ws.doc_mut(&file))
-            .map(|doc| doc.parsed().root.clone());
+        let read = files.read(app, &file);
+        let prefix = read.prefix.clone();
+        let root = read.root.clone();
         let start = winner.map(|w| w.site_start);
         let site = root
             .as_ref()
             .zip(prefix.as_ref())
-            .and_then(|(root, prefix)| live_site(root, section, prefix, start, field.key));
+            .and_then(|(root, prefix)| {
+                live_site(root, section, prefix, start, field.key, || {
+                    read.last_site(section, field.key)
+                })
+            });
         Row {
             file,
             winner: winner.map(|w| w.site_start),
@@ -263,14 +324,15 @@ pub(super) fn form(
             })
             .map(|kv| kv.canonical.clone())
     });
-    // Once per selection, and only once the build knows the assignment (one just added is
-    // revealed when the build catches up).
-    let reveal = highlight.is_some() && !app.inspector.key_revealed;
+    // Once per selected key, and only once the build knows the assignment (one just added is
+    // revealed when the build catches up). Remembered by key, not by place: an edit above the
+    // assignment moves it, and must not scroll back to it.
+    let reveal = highlight.is_some() && app.inspector.key_revealed != highlight;
     if reveal {
-        app.inspector.key_revealed = true;
+        app.inspector.key_revealed.clone_from(&highlight);
     }
     let fields = key_fields(section);
-    let mut prefixes = HashMap::new();
+    let mut files = FrameFiles::default();
     egui::ScrollArea::vertical()
         .id_salt("inspector_scroll")
         .auto_shrink([false, false])
@@ -296,7 +358,7 @@ pub(super) fn form(
                             for field in fields.iter().filter(in_group) {
                                 let lit = highlight.as_deref() == Some(field.key);
                                 let kv = keys.values.get(field.key);
-                                let row = Row::new(app, section, field, kv, &target, &mut prefixes);
+                                let row = Row::new(app, section, field, kv, &target, &mut files);
                                 let response = key_row(app, ui, section, field, kv, &row, lit);
                                 if lit && reveal {
                                     response.scroll_to_me(Some(Align::Center));
@@ -629,7 +691,9 @@ fn commit(
     let winner = row.winner;
     let mut moved = false;
     let result = app.edit_file(&row.file, kind, |root| {
-        let site = live_site(root, section, &prefix, winner, field.key);
+        let site = live_site(root, section, &prefix, winner, field.key, || {
+            added_site(root, section, field.key)
+        });
         if winner.is_some() && site.is_none() {
             moved = true;
             return Vec::new();

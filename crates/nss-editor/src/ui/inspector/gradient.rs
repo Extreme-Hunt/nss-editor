@@ -6,7 +6,9 @@
 //! (one undo step per drag), adding and removing as other edits. The selected stop is remembered
 //! in egui's memory, not in the document.
 
-use eframe::egui::{self, Button, Checkbox, Color32, Pos2, Rect, Sense, Shape, Slider, Vec2};
+use eframe::egui::{
+    self, Button, Checkbox, Color32, Pos2, Rect, Sense, Shape, Slider, SliderClamping, Vec2,
+};
 use nss_eval::Rgba;
 use nss_model::form::{Literal, Stop};
 use nss_model::literal::parse_color;
@@ -239,16 +241,23 @@ fn selected_stop(
             change = Some(stops_change(EditKind::Other, new));
         }
         if let Some(o) = stop.opacity {
-            let mut v = o.clamp(0.0, 100.0);
+            // Drawing leaves the value as written (50.5, 150): only a user's edit is clamped
+            // to 0..=100 and rounded.
+            let mut v = o;
             let response = ui.name_inputs("gradient stop opacity", |ui| {
-                ui.add(Slider::new(&mut v, 0.0..=100.0).integer().show_value(true))
+                ui.add(
+                    Slider::new(&mut v, 0.0..=100.0)
+                        .integer()
+                        .clamping(SliderClamping::Edits)
+                        .show_value(true),
+                )
             });
             if response.drag_started() || response.clicked() || response.gained_focus() {
                 app.end_typing();
             }
-            if response.changed() && v.round() != o {
+            if response.changed() && v != o {
                 let mut new = stops.to_vec();
-                new[i].opacity = Some(v.round());
+                new[i].opacity = Some(v.round().clamp(0.0, 100.0));
                 change = Some(stops_change(EditKind::Typing, new));
             }
         }

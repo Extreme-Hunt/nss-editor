@@ -92,18 +92,21 @@ Plans 1–5 are **done** (2026-12-09). Plan 6 (projects and Apply) is written an
     Toggling comments or uncomments the `import` line (adds or removes `// `).
   - **Theme and settings:** click "theme" or "settings" in the outline (or View > Theme /
     Settings) for the section's form, a row per key, grouped.
-    - Each key shows its sources: the winning one, and the ones it overrides (greyed).
+    - Each key shows its sources as links: the winning one, then a dim "overrides" label and
+      the ones it overrides.
     - Editing a key changes the winning source, never an overridden one.
     - A key set nowhere is added to the file under "New keys go to" (by default the file with
       the last write of that section, here `imports/theme.nss`). The combo changes it for the
       session.
     - A key can be unset, a value, ƒx, or `default` where Shell accepts it.
-  - **Gradients:** a colour field can be a gradient with a stop editor (colour, offset, opacity).
-    Stops stay in offset order. The focus point (`fx`, `fy`) is ignored in the preview.
+  - **Gradients:** `background.gradient.stop` has a stop editor (colour, offset, opacity).
+    Dragging a stop past another one does not reorder the stops in the text. The focus point
+    (`fx`, `fy`) is ignored in the preview.
   - **Image picker:** the "…" next to an image field (items, menus and `@` declarations) has tabs
     for built-in icons and the project's `@` images, font glyphs, files, inline SVG and colour
     swatches. OK writes the value; Cancel, Escape and a click outside write nothing.
   - **Lists:** click "variables" or "images" in the outline (or View > Variables / Images).
+    They cover top-level declarations only; for one inside a menu, use the outline.
     - Variables: a table of name, value (edit in place, ƒx), evaluated value and `file:line`
       (click to select).
     - Images: a grid of every `@` declaration at 32 px with its names; click a cell to select

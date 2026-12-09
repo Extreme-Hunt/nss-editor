@@ -165,6 +165,26 @@ fn picker_ok_without_a_change_never_edits() {
 }
 
 #[test]
+fn picker_ok_keeps_an_out_of_range_size() {
+    for (image, tab) in [
+        ("image.rect(#ff8800, 300)", "Swatch"),
+        (r"[\uE115, #fff, 300]", "Glyphs"),
+    ] {
+        let (td, mut harness) = fixture_with_commit_image(image);
+        select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+        open_picker(&mut harness, "image");
+        assert_eq!(selected_tab(&harness), tab, "{image}");
+        // A few frames with the picker open: drawing alone changes nothing.
+        for _ in 0..3 {
+            harness.run();
+        }
+        click_in_picker(&mut harness, "OK");
+        assert!(harness.query_by_label("Image picker").is_none());
+        assert_untouched(&harness);
+    }
+}
+
+#[test]
 fn picker_writes_glyph() {
     let (td, mut harness) = fixture_with_commit_image("icon.copy");
     let path = file(&td, "develop.nss");

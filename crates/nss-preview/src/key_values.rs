@@ -2,14 +2,14 @@
 //! the last one gives.
 
 use crate::pipeline::PreviewEnv;
-use crate::tree::{FieldValue, MenuTree, SourceRef, field_value};
+use crate::tree::{FieldValue, MenuTree, SourceRef, field_value, same_file};
 use nss_model::flatten::ProjectAssign;
 use nss_model::flatten_project;
 use nss_model::keys::canonical_key;
 use nss_model::project::Project;
 use rowan::{TextRange, TextSize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One assignment of a key. `site_start` is where its entry starts in `file`, so a caller can
 /// find it again in the live text.
@@ -71,10 +71,19 @@ pub fn key_values(
         .collect()
 }
 
-/// The file holding the last write of `section` in evaluation order, else `shell.nss`.
+/// The file holding the last write of `section` in evaluation order, else `shell.nss`. A file
+/// imported inside a section (`theme{ import 'a.nss' }`) is skipped: new keys can't go there.
 pub fn target_file(project: &Project, section: &str) -> PathBuf {
+    let partial = |file: &Path| {
+        project
+            .imports
+            .iter()
+            .any(|e| e.partial && same_file(&e.to, file))
+    };
     flatten_project(project, section)
-        .pop()
+        .into_iter()
+        .rev()
+        .find(|pa| !partial(&pa.file))
         .map(|pa| pa.file)
         .unwrap_or_else(|| project.root.join("shell.nss"))
 }

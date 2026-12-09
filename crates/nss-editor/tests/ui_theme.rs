@@ -548,6 +548,46 @@ fn two_quick_edits_in_one_file_both_land() {
 }
 
 #[test]
+fn editing_above_the_selected_key_keeps_the_form() {
+    // `font.size` sits above the selected `font.name`: typing into it moves `font.name`.
+    let text = "theme{\n\tfont.size = 12\n\tfont.name = \"Arial\"\n}\n";
+    let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
+    let path = td.path().join("shell.nss");
+    file_scenario(&mut harness);
+    let at = text.find("font.name").unwrap();
+    let range = {
+        let app = harness.state_mut();
+        let doc = app.workspace_mut().unwrap().doc_mut(&path).unwrap();
+        let offset = rowan::TextSize::new(u32::try_from(at).unwrap());
+        let entry = nss_model::locate::entry_at(&doc.parsed().root, offset).unwrap();
+        entry.syntax().text_range()
+    };
+    harness.state_mut().select(Selection {
+        file: path.clone(),
+        range,
+    });
+    harness.run();
+    settle(&mut harness);
+    click_in_row(&mut harness, "font.size", "ƒx");
+    for ch in ["3", "4", "5"] {
+        type_in_row(&mut harness, "font.size", "font.size value", ch);
+        settle(&mut harness);
+        // Still ƒx: the switch was not forgotten when `font.name` moved.
+        let fx = harness
+            .get_by_label("Inspector")
+            .get_by_label("font.size")
+            .get_by_label("ƒx")
+            .accesskit_node()
+            .toggled();
+        assert_eq!(fx, Some(Toggled::True), "{}", text_of(&harness, &path));
+    }
+    assert_eq!(
+        text_of(&harness, &path),
+        text.replacen("font.size = 12", "font.size = 12345", 1)
+    );
+}
+
+#[test]
 fn chosen_target_gets_new_keys() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);
@@ -674,15 +714,30 @@ fn gradient_expr_stays() {
 
 #[test]
 fn gradient_looking_never_edits() {
-    let text = "theme{\n\tbackground.gradient.enabled = true\n\tbackground.gradient.stop = [[0, #000000, 50.5],[1, #ffffff]]\n}\n";
-    let (_td, mut harness) = gradient_project(text);
-    expand_every_group(&mut harness, "theme");
-    settle(&mut harness);
-    assert_untouched(&harness);
-    let (_td, mut harness) = gradient_project(GRADIENT);
-    expand_every_group(&mut harness, "theme");
-    settle(&mut harness);
-    assert_untouched(&harness);
+    // A fractional and an out-of-range stop opacity: drawing the editor neither rounds nor
+    // clamps them.
+    for stops in [
+        "[[0, #000000, 50.5], [1, #ffffff]]",
+        "[[0, #000000, 150], [1, #ffffff]]",
+        "[[0, #ff0000], [1, #0000ff]]",
+    ] {
+        let text = format!(
+            "theme{{\n\tbackground.gradient.enabled = true\n\tbackground.gradient.stop = {stops}\n}}\n"
+        );
+        let (_td, mut harness) = gradient_project(&text);
+        expand_every_group(&mut harness, "theme");
+        settle(&mut harness);
+        // The stop editor is drawn, so the check below is not vacuous.
+        assert!(
+            harness
+                .get_by_label("Inspector")
+                .get_by_label("background.gradient.stop")
+                .query_by_label("gradient stop 1")
+                .is_some(),
+            "{stops}"
+        );
+        assert_untouched(&harness);
+    }
 }
 
 #[test]

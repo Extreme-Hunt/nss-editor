@@ -237,19 +237,24 @@ fn evaluated(app: &mut App, node: &OutlineNode, expr: &nss_syntax::SyntaxNode) -
 }
 
 /// Writes `text` as the value of the variable `name` at `node`'s start, as `Typing`. The
-/// declaration is found again in the live text by start and name; when it moved or changed
-/// nothing is edited.
+/// declaration is found again in the live text by start and name, else (an edit above it moved
+/// it) as the file's last top-level declaration of `name`; when there is none nothing is
+/// edited.
 fn commit(app: &mut App, node: &OutlineNode, name: &str, key: &FieldKey, text: &str) {
     app.typing_into(&node.file, value_id(key));
     let start = node.range.start();
+    let is_it = |e: &Entry| matches!(e, Entry::VarDecl(_)) && label_of(e) == name;
     let mut found = false;
     let result = app.edit_file(&node.file, EditKind::Typing, |root: &Root| {
-        match nss_model::locate::entry_starting_at(root, start) {
-            Some(e @ Entry::VarDecl(_)) if label_of(&e) == name => {
+        let decl = nss_model::locate::entry_starting_at(root, start)
+            .filter(is_it)
+            .or_else(|| root.entries().filter(is_it).last());
+        match decl {
+            Some(e) => {
                 found = true;
                 set_decl_value(&e, text)
             }
-            _ => Vec::new(),
+            None => Vec::new(),
         }
     });
     match result {

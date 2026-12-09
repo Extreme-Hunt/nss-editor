@@ -134,7 +134,7 @@ fn site_starts_refind_their_assigns() {
 }
 
 #[test]
-fn target_file_defaults_and_follows_partials() {
+fn target_file_defaults_and_skips_partials() {
     let (td, p) = tmp_project(
         "theme{ background.color = #111111 }
 ",
@@ -143,7 +143,8 @@ fn target_file_defaults_and_follows_partials() {
     assert_eq!(target_file(&p, "settings"), td.path().join("shell.nss"));
     drop(td);
 
-    let (_td, p) = tmp_project(
+    // Written only in a file imported inside the section: new keys can't go there.
+    let (td, p) = tmp_project(
         "theme{ import 'a.nss' }
 ",
         &[(
@@ -152,7 +153,28 @@ fn target_file_defaults_and_follows_partials() {
 ",
         )],
     );
-    assert_eq!(target_file(&p, "theme").file_name().unwrap(), "a.nss");
+    assert_eq!(target_file(&p, "theme"), td.path().join("shell.nss"));
+    drop(td);
+
+    // The last write in a file imported at the top level, before a partial one.
+    let (_td, p) = tmp_project(
+        "import 'b.nss'
+theme{ import 'a.nss' }
+",
+        &[
+            (
+                "a.nss",
+                "background.color = #222222
+",
+            ),
+            (
+                "b.nss",
+                "theme{ background.color = #333333 }
+",
+            ),
+        ],
+    );
+    assert_eq!(target_file(&p, "theme").file_name().unwrap(), "b.nss");
 }
 
 fn tmp_project(shell: &str, extra: &[(&str, &str)]) -> (tempfile::TempDir, Project) {

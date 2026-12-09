@@ -602,6 +602,8 @@ fn optional_size(ui: &mut egui::Ui, text: &str, label: &str, size: &mut Option<f
             ui.add(
                 DragValue::new(n)
                     .range(1.0..=256.0)
+                    // A size written out of range stays as written: only an edit is clamped.
+                    .clamp_existing_to_range(false)
                     .speed(0.2)
                     .max_decimals(1),
             )

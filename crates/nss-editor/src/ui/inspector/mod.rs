@@ -30,10 +30,12 @@ use fields::{Mode, decl_form, field_row};
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
 pub(crate) struct InspectorState {
-    /// The entry (file, start) and the section form the rest belongs to.
+    /// The entry (file, start) and the section form the rest belongs to. While a section's form
+    /// (or a list) is shown, only the section: an edit above the selected assignment moves its
+    /// start, and must not reset the form.
     entry: (Option<(PathBuf, TextSize)>, Option<&'static str>),
-    /// The selected assignment's key row has been scrolled to.
-    key_revealed: bool,
+    /// The canonical key whose row was last scrolled to, as the selected assignment's.
+    key_revealed: Option<String>,
     /// What is typed into a text-like field, while that field has focus.
     drafts: HashMap<FieldKey, Draft>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
@@ -137,7 +139,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         None if app.selection.is_none() => app.key_form,
         None => None,
     };
-    let state_for = (here.clone(), key_form);
+    let state_for = match key_form {
+        Some(_) => (None, key_form),
+        None => (here, None),
+    };
     if app.inspector.entry != state_for {
         app.inspector = InspectorState {
             entry: state_for,
