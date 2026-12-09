@@ -66,7 +66,7 @@ struct Section {
 fn file_offset(sections: &[Section], rva: u32) -> Option<usize> {
     sections.iter().find_map(|s| {
         let delta = rva.checked_sub(s.va)?;
-        (delta < s.raw_size).then(|| s.raw_ptr as usize + delta as usize)
+        (delta < s.raw_size).then(|| (s.raw_ptr as usize).checked_add(delta as usize))?
     })
 }
 
@@ -80,10 +80,11 @@ fn resource<'a>(pe: &'a [u8], kind: u32, name: &str) -> Option<&'a [u8]> {
     if pe.get(nt..nt.checked_add(4)?)? != b"PE\0\0" {
         return None;
     }
-    let coff = nt + 4;
+    // Header offsets below are `nt` (at most u32::MAX) plus small constants: checked once here.
+    let coff = nt.checked_add(4)?;
+    let opt = coff.checked_add(20)?;
     let n_sections = usize::from(le16(pe, coff + 2)?);
     let opt_size = usize::from(le16(pe, coff + 16)?);
-    let opt = coff + 20;
     let (count_at, dirs_at) = match le16(pe, opt)? {
         0x10B => (92, 96),
         0x20B => (108, 112),
@@ -100,7 +101,7 @@ fn resource<'a>(pe: &'a [u8], kind: u32, name: &str) -> Option<&'a [u8]> {
     let table = opt.checked_add(opt_size)?;
     let sections: Vec<Section> = (0..n_sections)
         .map(|i| {
-            let s = table + i * 40;
+            let s = table.checked_add(i.checked_mul(40)?)?;
             Some(Section {
                 va: le32(pe, s + 12)?,
                 raw_size: le32(pe, s + 16)?,
@@ -122,7 +123,10 @@ fn resource<'a>(pe: &'a [u8], kind: u32, name: &str) -> Option<&'a [u8]> {
         return None;
     }
     let data = target as usize;
-    let (rva, size) = (le32(rsrc, data)?, le32(rsrc, data + 4)? as usize);
+    let (rva, size) = (
+        le32(rsrc, data)?,
+        le32(rsrc, data.checked_add(4)?)? as usize,
+    );
     let at = file_offset(&sections, rva)?;
     pe.get(at..at.checked_add(size)?)
 }
@@ -136,10 +140,11 @@ enum Entry {
 
 /// The entries of the resource directory at `dir`: what each is called, and its raw target.
 fn entries(rsrc: &[u8], dir: usize) -> Option<impl Iterator<Item = (Entry, u32)> + '_> {
-    let n = usize::from(le16(rsrc, dir + 12)?) + usize::from(le16(rsrc, dir + 14)?);
+    let n = usize::from(le16(rsrc, dir.checked_add(12)?)?)
+        + usize::from(le16(rsrc, dir.checked_add(14)?)?);
     Some((0..n.min(MAX_ENTRIES)).map_while(move |i| {
-        let e = dir + 16 + i * 8;
-        let (id, target) = (le32(rsrc, e)?, le32(rsrc, e + 4)?);
+        let e = dir.checked_add(16)?.checked_add(i.checked_mul(8)?)?;
+        let (id, target) = (le32(rsrc, e)?, le32(rsrc, e.checked_add(4)?)?);
         let entry = if id & 0x8000_0000 != 0 {
             Entry::Name((id & 0x7FFF_FFFF) as usize)
         } else {
@@ -155,12 +160,17 @@ fn subdirectory(rsrc: &[u8], dir: usize, pick: impl Fn(Entry) -> bool) -> Option
     (target & 0x8000_0000 != 0).then_some((target & 0x7FFF_FFFF) as usize)
 }
 
-/// Whether the length-prefixed UTF-16 string at `at` is `name`, case-insensitively.
+/// Whether the length-prefixed UTF-16 string at `at` is `name`, case-insensitively. A length
+/// other than the name's is not read.
 fn name_is(rsrc: &[u8], at: usize, name: &str) -> bool {
     let read = || -> Option<String> {
         let len = usize::from(le16(rsrc, at)?);
+        if len != name.encode_utf16().count() {
+            return None;
+        }
+        let start = at.checked_add(2)?;
         let units: Vec<u16> = (0..len)
-            .map(|i| le16(rsrc, at + 2 + i * 2))
+            .map(|i| le16(rsrc, start.checked_add(i * 2)?))
             .collect::<Option<_>>()?;
         String::from_utf16(&units).ok()
     };

@@ -282,6 +282,15 @@ pub struct ShellGlyphs {
 }
 
 impl ShellGlyphs {
+    /// Glyphs as if `family` were registered with `codes` (tests).
+    #[cfg(test)]
+    pub(crate) fn for_test(family: &str, codes: &[char]) -> ShellGlyphs {
+        ShellGlyphs {
+            family: egui::FontFamily::Name(family.into()),
+            codes: codes.into(),
+        }
+    }
+
     pub fn family(&self) -> &egui::FontFamily {
         &self.family
     }
@@ -634,14 +643,15 @@ pub fn set_shell_font(ctx: &egui::Context, font: Option<&Arc<ShellFont>>) {
         return;
     };
     state.shell_fonts += 1;
+    // Its own namespace: never the key `ensure_font` gives an installed font of that name.
     let name = match state.shell_fonts {
-        1 => SHELL_FONT_FAMILY.to_string(),
-        n => format!("{SHELL_FONT_FAMILY} #{n}"),
+        1 => format!("nss-shell:{SHELL_FONT_FAMILY}"),
+        n => format!("nss-shell:{SHELL_FONT_FAMILY} #{n}"),
     };
     let family = egui::FontFamily::Name(name.as_str().into());
     let blob: egui::epaint::text::Blob = font.bytes.clone();
     ctx.add_font(egui::FontInsert::new(
-        &format!("nss-font:{name}"),
+        &name,
         egui::FontData::from_blob(blob, 0),
         vec![egui::epaint::text::InsertFontFamily {
             family: family.clone(),

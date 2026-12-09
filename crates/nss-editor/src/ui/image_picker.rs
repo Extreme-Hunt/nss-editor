@@ -20,7 +20,7 @@ use nss_preview::{IconSource, substitute_svg_colors};
 use rowan::TextRange;
 
 use crate::app::App;
-use crate::fonts::{FontIndex, glyph_codes, shell_glyphs};
+use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{builtin_glyph, svg_problem};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::preview::{glyph_font_named, paint_icon_at, usable};
@@ -530,7 +530,7 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
         optional_size(ui, "size", "glyph size", &mut p.glyph_size);
     });
     // The font's glyphs: only installed fonts, and Shell's own glyph font, can be listed.
-    let shell = loaded.filter(|_| p.font.trim().eq_ignore_ascii_case(SHELL_FONT_FAMILY));
+    let shell = shell_font_for(&p.font, loaded);
     let face = || index.and_then(|i| i.find_face(&p.font, 400, false));
     if shell.is_none() && face().is_none() {
         ui.weak(if index.is_none() {
@@ -578,6 +578,12 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     if let Some(code) = picked {
         p.code = code;
     }
+}
+
+/// Shell's own glyph font, when it is `loaded` and `font` names it: the picker lists its code
+/// points.
+fn shell_font_for(font: &str, loaded: Option<ShellGlyphs>) -> Option<ShellGlyphs> {
+    loaded.filter(|_| font.trim().eq_ignore_ascii_case(SHELL_FONT_FAMILY))
 }
 
 /// The fonts the combo lists: the default glyph font, Shell's own glyph font (when `shell` is
@@ -745,4 +751,32 @@ fn swatch_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(PREVIEW), Sense::hover());
     ui.painter().rect_filled(rect, 2.0, p.swatch.shown);
     ui.monospace(&p.swatch.text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_list_offers_the_shell_font_when_loaded() {
+        assert_eq!(font_list(FLUENT, false, None), [FLUENT, MDL2]);
+        assert_eq!(
+            font_list(FLUENT, true, None),
+            [FLUENT, SHELL_FONT_FAMILY, MDL2]
+        );
+        // As the default it is listed once, first.
+        assert_eq!(
+            font_list(SHELL_FONT_FAMILY, true, None),
+            [SHELL_FONT_FAMILY, FLUENT, MDL2]
+        );
+    }
+
+    #[test]
+    fn shell_font_glyphs_come_from_the_loaded_font() {
+        let loaded = ShellGlyphs::for_test("nss-shell:Nilesoft.Shell", &['\u{E0F3}', '\u{E253}']);
+        let shell = shell_font_for("nilesoft.shell", Some(loaded.clone())).unwrap();
+        assert_eq!(shell.codes(), ['\u{E0F3}', '\u{E253}']);
+        assert_eq!(shell_font_for(FLUENT, Some(loaded)), None);
+        assert_eq!(shell_font_for(SHELL_FONT_FAMILY, None), None);
+    }
 }
