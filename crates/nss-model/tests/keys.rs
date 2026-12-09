@@ -56,4 +56,6 @@ fn canonical_spellings() {
     assert_eq!(c("layout.popup"), "layout.popup.align");
     assert_eq!(c("Symbol.Checkmark"), "checkmark");
     assert_eq!(canonical_key(&[]), "name");
+    assert_eq!(c("view.small"), "view");
+    assert_eq!(c("view.other"), "view.other");
 }

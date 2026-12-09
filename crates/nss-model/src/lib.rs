@@ -14,6 +14,7 @@ pub mod locate;
 pub mod outline;
 pub mod project;
 pub mod schema;
+pub mod section_edit;
 pub mod templates;
 
 pub use ast::*;

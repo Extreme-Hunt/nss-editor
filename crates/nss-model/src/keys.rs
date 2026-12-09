@@ -30,7 +30,7 @@ pub fn canonical_key(path: &[String]) -> String {
         "modify" => "modify.enabled".into(),
         "exclude" => "exclude.where".into(),
         // `view = view.small`, `background.effect = effect.mica`: one key, namespaced values.
-        k if k.starts_with("view.") => "view".into(),
+        k if k.strip_prefix("view.").is_some_and(|v| VIEWS.contains(&v)) => "view".into(),
         "background.effect.mica" | "background.effect.tabbed" => "background.effect".into(),
         _ => key,
     }

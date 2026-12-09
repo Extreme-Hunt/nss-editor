@@ -4,16 +4,17 @@
 //! that never overlap; when they would start at the same offset they are merged
 //! into one replacement, so `apply_edits` ordering never matters.
 
-use crate::ast::{AstNode, Entry, Menu, Root};
+use crate::ast::{AstNode, Entry, Menu, Root, Section};
 use crate::edit::{EditError, TextEdit};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::{TextRange, TextSize};
 
-/// Where entries live: the file root or a menu body.
+/// Where entries live: the file root, a menu body or a section block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Container {
     Root(Root),
     Menu(Menu),
+    Section(Section),
 }
 
 impl Container {
@@ -21,6 +22,7 @@ impl Container {
         match self {
             Container::Root(r) => r.syntax(),
             Container::Menu(m) => m.syntax(),
+            Container::Section(s) => s.syntax(),
         }
     }
 
@@ -28,14 +30,16 @@ impl Container {
         match self {
             Container::Root(_) => "root",
             Container::Menu(_) => "menu",
+            Container::Section(_) => "section",
         }
     }
 
-    /// `None` for the root, else where the menu starts: how a drop target names its container.
+    /// `None` for the root, else where the menu (or section) starts: how a drop target names
+    /// its container.
     pub fn menu_start(&self) -> Option<TextSize> {
         match self {
             Container::Root(_) => None,
-            Container::Menu(m) => Some(m.syntax().text_range().start()),
+            Container::Menu(_) | Container::Section(_) => Some(self.node().text_range().start()),
         }
     }
 
@@ -43,16 +47,19 @@ impl Container {
         match self {
             Container::Root(r) => r.entries().collect(),
             Container::Menu(m) => m.body(),
+            Container::Section(s) => s.children(),
         }
     }
 }
 
 /// Whether `container` may hold an entry of `entry_kind` (an
-/// `Entry::kind_name`). A menu body takes no sections, assignments or images.
+/// `Entry::kind_name`). A menu body takes no sections, assignments or images;
+/// a section block takes assignments and nested sections only.
 pub fn allowed_in(entry_kind: &'static str, container: &Container) -> bool {
     match container {
         Container::Root(_) => true,
         Container::Menu(_) => !matches!(entry_kind, "section" | "assign" | "image" | "error"),
+        Container::Section(_) => matches!(entry_kind, "section" | "assign"),
     }
 }
 
@@ -245,49 +252,103 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
                 .syntax()
                 .children()
                 .find(|n| n.kind() == SyntaxKind::MENU_BODY)?;
-            let menu_start = range_of(m.syntax().text_range()).0;
-            let parent_indent = line_indent(text, menu_start).to_string();
-            let indent =
-                last_indent.unwrap_or_else(|| format!("{parent_indent}{}", indent_unit(text)));
-            let close = body
-                .children_with_tokens()
-                .filter_map(|e| e.into_token())
-                .find(|t| t.kind() == SyntaxKind::R_BRACE);
-            let Some(close) = close else {
-                // Unterminated body: append at its end.
-                let end = range_of(body.text_range()).1;
-                return Some(InsertPlan {
-                    range: (end, end),
-                    lead: nl.to_string(),
-                    trail: String::new(),
-                    indent,
-                    ..Default::default()
-                });
-            };
-            let rs = range_of(close.text_range()).0;
-            Some(if is_line_leading(text, rs) {
-                InsertPlan {
-                    range: (line_start(text, rs), line_start(text, rs)),
-                    lead: String::new(),
-                    trail: nl.to_string(),
-                    indent,
-                    ..Default::default()
+            Some(close_plan(m.syntax(), &body, last_indent, text))
+        }
+        Container::Section(s) => {
+            let block = s
+                .syntax()
+                .children()
+                .find(|n| n.kind() == SyntaxKind::BLOCK)?;
+            if let Some(last) = entries.last() {
+                let (ls, le) = range_of(last.syntax().text_range());
+                let line_end = text[le..].find('\n').map(|i| le + i);
+                let rest = text[le..line_end.unwrap_or(text.len())].trim();
+                if rest.is_empty() || rest.starts_with("//") {
+                    // The last child ends its line: the new entry takes the next line, ahead
+                    // of any comment lines that follow it.
+                    let indent = last_indent.unwrap_or_else(|| {
+                        let owner = range_of(s.syntax().text_range()).0;
+                        format!("{}{}", line_indent(text, owner), indent_unit(text))
+                    });
+                    return Some(match line_end {
+                        Some(e) => InsertPlan {
+                            range: (e + 1, e + 1),
+                            trail: nl.to_string(),
+                            indent,
+                            ..Default::default()
+                        },
+                        None => InsertPlan {
+                            range: (text.len(), text.len()),
+                            lead: nl.to_string(),
+                            indent,
+                            ..Default::default()
+                        },
+                    });
                 }
-            } else {
-                // `}` shares a line with content: put it on its own line.
-                let blanks = text[..rs]
-                    .chars()
-                    .rev()
-                    .take_while(|c| is_blank(*c))
-                    .count();
-                InsertPlan {
-                    range: (rs - blanks, rs),
-                    lead: nl.to_string(),
-                    trail: format!("{nl}{parent_indent}"),
-                    indent,
-                    ..Default::default()
+                if !is_line_leading(text, ls) && rest.starts_with('}') {
+                    // A one-line block (`theme{ a = 1 }`) stays on one line.
+                    return Some(InsertPlan {
+                        inline: true,
+                        range: (le, le),
+                        lead: " ".to_string(),
+                        ..Default::default()
+                    });
                 }
-            })
+            }
+            Some(close_plan(s.syntax(), &block, last_indent, text))
+        }
+    }
+}
+
+/// Appending to `body` (the braced `MENU_BODY` or `BLOCK` of `owner`): on a line of its own
+/// before the closing `}`, indented like the last entry (`last_indent`) or one unit deeper than
+/// the owner's line.
+fn close_plan(
+    owner: &SyntaxNode,
+    body: &SyntaxNode,
+    last_indent: Option<String>,
+    text: &str,
+) -> InsertPlan {
+    let nl = newline_style(text);
+    let parent_indent = line_indent(text, range_of(owner.text_range()).0).to_string();
+    let indent = last_indent.unwrap_or_else(|| format!("{parent_indent}{}", indent_unit(text)));
+    let close = body
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == SyntaxKind::R_BRACE);
+    let Some(close) = close else {
+        // Unterminated body: append at its end.
+        let end = range_of(body.text_range()).1;
+        return InsertPlan {
+            range: (end, end),
+            lead: nl.to_string(),
+            trail: String::new(),
+            indent,
+            ..Default::default()
+        };
+    };
+    let rs = range_of(close.text_range()).0;
+    if is_line_leading(text, rs) {
+        InsertPlan {
+            range: (line_start(text, rs), line_start(text, rs)),
+            lead: String::new(),
+            trail: nl.to_string(),
+            indent,
+            ..Default::default()
+        }
+    } else {
+        // `}` shares a line with content: put it on its own line.
+        let blanks = text[..rs]
+            .chars()
+            .rev()
+            .take_while(|c| is_blank(*c))
+            .count();
+        InsertPlan {
+            range: (rs - blanks, rs),
+            lead: nl.to_string(),
+            trail: format!("{nl}{parent_indent}"),
+            indent,
+            ..Default::default()
         }
     }
 }

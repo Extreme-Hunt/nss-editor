@@ -166,7 +166,8 @@ pub fn walk_entries(project: &Project, visit: &mut dyn FnMut(&Path, &Entry, usiz
     );
 }
 
-/// All assignments under top-level section `section`, in source order.
+/// All assignments under top-level section `section`, in source order. A bare
+/// `theme = "modern"` is reported with the path `name`.
 /// Imports are not followed (see [`flatten_project`]).
 pub fn flatten(root: &Root, section: &str) -> Vec<FlatAssign> {
     let mut out = Vec::new();
@@ -221,8 +222,15 @@ fn collect(entry: &Entry, prefix: &[String], section: &str, out: &mut Vec<FlatAs
     let Some(value) = a.value() else { return };
     let mut full = prefix.to_vec();
     full.extend(a.key());
-    if full.len() > 1 && full[0].eq_ignore_ascii_case(section) {
+    if full
+        .first()
+        .is_some_and(|s| s.eq_ignore_ascii_case(section))
+    {
         full.remove(0);
+        if full.is_empty() {
+            // `theme = "modern"` names the theme.
+            full.push("name".into());
+        }
         out.push(FlatAssign {
             path: full,
             value,

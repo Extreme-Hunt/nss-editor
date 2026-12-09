@@ -33,6 +33,7 @@ fn entries_of(c: &Container) -> Vec<Entry> {
     match c {
         Container::Root(r) => r.entries().collect(),
         Container::Menu(m) => m.body(),
+        Container::Section(s) => s.children(),
     }
 }
 

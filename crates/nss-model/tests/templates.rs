@@ -105,6 +105,7 @@ fn describe(c: &Container, i: usize) -> (&'static str, usize) {
     match c {
         Container::Root(_) => ("root", i),
         Container::Menu(_) => ("menu", i),
+        Container::Section(_) => ("section", i),
     }
 }
 

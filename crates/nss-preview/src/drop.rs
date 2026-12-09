@@ -579,14 +579,19 @@ fn slot_name(
         entry_name(project, tree, &src)
     };
     let list = container.entries();
-    let whole = match &container {
-        Container::Root(_) => "the file".to_string(),
-        Container::Menu(m) => entry_name(
+    let owner = match &container {
+        Container::Root(_) => None,
+        Container::Menu(m) => Some(m.syntax().text_range()),
+        Container::Section(s) => Some(s.syntax().text_range()),
+    };
+    let whole = match owner {
+        None => "the file".to_string(),
+        Some(range) => entry_name(
             project,
             tree,
             &SourceRef {
                 file: file.to_path_buf(),
-                range: m.syntax().text_range(),
+                range,
             },
         ),
     };
