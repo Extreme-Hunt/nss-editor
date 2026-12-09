@@ -535,3 +535,34 @@ fn shift_shows_shift_only_entries() {
     harness.run();
     assert!(in_preview(&harness, "Exit Explorer"));
 }
+
+/// "Copy as path" sits in the config's "File manage" menu; open it and look.
+fn copy_as_path_shown(harness: &mut H) -> bool {
+    reveal(harness, "File manage");
+    harness
+        .get_by_label("Preview")
+        .get_by_label("File manage")
+        .hover();
+    harness.run();
+    in_preview(harness, "Copy as path")
+}
+
+/// The Windows selector picks the build; Windows 10 hides "Copy as path" until Shift.
+#[test]
+fn windows_selector_decides_copy_as_path() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_show_delay(Duration::ZERO);
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    assert!(copy_as_path_shown(&mut harness), "Windows 11");
+
+    harness.get_by_label("Windows").click();
+    harness.run();
+    harness.get_by_label("Windows 10").click();
+    harness.run();
+    assert!(!copy_as_path_shown(&mut harness), "Windows 10, no Shift");
+
+    harness.get_by_label("Shift").click();
+    harness.run();
+    assert!(copy_as_path_shown(&mut harness), "Windows 10, Shift");
+}
