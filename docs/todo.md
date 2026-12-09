@@ -69,8 +69,8 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1, 2 and 3 are **done** (2026-12-09). **Plan 4** (inspector forms) is written and **awaiting
-review** before implementation starts. It opens with the Plan 3 backlog below.
+Plans 1–4 are **done** (2026-12-09). Next: write Plan 5 (theme, settings and image editors),
+opening with the Plan 5 backlog in "Review: Plan 4" below.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
@@ -210,3 +210,52 @@ review** before implementation starts. It opens with the Plan 3 backlog below.
      ignores `global_decls`, and `eval_global_vars` gets an empty `loc` map.
 - **Lessons:** none from the user (no corrections). Process note: a subagent drove the real mouse
   during a manual UI run. Manual runs are now launch-and-screenshot only (ruling R11).
+
+## Review: Plan 4
+
+- **Result:**
+  - `nss-model`: a form catalog (fields per entry kind, modify subset), field states (unset / flag /
+    value / expression / block) read and written without coercion, `set_decl_value`, import toggles,
+    entry templates and insertion points, `map_range` and `diff_edit`.
+  - `nss-preview`: `field_value` (one field evaluated in its entry's context, reusing recorded
+    values) and `plan_drop`/`describe` (source move, `menu=`/`pos=` edit, edit or new `modify` rule,
+    or a refusal with a reason).
+  - Editor: one edit path planned on the live text (`edit_file`, `edit_two_files`), inspector forms,
+    add/delete, drag and drop in outline and preview, import checkboxes.
+  - Plan 3 backlog items 1, 2, 3 and 9 are done, plus `hit_row`/`place` tests.
+- **Safety:**
+  - Selecting or inspecting never edits (checked over every entry and import of your config).
+  - Strings a rewrite would change (`%VAR%` in `'…'`, unterminated strings, `/* */` inside
+    strings) open as expressions.
+  - Every action that turns outline/preview positions into edits checks they are current, else
+    "The file changed; try again".
+  - The selection follows edits, undo/redo, typing and reloads from disk.
+  - A move between two files never half-applies. CRLF and the BOM survive every action.
+- **Process:**
+  - 12 tasks, each reviewed; 9 needed one fix round.
+  - The whole-branch review (Opus) found 3 Important issues (selection not following undo/redo,
+    left-clicks skipping the currency check, Del after a row click editing text), fixed in one
+    wave. Its re-review found one more (reloads from disk), fixed with a test before merge.
+  - 636 tests, clippy and fmt clean.
+- **Decision to check:** Del. Clicking an outline/preview/problems row no longer focuses the text
+  editor (ruling C21), so Del deletes the selected entry; click into the text to type there.
+- **Plan 5 backlog (from reviews):**
+  1. Still open from Plan 3: items 4–7 (build budget coverage, layout `Metrics`, guessed Shell
+     semantics, path normalisation) and the REG_DWORD / `modified_by` / font tests from item 8.
+  2. Unify the lookups written several times: container + index of an entry (editor
+     `placement_point`, outline `drop_target`, `templates`, preview `drop`), "entry starting at",
+     and the second `entry_label` in nss-preview.
+  3. Guessed semantics to check against real Shell: `menu=` paths for nested parents (joined with
+     `/`; titles containing `/` aren't escaped) and integer `pos=` counting (separators counted);
+     dragging a system item to the root while an older rule sets its `menu` (no "root" value known).
+  4. `$vars` from a menu body spliced in from another file aren't seen by `field_value`.
+  5. Per-frame costs: `import_lines` per reachable file in project mode; `refreshed_entry` compares
+     whole texts.
+  6. Test gaps: number field commits once, "…" pending state, unset → value defaults, Add inside via
+     the menu, cross-file undo and preview staleness in the UI, empty-submenu drop, nonzero hover
+     delay.
+  7. Small: `WINDOW`/`VERB` lists duplicated from `schema.rs`; `choice()` has 8 parameters;
+     `preview_state.rs` is ~700 lines (move the field/icon caches out); a stale-file preview row
+     pickup gives no note; non-generation preview rebuilds refuse an in-flight drag.
+- **Lessons:** no corrections from the user. Process note: the brief extractor dropped a ``
+  escape from the plan text; check briefs for lost backslash sequences.
