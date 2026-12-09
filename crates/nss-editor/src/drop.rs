@@ -463,7 +463,10 @@ fn new_modify_text(root: &Root, find: &str, menu: &DropPlace, pos: &DropPlace) -
     }
     if let (DropPlace::Set(p), Some(spec)) = (pos, field("modify", "pos")) {
         let lit = pos_literal(root, None, spec, p);
-        parts.push(format!("pos={}", render_literal(root, spec, &lit, None)));
+        parts.push(format!(
+            "pos={}",
+            render_literal(root, spec.name, &lit, None)
+        ));
     }
     format!("modify({})", parts.join(" "))
 }

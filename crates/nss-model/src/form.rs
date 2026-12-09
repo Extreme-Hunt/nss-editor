@@ -9,8 +9,10 @@ use crate::edit::{
     NewValue, QuoteStyle, TextEdit, preferred_quote, remove_property, set_property,
     string_literal_styled,
 };
+use crate::keys::KeyField;
 use crate::literal::{LiteralValue, literal_value, string_value};
 use crate::schema::prop_spec;
+use crate::section_edit::{KeySite, remove_key, set_key, set_key_value};
 use nss_syntax::{SyntaxKind, SyntaxNode, is_unterminated};
 
 /// Form sections, displayed in declaration order.
@@ -239,6 +241,25 @@ pub enum Literal {
     /// `(name, excluded)`: the name as written, without its `~`/`-`.
     TypeList(Vec<(String, bool)>),
     Glyph(char),
+    /// A colour token as written (`#fff`); the editor writes lowercase `#rrggbb[aa]`.
+    Color(String),
+    /// 1, 2 or 4 numbers: `n`, `[x, y]` or `[l, r, t, b]`.
+    Sides(Vec<f64>),
+    /// Colour tokens as written.
+    Colors(Vec<String>),
+    /// Gradient stops, in written order.
+    Stops(Vec<Stop>),
+    /// The bare word `default` or `auto`, as written.
+    Default(String),
+}
+
+/// One gradient stop: `[offset, color]` or `[offset, color, opacity]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stop {
+    pub offset: f64,
+    /// The colour token as written.
+    pub color: String,
+    pub opacity: Option<f64>,
 }
 
 /// What a property holds, as far as a form field is concerned.
@@ -264,19 +285,64 @@ pub fn field_state(entry: &Entry, spec: &FieldSpec) -> FieldState {
         PropValue::Bare if p.has_assign() => FieldState::Expr(String::new()),
         PropValue::Bare => FieldState::Bare,
         PropValue::Block(n) => FieldState::Block(n.text().to_string()),
-        PropValue::Expr(n) => match recognise(&n, spec) {
+        PropValue::Expr(n) => match recognise(&n, &spec.widget, spec.name) {
             Some(lit) => FieldState::Literal(lit),
             None => FieldState::Expr(n.text().to_string()),
         },
     }
 }
 
-fn recognise(expr: &SyntaxNode, spec: &FieldSpec) -> Option<Literal> {
+/// The state of a `theme` / `settings` key whose value is `value` (`None`: not set), read the
+/// way `field_state` reads a property. Where `default_word` is set, the bare word `default` or
+/// `auto` is `Literal::Default`, unless the widget's choices list it. A key written with no
+/// value (`size =`) is `Expr("")`, which `key_edits` works out from its `KeySite`.
+pub fn value_state(
+    _root: &Root,
+    value: Option<&SyntaxNode>,
+    widget: &Widget,
+    default_word: bool,
+) -> FieldState {
+    let Some(v) = value else {
+        return FieldState::Unset;
+    };
+    recognise(v, widget, &key_name(v))
+        .or_else(|| {
+            let word = ident_of(v)?;
+            (default_word
+                && (word.eq_ignore_ascii_case("default") || word.eq_ignore_ascii_case("auto")))
+            .then_some(Literal::Default(word))
+        })
+        .map_or_else(
+            || FieldState::Expr(v.text().to_string()),
+            FieldState::Literal,
+        )
+}
+
+/// The last piece of the key an assignment's value belongs to (`effect` for
+/// `background.effect = …`): the namespace a choice may be written with.
+fn key_name(value: &SyntaxNode) -> String {
+    value
+        .parent()
+        .filter(|a| a.kind() == SyntaxKind::ASSIGN)
+        .and_then(|a| a.children().find(|c| c.kind() == SyntaxKind::KEY_PATH))
+        .and_then(|k| {
+            k.children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .filter(|t| t.kind() == SyntaxKind::IDENT)
+                .last()
+        })
+        .map(|t| t.text().to_string())
+        .unwrap_or_default()
+}
+
+/// The literal `widget` shows for `expr`, if it can show it exactly. `name` is the namespace a
+/// choice may be written with (`vis` in `vis.label`).
+fn recognise(expr: &SyntaxNode, widget: &Widget, name: &str) -> Option<Literal> {
     let int = |expr: &SyntaxNode| match literal_value(expr)? {
         LiteralValue::Number(n) if n.is_finite() && n.fract() == 0.0 => Some(Literal::Number(n)),
         _ => None,
     };
-    match spec.widget {
+    let lit = match *widget {
         Widget::Text => string_of(expr).map(|(s, _)| Literal::Text(s)),
         Widget::Number {
             min,
@@ -294,8 +360,8 @@ fn recognise(expr: &SyntaxNode, spec: &FieldSpec) -> Option<Literal> {
             _ => None,
         },
         Widget::Bool => bool_of(expr),
-        Widget::Choice(members) => choice_of(expr, spec.name, members),
-        Widget::ChoiceOrInt(members) => choice_of(expr, spec.name, members).or_else(|| int(expr)),
+        Widget::Choice(members) => choice_of(expr, name, members),
+        Widget::ChoiceOrInt(members) => choice_of(expr, name, members).or_else(|| int(expr)),
         Widget::TypeList => {
             let (s, _) = string_of(expr)?;
             let tokens = type_tokens(&s)?;
@@ -310,12 +376,190 @@ fn recognise(expr: &SyntaxNode, spec: &FieldSpec) -> Option<Literal> {
             LiteralValue::Glyph(c) => Some(Literal::Glyph(c)),
             _ => string_of(expr).map(|(s, _)| Literal::Text(s)),
         },
-        // The theme widgets read their own literals (Plan 5); here they stay expressions.
-        Widget::ExprOnly
-        | Widget::Color
-        | Widget::Sides
-        | Widget::ColorList(_)
-        | Widget::Gradient => None,
+        Widget::Color => color_of(expr).map(Literal::Color),
+        Widget::Sides => match number_of(expr) {
+            Some(n) => Some(Literal::Sides(vec![n])),
+            None => elements(expr)?
+                .iter()
+                .map(number_of)
+                .collect::<Option<Vec<_>>>()
+                .filter(|v| matches!(v.len(), 2 | 4))
+                .map(Literal::Sides),
+        },
+        Widget::ColorList(n) => elements(expr)?
+            .iter()
+            .map(color_of)
+            .collect::<Option<Vec<_>>>()
+            .filter(|v| v.len() == usize::from(n))
+            .map(Literal::Colors),
+        Widget::Gradient => {
+            let els = elements(expr)?;
+            if els.first()?.kind() == SyntaxKind::ARRAY_EXPR {
+                els.iter()
+                    .map(stop_of)
+                    .collect::<Option<Vec<_>>>()
+                    .map(Literal::Stops)
+            } else {
+                stop_of(expr).map(|s| Literal::Stops(vec![s]))
+            }
+        }
+        Widget::ExprOnly => None,
+    }?;
+    // A number or an array a rewrite would write differently (`4.0`, spacing, line breaks,
+    // comments, a trailing comma) is not shown exactly.
+    let rewritten = match &lit {
+        Literal::Sides(v) => Written::of(Some(expr)).sides(v),
+        Literal::Colors(c) => Written::of(Some(expr)).colors(c),
+        Literal::Stops(s) => Written::of(Some(expr)).stops(s),
+        _ => return Some(lit),
+    };
+    (rewritten == expr.text().to_string()).then_some(lit)
+}
+
+/// The elements of an array literal.
+fn elements(expr: &SyntaxNode) -> Option<Vec<SyntaxNode>> {
+    (expr.kind() == SyntaxKind::ARRAY_EXPR).then(|| expr.children().collect())
+}
+
+fn number_of(expr: &SyntaxNode) -> Option<f64> {
+    match literal_value(expr)? {
+        LiteralValue::Number(n) if n.is_finite() => Some(n),
+        _ => None,
+    }
+}
+
+/// A colour token Shell reads, as written.
+fn color_of(expr: &SyntaxNode) -> Option<String> {
+    match literal_value(expr)? {
+        LiteralValue::Color(c) if parse_color(&c).is_some() => Some(c),
+        _ => None,
+    }
+}
+
+/// `[offset, color]` or `[offset, color, opacity]`.
+fn stop_of(expr: &SyntaxNode) -> Option<Stop> {
+    match elements(expr)?.as_slice() {
+        [offset, color, rest @ ..] if rest.len() <= 1 => Some(Stop {
+            offset: number_of(offset)?,
+            color: color_of(color)?,
+            opacity: match rest {
+                [o] => Some(number_of(o)?),
+                _ => None,
+            },
+        }),
+        _ => None,
+    }
+}
+
+/// `[r, g, b, a]` of `#RGB #RGBA #RGBAA #RRGGBB #RRGGBBAA` (`#RGBAA`: a 3-digit colour with a
+/// two-digit alpha), read as Shell (and `nss_eval::Rgba::parse`) reads them.
+fn parse_color(text: &str) -> Option<[u8; 4]> {
+    let hex = text.strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digit = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|d| d * 17);
+    let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(match hex.len() {
+        3 => [digit(0)?, digit(1)?, digit(2)?, 255],
+        4 => [digit(0)?, digit(1)?, digit(2)?, digit(3)?],
+        5 => [digit(0)?, digit(1)?, digit(2)?, pair(3)?],
+        6 => [pair(0)?, pair(2)?, pair(4)?, 255],
+        8 => [pair(0)?, pair(2)?, pair(4)?, pair(6)?],
+        _ => return None,
+    })
+}
+
+/// How the value being replaced is written: what a rewritten colour or array keeps of it.
+struct Written {
+    /// A comma and what follows it: `", "` unless the current value writes otherwise.
+    sep: String,
+    /// The blanks inside the brackets.
+    pad: String,
+    /// The current colour tokens, in order.
+    colors: Vec<String>,
+}
+
+impl Written {
+    fn of(current: Option<&SyntaxNode>) -> Self {
+        let tokens: Vec<_> = current
+            .into_iter()
+            .flat_map(|n| n.descendants_with_tokens().filter_map(|e| e.into_token()))
+            .collect();
+        // The blanks after the first token of `kind`, when they stay on its line.
+        let after = |kind: SyntaxKind| {
+            let t = tokens.iter().find(|t| t.kind() == kind)?;
+            match t.next_token() {
+                Some(n) if n.kind() == SyntaxKind::WHITESPACE => {
+                    let ws = n.text();
+                    (!ws.contains(['\n', '\r'])).then(|| ws.to_string())
+                }
+                _ => Some(String::new()),
+            }
+        };
+        Written {
+            sep: format!(
+                ",{}",
+                after(SyntaxKind::COMMA).unwrap_or_else(|| " ".into())
+            ),
+            pad: after(SyntaxKind::L_BRACK).unwrap_or_default(),
+            colors: tokens
+                .iter()
+                .filter(|t| t.kind() == SyntaxKind::COLOR)
+                .map(|t| t.text().to_string())
+                .collect(),
+        }
+    }
+
+    fn array(&self, items: impl Iterator<Item = String>) -> String {
+        let items: Vec<String> = items.collect();
+        format!("[{0}{1}{0}]", self.pad, items.join(&self.sep))
+    }
+
+    /// The `i`-th colour: as written when it is the current token, else `#rrggbb`
+    /// (`#rrggbbaa` below full alpha) in the letter case of the current token.
+    fn color(&self, i: usize, new: &str) -> String {
+        let current = self.colors.get(i).or(self.colors.first());
+        if current.is_some_and(|c| c == new) {
+            return new.to_string();
+        }
+        let Some([r, g, b, a]) = parse_color(new) else {
+            return new.to_string();
+        };
+        let hex = if a == 255 {
+            format!("#{r:02x}{g:02x}{b:02x}")
+        } else {
+            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+        };
+        let upper = current.is_some_and(|c| {
+            c.contains(|ch: char| ch.is_ascii_uppercase())
+                && !c.contains(|ch: char| ch.is_ascii_lowercase())
+        });
+        if upper { hex.to_ascii_uppercase() } else { hex }
+    }
+
+    fn sides(&self, v: &[f64]) -> String {
+        match v {
+            [n] => format!("{n}"),
+            _ => self.array(v.iter().map(|n| format!("{n}"))),
+        }
+    }
+
+    fn colors(&self, c: &[String]) -> String {
+        self.array(c.iter().enumerate().map(|(i, c)| self.color(i, c)))
+    }
+
+    /// One stop is one array; several are an array of arrays.
+    fn stops(&self, s: &[Stop]) -> String {
+        let stop = |(i, s): (usize, &Stop)| {
+            let mut parts = vec![format!("{}", s.offset), self.color(i, &s.color)];
+            parts.extend(s.opacity.map(|o| format!("{o}")));
+            self.array(parts.into_iter())
+        };
+        match s {
+            [one] => stop((0, one)),
+            _ => self.array(s.iter().enumerate().map(stop)),
+        }
     }
 }
 
@@ -437,25 +681,26 @@ pub fn field_edits(
         FieldState::Bare | FieldState::Block(_) => return Vec::new(),
         FieldState::Expr(t) => Some(NewValue::Raw(t.clone())),
         FieldState::Literal(lit) => {
-            let current = entry.prop(spec.name).and_then(|p| match p.value() {
-                PropValue::Expr(n) => string_of(&n),
+            let value = entry.prop(spec.name).and_then(|p| match p.value() {
+                PropValue::Expr(n) => Some(n),
                 _ => None,
             });
-            let quote = current.as_ref().map(|(_, q)| *q);
             Some(NewValue::Raw(match lit {
                 Literal::TypeList(t) => {
+                    let current = value.as_ref().and_then(string_of);
                     // An excluded name keeps the `-` it is written with.
                     let minus: Vec<String> = current
-                        .and_then(|(s, _)| type_tokens(&s))
+                        .as_ref()
+                        .and_then(|(s, _)| type_tokens(s))
                         .unwrap_or_default()
                         .into_iter()
                         .filter(|(_, prefix)| *prefix == Some('-'))
                         .map(|(name, _)| name.to_ascii_lowercase())
                         .collect();
-                    let q = quote.unwrap_or_else(|| preferred_quote(root, spec.name));
+                    let q = current.map_or_else(|| preferred_quote(root, spec.name), |(_, q)| q);
                     render_type_list(t, q, |name| minus.contains(&name.to_ascii_lowercase()))
                 }
-                _ => render_literal(root, spec, lit, quote),
+                _ => render_literal(root, spec.name, lit, value.as_ref()),
             }))
         }
     };
@@ -475,16 +720,24 @@ pub fn field_edits(
     }
 }
 
-/// Source text for a literal. Strings use `current_quote` (the quote of the existing string
-/// value), else the file's preferred quote for the property; a quoted choice keeps its own
-/// quote. Numbers have no trailing `.0`; excluded type names get `~`.
+/// Source text for a literal of the property or key `name`, replacing `current` (the value
+/// written now, if any). Strings use the quote of the current string, else the file's
+/// preferred quote for `name`; a quoted choice keeps its own quote, and a namespaced one the
+/// current namespace (else the last piece of `name`). Numbers have no trailing `.0`; excluded
+/// type names get `~`. Colours are `#rrggbb` (`#rrggbbaa` below full alpha), in the letter case
+/// of the colour they replace; an unchanged colour stays as written. Arrays keep the current
+/// spacing; one gradient stop is one array, several are nested.
 pub fn render_literal(
     root: &Root,
-    spec: &FieldSpec,
+    name: &str,
     lit: &Literal,
-    current_quote: Option<QuoteStyle>,
+    current: Option<&SyntaxNode>,
 ) -> String {
-    let quote = || current_quote.unwrap_or_else(|| preferred_quote(root, spec.name));
+    let quote = || {
+        current
+            .and_then(string_of)
+            .map_or_else(|| preferred_quote(root, name), |(_, q)| q)
+    };
     match lit {
         Literal::Text(s) => string_literal_styled(s, quote()),
         // `Display` for f64 writes `3`, not `3.0`.
@@ -492,10 +745,60 @@ pub fn render_literal(
         Literal::Bool(b, BoolStyle::Word) => b.to_string(),
         Literal::Bool(b, BoolStyle::Digit) => u8::from(*b).to_string(),
         Literal::Choice(v, ChoiceStyle::Ident) => v.clone(),
-        Literal::Choice(v, ChoiceStyle::Namespaced) => format!("{}.{v}", spec.name),
+        Literal::Choice(v, ChoiceStyle::Namespaced) => {
+            let ns = current
+                .filter(|n| n.kind() == SyntaxKind::NAME_REF)
+                .and_then(|n| match tokens(n).as_slice() {
+                    [
+                        (SyntaxKind::IDENT, ns),
+                        (SyntaxKind::DOT, _),
+                        (SyntaxKind::IDENT, _),
+                    ] => Some(ns.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| name.rsplit('.').next().unwrap_or(name).to_string());
+            format!("{ns}.{v}")
+        }
         Literal::Choice(v, ChoiceStyle::Quoted(q)) => string_literal_styled(v, *q),
         Literal::TypeList(t) => render_type_list(t, quote(), |_| false),
         Literal::Glyph(c) => format!("\\u{:04X}", u32::from(*c)),
+        Literal::Color(c) => Written::of(current).color(0, c),
+        Literal::Sides(v) => Written::of(current).sides(v),
+        Literal::Colors(c) => Written::of(current).colors(c),
+        Literal::Stops(s) => Written::of(current).stops(s),
+        Literal::Default(word) => word.clone(),
+    }
+}
+
+/// The edits that make `field` of `section` hold `new` in this file. `site` is where the key
+/// is written now (the winning assignment), `None` when the file does not set it. Empty when
+/// `new` equals the current state, so looking never edits. With a site the value is rewritten
+/// in place (`Unset` removes the assignment); without one the key is added with `set_key`.
+/// `Bare` and `Block` never apply to keys.
+pub fn key_edits(
+    root: &Root,
+    section: &str,
+    field: &KeyField,
+    site: Option<&KeySite>,
+    new: &FieldState,
+) -> Vec<TextEdit> {
+    let value = site.and_then(|s| s.value.as_ref());
+    let current = match site {
+        Some(s) if s.value.is_none() => FieldState::Expr(String::new()),
+        _ => value_state(root, value, &field.widget, field.default_word),
+    };
+    if *new == current {
+        return Vec::new();
+    }
+    let raw = match new {
+        FieldState::Unset => return site.map(remove_key).unwrap_or_default(),
+        FieldState::Bare | FieldState::Block(_) => return Vec::new(),
+        FieldState::Expr(t) => t.clone(),
+        FieldState::Literal(lit) => render_literal(root, field.key, lit, value),
+    };
+    match site {
+        Some(s) => set_key_value(s, &raw),
+        None => set_key(root, section, field, &raw),
     }
 }
 

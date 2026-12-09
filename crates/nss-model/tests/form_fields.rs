@@ -4,7 +4,6 @@ use nss_model::form::{
     preferred_choice_style, render_literal,
 };
 use nss_model::*;
-use nss_syntax::SyntaxKind;
 use std::path::{Path, PathBuf};
 
 const KINDS: [&str; 5] = ["item", "menu", "separator", "modify", "remove"];
@@ -378,18 +377,11 @@ fn nss_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Force-writes a literal (bypassing the equality short-circuit), the way
 /// `field_edits` renders it.
 fn force_write(root: &Root, e: &Entry, f: &FieldSpec, lit: &Literal) -> Vec<edit::TextEdit> {
-    let current_quote = e.prop(f.name).and_then(|p| match p.value() {
-        PropValue::Expr(n) if n.kind() == SyntaxKind::LITERAL => {
-            match n.first_token().map(|t| t.kind()) {
-                Some(SyntaxKind::SQ_STRING) => Some(QuoteStyle::Single),
-                Some(SyntaxKind::BT_STRING) => Some(QuoteStyle::Backtick),
-                Some(SyntaxKind::DQ_STRING) => Some(QuoteStyle::Double),
-                _ => None,
-            }
-        }
+    let current = e.prop(f.name).and_then(|p| match p.value() {
+        PropValue::Expr(n) => Some(n),
         _ => None,
     });
-    let v = NewValue::Raw(render_literal(root, f, lit, current_quote));
+    let v = NewValue::Raw(render_literal(root, f.name, lit, current.as_ref()));
     match e {
         Entry::Item(n) => set_property(n, f.name, v),
         Entry::Menu(n) => set_property(n, f.name, v),
