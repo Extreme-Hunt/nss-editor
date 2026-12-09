@@ -10,9 +10,11 @@ use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
 use nss_model::ast::entry_at;
 use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
-use nss_model::edit_entries::FileMove;
+use nss_model::edit_entries::{Container, FileMove, allowed_in, delete_entry, insert_entry};
+use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
-use rowan::{TextRange, TextSize};
+use nss_syntax::SyntaxKind;
+use rowan::{Direction, TextRange, TextSize};
 
 use crate::document::EditKind;
 use crate::fonts::FontIndex;
@@ -463,6 +465,88 @@ impl App {
         self.apply_planned(file, &edits, kind, Instant::now())
     }
 
+    /// The file an add goes to: the selection's, else the active tab's, else the root
+    /// `shell.nss`.
+    fn add_target_file(&self) -> Option<PathBuf> {
+        self.selection
+            .as_ref()
+            .map(|s| s.file.clone())
+            .or_else(|| self.active.clone())
+            .or_else(|| self.ws.as_ref().map(|ws| ws.root().join("shell.nss")))
+    }
+
+    /// Adds a new entry of `kind` where the selection says (inside a selected menu, else right
+    /// after the selected entry; see `insertion_point`) and selects it.
+    pub fn add_entry(&mut self, kind: NewEntry) {
+        self.add_entry_at(kind, Placement::Auto);
+    }
+
+    /// [`Self::add_entry`] with the place spelled out relative to the selected entry.
+    pub fn add_entry_at(&mut self, kind: NewEntry, placement: Placement) {
+        let Some(file) = self.add_target_file() else {
+            return;
+        };
+        let at = self
+            .selection
+            .as_ref()
+            .filter(|s| s.file == file)
+            .map(|s| s.range.start());
+        let mut inserted_at = None;
+        let mut failed = None;
+        let result = self.edit_file(&file, EditKind::Other, |root| {
+            let (container, index) = placement_point(root, at, kind, placement);
+            match insert_entry(&container, index, &entry_template(kind, root)) {
+                Ok(edits) => {
+                    inserted_at = edits.first().map(|e| {
+                        // The entry starts after the newline and indentation the edit adds.
+                        let lead = e.insert.len() - e.insert.trim_start().len();
+                        e.range.start() + TextSize::new(u32::try_from(lead).unwrap_or(0))
+                    });
+                    edits
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    Vec::new()
+                }
+            }
+        });
+        if let Some(e) = result.err().or(failed) {
+            self.status_error = Some(format!("Could not add the entry: {e}"));
+        } else if let Some(offset) = inserted_at {
+            self.select_after_edit(&file, offset);
+        }
+    }
+
+    /// Deletes the selected entry. The selection moves to its next sibling, else the previous
+    /// one, else its parent, else nothing.
+    pub fn delete_selected(&mut self) {
+        let Some(sel) = self.selection.clone() else {
+            return;
+        };
+        let mut deleted = false;
+        let mut next = None;
+        let result = self.edit_file(&sel.file, EditKind::Other, |root| {
+            let Some(entry) = entry_at(root, sel.range.start()) else {
+                return Vec::new();
+            };
+            let edits = delete_entry(&entry);
+            // Decided on the live parse, found again in the new text through the edit.
+            next = neighbour(&entry)
+                .and_then(|n| map_range(n.syntax().text_range(), &edits))
+                .map(|r| r.start());
+            deleted = !edits.is_empty();
+            edits
+        });
+        if let Err(e) = result {
+            self.status_error = Some(format!("Could not delete the entry: {e}"));
+        } else if deleted {
+            match next {
+                Some(offset) => self.select_after_edit(&sel.file, offset),
+                None => self.selection = None,
+            }
+        }
+    }
+
     /// Applies a move between two files as one undo step in each, the source first. Both halves
     /// are checked against their documents before either is applied, so a failure changes
     /// nothing (no half-applied move, no stray redo step).
@@ -706,6 +790,13 @@ impl App {
         if self.modal_open() {
             return;
         }
+        // Del deletes the entry only when no widget is taking keyboard input (the text editor and
+        // the form's text fields keep it as a text delete).
+        let delete = !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
+        if delete {
+            self.delete_selected();
+        }
         if undo {
             self.undo(now);
         }
@@ -770,6 +861,74 @@ impl App {
             self.dialogs.unsaved = Some(Pending::Close);
         }
     }
+}
+
+/// Where a new entry goes relative to the selected entry (`at` is its start).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Inside a selected menu, else after the selection.
+    Auto,
+    /// Right after the entry, in its container.
+    After,
+    /// At the end of the entry's body (a menu).
+    Inside,
+}
+
+/// The container and index for a new entry of `kind` under `placement`; where the placement
+/// does not fit, the way `Auto` would do it.
+fn placement_point(
+    root: &Root,
+    at: Option<TextSize>,
+    kind: NewEntry,
+    placement: Placement,
+) -> (Container, usize) {
+    let entry = at.and_then(|o| entry_at(root, o));
+    let name = kind.kind_name();
+    let fitted = match (placement, entry) {
+        (Placement::Inside, Some(Entry::Menu(m))) => {
+            let c = Container::Menu(m.clone());
+            allowed_in(name, &c).then(|| (c, m.body().len()))
+        }
+        (Placement::After, Some(e)) => {
+            let parent = e.syntax().parent();
+            let own = match parent.as_ref().map(|p| p.kind()) {
+                Some(SyntaxKind::ROOT) => Some((
+                    Container::Root(root.clone()),
+                    root.entries().collect::<Vec<_>>(),
+                )),
+                Some(SyntaxKind::MENU_BODY) => parent
+                    .and_then(|p| p.parent())
+                    .and_then(Entry::cast)
+                    .and_then(|m| match m {
+                        Entry::Menu(m) => {
+                            let body = m.body();
+                            Some((Container::Menu(m), body))
+                        }
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            own.filter(|(c, _)| allowed_in(name, c))
+                .and_then(|(c, all)| {
+                    let i = all
+                        .iter()
+                        .position(|x| x.syntax().text_range() == e.syntax().text_range())?;
+                    Some((c, i + 1))
+                })
+        }
+        _ => None,
+    };
+    fitted.unwrap_or_else(|| insertion_point(root, at, kind))
+}
+
+/// The entry to select once `entry` is gone: next sibling, else previous, else parent.
+fn neighbour(entry: &Entry) -> Option<Entry> {
+    let node = entry.syntax();
+    node.siblings(Direction::Next)
+        .skip(1)
+        .find_map(Entry::cast)
+        .or_else(|| node.siblings(Direction::Prev).skip(1).find_map(Entry::cast))
+        .or_else(|| node.ancestors().skip(1).find_map(Entry::cast))
 }
 
 /// Where the byte offset `byte` lands after `edits`; inside a replaced range, at the start of

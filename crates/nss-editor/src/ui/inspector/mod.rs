@@ -132,7 +132,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
-            ui.strong("INSPECTOR");
+            ui.horizontal(|ui| {
+                ui.strong("INSPECTOR");
+                crate::ui::add_button(app, ui);
+            });
             ui.separator();
             let (Some((file, entry)), Some(at)) = (current, at) else {
                 ui.weak("Nothing selected.");

@@ -72,4 +72,10 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
     {
         app.redo(now);
     }
+    ui.separator();
+    let has_entry = app.current_entry().is_some();
+    let delete = egui::Button::new("Delete entry").shortcut_text("Del");
+    if ui.add_enabled(has_entry, delete).clicked() {
+        app.delete_selected();
+    }
 }

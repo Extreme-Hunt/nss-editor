@@ -16,7 +16,92 @@ use std::path::Path;
 
 use eframe::egui;
 
-use crate::app::{App, Pending};
+use nss_model::templates::NewEntry;
+
+use crate::app::{App, Pending, Placement, Selection};
+
+/// What a row's right-click menu can ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowAction {
+    Add(NewEntry, Placement),
+    Delete,
+}
+
+/// The kinds of entry the Add menus offer, with their labels.
+const ADD_KINDS: [(NewEntry, &str); 7] = [
+    (NewEntry::Item, "Item"),
+    (NewEntry::Menu, "Menu"),
+    (NewEntry::Separator, "Separator"),
+    (NewEntry::Modify, "Modify rule"),
+    (NewEntry::Remove, "Remove rule"),
+    (NewEntry::Variable, "Variable"),
+    (NewEntry::Image, "Image"),
+];
+
+/// The entry kinds as buttons; the one clicked.
+fn add_kind_buttons(ui: &mut egui::Ui) -> Option<NewEntry> {
+    let mut chosen = None;
+    for (kind, label) in ADD_KINDS {
+        if ui.button(label).clicked() {
+            chosen = Some(kind);
+        }
+    }
+    chosen
+}
+
+/// The "Add ▾" button of a header; the kind chosen.
+pub(crate) fn add_menu(ui: &mut egui::Ui, enabled: bool) -> Option<NewEntry> {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.menu_button("Add ▾", add_kind_buttons).inner.flatten()
+    })
+    .inner
+}
+
+/// [`add_menu`] that adds where the selection says (see `App::add_entry`).
+pub(crate) fn add_button(app: &mut App, ui: &mut egui::Ui) {
+    if let Some(kind) = add_menu(ui, app.ws.is_some()) {
+        app.add_entry(kind);
+    }
+}
+
+/// The right-click menu of a row that stands for an entry: Add after, Add inside (menus only)
+/// and Delete.
+pub(crate) fn row_menu(ui: &mut egui::Ui, is_menu: bool) -> Option<RowAction> {
+    let mut action = None;
+    if let Some(kind) = ui
+        .menu_button("Add after ▸", add_kind_buttons)
+        .inner
+        .flatten()
+    {
+        action = Some(RowAction::Add(kind, Placement::After));
+    }
+    if is_menu
+        && let Some(kind) = ui
+            .menu_button("Add inside ▸", add_kind_buttons)
+            .inner
+            .flatten()
+    {
+        action = Some(RowAction::Add(kind, Placement::Inside));
+    }
+    if ui.button("Delete").clicked() {
+        action = Some(RowAction::Delete);
+    }
+    action
+}
+
+impl App {
+    /// Runs a row menu's `action` on the entry `sel` stands for: selects it first when it isn't
+    /// the selection.
+    pub(crate) fn run_row_action(&mut self, sel: Selection, action: RowAction) {
+        if self.selection.as_ref() != Some(&sel) {
+            self.select(sel);
+        }
+        match action {
+            RowAction::Add(kind, placement) => self.add_entry_at(kind, placement),
+            RowAction::Delete => self.delete_selected(),
+        }
+    }
+}
 
 /// The text shown for a file in the tree and on its tab: the file name, plus
 /// ` ●` while it has unsaved changes.

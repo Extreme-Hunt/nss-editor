@@ -26,6 +26,7 @@ use crate::fonts::{FontIndex, ensure_font, font_retry, take_gave_up};
 use crate::icons::{IconCache, builtin_glyph};
 use crate::preview_state::{FontsPending, LayoutKey, PreviewState, node_at};
 use crate::ui::scenario_bar;
+use crate::ui::{RowAction, row_menu};
 
 /// Space around the root panel inside the preview area.
 const MARGIN: f32 = 16.0;
@@ -49,11 +50,18 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         app.system.as_ref()
     };
+    // Rows of these files come from their last good text, not what the editor shows.
+    let stale: Vec<_> = app.ws.as_ref().map_or_else(Vec::new, |ws| {
+        ws.stale_files()
+            .iter()
+            .map(|f| nss_model::project::key_of(f))
+            .collect()
+    });
     let p = &mut app.preview;
     let fonts = resolve_fonts(&ctx, p);
     // Bottom-up, so the notes take what they need and the menu fills exactly the rest: the
     // panel's size never depends on an estimate of the notes' height.
-    let click = ui
+    let out = ui
         .with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             notes(ui, &p.notes);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -67,7 +75,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                                 delay,
                                 now: Instant::now(),
                             };
-                            paint_menu(ui, p, &mut app.icons, system, &fonts, &input)
+                            paint_menu(ui, p, &mut app.icons, system, &fonts, &input, &stale)
                         })
                         .inner
                 })
@@ -76,9 +84,21 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             .inner
         })
         .inner;
-    if let Some(path) = click {
+    if let Some(path) = out.click {
         clicked(app, &path);
     }
+    if let Some((sel, action)) = out.action {
+        app.run_row_action(sel, action);
+    }
+}
+
+/// What a frame of the menu asks for.
+#[derive(Default)]
+struct MenuOut {
+    /// A row clicked (either button).
+    click: Option<NodePath>,
+    /// A choice in a row's right-click menu, with the entry the row stands for.
+    action: Option<(Selection, RowAction)>,
 }
 
 /// The preview's notes, small, under the menu (called in a bottom-up layout); past
@@ -346,7 +366,8 @@ fn paint_menu(
     system: &dyn System,
     fonts: &Fonts,
     input: &FrameInput,
-) -> Option<NodePath> {
+    stale: &[std::ffi::OsString],
+) -> MenuOut {
     let ctx = ui.ctx().clone();
     let origin = ui.min_rect().min.to_vec2();
     let pointer = ctx
@@ -364,7 +385,7 @@ fn paint_menu(
     };
     if p.drawn.as_ref().is_none_or(|(k, _)| *k != key) {
         let (Some(tree), Some(theme)) = (&p.tree, &p.theme) else {
-            return None;
+            return MenuOut::default();
         };
         let env = PreviewEnv {
             scenario: p.scenario(),
@@ -390,7 +411,9 @@ fn paint_menu(
         }
         p.drawn = Some((key, list));
     }
-    let (_, list) = p.drawn.as_ref()?;
+    let Some((_, list)) = p.drawn.as_ref() else {
+        return MenuOut::default();
+    };
     let theme = &list.theme;
 
     // The scroll content: every panel plus its shadow and the margin.
@@ -412,10 +435,12 @@ fn paint_menu(
     };
     painter.rect_filled(ui.clip_rect(), 0.0, desk);
 
-    let tree = p.tree.as_ref()?;
+    let Some(tree) = p.tree.as_ref() else {
+        return MenuOut::default();
+    };
     let font_size = list_font_size(theme);
     let ring = ui.visuals().selection.stroke.color;
-    let mut click = None;
+    let mut out = MenuOut::default();
     for panel in &list.panels {
         let prect = rect(panel.rect, origin);
         paint_panel(&painter, prect, theme);
@@ -443,7 +468,8 @@ fn paint_menu(
             } else {
                 row.text.clone()
             };
-            let id = egui::Id::unique(("nss-preview-row", &row.path.0));
+            // Stable across frames: the row's context menu is remembered under it.
+            let id = ui.scope_id().with(("nss-preview-row", &row.path.0));
             let sense = if ok { Sense::click() } else { Sense::hover() };
             let resp = ui.interact(r, id, sense);
             resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ok, &label));
@@ -468,8 +494,25 @@ fn paint_menu(
             } else {
                 resp
             };
-            if ok && resp.clicked() {
-                click = Some(row.path.clone());
+            // A right-click selects its row too, so the menu acts on it.
+            if ok && (resp.clicked() || resp.secondary_clicked()) {
+                out.click = Some(row.path.clone());
+            }
+            // Only entries of the user's files, from a file the editor shows as the preview does;
+            // system rows have no menu.
+            let user_source = node
+                .and_then(|n| n.source.as_ref())
+                .filter(|s| !stale.contains(&nss_model::project::key_of(&s.file)));
+            if ok && let Some(src) = user_source {
+                resp.context_menu(|ui| {
+                    if let Some(action) = row_menu(ui, row.kind == NodeKind::Menu) {
+                        let sel = Selection {
+                            file: src.file.clone(),
+                            range: src.range,
+                        };
+                        out.action = Some((sel, action));
+                    }
+                });
             }
             if row.side_effect {
                 let fx = side_effect_rect(r);
@@ -480,7 +523,7 @@ fn paint_menu(
             }
         }
     }
-    click
+    out
 }
 
 fn list_font_size(theme: &ResolvedTheme) -> f32 {

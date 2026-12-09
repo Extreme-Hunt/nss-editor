@@ -20,7 +20,7 @@ pub enum NewEntry {
 
 impl NewEntry {
     /// The matching `Entry::kind_name`.
-    fn kind_name(self) -> &'static str {
+    pub fn kind_name(self) -> &'static str {
         match self {
             NewEntry::Item => "item",
             NewEntry::Menu => "menu",

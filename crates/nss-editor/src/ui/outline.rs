@@ -3,10 +3,12 @@
 //! row is highlighted and its parents are opened when the selection changes.
 
 use eframe::egui::{self, collapsing_header::CollapsingState};
-use nss_model::outline::OutlineNode;
+use nss_model::outline::{OutlineKind, OutlineNode};
+use nss_model::templates::NewEntry;
 
 use crate::app::{App, OutlineMode, Selection};
 use crate::preview_state::PreviewState;
+use crate::ui::{RowAction, add_menu, row_menu};
 
 struct Rows<'a> {
     preview: &'a PreviewState,
@@ -15,6 +17,8 @@ struct Rows<'a> {
     /// scroll to it.
     reveal: bool,
     clicked: Option<Selection>,
+    /// A choice in a row's right-click menu, with the row's entry.
+    action: Option<(Selection, RowAction)>,
 }
 
 fn is_selected(n: &OutlineNode, sel: Option<&Selection>) -> bool {
@@ -34,7 +38,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         sel: sel.as_ref(),
         reveal: sel.is_some() && sel != app.revealed,
         clicked: None,
+        action: None,
     };
+    let mut add: Option<NewEntry> = None;
     app.revealed = sel.clone();
     let active = app.active.clone();
     let mode = &mut app.outline_mode;
@@ -46,6 +52,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.strong("OUTLINE");
                 ui.selectable_value(mode, OutlineMode::Project, "Project");
                 ui.selectable_value(mode, OutlineMode::File, "File");
+                add = add_menu(ui, ws.is_some());
             });
             let Some(ws) = ws else { return };
             egui::ScrollArea::vertical()
@@ -88,8 +95,15 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
         },
     );
-    if let Some(sel) = rows.clicked {
+    let (clicked, action) = (rows.clicked, rows.action);
+    if let Some(sel) = clicked {
         app.select(sel);
+    }
+    if let Some((sel, action)) = action {
+        app.run_row_action(sel, action);
+    }
+    if let Some(kind) = add {
+        app.add_entry(kind);
     }
 }
 
@@ -141,10 +155,17 @@ Can't tell: {}",
     if selected && rows.reveal {
         response.scroll_to_me(Some(egui::Align::Center));
     }
-    if response.clicked() {
-        rows.clicked = Some(Selection {
-            file: n.file.clone(),
-            range: n.range,
-        });
+    let sel = Selection {
+        file: n.file.clone(),
+        range: n.range,
+    };
+    // A right-click acts on its own row, which becomes the selection.
+    if response.clicked() || response.secondary_clicked() {
+        rows.clicked = Some(sel.clone());
     }
+    response.context_menu(|ui| {
+        if let Some(action) = row_menu(ui, n.kind == OutlineKind::Menu) {
+            rows.action = Some((sel.clone(), action));
+        }
+    });
 }
