@@ -10,47 +10,10 @@ pub struct Rgba {
 
 impl Rgba {
     /// Parses `#RGB #RGBA #RGBAA #RRGGBB #RRGGBBAA` (`#RGBAA` is a 3-digit colour with a
-    /// two-digit alpha).
+    /// two-digit alpha), as `nss_model::literal::parse_color` reads them.
     pub fn parse(text: &str) -> Option<Rgba> {
-        let hex = text.strip_prefix('#')?;
-        if !hex.is_ascii() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
-        let digit = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|d| d * 17);
-        let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-        Some(match hex.len() {
-            3 => Rgba {
-                r: digit(0)?,
-                g: digit(1)?,
-                b: digit(2)?,
-                a: 255,
-            },
-            4 => Rgba {
-                r: digit(0)?,
-                g: digit(1)?,
-                b: digit(2)?,
-                a: digit(3)?,
-            },
-            5 => Rgba {
-                r: digit(0)?,
-                g: digit(1)?,
-                b: digit(2)?,
-                a: pair(3)?,
-            },
-            6 => Rgba {
-                r: pair(0)?,
-                g: pair(2)?,
-                b: pair(4)?,
-                a: 255,
-            },
-            8 => Rgba {
-                r: pair(0)?,
-                g: pair(2)?,
-                b: pair(4)?,
-                a: pair(6)?,
-            },
-            _ => return None,
-        })
+        let [r, g, b, a] = nss_model::literal::parse_color(text)?;
+        Some(Rgba { r, g, b, a })
     }
 
     /// `#RRGGBB`, or `#RRGGBBAA` when not fully opaque.

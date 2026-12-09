@@ -10,9 +10,9 @@ use crate::edit::{
     string_literal_styled,
 };
 use crate::keys::KeyField;
-use crate::literal::{LiteralValue, literal_value, string_value};
+use crate::literal::{LiteralValue, literal_value, parse_color, string_value};
 use crate::schema::prop_spec;
-use crate::section_edit::{KeySite, remove_key, set_key, set_key_value};
+use crate::section_edit::{KeySite, key_sites, remove_key, set_key, set_key_value};
 use nss_syntax::{SyntaxKind, SyntaxNode, is_unterminated};
 
 /// Form sections, displayed in declaration order.
@@ -451,25 +451,6 @@ fn stop_of(expr: &SyntaxNode) -> Option<Stop> {
     }
 }
 
-/// `[r, g, b, a]` of `#RGB #RGBA #RGBAA #RRGGBB #RRGGBBAA` (`#RGBAA`: a 3-digit colour with a
-/// two-digit alpha), read as Shell (and `nss_eval::Rgba::parse`) reads them.
-fn parse_color(text: &str) -> Option<[u8; 4]> {
-    let hex = text.strip_prefix('#')?;
-    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let digit = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|d| d * 17);
-    let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-    Some(match hex.len() {
-        3 => [digit(0)?, digit(1)?, digit(2)?, 255],
-        4 => [digit(0)?, digit(1)?, digit(2)?, digit(3)?],
-        5 => [digit(0)?, digit(1)?, digit(2)?, pair(3)?],
-        6 => [pair(0)?, pair(2)?, pair(4)?, 255],
-        8 => [pair(0)?, pair(2)?, pair(4)?, pair(6)?],
-        _ => return None,
-    })
-}
-
 /// How the value being replaced is written: what a rewritten colour or array keeps of it.
 struct Written {
     /// A comma and what follows it: `", "` unless the current value writes otherwise.
@@ -733,10 +714,20 @@ pub fn render_literal(
     lit: &Literal,
     current: Option<&SyntaxNode>,
 ) -> String {
+    render_with(name, lit, current, || preferred_quote(root, name))
+}
+
+/// `render_literal`, with `preferred` giving the quote of a string that replaces no string.
+fn render_with(
+    name: &str,
+    lit: &Literal,
+    current: Option<&SyntaxNode>,
+    preferred: impl Fn() -> QuoteStyle,
+) -> String {
     let quote = || {
         current
             .and_then(string_of)
-            .map_or_else(|| preferred_quote(root, name), |(_, q)| q)
+            .map_or_else(&preferred, |(_, q)| q)
     };
     match lit {
         Literal::Text(s) => string_literal_styled(s, quote()),
@@ -746,6 +737,9 @@ pub fn render_literal(
         Literal::Bool(b, BoolStyle::Digit) => u8::from(*b).to_string(),
         Literal::Choice(v, ChoiceStyle::Ident) => v.clone(),
         Literal::Choice(v, ChoiceStyle::Namespaced) => {
+            let own = name.rsplit('.').next().unwrap_or(name);
+            // The current spelling of the field's own namespace (`Vis.`), never another name's
+            // (`sys.` in `vis=sys.foo`).
             let ns = current
                 .filter(|n| n.kind() == SyntaxKind::NAME_REF)
                 .and_then(|n| match tokens(n).as_slice() {
@@ -753,10 +747,10 @@ pub fn render_literal(
                         (SyntaxKind::IDENT, ns),
                         (SyntaxKind::DOT, _),
                         (SyntaxKind::IDENT, _),
-                    ] => Some(ns.clone()),
+                    ] if ns.eq_ignore_ascii_case(own) => Some(ns.clone()),
                     _ => None,
                 })
-                .unwrap_or_else(|| name.rsplit('.').next().unwrap_or(name).to_string());
+                .unwrap_or_else(|| own.to_string());
             format!("{ns}.{v}")
         }
         Literal::Choice(v, ChoiceStyle::Quoted(q)) => string_literal_styled(v, *q),
@@ -794,12 +788,43 @@ pub fn key_edits(
         FieldState::Unset => return site.map(remove_key).unwrap_or_default(),
         FieldState::Bare | FieldState::Block(_) => return Vec::new(),
         FieldState::Expr(t) => t.clone(),
-        FieldState::Literal(lit) => render_literal(root, field.key, lit, value),
+        FieldState::Literal(lit) => render_with(field.key, lit, value, || {
+            key_quote(root, section, field.key)
+        }),
     };
     match site {
         Some(s) => set_key_value(s, &raw),
         None => set_key(root, section, field, &raw),
     }
+}
+
+/// The quote a new string for `key` of `section` uses: that of the key's other strings in the
+/// file (the last one), else the one most of the section's strings use, else `'`.
+fn key_quote(root: &Root, section: &str, key: &str) -> QuoteStyle {
+    let quoted: Vec<(String, QuoteStyle)> = key_sites(root, section)
+        .into_iter()
+        .filter_map(|s| {
+            let v = s.value.filter(|v| v.kind() == SyntaxKind::LITERAL)?;
+            let q = match v.first_token()?.kind() {
+                SyntaxKind::SQ_STRING => QuoteStyle::Single,
+                SyntaxKind::BT_STRING => QuoteStyle::Backtick,
+                SyntaxKind::DQ_STRING => QuoteStyle::Double,
+                _ => return None,
+            };
+            Some((s.canonical, q))
+        })
+        .collect();
+    if let Some((_, q)) = quoted.iter().rfind(|(k, _)| k == key) {
+        return *q;
+    }
+    let styles = [QuoteStyle::Single, QuoteStyle::Backtick, QuoteStyle::Double];
+    let count = |q: QuoteStyle| quoted.iter().filter(|(_, x)| *x == q).count();
+    // Ties go to the earlier style, as in `preferred_quote`.
+    styles
+        .into_iter()
+        .rev()
+        .max_by_key(|q| count(*q))
+        .unwrap_or(QuoteStyle::Single)
 }
 
 fn render_type_list(

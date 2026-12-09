@@ -324,6 +324,28 @@ fn key_edits_rules() {
     );
 }
 
+#[test]
+fn new_key_strings_use_the_sections_quote() {
+    let text = |s: &str| lit(Literal::Text(s.into()));
+    // The section's strings decide.
+    let out = write(
+        "theme{ name = \"modern\" }",
+        "theme",
+        "font.name",
+        &text("Segoe UI"),
+    );
+    assert!(out.contains("font.name = \"Segoe UI\""), "{out}");
+    // The key's own strings come first: the winning site is no string, an earlier one is.
+    let src = "theme{ name = \"modern\" font.name = 'A' font.name = sys.x }";
+    assert_eq!(
+        write(src, "theme", "font.name", &text("B")),
+        "theme{ name = \"modern\" font.name = 'A' font.name = 'B' }"
+    );
+    // No strings at all: `'`.
+    let out = write("theme{ dark = true }", "theme", "font.name", &text("C"));
+    assert!(out.contains("font.name = 'C'"), "{out}");
+}
+
 fn nss_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let p = entry.unwrap().path();

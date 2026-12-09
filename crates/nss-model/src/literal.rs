@@ -46,6 +46,25 @@ pub fn literal_value(expr: &SyntaxNode) -> Option<LiteralValue> {
     }
 }
 
+/// `[r, g, b, a]` of a colour token: `#RGB #RGBA #RGBAA #RRGGBB #RRGGBBAA` (`#RGBAA` is a
+/// 3-digit colour with a two-digit alpha), as Shell reads them. `None` for any other length.
+pub fn parse_color(text: &str) -> Option<[u8; 4]> {
+    let hex = text.strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digit = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|d| d * 17);
+    let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(match hex.len() {
+        3 => [digit(0)?, digit(1)?, digit(2)?, 255],
+        4 => [digit(0)?, digit(1)?, digit(2)?, digit(3)?],
+        5 => [digit(0)?, digit(1)?, digit(2)?, pair(3)?],
+        6 => [pair(0)?, pair(2)?, pair(4)?, 255],
+        8 => [pair(0)?, pair(2)?, pair(4)?, pair(6)?],
+        _ => return None,
+    })
+}
+
 fn number(text: &str) -> Option<f64> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(hex) => u64::from_str_radix(hex, 16).ok().map(|n| n as f64),

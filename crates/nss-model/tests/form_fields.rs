@@ -78,6 +78,18 @@ fn recognises_three_choice_styles() {
 }
 
 #[test]
+fn namespaced_choice_keeps_only_its_own_namespace() {
+    let set = |v: &str| FieldState::Literal(Literal::Choice(v.into(), ChoiceStyle::Namespaced));
+    // Another name's namespace is not the field's: the canonical one is written.
+    let text = "item(vis=sys.foo)";
+    assert_eq!(state_of(text, 0, "vis"), FieldState::Expr("sys.foo".into()));
+    assert_eq!(write(text, 0, "vis", &set("label")), "item(vis=vis.label)");
+    // The field's own namespace keeps its spelling.
+    let text = "item(vis=Vis.remove)";
+    assert_eq!(write(text, 0, "vis", &set("label")), "item(vis=Vis.label)");
+}
+
+#[test]
 fn choice_words_match_case_insensitively_and_keep_their_spelling() {
     let text = "item(vis=Hidden sep=SEP.Top)";
     assert_eq!(
