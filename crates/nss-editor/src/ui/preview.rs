@@ -5,6 +5,10 @@
 //! the same frame), the open submenu chain follows it after `settings.showdelay`, the chain is
 //! laid out again only when it (or the build, fonts or visible area) changed, and every row gets
 //! a labelled `Response` for clicks, tooltips and accessibility.
+//!
+//! User and system rows are drag sources; while one is dragged, the upper half of a row in any
+//! open panel means "before it" and the lower half "after it", and hovering a menu row opens it
+//! as usual.
 
 use std::time::Instant;
 
@@ -16,17 +20,17 @@ use eframe::egui::{
 };
 use nss_eval::{Rgba, System};
 use nss_preview::{
-    CHEVRON_W, DrawList, FontSpec, IconSource, NodeKind, NodePath, PRect, Row, SUBMENU_OVERLAP,
-    TextMeasure, VisState, layout_with_icons,
+    CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, NodeKind, NodePath, PRect, Row,
+    SUBMENU_OVERLAP, TextMeasure, VisState, layout_with_icons,
 };
 use nss_preview::{PreviewEnv, ResolvedTheme};
 
-use crate::app::{App, Selection};
+use crate::app::{App, DragPayload, Selection};
 use crate::fonts::{FontIndex, ensure_font, font_retry, take_gave_up};
 use crate::icons::{IconCache, builtin_glyph};
 use crate::preview_state::{FontsPending, LayoutKey, PreviewState, node_at};
 use crate::ui::scenario_bar;
-use crate::ui::{RowAction, row_menu};
+use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, row_menu};
 
 /// Space around the root panel inside the preview area.
 const MARGIN: f32 = 16.0;
@@ -57,6 +61,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             .map(|f| nss_model::project::key_of(f))
             .collect()
     });
+    let payload = drag_payload(&ctx);
+    let dragging = payload.is_some();
     let p = &mut app.preview;
     let fonts = resolve_fonts(&ctx, p);
     // Bottom-up, so the notes take what they need and the menu fills exactly the rest: the
@@ -74,6 +80,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                                 viewport,
                                 delay,
                                 now: Instant::now(),
+                                dragging,
                             };
                             paint_menu(ui, p, &mut app.icons, system, &fonts, &input, &stale)
                         })
@@ -93,6 +100,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some((sel, action)) = out.action {
         app.run_row_action(sel, action, true);
     }
+    if let (Some(payload), Some((target, mark))) = (payload, out.drop) {
+        drop_feedback(app, ui, &payload, target, mark);
+    }
 }
 
 /// What a frame of the menu asks for.
@@ -104,6 +114,8 @@ struct MenuOut {
     right_click: Option<NodePath>,
     /// A choice in a row's right-click menu, with the entry the row stands for.
     action: Option<(Selection, RowAction)>,
+    /// While something is dragged: the slot under the pointer.
+    drop: Option<(DropTarget, DropMark)>,
 }
 
 /// The preview's notes, small, under the menu (called in a bottom-up layout); past
@@ -188,6 +200,8 @@ struct FrameInput {
     viewport: Rect,
     delay: std::time::Duration,
     now: Instant,
+    /// Something is being dragged.
+    dragging: bool,
 }
 
 /// The egui families the preview draws with.
@@ -496,7 +510,11 @@ fn paint_menu(
             };
             // Stable across frames: the row's context menu is remembered under it.
             let id = ui.scope_id().with(("nss-preview-row", &row.path.0));
-            let sense = if ok { Sense::click() } else { Sense::hover() };
+            let sense = if ok {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            };
             let resp = ui.interact(r, id, sense);
             resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ok, &label));
             let node = node_at(tree, &row.path);
@@ -532,6 +550,27 @@ fn paint_menu(
             let user_source = node
                 .and_then(|n| n.source.as_ref())
                 .filter(|s| !stale.contains(&nss_model::project::key_of(&s.file)));
+            if ok
+                && resp.drag_started()
+                && let Some(n) = node
+            {
+                let dragged = match (&n.source, user_source) {
+                    (Some(_), Some(src)) => Some(Dragged::Entry(src.clone())),
+                    // A row from a file shown from its last good text.
+                    (Some(_), None) => None,
+                    (None, _) => Some(Dragged::System {
+                        title: n.title.clone(),
+                        sys_id: n.sys_id.clone(),
+                        modified_by: n.modified_by.clone(),
+                    }),
+                };
+                if let Some(dragged) = dragged {
+                    resp.dnd_set_drag_payload(DragPayload {
+                        dragged,
+                        from_preview: true,
+                    });
+                }
+            }
             if ok && let Some(src) = user_source {
                 resp.context_menu(|ui| {
                     if let Some(action) = row_menu(ui, row.kind == NodeKind::Menu) {
@@ -552,7 +591,45 @@ fn paint_menu(
             }
         }
     }
+    if input.dragging
+        && let Some(pos) = pointer
+        && let Some((parent, index, y, x)) = drop_slot(list, pos)
+    {
+        let mark = DropMark::Line {
+            x: egui::Rangef::new(x.0 + origin.x, x.1 + origin.x),
+            y: y + origin.y,
+        };
+        out.drop = Some((DropTarget::Preview { parent, index }, mark));
+    }
     out
+}
+
+/// The drop slot under `pos` (content coordinates) in the topmost panel there: before or after
+/// the nearest row by which half the pointer is in, as (parent, index, line y, line x range).
+/// An empty panel takes a drop at its start.
+fn drop_slot(list: &DrawList, pos: Pos2) -> Option<(NodePath, usize, f32, (f32, f32))> {
+    let panel = list
+        .panels
+        .iter()
+        .rev()
+        .find(|p| p.rect.contains(pos.x, pos.y))?;
+    let x = (panel.rect.x, panel.rect.x + panel.rect.w);
+    let off = |r: &PRect| (r.y - pos.y).max(pos.y - (r.y + r.h)).max(0.0);
+    let Some(row) = panel
+        .rows
+        .iter()
+        .min_by(|a, b| off(&a.rect).total_cmp(&off(&b.rect)))
+    else {
+        return Some((panel.path.clone(), 0, panel.rect.y, x));
+    };
+    let (&last, parent) = row.path.0.split_last()?;
+    let lower = pos.y >= row.rect.y + row.rect.h / 2.0;
+    let y = if lower {
+        row.rect.y + row.rect.h
+    } else {
+        row.rect.y
+    };
+    Some((NodePath(parent.to_vec()), last + usize::from(lower), y, x))
 }
 
 fn list_font_size(theme: &ResolvedTheme) -> f32 {
@@ -923,6 +1000,60 @@ mod tests {
         // Under the submenu panel but on none of its rows: no fall-through to the root row.
         assert_eq!(hit(60.0, 30.0), None);
         assert_eq!(hit(500.0, 500.0), None, "outside every panel");
+    }
+
+    #[test]
+    fn drop_slot_counts_separators_and_takes_halves() {
+        let item = |y, path: &[usize]| {
+            row(
+                NodeKind::Item,
+                VisState::Normal,
+                r(0.0, y, 100.0, 20.0),
+                path,
+            )
+        };
+        let root = panel(
+            r(0.0, 0.0, 100.0, 70.0),
+            vec![
+                item(0.0, &[0]),
+                row(
+                    NodeKind::Separator,
+                    VisState::Normal,
+                    r(0.0, 20.0, 100.0, 10.0),
+                    &[1],
+                ),
+                item(30.0, &[2]),
+            ],
+        );
+        let mut empty = panel(r(150.0, 0.0, 100.0, 20.0), vec![]);
+        empty.path = NodePath(vec![2]);
+        let list = DrawList {
+            panels: vec![root, empty],
+            theme: theme(),
+        };
+        let slot = |x, y| drop_slot(&list, Pos2::new(x, y)).map(|(p, i, y, _)| (p.0, i, y));
+        assert_eq!(
+            slot(10.0, 5.0),
+            Some((vec![], 0, 0.0)),
+            "upper half: before"
+        );
+        assert_eq!(
+            slot(10.0, 15.0),
+            Some((vec![], 1, 20.0)),
+            "lower half: after"
+        );
+        assert_eq!(
+            slot(10.0, 45.0),
+            Some((vec![], 3, 50.0)),
+            "past the separator"
+        );
+        assert_eq!(
+            slot(10.0, 60.0),
+            Some((vec![], 3, 50.0)),
+            "below the rows: nearest"
+        );
+        assert_eq!(slot(160.0, 5.0), Some((vec![2], 0, 0.0)), "an empty panel");
+        assert_eq!(slot(500.0, 5.0), None, "outside every panel");
     }
 
     fn placed(root: PRect, sub: PRect, view: Rect) -> Panel {

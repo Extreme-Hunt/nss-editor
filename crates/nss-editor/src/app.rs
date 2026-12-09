@@ -9,10 +9,22 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
 use nss_model::ast::entry_at;
-use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
-use nss_model::edit_entries::{Container, FileMove, allowed_in, delete_entry, insert_entry};
+use nss_model::edit::{
+    EditError, QuoteStyle, TextEdit, apply_edits, map_range, preferred_quote, string_literal_styled,
+};
+use nss_model::edit_entries::{
+    Container, FileMove, allowed_in, delete_entry, insert_entry, move_entry, move_entry_between,
+};
+use nss_model::form::{
+    FieldSpec, FieldState, Literal, field_edits, field_state, fields_for, preferred_choice_style,
+    render_literal,
+};
+use nss_model::project::key_of;
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
-use nss_model::{Entry, Root};
+use nss_model::{AstNode, Entry, Root};
+use nss_preview::{
+    Dragged, DropPlan, DropTarget, MenuTree, Placement as DropPlace, describe, plan_drop,
+};
 use nss_syntax::SyntaxKind;
 use rowan::{Direction, TextRange, TextSize};
 
@@ -135,6 +147,8 @@ pub struct App {
     pub(crate) icons: IconCache,
     /// Overrides `settings.showdelay` for the preview's submenus (tests).
     pub(crate) show_delay: Option<Duration>,
+    /// The last drop planned for the tooltip, for the hover target it was planned for.
+    drop_cache: Option<DropCache>,
 }
 
 /// The machine the app evaluates against.
@@ -189,6 +203,7 @@ impl App {
             real_system,
             icons: IconCache::default(),
             show_delay: None,
+            drop_cache: None,
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -863,6 +878,433 @@ impl App {
     }
 }
 
+/// What the outline and the preview carry while an entry is dragged.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DragPayload {
+    pub dragged: Dragged,
+    /// Picked up in the preview: its source comes from the preview's tree.
+    pub from_preview: bool,
+}
+
+/// What dropping here would do, for the drag tooltip.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DropHint {
+    pub text: String,
+    pub refused: bool,
+}
+
+const FILE_CHANGED: &str = "The file changed; try again";
+
+/// A plan and its description, for one hover target, workspace generation and preview build.
+struct DropCache {
+    key: (DragPayload, DropTarget, u64, u64),
+    plan: DropPlan,
+    text: String,
+}
+
+impl App {
+    /// Whether a drop of `payload` on `target` reads the preview's tree.
+    fn drop_uses_preview(payload: &DragPayload, target: &DropTarget) -> bool {
+        payload.from_preview || matches!(target, DropTarget::Preview { .. })
+    }
+
+    /// The files a drop reads or edits: the dragged entry's (or a system item's last rule's),
+    /// an outline target's, and every file the plan touches.
+    fn drop_files(
+        payload: &DragPayload,
+        target: &DropTarget,
+        plan: Option<&DropPlan>,
+    ) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        match &payload.dragged {
+            Dragged::Entry(src) => files.push(src.file.clone()),
+            Dragged::System { modified_by, .. } => {
+                files.extend(modified_by.last().map(|r| r.file.clone()));
+            }
+        }
+        if let DropTarget::Source { file, .. } = target {
+            files.push(file.clone());
+        }
+        match plan {
+            Some(DropPlan::Move { from, file, .. }) => {
+                files.push(from.file.clone());
+                files.push(file.clone());
+            }
+            Some(
+                DropPlan::SetPlacement { entry: src, .. } | DropPlan::EditRule { rule: src, .. },
+            ) => files.push(src.file.clone()),
+            Some(DropPlan::NewModify { file, .. }) => files.push(file.clone()),
+            Some(DropPlan::Refused(_)) | None => {}
+        }
+        files
+    }
+
+    /// Whether every file of the drop is still what its rows describe (see `row_is_current`);
+    /// for a drop that reads the preview, also not shown from a last good version.
+    fn drop_is_current(
+        &self,
+        payload: &DragPayload,
+        target: &DropTarget,
+        plan: Option<&DropPlan>,
+    ) -> bool {
+        let Some(ws) = self.ws.as_ref() else {
+            return false;
+        };
+        let preview = Self::drop_uses_preview(payload, target);
+        let stale: Vec<_> = ws.stale_files().iter().map(|f| key_of(f)).collect();
+        Self::drop_files(payload, target, plan)
+            .iter()
+            .all(|f| self.row_is_current(f, preview) && !(preview && stale.contains(&key_of(f))))
+    }
+
+    /// The plan for dropping `payload` on `target` and its description, planned on the project
+    /// (whose offsets equal the live text, as the drop is current) and the current tree; `None`
+    /// when a file changed. Cached per target, generation and preview build.
+    fn current_drop_plan(
+        &mut self,
+        payload: &DragPayload,
+        target: &DropTarget,
+    ) -> Option<(DropPlan, String)> {
+        if !self.drop_is_current(payload, target, None) {
+            return None;
+        }
+        let ws = self.ws.as_ref()?;
+        let key = (
+            payload.clone(),
+            target.clone(),
+            ws.generation(),
+            self.preview.rebuild_count(),
+        );
+        let (plan, text) = match self.drop_cache.as_ref().filter(|c| c.key == key) {
+            Some(c) => (c.plan.clone(), c.text.clone()),
+            None => {
+                let empty = MenuTree::default();
+                // Away from the preview the tree only names entries: only when its offsets are
+                // the project's.
+                let tree = match &self.preview.tree {
+                    Some(t)
+                        if self.preview.built_for == ws.generation()
+                            && (Self::drop_uses_preview(payload, target)
+                                || ws.stale_files().is_empty()) =>
+                    {
+                        t
+                    }
+                    _ => &empty,
+                };
+                let plan = plan_drop(ws.project(), tree, &payload.dragged, target);
+                let text = describe(ws.project(), tree, &plan);
+                self.drop_cache = Some(DropCache {
+                    key,
+                    plan: plan.clone(),
+                    text: text.clone(),
+                });
+                (plan, text)
+            }
+        };
+        self.drop_is_current(payload, target, Some(&plan))
+            .then_some((plan, text))
+    }
+
+    /// What dropping `payload` on `target` would do, for the tooltip.
+    pub(crate) fn drop_hint(&mut self, payload: &DragPayload, target: &DropTarget) -> DropHint {
+        match self.current_drop_plan(payload, target) {
+            Some((plan, text)) => DropHint {
+                refused: matches!(plan, DropPlan::Refused(_)),
+                text,
+            },
+            None => DropHint {
+                text: FILE_CHANGED.into(),
+                refused: true,
+            },
+        }
+    }
+
+    /// Drops `payload` on `target`: planned again on the current text (never a plan from an
+    /// earlier frame), applied as minimal edits (one undo step per file), and the moved or
+    /// edited entry selected. A refused drop, or one whose files changed, edits nothing.
+    pub(crate) fn apply_drop(&mut self, payload: &DragPayload, target: &DropTarget) {
+        self.drop_cache = None;
+        let Some((plan, _)) = self.current_drop_plan(payload, target) else {
+            self.status_note = Some(FILE_CHANGED.into());
+            return;
+        };
+        self.drop_cache = None;
+        match self.apply_drop_plan(plan) {
+            Ok(Some((file, at))) => self.select_after_edit(&file, at),
+            Ok(None) => {}
+            Err(e) => self.status_error = Some(format!("Could not drop the entry: {e}")),
+        }
+    }
+
+    /// Applies `plan`; where the entry to select starts afterwards.
+    fn apply_drop_plan(
+        &mut self,
+        plan: DropPlan,
+    ) -> Result<Option<(PathBuf, TextSize)>, EditError> {
+        match plan {
+            DropPlan::Move {
+                from,
+                file,
+                menu_start,
+                index,
+                ..
+            } if key_of(&from.file) == key_of(&file) => {
+                let mut failed = None;
+                let mut moved = None;
+                self.edit_file(&file, EditKind::Other, |root| {
+                    let planned = entry_starting(root, from.range.start())
+                        .zip(container_in(root, menu_start))
+                        .map_or(Ok(Vec::new()), |(e, c)| move_entry(&e, &c, index));
+                    match planned {
+                        Ok(edits) => {
+                            moved = inserted_entry_start(&edits);
+                            edits
+                        }
+                        Err(e) => {
+                            failed = Some(e);
+                            Vec::new()
+                        }
+                    }
+                })?;
+                failed.map_or(Ok(moved.map(|at| (file, at))), Err)
+            }
+            DropPlan::Move {
+                from,
+                file,
+                menu_start,
+                index,
+                ..
+            } => {
+                let ws = self.ws.as_mut().ok_or(EditError::UnknownFile)?;
+                let mut root_of = |f: &Path| {
+                    ws.doc_mut(f)
+                        .map(|d| d.parsed().root.clone())
+                        .ok_or(EditError::UnknownFile)
+                };
+                let (source, target) = (root_of(&from.file)?, root_of(&file)?);
+                let (Some(e), Some(c)) = (
+                    entry_starting(&source, from.range.start()),
+                    container_in(&target, menu_start),
+                ) else {
+                    return Ok(None);
+                };
+                let mv = move_entry_between(&e, &c, index)?;
+                if mv.target.is_empty() {
+                    return Ok(None);
+                }
+                let moved = inserted_entry_start(&mv.target);
+                self.edit_two_files(mv, &from.file, &file)?;
+                Ok(moved.map(|at| (file, at)))
+            }
+            DropPlan::SetPlacement {
+                entry: src,
+                menu,
+                pos,
+            }
+            | DropPlan::EditRule {
+                rule: src,
+                menu,
+                pos,
+            } => {
+                let start = src.range.start();
+                self.edit_file(&src.file, EditKind::Other, |root| {
+                    placement_edits(root, start, &menu, &pos)
+                })?;
+                // The edits are inside the entry: it still starts there.
+                Ok(Some((src.file, start)))
+            }
+            DropPlan::NewModify {
+                file,
+                find,
+                menu,
+                pos,
+            } => {
+                let mut failed = None;
+                let mut added = None;
+                self.edit_file(&file, EditKind::Other, |root| {
+                    let rule = new_modify_text(root, &find, &menu, &pos);
+                    let end = root.entries().count();
+                    match insert_entry(&Container::Root(root.clone()), end, &rule) {
+                        Ok(edits) => {
+                            added = inserted_entry_start(&edits);
+                            edits
+                        }
+                        Err(e) => {
+                            failed = Some(e);
+                            Vec::new()
+                        }
+                    }
+                })?;
+                failed.map_or(Ok(added.map(|at| (file, at))), Err)
+            }
+            DropPlan::Refused(_) => Ok(None),
+        }
+    }
+}
+
+/// The entry starting exactly at `start`.
+fn entry_starting(root: &Root, start: TextSize) -> Option<Entry> {
+    entry_at(root, start).filter(|e| e.syntax().text_range().start() == start)
+}
+
+/// The root (`menu_start` `None`) or the menu starting at `menu_start`.
+fn container_in(root: &Root, menu_start: Option<TextSize>) -> Option<Container> {
+    match menu_start {
+        None => Some(Container::Root(root.clone())),
+        Some(s) => match entry_starting(root, s)? {
+            Entry::Menu(m) => Some(Container::Menu(m)),
+            _ => None,
+        },
+    }
+}
+
+/// Where the entry that `edits` insert (the edit with text) starts once they are applied: the
+/// first entry of the inserted text, shifted by the edits before it.
+fn inserted_entry_start(edits: &[TextEdit]) -> Option<TextSize> {
+    let ins = edits.iter().find(|e| !e.insert.is_empty())?;
+    let lead = Root::parse(&ins.insert)
+        .0
+        .entries()
+        .next()?
+        .syntax()
+        .text_range()
+        .start();
+    let len = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    let shift: i64 = edits
+        .iter()
+        .filter(|e| !std::ptr::eq(*e, ins) && e.range.end() <= ins.range.start())
+        .map(|e| len(e.insert.len()) - i64::from(u32::from(e.range.len())))
+        .sum();
+    let at = i64::from(u32::from(ins.range.start())) + shift + i64::from(u32::from(lead));
+    u32::try_from(at).ok().map(TextSize::new)
+}
+
+/// The form field `name` of an entry kind.
+fn field(entry_kind: &str, name: &str) -> Option<&'static FieldSpec> {
+    fields_for(entry_kind).into_iter().find(|f| f.name == name)
+}
+
+/// `pos=` text as a literal: a decimal integer is a number; anything else a choice, written as
+/// `entry`'s current choice is, else as the file mostly writes `pos`.
+fn pos_literal(root: &Root, entry: Option<&Entry>, spec: &FieldSpec, text: &str) -> Literal {
+    if !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n) = text.parse::<u32>()
+    {
+        return Literal::Number(f64::from(n));
+    }
+    let style = match entry.map(|e| field_state(e, spec)) {
+        Some(FieldState::Literal(Literal::Choice(_, style))) => style,
+        _ => preferred_choice_style(root, "pos"),
+    };
+    Literal::Choice(text.to_string(), style)
+}
+
+/// The edits that make `entry`'s `name` (`menu` or `pos`) follow `place`.
+fn placement_field(root: &Root, entry: &Entry, name: &str, place: &DropPlace) -> Vec<TextEdit> {
+    let Some(spec) = field(entry.kind_name(), name) else {
+        return Vec::new();
+    };
+    let new = match place {
+        DropPlace::Keep => return Vec::new(),
+        DropPlace::Remove => FieldState::Unset,
+        DropPlace::Set(s) if name == "pos" => {
+            FieldState::Literal(pos_literal(root, Some(entry), spec, s))
+        }
+        DropPlace::Set(s) => FieldState::Literal(Literal::Text(s.clone())),
+    };
+    field_edits(root, entry, spec, &new)
+}
+
+/// `menu=` and `pos=` of the entry starting at `start`, as one list of edits (one undo step).
+/// Both are planned on `root`; where they would overlap (e.g. removing a `menu=` that is the
+/// only property while adding `pos=`), `pos=` is planned on the text with `menu=` changed and
+/// the two become one edit spanning both.
+fn placement_edits(
+    root: &Root,
+    start: TextSize,
+    menu: &DropPlace,
+    pos: &DropPlace,
+) -> Vec<TextEdit> {
+    let Some(entry) = entry_starting(root, start) else {
+        return Vec::new();
+    };
+    let menu_edits = placement_field(root, &entry, "menu", menu);
+    let both: Vec<TextEdit> = menu_edits
+        .iter()
+        .cloned()
+        .chain(placement_field(root, &entry, "pos", pos))
+        .collect();
+    let text = root.syntax().text().to_string();
+    if apply_edits(&text, &both).is_ok() {
+        return both;
+    }
+    let Ok(step) = apply_edits(&text, &menu_edits) else {
+        return Vec::new();
+    };
+    let next = Root::parse(&step).0;
+    let Some(entry) = entry_starting(&next, start) else {
+        return Vec::new();
+    };
+    apply_edits(&step, &placement_field(&next, &entry, "pos", pos))
+        .ok()
+        .and_then(|done| diff_edit(&text, &done))
+        .into_iter()
+        .collect()
+}
+
+/// One edit turning `old` into `new`: the span between their common prefix and suffix.
+fn diff_edit(old: &str, new: &str) -> Option<TextEdit> {
+    if old == new {
+        return None;
+    }
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let room = old.len().min(new.len()) - prefix;
+    let mut suffix = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
+        suffix -= 1;
+    }
+    let size = |n: usize| TextSize::new(u32::try_from(n).unwrap_or(u32::MAX));
+    Some(TextEdit {
+        range: TextRange::new(size(prefix), size(old.len() - suffix)),
+        insert: new[prefix..new.len() - suffix].to_string(),
+    })
+}
+
+/// `modify(find=… menu=… pos=…)` for a new rule, without the parts it keeps or removes. Strings
+/// take the file's usual quote for the property, unless that needs escapes to hold the text.
+fn new_modify_text(root: &Root, find: &str, menu: &DropPlace, pos: &DropPlace) -> String {
+    let quoted = |text: &str, prop: &str| {
+        let quote = match preferred_quote(root, prop) {
+            QuoteStyle::Double if text.contains(['"', '\\']) => QuoteStyle::Single,
+            q => q,
+        };
+        string_literal_styled(text, quote)
+    };
+    let mut parts = vec![format!("find={}", quoted(find, "find"))];
+    if let DropPlace::Set(m) = menu {
+        parts.push(format!("menu={}", quoted(m, "menu")));
+    }
+    if let (DropPlace::Set(p), Some(spec)) = (pos, field("modify", "pos")) {
+        let lit = pos_literal(root, None, spec, p);
+        parts.push(format!("pos={}", render_literal(root, spec, &lit, None)));
+    }
+    format!("modify({})", parts.join(" "))
+}
+
 /// Where a new entry goes relative to the selected entry (`at` is its start).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
@@ -944,5 +1386,82 @@ fn map_offset(byte: usize, edits: &[TextEdit]) -> usize {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(s: &str) -> DropPlace {
+        DropPlace::Set(s.into())
+    }
+
+    /// `placement_edits` on the first entry of `text`, applied.
+    fn placed(text: &str, menu: &DropPlace, pos: &DropPlace) -> String {
+        let root = Root::parse(text).0;
+        let start = root.entries().next().unwrap().syntax().text_range().start();
+        apply_edits(text, &placement_edits(&root, start, menu, pos)).unwrap()
+    }
+
+    #[test]
+    fn placement_sets_both_in_one_list() {
+        assert_eq!(
+            placed("item(title='a')", &set("Develop/git"), &set("2")),
+            "item(title='a' menu='Develop/git' pos=2)"
+        );
+        // An existing choice keeps its style; a number replaces it.
+        assert_eq!(
+            placed(
+                "item(pos=\"top\" menu=\"x\")",
+                &DropPlace::Keep,
+                &set("bottom")
+            ),
+            "item(pos=\"bottom\" menu=\"x\")"
+        );
+        assert_eq!(
+            placed("item(pos=pos.top)", &DropPlace::Keep, &set("bottom")),
+            "item(pos=pos.bottom)"
+        );
+    }
+
+    #[test]
+    fn overlapping_menu_and_pos_become_one_edit() {
+        // Removing the only property drops its `( … )`, where `pos=` would be added.
+        let text = "item(menu='x')\n";
+        let root = Root::parse(text).0;
+        let edits = placement_edits(&root, TextSize::new(0), &DropPlace::Remove, &set("top"));
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        assert_eq!(apply_edits(text, &edits).unwrap(), "item(pos=top)\n");
+    }
+
+    #[test]
+    fn new_rule_text() {
+        let root = Root::parse("modify(find=\"a\" menu=\"b\" pos=\"top\")\n").0;
+        assert_eq!(
+            new_modify_text(&root, "\"send to\"", &set("More"), &set("1")),
+            "modify(find='\"send to\"' menu=\"More\" pos=1)"
+        );
+        assert_eq!(
+            new_modify_text(&root, "\"x\"", &DropPlace::Remove, &set("bottom")),
+            "modify(find='\"x\"' pos=\"bottom\")"
+        );
+        let root = Root::parse("").0;
+        assert_eq!(
+            new_modify_text(&root, "\"x\"", &set("M"), &DropPlace::Keep),
+            "modify(find='\"x\"' menu='M')"
+        );
+    }
+
+    #[test]
+    fn diff_edit_is_minimal() {
+        let e = diff_edit("abcXdef", "abcYYdef").unwrap();
+        assert_eq!(u32::from(e.range.start()), 3);
+        assert_eq!(u32::from(e.range.end()), 4);
+        assert_eq!(e.insert, "YY");
+        assert_eq!(diff_edit("same", "same"), None);
+        // Never splits a character.
+        let e = diff_edit("aé", "aè").unwrap();
+        assert_eq!(apply_edits("aé", &[e]).unwrap(), "aè");
     }
 }

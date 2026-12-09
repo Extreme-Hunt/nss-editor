@@ -1,14 +1,21 @@
 //! The outline under the file tree: the whole project grouped by kind, or
 //! the active file. Clicking a row selects its entry; the selected entry's
 //! row is highlighted and its parents are opened when the selection changes.
+//!
+//! Rows are drag sources. While an entry is dragged, the upper half of a row means "before it",
+//! the lower half "after it", or for a menu "into it, at the end".
 
-use eframe::egui::{self, collapsing_header::CollapsingState};
+use eframe::egui::{self, Pos2, Sense, collapsing_header::CollapsingState};
+use nss_model::ast::entry_at;
 use nss_model::outline::{OutlineKind, OutlineNode};
 use nss_model::templates::NewEntry;
+use nss_model::{AstNode, Entry, Menu};
+use nss_preview::{Dragged, DropTarget, SourceRef};
+use nss_syntax::SyntaxKind;
 
-use crate::app::{App, OutlineMode, Selection};
+use crate::app::{App, DragPayload, OutlineMode, Selection};
 use crate::preview_state::PreviewState;
-use crate::ui::{RowAction, add_menu, row_menu};
+use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, row_menu};
 
 struct Rows<'a> {
     preview: &'a PreviewState,
@@ -20,6 +27,25 @@ struct Rows<'a> {
     right_clicked: Option<Selection>,
     /// A choice in a row's right-click menu, with the row's entry.
     action: Option<(Selection, RowAction)>,
+    /// The pointer, while an entry is dragged.
+    drag_pointer: Option<Pos2>,
+    /// The drop slot under the pointer.
+    slot: Option<Slot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotPlace {
+    Before,
+    After,
+    /// Into a menu, at the end.
+    Into,
+}
+
+/// A drop slot next to (or in) a row's entry.
+struct Slot {
+    row: Selection,
+    place: SlotPlace,
+    mark: DropMark,
 }
 
 fn is_selected(n: &OutlineNode, sel: Option<&Selection>) -> bool {
@@ -34,6 +60,7 @@ fn contains(nodes: &[OutlineNode], sel: Option<&Selection>) -> bool {
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let sel = app.selection.clone();
+    let payload = drag_payload(ui.ctx());
     let mut rows = Rows {
         preview: &app.preview,
         sel: sel.as_ref(),
@@ -41,6 +68,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         clicked: None,
         right_clicked: None,
         action: None,
+        drag_pointer: payload.as_ref().and_then(|_| ui.ctx().pointer_latest_pos()),
+        slot: None,
     };
     let mut add: Option<NewEntry> = None;
     app.revealed = sel.clone();
@@ -97,7 +126,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
         },
     );
-    let (clicked, right_clicked, action) = (rows.clicked, rows.right_clicked, rows.action);
+    let (clicked, right_clicked, action, slot) =
+        (rows.clicked, rows.right_clicked, rows.action, rows.slot);
     if let Some(sel) = clicked {
         app.select(sel);
     }
@@ -110,6 +140,42 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(kind) = add {
         app.add_entry(kind);
     }
+    if let (Some(payload), Some(slot)) = (payload, slot)
+        && let Some(target) = drop_target(app, &slot.row, slot.place)
+    {
+        drop_feedback(app, ui, &payload, target, slot.mark);
+    }
+}
+
+/// The outline slot as `move_entry` counts it, from the parse the outline was made from.
+fn drop_target(app: &mut App, row: &Selection, place: SlotPlace) -> Option<DropTarget> {
+    let root = app.ws.as_mut()?.parsed(&row.file)?;
+    let entry =
+        entry_at(&root, row.range.start()).filter(|e| e.syntax().text_range() == row.range)?;
+    let (menu_start, index) = match (place, &entry) {
+        (SlotPlace::Into, Entry::Menu(m)) => (Some(row.range.start()), m.body().len()),
+        (SlotPlace::Into, _) => return None,
+        (SlotPlace::Before | SlotPlace::After, _) => {
+            let parent = entry.syntax().parent()?;
+            let (start, siblings) = match parent.kind() {
+                SyntaxKind::ROOT => (None, root.entries().collect::<Vec<_>>()),
+                SyntaxKind::MENU_BODY => {
+                    let m = Menu::cast(parent.parent()?)?;
+                    (Some(m.syntax().text_range().start()), m.body())
+                }
+                _ => return None,
+            };
+            let own = siblings
+                .iter()
+                .position(|e| e.syntax().text_range() == row.range)?;
+            (start, own + usize::from(place == SlotPlace::After))
+        }
+    };
+    Some(DropTarget::Source {
+        file: row.file.clone(),
+        menu_start,
+        index,
+    })
 }
 
 fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
@@ -156,7 +222,10 @@ Can't tell: {}",
             reasons.join("; ")
         );
     }
-    let response = ui.selectable_label(selected, label).on_hover_text(tip);
+    let response = ui
+        .selectable_label(selected, label)
+        .interact(Sense::drag())
+        .on_hover_text(tip);
     if selected && rows.reveal {
         response.scroll_to_me(Some(egui::Align::Center));
     }
@@ -164,6 +233,24 @@ Can't tell: {}",
         file: n.file.clone(),
         range: n.range,
     };
+    if response.drag_started() {
+        response.dnd_set_drag_payload(DragPayload {
+            dragged: Dragged::Entry(SourceRef {
+                file: n.file.clone(),
+                range: n.range,
+            }),
+            from_preview: false,
+        });
+    }
+    if let Some(p) = rows.drag_pointer {
+        rows.slot = slot_at(ui, &response.rect, p, n.kind == OutlineKind::Menu)
+            .map(|(place, mark)| Slot {
+                row: sel.clone(),
+                place,
+                mark,
+            })
+            .or(rows.slot.take());
+    }
     // A right-click acts on its own row, which becomes the selection.
     if response.clicked() {
         rows.clicked = Some(sel.clone());
@@ -176,4 +263,20 @@ Can't tell: {}",
             rows.action = Some((sel.clone(), action));
         }
     });
+}
+
+/// The slot of the row at `rect` under `p`: its band reaches halfway into the gaps around it.
+fn slot_at(ui: &egui::Ui, rect: &egui::Rect, p: Pos2, menu: bool) -> Option<(SlotPlace, DropMark)> {
+    let clip = ui.clip_rect();
+    let half_gap = ui.spacing().item_spacing.y / 2.0;
+    let (top, bottom) = (rect.top() - half_gap, rect.bottom() + half_gap);
+    if !clip.contains(p) || p.y < top || p.y >= bottom {
+        return None;
+    }
+    let x = clip.x_range();
+    Some(match (p.y >= rect.center().y, menu) {
+        (false, _) => (SlotPlace::Before, DropMark::Line { x, y: top }),
+        (true, false) => (SlotPlace::After, DropMark::Line { x, y: bottom }),
+        (true, true) => (SlotPlace::Into, DropMark::Into(*rect)),
+    })
 }

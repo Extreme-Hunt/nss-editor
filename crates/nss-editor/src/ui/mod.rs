@@ -17,8 +17,9 @@ use std::path::Path;
 use eframe::egui;
 
 use nss_model::templates::NewEntry;
+use nss_preview::DropTarget;
 
-use crate::app::{App, Pending, Placement, Selection};
+use crate::app::{App, DragPayload, Pending, Placement, Selection};
 
 /// What a row's right-click menu can ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +127,68 @@ impl App {
             RowAction::Add(kind, placement) => self.add_entry_at(kind, placement),
             RowAction::Delete => self.delete_selected(),
         }
+    }
+}
+
+/// Where a drop slot is drawn, in screen coordinates.
+pub(crate) enum DropMark {
+    /// An insertion line between rows.
+    Line { x: egui::Rangef, y: f32 },
+    /// Into this row (a menu, at the end).
+    Into(egui::Rect),
+}
+
+/// The drag payload, while one of ours is carried.
+pub(crate) fn drag_payload(ctx: &egui::Context) -> Option<std::sync::Arc<DragPayload>> {
+    egui::DragAndDrop::payload::<DragPayload>(ctx)
+}
+
+/// While `payload` is held over the slot `target`: the insertion mark and a tooltip saying what
+/// the drop will do (a refusal in red); on release, the drop.
+pub(crate) fn drop_feedback(
+    app: &mut App,
+    ui: &egui::Ui,
+    payload: &DragPayload,
+    target: DropTarget,
+    mark: DropMark,
+) {
+    let ctx = ui.ctx();
+    let hint = app.drop_hint(payload, &target);
+    let color = if hint.refused {
+        ui.visuals().error_fg_color
+    } else {
+        ui.visuals().selection.stroke.color
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("nss-drop-mark"),
+    ));
+    let stroke = egui::Stroke::new(2.0, color);
+    match mark {
+        DropMark::Line { x, y } => {
+            painter.hline(x, y, stroke);
+        }
+        DropMark::Into(r) => {
+            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Outside);
+        }
+    }
+    egui::Tooltip::always_open(
+        ctx.clone(),
+        ui.layer_id(),
+        egui::Id::unique("nss-drop-hint"),
+        egui::PopupAnchor::Pointer,
+    )
+    .show(|ui| {
+        if hint.refused {
+            ui.colored_label(color, &hint.text);
+        } else {
+            ui.label(&hint.text);
+        }
+    });
+    if ctx.input(|i| i.pointer.any_released())
+        && let Some(payload) = egui::DragAndDrop::take_payload::<DragPayload>(ctx)
+    {
+        app.apply_drop(&payload, &target);
     }
 }
 
