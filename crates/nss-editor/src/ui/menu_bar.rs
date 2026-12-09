@@ -119,9 +119,18 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
         && let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf())
     {
         ui.close();
+        // Copied from disk: asked before the open, which may leave the unsaved edits behind.
+        let unsaved = app.dirty_count() > 0;
         match copy_project(&root, &dir) {
-            Ok(_) => {
+            Ok(report) => {
                 let _ = app.open_project(&dir);
+                // After the open, which clears the note.
+                app.status_note = Some(report_note(
+                    "Copied",
+                    "to the new project",
+                    &report,
+                    unsaved,
+                ));
             }
             Err(e) => app.status_error = Some(format!("Could not copy the project: {e}")),
         }
@@ -172,17 +181,28 @@ fn export(
     let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf()) else {
         return;
     };
+    let unsaved = app.dirty_count() > 0;
     match run(&root) {
         Ok(report) => {
-            let mut note = format!("Exported {} files to a {what}", report.files.len());
-            if !report.skipped.is_empty() {
-                note.push_str(&format!(", {} skipped", report.skipped.len()));
-            }
-            if app.dirty_count() > 0 {
-                note.push_str(" (unsaved changes are not included)");
-            }
-            app.status_note = Some(note);
+            app.status_note = Some(report_note(
+                "Exported",
+                &format!("to a {what}"),
+                &report,
+                unsaved,
+            ));
         }
         Err(e) => app.status_error = Some(format!("Could not export: {e}")),
     }
+}
+
+/// The status note for a finished copy or export: what was done, what was left out.
+fn report_note(verb: &str, to: &str, report: &CopyReport, unsaved: bool) -> String {
+    let mut note = format!("{verb} {} files {to}", report.files.len());
+    if !report.skipped.is_empty() {
+        note.push_str(&format!(", {} skipped", report.skipped.len()));
+    }
+    if unsaved {
+        note.push_str(" (unsaved changes are not included)");
+    }
+    note
 }

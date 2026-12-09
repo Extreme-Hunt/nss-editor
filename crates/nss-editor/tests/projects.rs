@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use common::{can_symlink, copy_dir, harness, type_in_editor};
+use common::{can_symlink, copy_dir, harness};
 use eframe::egui::ViewportCommand;
+use egui_kittest::kittest::Queryable;
 use nss_editor::install::{FoundBy, Install};
 use nss_editor::projects::{copy_project, export_zip, new_project};
 use nss_editor::workspace::Workspace;
@@ -28,7 +29,7 @@ fn files_of(root: &Path) -> BTreeSet<String> {
     fn go(root: &Path, rel: &str, out: &mut BTreeSet<String>) {
         for e in std::fs::read_dir(root.join(rel)).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().into_owned();
-            if name == ".nss-editor" || name == ".git" {
+            if name == ".nss-editor" || name.eq_ignore_ascii_case(".git") {
                 continue;
             }
             let rel = if rel.is_empty() {
@@ -63,11 +64,27 @@ fn copy_of_linked_project_is_real() {
         src.path(),
         &src.path().join("imports").join("loop")
     ));
+    // A junction to the source's parent: it holds the whole project, so it is a cycle too.
+    assert!(common::make_junction(
+        src.path().parent().unwrap(),
+        &src.path().join("themes").join("up")
+    ));
+    let link = src.path().join("linked");
+    let before = (
+        std::fs::symlink_metadata(&link).unwrap().file_type(),
+        std::fs::read_link(&link).unwrap(),
+    );
     let dest = tempfile::tempdir().unwrap();
     let dest = dest.path().join("copy");
 
     let report = copy_project(src.path(), &dest).unwrap();
 
+    // The source's own junction is untouched.
+    let after = (
+        std::fs::symlink_metadata(&link).unwrap().file_type(),
+        std::fs::read_link(&link).unwrap(),
+    );
+    assert_eq!(before, after);
     assert_eq!(
         std::fs::read_to_string(dest.join("linked").join("extra.nss")).unwrap(),
         "// extra\n"
@@ -77,7 +94,14 @@ fn copy_of_linked_project_is_real() {
             .files
             .contains(&PathBuf::from("linked").join("extra.nss"))
     );
-    assert_eq!(report.skipped, vec![PathBuf::from("imports").join("loop")]);
+    assert_eq!(
+        report.skipped,
+        vec![
+            PathBuf::from("imports").join("loop"),
+            PathBuf::from("themes").join("up")
+        ]
+    );
+    assert!(!dest.join("themes").join("up").exists());
     assert!(!dest.join("imports").join("loop").exists());
     // Nothing in the copy leads back out: every folder resolves inside the copy.
     let dest_real = dest.canonicalize().unwrap();
@@ -193,11 +217,15 @@ fn copy_matches_the_source_tree() {
     let src = source();
     std::fs::create_dir_all(src.path().join(".git")).unwrap();
     std::fs::write(src.path().join(".git").join("HEAD"), "x").unwrap();
+    // Matched case-insensitively.
+    std::fs::create_dir_all(src.path().join(".GIT")).unwrap();
+    std::fs::write(src.path().join(".GIT").join("HEAD"), "x").unwrap();
     let dest = tempfile::tempdir().unwrap();
     // An existing empty folder is fine.
     copy_project(src.path(), dest.path()).unwrap();
     assert_eq!(files_of(dest.path()), files_of(src.path()));
     assert!(!dest.path().join(".git").exists());
+    assert!(!dest.path().join(".GIT").exists());
 }
 
 #[test]
@@ -232,23 +260,46 @@ fn title_marks_active_and_dirty() {
         found_by: FoundBy::Manual,
         config_override: Some(src.path().join("shell.nss")),
     }));
-    h.run();
+    let sent = titles_over(&mut h, 3);
+    assert_eq!(
+        sent.last().map(String::as_str),
+        Some(format!("NSS Editor — {name} (active)").as_str()),
+        "{sent:?}"
+    );
     assert_eq!(
         h.state().window_title(),
         format!("NSS Editor — {name} (active)")
     );
 
     common::open_develop(&mut h);
-    type_in_editor(&mut h, "x");
+    h.get_by_role(eframe::egui::accesskit::Role::MultilineTextInput)
+        .focus();
+    h.run();
+    h.get_by_role(eframe::egui::accesskit::Role::MultilineTextInput)
+        .type_text("x");
+    let sent = titles_over(&mut h, 4);
     assert_eq!(
-        h.state().window_title(),
-        format!("NSS Editor — {name} (active) •")
+        sent.last().map(String::as_str),
+        Some(format!("NSS Editor — {name} (active) •").as_str()),
+        "{sent:?}"
     );
     // Sent only when it changes: a settled frame sends none.
-    h.run();
-    assert!(
-        !common::sent_commands(&h)
-            .iter()
-            .any(|c| matches!(c, ViewportCommand::Title(_)))
-    );
+    assert!(titles_over(&mut h, 2).is_empty());
+}
+
+/// Steps `n` frames and returns every title the app sent to the window meanwhile.
+fn titles_over(h: &mut common::H, n: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for _ in 0..n {
+        h.step();
+        out.extend(
+            common::sent_commands(h)
+                .into_iter()
+                .filter_map(|c| match c {
+                    ViewportCommand::Title(t) => Some(t),
+                    _ => None,
+                }),
+        );
+    }
+    out
 }

@@ -39,7 +39,7 @@ fn invalid(msg: impl Into<String>) -> io::Error {
 
 /// The title for the window: the project folder's name, `(active)` when Shell loads this
 /// project, `•` when a file has unsaved changes.
-pub fn window_title(root: Option<&Path>, active: Option<&Path>, dirty: bool) -> String {
+pub fn window_title(root: Option<&Path>, active: bool, dirty: bool) -> String {
     let Some(root) = root else {
         return "NSS Editor".to_string();
     };
@@ -48,7 +48,7 @@ pub fn window_title(root: Option<&Path>, active: Option<&Path>, dirty: bool) -> 
         |n| n.to_string_lossy().into_owned(),
     );
     let mut title = format!("NSS Editor — {name}");
-    if active.is_some_and(|a| same_folder(a, root)) {
+    if active {
         title.push_str(" (active)");
     }
     if dirty {
@@ -193,7 +193,7 @@ fn walk(
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name();
-        if SKIPPED_NAMES.iter().any(|s| name == *s) {
+        if SKIPPED_NAMES.iter().any(|s| name.eq_ignore_ascii_case(s)) {
             continue;
         }
         let rel = rel.join(&name);
@@ -208,8 +208,9 @@ fn walk(
                 out.report.skipped.push(rel);
                 continue;
             };
-            // A folder that resolves to one we are already inside is a cycle.
-            if !ancestors.insert(real.clone()) {
+            // A folder that resolves to one we are already inside is a cycle, and so is one
+            // that holds the whole project (a link to a parent of it).
+            if root.starts_with(&real) || !ancestors.insert(real.clone()) {
                 out.report.skipped.push(rel);
                 continue;
             }

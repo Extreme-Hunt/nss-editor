@@ -24,7 +24,7 @@ use crate::icons::IconCache;
 use crate::install::{Install, active_project};
 use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
-use crate::projects::window_title;
+use crate::projects::{same_folder, window_title};
 use crate::ui;
 use crate::watcher::{Watcher, watch_dirs};
 use crate::workspace::{REFRESH_DELAY, Workspace};
@@ -146,6 +146,8 @@ pub struct App {
     pub(crate) status_note: Option<String>,
     /// The title last sent to the window (it is sent only when it changes).
     sent_title: String,
+    /// Shell loads the open project (see `refresh_active`).
+    root_is_active: bool,
     pub(crate) preview: PreviewState,
     /// What the preview's evaluation asks about the machine.
     pub(crate) system: Box<dyn System>,
@@ -211,6 +213,7 @@ impl App {
             save_error: None,
             status_note: None,
             sent_title: String::new(),
+            root_is_active: false,
             preview: PreviewState::new(None),
             system,
             real_system,
@@ -228,20 +231,30 @@ impl App {
     /// Sets the detected Shell install (the caller detects it; see `install::detect`).
     pub fn with_install(mut self, install: Option<Install>) -> App {
         self.install = install;
+        self.refresh_active();
         self
     }
 
     /// Replaces the detected Shell install (e.g. after the user picks another).
     pub fn set_install(&mut self, install: Option<Install>) {
         self.install = install;
+        self.refresh_active();
+    }
+
+    /// Recomputes whether Shell loads the open project. This reads the install's link, so it
+    /// runs when the install or project changes (and after an Apply), not every frame.
+    pub fn refresh_active(&mut self) {
+        self.root_is_active = match (&self.ws, self.install.as_ref().and_then(active_project)) {
+            (Some(ws), Some(active)) => same_folder(&active, ws.root()),
+            _ => false,
+        };
     }
 
     /// The window title: project, `(active)` when Shell loads it, `•` when unsaved.
     pub fn window_title(&self) -> String {
-        let active = self.install.as_ref().and_then(active_project);
         window_title(
             self.ws.as_ref().map(Workspace::root),
-            active.as_deref(),
+            self.root_is_active,
             self.dirty_count() > 0,
         )
     }
@@ -288,6 +301,7 @@ impl App {
         self.icons.clear();
         self.status_note = None;
         self.ws = Some(ws);
+        self.refresh_active();
         self.watcher = None;
         self.watched.clear();
         self.tabs.clear();
