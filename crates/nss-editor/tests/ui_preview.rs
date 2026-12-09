@@ -523,3 +523,15 @@ fn stale_file_rows_do_not_select() {
         "{status}"
     );
 }
+
+/// Ticking Shift on the taskbar shows the config's Shift-only entries.
+#[test]
+fn shift_shows_shift_only_entries() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("Taskbar");
+    harness.run();
+    assert!(!in_preview(&harness, "Exit Explorer"));
+    harness.get_by_label("Shift").click();
+    harness.run();
+    assert!(in_preview(&harness, "Exit Explorer"));
+}

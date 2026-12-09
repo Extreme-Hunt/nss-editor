@@ -3,6 +3,7 @@
 # `title` overrides them. `sub` entries without an id in ids.toml become title-only entries.
 # A table or row may carry `builds = "22000.."`, `"..21999"` or `"a..b"` (inclusive): it then
 # applies only to scenarios whose `windows_build` is in that range.
+# `extended = true` marks a Shift-only row (Windows hides it until Shift is held).
 # The first table whose keys intersect the target's type names, and whose range holds the
 # scenario's build, wins.
 
@@ -23,7 +24,8 @@ item = [
   { sep = true },
   { id = "cut" },
   { id = "copy" },
-  { id = "copy_as_path" },
+  { id = "copy_as_path", builds = "..21999", extended = true },
+  { id = "copy_as_path", builds = "22000.." },
   { sep = true },
   { id = "create_shortcut" },
   { id = "delete" },
@@ -35,7 +37,7 @@ item = [
   { id = "set_as_desktop_background" },
   { id = "rotate_left" },
   { id = "rotate_right" },
-  { id = "open_powershell_window_here" },
+  { id = "open_powershell_window_here", extended = true },
 ]
 
 [[menu]]
@@ -54,7 +56,8 @@ item = [
   { sep = true },
   { id = "cut" },
   { id = "copy" },
-  { id = "copy_as_path" },
+  { id = "copy_as_path", builds = "..21999", extended = true },
+  { id = "copy_as_path", builds = "22000.." },
   { sep = true },
   { id = "create_shortcut" },
   { id = "delete" },

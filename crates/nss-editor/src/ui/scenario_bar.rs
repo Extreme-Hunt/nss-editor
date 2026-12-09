@@ -63,6 +63,18 @@ fn resize_paths(paths: &mut Vec<String>, count: usize) {
     }
 }
 
+/// The builds the "Windows" control offers: 22H2 and 23H2.
+const WINDOWS_10: u32 = 19045;
+const WINDOWS_11: u32 = 22631;
+
+fn windows_name(build: u32) -> String {
+    match build {
+        WINDOWS_10 => "Windows 10".into(),
+        WINDOWS_11 => "Windows 11".into(),
+        n => format!("Build {n}"),
+    }
+}
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let root = app.ws.as_ref().map(|ws| ws.root().to_path_buf());
     let p = &mut app.preview;
@@ -133,6 +145,23 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.checkbox(&mut sc.keys.ctrl, "Ctrl");
             ui.checkbox(&mut sc.keys.alt, "Alt");
             ui.checkbox(&mut sc.keys.win, "Win");
+            ui.checkbox(&mut sc.keys.lbutton, "Left button");
+            ui.checkbox(&mut sc.keys.rbutton, "Right button");
+            let label = ui.label("Windows");
+            egui::ComboBox::from_id_salt("nss_scenario_windows")
+                .selected_text(windows_name(sc.windows_build))
+                .show_ui(ui, |ui| {
+                    // A saved scenario may carry another build: keep it selectable.
+                    let mut builds = vec![WINDOWS_10, WINDOWS_11];
+                    if !builds.contains(&sc.windows_build) {
+                        builds.push(sc.windows_build);
+                    }
+                    for b in builds {
+                        ui.selectable_value(&mut sc.windows_build, b, windows_name(b));
+                    }
+                })
+                .response
+                .labelled_by(label.id);
             let mode = if sc.dark { "Dark" } else { "Light" };
             if ui
                 .button(mode)
@@ -182,7 +211,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::resize_paths;
+    use super::{resize_paths, windows_name};
+
+    #[test]
+    fn windows_control_names() {
+        assert_eq!(windows_name(19045), "Windows 10");
+        assert_eq!(windows_name(22631), "Windows 11");
+        assert_eq!(windows_name(22000), "Build 22000");
+    }
 
     #[test]
     fn extra_paths_are_named_after_the_first() {

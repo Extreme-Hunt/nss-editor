@@ -1652,7 +1652,12 @@ pub fn build_menu_with_budget(
     let (image_decls, global_decls) = b.globals(&flat);
     let decls = nest(&mut flat.into_iter().peekable(), 0);
 
-    let items = lookup(&env.scenario.target, env.scenario.windows_build).unwrap_or_else(|| {
+    let items = lookup(
+        &env.scenario.target,
+        env.scenario.windows_build,
+        env.scenario.keys.shift,
+    )
+    .unwrap_or_else(|| {
         b.notes.push(format!(
             "no Windows items are known for target {}",
             target_label(env.scenario.target)

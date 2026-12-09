@@ -33,6 +33,9 @@ struct Row {
     builds: Option<String>,
     #[serde(default)]
     sep: bool,
+    /// Windows shows the row only while Shift is held ("extended" verbs).
+    #[serde(default)]
+    extended: bool,
     #[serde(default)]
     sub: Vec<String>,
 }
@@ -78,7 +81,14 @@ impl Builds {
 struct SysMenu {
     keys: Vec<String>,
     builds: Builds,
-    items: Vec<(Builds, SysItem)>,
+    items: Vec<TableRow>,
+}
+
+/// A row with the builds it applies to and whether it needs Shift.
+struct TableRow {
+    builds: Builds,
+    extended: bool,
+    item: SysItem,
 }
 
 static TABLE: OnceLock<Vec<SysMenu>> = OnceLock::new();
@@ -106,7 +116,8 @@ fn build(id: &str, title: Option<String>, sub: Vec<SysItem>) -> SysItem {
     }
 }
 
-fn convert(row: Row) -> Result<(Builds, SysItem), String> {
+fn convert(row: Row) -> Result<TableRow, String> {
+    let extended = row.extended;
     let builds = Builds::parse(row.builds.as_deref())?;
     if row.sep {
         let sep = SysItem {
@@ -116,7 +127,11 @@ fn convert(row: Row) -> Result<(Builds, SysItem), String> {
             sep: true,
             sub: Vec::new(),
         };
-        return Ok((builds, sep));
+        return Ok(TableRow {
+            builds,
+            extended,
+            item: sep,
+        });
     }
     let id = row
         .id
@@ -139,7 +154,11 @@ fn convert(row: Row) -> Result<(Builds, SysItem), String> {
             }
         })
         .collect();
-    Ok((builds, build(&id, row.title, sub)))
+    Ok(TableRow {
+        builds,
+        extended,
+        item: build(&id, row.title, sub),
+    })
 }
 
 fn parse_table(text: &str) -> Result<Vec<SysMenu>, String> {
@@ -164,8 +183,9 @@ fn table() -> &'static [SysMenu] {
 
 /// The Windows items for a target on a Windows build: the first table whose keys intersect the
 /// target's type names and whose range holds the build, with its rows for that build. `None`
-/// when no table is known; an empty list when Windows shows no items there.
-pub(crate) fn lookup(target: &Target, windows_build: u32) -> Option<Vec<SysItem>> {
+/// when no table is known; an empty list when Windows shows no items there. Rows marked
+/// `extended` appear only with `shift`.
+pub(crate) fn lookup(target: &Target, windows_build: u32, shift: bool) -> Option<Vec<SysItem>> {
     let names = target.type_names();
     table()
         .iter()
@@ -175,15 +195,16 @@ pub(crate) fn lookup(target: &Target, windows_build: u32) -> Option<Vec<SysItem>
         .map(|m| {
             m.items
                 .iter()
-                .filter(|(b, _)| b.contains(windows_build))
-                .map(|(_, i)| i.clone())
+                .filter(|r| r.builds.contains(windows_build) && (shift || !r.extended))
+                .map(|r| r.item.clone())
                 .collect()
         })
 }
 
-/// The Windows items for a target on a Windows build (see `data/system-items.toml`).
+/// The Windows items for a target on a Windows build (see `data/system-items.toml`), as shown
+/// without Shift.
 pub fn system_items(target: &Target, windows_build: u32) -> Vec<SysItem> {
-    lookup(target, windows_build).unwrap_or_default()
+    lookup(target, windows_build, false).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -212,8 +233,41 @@ mod tests {
         let text = "[[menu]]\ntarget = [\"file\"]\n\
                     item = [{ id = \"open\" }, { id = \"edit\", builds = \"22000..\" }]\n";
         let t = parse_table(text).unwrap();
-        let kept = |build| t[0].items.iter().filter(|(b, _)| b.contains(build)).count();
+        let kept = |build| {
+            t[0].items
+                .iter()
+                .filter(|r| r.builds.contains(build))
+                .count()
+        };
         assert_eq!((kept(19045), kept(22631)), (1, 2));
+    }
+
+    fn ids(items: Vec<SysItem>) -> Vec<String> {
+        items.into_iter().filter_map(|i| i.id).collect()
+    }
+
+    #[test]
+    fn shift_adds_extended_verbs() {
+        let has = |build, shift, id: &str| {
+            ids(lookup(&Target::File, build, shift).unwrap()).contains(&id.to_string())
+        };
+        // Windows 10: Copy as path and the PowerShell verb need Shift.
+        assert!(!has(19045, false, "copy_as_path") && has(19045, true, "copy_as_path"));
+        assert!(!has(19045, false, "open_powershell_window_here"));
+        assert!(has(19045, true, "open_powershell_window_here"));
+        // Windows 11 shows Copy as path always, once.
+        assert!(has(22631, false, "copy_as_path"));
+        let n = |shift| {
+            ids(lookup(&Target::File, 22631, shift).unwrap())
+                .iter()
+                .filter(|i| *i == "copy_as_path")
+                .count()
+        };
+        assert_eq!((n(false), n(true)), (1, 1));
+        assert_eq!(
+            ids(system_items(&Target::File, 19045)),
+            ids(lookup(&Target::File, 19045, false).unwrap())
+        );
     }
 
     #[test]

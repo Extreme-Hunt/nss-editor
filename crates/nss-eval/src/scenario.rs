@@ -67,7 +67,9 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The keys and mouse buttons held when the menu opened. A right click opened it, so
+/// `rbutton` is on unless said otherwise (old saved scenarios have no such field).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Keys {
     pub shift: bool,
@@ -76,6 +78,19 @@ pub struct Keys {
     pub win: bool,
     pub lbutton: bool,
     pub rbutton: bool,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Keys {
+            shift: false,
+            ctrl: false,
+            alt: false,
+            win: false,
+            lbutton: false,
+            rbutton: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

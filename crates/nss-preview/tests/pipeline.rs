@@ -385,11 +385,21 @@ fn user_file_scenario() {
         titles(&menu("Pin/Unpin").children),
         ["Pin to taskbar", "Pin to Start"]
     );
-    // modify.nss: open_powershell_window_here goes to Terminal, bottom; terminal.nss gates
-    // Windows Terminal on package.exists, which the empty FakeSystem answers false.
+    // terminal.nss gates Windows Terminal on package.exists, which the empty FakeSystem answers
+    // false. "Open PowerShell window here" is Shift-only, so it is not there yet ...
     let terminal = titles(&menu("Terminal").children);
-    assert_eq!(terminal.last(), Some(&"Open PowerShell window here"));
     assert!(!terminal.contains(&"Windows Terminal"));
+    assert!(!terminal.contains(&"Open PowerShell window here"));
+    // ... and with Shift (Windows 10, where the verb is a Shift-only one) modify.nss moves it to
+    // Terminal, bottom.
+    let mut shifted = scenario("File");
+    shifted.keys.shift = true;
+    let ts = build_with(&project, &shifted);
+    let terminal = ts.root.iter().find(|n| n.title == "Terminal").unwrap();
+    assert_eq!(
+        titles(&terminal.children).last(),
+        Some(&"Open PowerShell window here")
+    );
     // modify.nss: where=this.id==id.copy_as_path menu="file manage".
     assert!(titles(&menu("File manage").children).contains(&"Copy as path"));
     // develop.nss: nested menus keep their separators and order.

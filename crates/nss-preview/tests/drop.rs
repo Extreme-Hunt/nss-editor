@@ -17,10 +17,12 @@ const GREY: Rgba = Rgba {
 
 /// `None` is no wall-clock budget, so results never depend on how fast the machine is.
 fn build(project: &Project) -> MenuTree {
-    let sc = builtin_scenarios()
+    let mut sc = builtin_scenarios()
         .into_iter()
         .find(|s| s.name == "File")
         .unwrap();
+    // Shift shows "Open PowerShell window here", which modify.nss moves into Terminal.
+    sc.keys.shift = true;
     let system = FakeSystem::new().with_folder("bin", r"C:\Windows\System32");
     let env = PreviewEnv {
         scenario: &sc,

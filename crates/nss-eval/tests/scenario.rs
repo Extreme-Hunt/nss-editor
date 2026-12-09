@@ -1,6 +1,6 @@
 use nss_eval::{
-    BackOf, DriveKind, Evaluator, NoSystem, Outcome, Rgba, Scenario, ScenarioCtx, Target, ThisItem,
-    Value, builtin_scenarios, id_info,
+    BackOf, DriveKind, Evaluator, Keys, NoSystem, Outcome, Rgba, Scenario, ScenarioCtx, Target,
+    ThisItem, Value, builtin_scenarios, id_info, load_scenarios,
 };
 use nss_model::{AstNode, PropValue, Property, Root};
 use nss_syntax::SyntaxKind;
@@ -581,4 +581,22 @@ fn two_dirs_are_multi_unique() {
     let mut sc = scenario("Folder");
     sc.paths = vec![r"C:\a".into(), r"C:\b".into()];
     assert_eq!(eval_with(&sc, None, "sel.mode").value, s("multi_unique"));
+}
+
+#[test]
+fn scenario_without_new_fields_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let nss = dir.path().join(".nss-editor");
+    std::fs::create_dir_all(&nss).unwrap();
+    std::fs::write(
+        nss.join("scenarios.toml"),
+        "[[scenario]]\nname = \"Old\"\nkeys = { shift = true }\nwindows_build = 22000\n",
+    )
+    .unwrap();
+    let (list, err) = load_scenarios(dir.path());
+    assert_eq!(err, None);
+    let old = list.iter().find(|s| s.name == "Old").unwrap();
+    assert!(old.keys.shift && !old.keys.lbutton && old.keys.rbutton);
+    assert_eq!(old.windows_build, 22000);
+    assert!(Keys::default().rbutton && !Keys::default().lbutton);
 }
