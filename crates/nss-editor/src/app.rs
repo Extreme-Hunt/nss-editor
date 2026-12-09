@@ -27,6 +27,7 @@ use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
 use crate::projects::{same_folder, window_title};
 use crate::ui;
+use crate::ui::gutter::GutterCache;
 use crate::watcher::{Watcher, watch_dirs};
 use crate::workspace::{REFRESH_DELAY, Workspace};
 
@@ -159,6 +160,7 @@ pub struct App {
     /// The main window's raw handle (HWND), the owner of the UAC prompt; None in tests.
     pub(crate) owner_window: Option<isize>,
     pub(crate) highlighter: Highlighter,
+    pub(crate) gutter: GutterCache,
     pub(crate) panels: Panels,
     /// The last error, shown in the status bar.
     pub(crate) status_error: Option<String>,
@@ -240,6 +242,7 @@ impl App {
             detector: Box::new(|_| None),
             owner_window: None,
             highlighter: Highlighter::default(),
+            gutter: GutterCache::default(),
             panels: Panels {
                 left: true,
                 right: true,

@@ -10,10 +10,14 @@ use nss_model::edit::diff_edit;
 use nss_model::edit_entries::newline_style;
 use rowan::{TextRange, TextSize};
 
-use crate::app::App;
+use crate::app::{App, Selection};
 use crate::document::{EditKind, keep_crlf};
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
+use crate::ui::gutter::{self, Behind};
 use crate::ui::problems::describe;
+
+/// Space between the text and the editor area's edges.
+const TEXT_PADDING: f32 = 4.0;
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let Some(path) = app.active.clone() else {
@@ -33,6 +37,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     };
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let id = egui::Id::unique(("nss_editor", &path));
+    // The gutter on the left, the text to its right.
+    let line_count = app.gutter.line_starts(&path, doc).len();
+    let area = ui.available_rect_before_wrap();
+    let gutter_rect = egui::Rect::from_x_y_ranges(
+        area.min.x..=area.min.x + gutter::width(ui, &font, line_count),
+        area.y_range(),
+    );
+    let text_rect = area.with_min_x(gutter_rect.max.x);
 
     // A requested cursor move (e.g. from the outline) for this file. Not in a
     // frame with a click: egui takes focus away from the editor on a click
@@ -84,27 +96,36 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         job.wrap.max_width = f32::INFINITY;
         ui.ctx().fonts_mut(|f| f.layout_job(job))
     };
-    let output = egui::ScrollArea::both()
-        .id_salt(("nss_editor_scroll", &path))
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            let output = ui.name_inputs("Editor", |ui| {
-                egui::TextEdit::multiline(&mut buf)
-                    .id(id)
-                    .code_editor()
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(40)
-                    .layouter(&mut layouter)
-                    .show(ui)
-            });
-            if let Some(cursor) = jump {
-                let rect = output.galley.pos_from_cursor(cursor);
-                ui.scroll_to_rect(
-                    rect.translate(output.galley_pos.to_vec2()),
-                    Some(egui::Align::Center),
-                );
-            }
-            output
+    let text_ui = egui::UiBuilder::new().max_rect(text_rect);
+    let (output, behind) = ui
+        .scope_builder(text_ui, |ui| {
+            egui::ScrollArea::both()
+                .id_salt(("nss_editor_scroll", &path))
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let behind = Behind::reserve(ui);
+                    let output = ui.name_inputs("Editor", |ui| {
+                        egui::TextEdit::multiline(&mut buf)
+                            .id(id)
+                            .code_editor()
+                            .frame(egui::Frame::NONE.inner_margin(TEXT_PADDING))
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(40)
+                            .layouter(&mut layouter)
+                            .show(ui)
+                    });
+                    if let Some(cursor) = jump {
+                        let rect = output.galley.pos_from_cursor(cursor);
+                        ui.scroll_to_rect(
+                            rect.translate(output.galley_pos.to_vec2()),
+                            Some(egui::Align::Center),
+                        );
+                    }
+                    // Scrolling goes half a page past the last line.
+                    ui.add_space(behind.viewport.height() / 2.0);
+                    (output, behind)
+                })
+                .inner
         })
         .inner;
 
@@ -192,6 +213,27 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         }
         // The caret is already in the new text; the selection moves with its entry.
         app.follow_edits(&path, &edits, false);
+    }
+
+    let frame = gutter::Frame {
+        path: &path,
+        galley: &output.galley,
+        galley_pos: output.galley_pos,
+        caret: caret.map(|r| r.primary),
+        caret_byte: app.caret_byte(),
+        gutter: gutter_rect,
+        theme: &theme,
+        font: &font,
+    };
+    let Some(ws) = app.ws.as_mut() else { return };
+    let Some(doc) = ws.doc(&path) else { return };
+    let markers = gutter::markers(ws.diagnostics(), &path, app.gutter.line_starts(&path, doc));
+    let Some(doc) = ws.doc_mut(&path) else { return };
+    if let Some(range) = gutter::paint(&mut app.gutter, doc, &markers, &behind, ui, &frame) {
+        app.select_text(Selection {
+            file: path.clone(),
+            range,
+        });
     }
 }
 

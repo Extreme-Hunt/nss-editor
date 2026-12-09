@@ -165,6 +165,15 @@ pub struct HighlightTheme {
     pub underline_error: Color32,
     pub underline_warning: Color32,
     pub underline_info: Color32,
+    /// Gutter line numbers, and the current line's.
+    pub line_number: Color32,
+    pub line_number_current: Color32,
+    pub gutter_divider: Color32,
+    /// The band behind the caret's line.
+    pub current_line: Color32,
+    /// The box behind a bracket and its match at the caret.
+    pub bracket_match: Color32,
+    pub bracket_match_stroke: Color32,
 }
 
 impl HighlightTheme {
@@ -185,6 +194,12 @@ impl HighlightTheme {
             underline_error: Color32::from_rgb(244, 71, 71),
             underline_warning: Color32::from_rgb(230, 170, 40),
             underline_info: Color32::from_rgb(80, 150, 240),
+            line_number: Color32::from_rgb(110, 118, 129),
+            line_number_current: Color32::from_rgb(204, 204, 204),
+            gutter_divider: Color32::from_rgb(60, 60, 60),
+            current_line: Color32::from_white_alpha(10),
+            bracket_match: Color32::from_white_alpha(20),
+            bracket_match_stroke: Color32::from_rgb(120, 120, 120),
         }
     }
 
@@ -205,6 +220,12 @@ impl HighlightTheme {
             underline_error: Color32::from_rgb(205, 49, 49),
             underline_warning: Color32::from_rgb(190, 120, 0),
             underline_info: Color32::from_rgb(30, 110, 220),
+            line_number: Color32::from_rgb(150, 150, 150),
+            line_number_current: Color32::from_rgb(30, 30, 30),
+            gutter_divider: Color32::from_rgb(220, 220, 220),
+            current_line: Color32::from_black_alpha(10),
+            bracket_match: Color32::from_black_alpha(18),
+            bracket_match_stroke: Color32::from_rgb(170, 170, 170),
         }
     }
 

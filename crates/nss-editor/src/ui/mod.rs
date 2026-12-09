@@ -5,6 +5,7 @@ pub(crate) mod backdrop;
 pub(crate) mod conflict;
 pub(crate) mod editor;
 pub(crate) mod file_tree;
+pub(crate) mod gutter;
 pub(crate) mod image_picker;
 pub(crate) mod inspector;
 pub(crate) mod install_folder;
