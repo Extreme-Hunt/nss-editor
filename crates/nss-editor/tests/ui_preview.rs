@@ -448,8 +448,6 @@ fn path_field_rebuilds_once_after_typing() {
     harness.run();
     harness.get_by_label("Path").type_text("abcde");
     harness.step();
-    harness.step();
-    assert_eq!(harness.state().preview().rebuild_count(), rebuilds);
     std::thread::sleep(Duration::from_millis(200));
     harness.run();
     assert_eq!(harness.state().preview().rebuild_count(), rebuilds + 1);

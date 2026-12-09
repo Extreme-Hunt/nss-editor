@@ -22,6 +22,7 @@ use crate::workspace::{Workspace, norm};
 pub const DEFAULT_SHOW_DELAY: Duration = Duration::from_millis(200);
 /// `settings.showdelay`'s schema range, in milliseconds.
 const MAX_SHOW_DELAY_MS: f64 = 4000.0;
+
 pub struct PreviewState {
     pub scenarios: Vec<Scenario>,
     pub current: usize,
