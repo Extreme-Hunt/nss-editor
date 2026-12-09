@@ -1,0 +1,441 @@
+//! The theme and settings forms: every key with its widget, the source that sets it and the
+//! sources it overrides. Edits go to the winning source (or, for a new key, the target file) as
+//! minimal text edits with one undo step; looking never edits.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::*;
+use eframe::egui;
+use eframe::egui::accesskit::Toggled;
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Selection;
+use nss_model::keys::key_fields;
+use nss_model::outline::OutlineNode;
+use nss_model::project::SourceFile;
+
+fn text_of(harness: &H, path: &Path) -> String {
+    harness
+        .state()
+        .workspace()
+        .unwrap()
+        .doc(path)
+        .unwrap()
+        .text()
+        .to_string()
+}
+
+fn theme_file(td: &tempfile::TempDir) -> PathBuf {
+    td.path().join("imports").join("theme.nss")
+}
+
+fn macchiato(td: &tempfile::TempDir) -> PathBuf {
+    td.path()
+        .join("themes")
+        .join("catppuccin-macchiato-blue.nss")
+}
+
+fn file_scenario(harness: &mut H) {
+    harness.state_mut().set_scenario("File");
+    harness.run();
+}
+
+/// Waits out the workspace refresh (and the preview rebuild after it).
+fn settle(harness: &mut H) {
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run();
+}
+
+/// Opens the form of `entry` ("Theme" or "Settings") from the View menu.
+fn open_form(harness: &mut H, entry: &str) {
+    harness.get_by_label("View").click();
+    harness.run();
+    harness.get_by_label(entry).click();
+    harness.run();
+}
+
+/// Scrolls the control `label` of the key row `row` into view, then clicks it.
+fn click_in_row(harness: &mut H, row: &str, label: &str) {
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label(label)
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label(label)
+        .click();
+    harness.run();
+}
+
+fn type_in_row(harness: &mut H, row: &str, field: &str, text: &str) {
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label(field)
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label(field)
+        .focus();
+    harness.run();
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(row)
+        .get_by_label(field)
+        .type_text(text);
+    harness.run();
+}
+
+fn all_nodes(nodes: &[OutlineNode], out: &mut Vec<OutlineNode>) {
+    for n in nodes {
+        out.push(n.clone());
+        all_nodes(&n.children, out);
+    }
+}
+
+/// Clicks every closed group header of the `section` form open. A group is open when its first
+/// key's row is drawn.
+fn expand_every_group(harness: &mut H, section: &str) {
+    let mut groups: Vec<(&str, &str)> = Vec::new();
+    for f in key_fields(section) {
+        if !groups.iter().any(|(g, _)| *g == f.group) {
+            groups.push((f.group, f.key));
+        }
+    }
+    for (group, first) in groups {
+        let scope = format!("{group} group");
+        if harness
+            .get_by_label("Inspector")
+            .query_by_label(first)
+            .is_none()
+        {
+            harness
+                .get_by_label("Inspector")
+                .get_by_label(&scope)
+                .get_by_label(group)
+                .scroll_to_me();
+            harness.run();
+            harness
+                .get_by_label("Inspector")
+                .get_by_label(&scope)
+                .get_by_label(group)
+                .click();
+            harness.run();
+        }
+        assert!(
+            harness
+                .get_by_label("Inspector")
+                .query_by_label(first)
+                .is_some(),
+            "{group}"
+        );
+    }
+}
+
+fn assert_untouched(harness: &H) {
+    let ws = harness.state().workspace().unwrap();
+    for path in ws.files() {
+        let doc = ws.doc(path).unwrap();
+        let disk = SourceFile::load(path).unwrap().text;
+        assert_eq!(doc.text(), disk, "{}", path.display());
+        assert!(!doc.is_dirty(), "{}", path.display());
+        assert!(!doc.can_undo(), "{}", path.display());
+    }
+}
+
+#[test]
+fn inspecting_theme_never_edits() {
+    let (_td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    // Settings first: the theme form has a "View" row, which the menu's name would collide with.
+    open_form(&mut harness, "Settings");
+    expand_every_group(&mut harness, "settings");
+    open_form(&mut harness, "Theme");
+    expand_every_group(&mut harness, "theme");
+    let outline = harness.state().workspace().unwrap().outline().clone();
+    let mut nodes = Vec::new();
+    all_nodes(&outline.theme, &mut nodes);
+    all_nodes(&outline.settings, &mut nodes);
+    assert!(nodes.len() > 20, "{}", nodes.len());
+    for n in nodes {
+        harness.state_mut().select(Selection {
+            file: n.file.clone(),
+            range: n.range,
+        });
+        harness.run();
+        // The section's form, not the read-only grid.
+        assert!(
+            harness
+                .get_by_label("Inspector")
+                .query_by_label("New keys go to:")
+                .is_some(),
+            "{}",
+            n.label
+        );
+    }
+    assert_untouched(&harness);
+}
+
+#[test]
+fn edits_the_winning_source() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    let inspector = harness.get_by_label("Inspector");
+    let row = inspector.get_by_label("background.opacity");
+    assert_eq!(
+        row.get_by_label("ƒx").accesskit_node().toggled(),
+        Some(Toggled::True)
+    );
+    assert_eq!(
+        row.get_by_label("background.opacity value")
+            .value()
+            .as_deref(),
+        Some("sys.is11 ? default : 65")
+    );
+    assert!(row.query_by_label("imports/theme.nss:6").is_some());
+    assert!(row.query_by_label("overrides").is_some());
+    assert!(
+        row.query_by_label("themes/catppuccin-macchiato-blue.nss:6")
+            .is_some()
+    );
+
+    // `normal-disabled` and `normal.disabled` are one row, sourced from the theme file.
+    assert_eq!(
+        inspector
+            .query_all_by_label("item.text.normal.disabled")
+            .count(),
+        1
+    );
+    let row = inspector.get_by_label("item.text.normal.disabled");
+    assert!(
+        row.query_by_label("themes/catppuccin-macchiato-blue.nss:16")
+            .is_some()
+    );
+    let theme = text_of(&harness, &macchiato(&td));
+    let other = text_of(&harness, &theme_file(&td));
+    click_in_row(&mut harness, "item.text.normal.disabled", "ƒx");
+    type_in_row(
+        &mut harness,
+        "item.text.normal.disabled",
+        "item.text.normal.disabled value",
+        "80",
+    );
+    let after = text_of(&harness, &macchiato(&td));
+    assert_eq!(
+        after,
+        theme.replacen(
+            "normal-disabled = #a5adcb",
+            "normal-disabled = #a5adcb80",
+            1
+        )
+    );
+    assert_eq!(text_of(&harness, &theme_file(&td)), other);
+
+    // Editing the opacity rewrites the winner in imports/theme.nss, never the theme file's 65.
+    type_in_row(
+        &mut harness,
+        "background.opacity",
+        "background.opacity value",
+        "0",
+    );
+    assert!(
+        text_of(&harness, &theme_file(&td)).contains("opacity = sys.is11 ? default : 650\n"),
+        "{}",
+        text_of(&harness, &theme_file(&td))
+    );
+    assert_eq!(text_of(&harness, &macchiato(&td)), after);
+}
+
+#[test]
+fn color_edit_changes_one_token() {
+    let td = tempfile::tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user"),
+        td.path(),
+    );
+    // Without the `color = default` override, the macchiato file's colour wins.
+    let path = theme_file(&td);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replacen("\t\tcolor = default\n", "", 1);
+    std::fs::write(&path, &text).unwrap();
+    let mut harness = harness(td.path());
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    let row = harness
+        .get_by_label("Inspector")
+        .get_by_label("background.color");
+    assert!(
+        row.query_by_label("themes/catppuccin-macchiato-blue.nss:5")
+            .is_some()
+    );
+    let before = text_of(&harness, &macchiato(&td));
+    let background = harness.state().preview().theme.as_ref().unwrap().background;
+    click_in_row(&mut harness, "background.color", "background.color value");
+    // The picker's red channel.
+    harness.get_by_label("R").set_value_accesskit(200.0);
+    harness.run();
+    let after = text_of(&harness, &macchiato(&td));
+    assert_eq!(
+        after,
+        before.replacen("color = #24273a", "color = #c8273a", 1)
+    );
+    assert_eq!(
+        text_of(&harness, &theme_file(&td)),
+        text.trim_start_matches('\u{feff}')
+    );
+    harness.key_press(egui::Key::Escape);
+    settle(&mut harness);
+    let now = harness.state().preview().theme.as_ref().unwrap().background;
+    assert_ne!(now, background);
+    assert_eq!((now.r, now.g, now.b), (200, 0x27, 0x3a));
+}
+
+#[test]
+fn add_key_goes_to_target() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    let path = theme_file(&td);
+    let before = text_of(&harness, &path);
+    // The target file defaults to the last file writing `theme`.
+    let target = harness
+        .get_by_label("Inspector")
+        .get_by_label("new keys target")
+        .value();
+    assert_eq!(target.as_deref(), Some("imports/theme.nss"));
+    // `shadow.offset` is set nowhere.
+    click_in_row(&mut harness, "shadow.offset", "value");
+    let after = text_of(&harness, &path);
+    assert_eq!(
+        after,
+        before.replacen(
+            "\t\t// italic = 0\n\t}\n}",
+            "\t\t// italic = 0\n\t}\n\tshadow.offset = 0\n}",
+            1
+        )
+    );
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    let doc = ws.doc_mut(&path).unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), before);
+    assert!(!doc.can_undo());
+}
+
+#[test]
+fn slider_drag_is_one_undo() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    let path = theme_file(&td);
+    let before = text_of(&harness, &path);
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("font.size")
+        .get_by_label("font.size value")
+        .scroll_to_me();
+    harness.run();
+    let rect = harness
+        .get_by_label("Inspector")
+        .get_by_label("font.size")
+        .get_by_label("font.size value")
+        .rect();
+    let start = rect.center();
+    harness.hover_at(start);
+    harness.step();
+    harness.drag_at(start);
+    harness.step();
+    let mut seen = Vec::new();
+    for i in 1..=5 {
+        harness.hover_at(start + egui::vec2(10.0 * i as f32, 0.0));
+        harness.step();
+        let text = text_of(&harness, &path);
+        let size = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("size = "))
+            .unwrap()
+            .to_string();
+        if !seen.contains(&size) {
+            seen.push(size);
+        }
+    }
+    harness.drop_at(start + egui::vec2(50.0, 0.0));
+    harness.run();
+    assert!(seen.len() >= 5, "{seen:?}");
+    assert_ne!(text_of(&harness, &path), before);
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    let doc = ws.doc_mut(&path).unwrap();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), before);
+    assert!(!doc.can_undo());
+}
+
+#[test]
+fn source_link_selects() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Theme");
+    click_in_row(
+        &mut harness,
+        "background.opacity",
+        "themes/catppuccin-macchiato-blue.nss:6",
+    );
+    let sel = harness.state().selection().cloned().unwrap();
+    assert_eq!(sel.file, macchiato(&td));
+    let text = text_of(&harness, &macchiato(&td));
+    assert_eq!(
+        &text[sel.range.start().into()..sel.range.end().into()],
+        "opacity = 65"
+    );
+    // Still the theme form, the row of the selected assignment highlighted.
+    assert!(
+        harness
+            .get_by_label("Inspector")
+            .query_by_label("background.opacity")
+            .is_some()
+    );
+}
+
+#[test]
+fn settings_showdelay_drives_preview() {
+    let (_td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    open_form(&mut harness, "Settings");
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("showdelay")
+        .get_by_label("showdelay value")
+        .set_value_accesskit(0.0);
+    harness.run();
+    settle(&mut harness);
+    assert_eq!(harness.state().preview().show_delay(), Duration::ZERO);
+    harness
+        .get_by_label("Preview")
+        .get_by_label("Develop")
+        .scroll_to_me();
+    harness.run();
+    assert!(
+        harness
+            .get_by_label("Preview")
+            .query_by_label("git")
+            .is_none()
+    );
+    harness
+        .get_by_label("Preview")
+        .get_by_label("Develop")
+        .hover();
+    harness.step();
+    assert!(
+        harness
+            .get_by_label("Preview")
+            .query_by_label("git")
+            .is_some()
+    );
+}

@@ -4,6 +4,7 @@
 //! [`App::edit_file`], planned on the live text; looking never edits.
 
 mod fields;
+mod keys;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -26,15 +27,18 @@ use fields::{Mode, decl_form, field_row};
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
 pub(crate) struct InspectorState {
-    /// The entry (file, start) the rest belongs to.
-    entry: Option<(PathBuf, TextSize)>,
+    /// The entry (file, start) and the section form the rest belongs to.
+    entry: (Option<(PathBuf, TextSize)>, Option<&'static str>),
+    /// The selected assignment's key row has been scrolled to.
+    key_revealed: bool,
     /// What is typed into a text-like field, while that field has focus.
     drafts: HashMap<FieldKey, Draft>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
     expr_mode: HashSet<FieldKey>,
 }
 
-/// One field of one entry: (file, entry start, canonical name).
+/// One field of one entry: (file, entry start, canonical name). A theme or settings key is
+/// (the file its edits go to, 0, canonical key).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct FieldKey {
     file: PathBuf,
@@ -119,12 +123,21 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let here = current
         .as_ref()
         .map(|(f, e)| (f.clone(), e.syntax().text_range().start()));
-    if app.inspector.entry != here {
+    // A theme or settings section or assignment shows its section's form, as does the section's
+    // outline group with nothing selected.
+    let key_form = match &current {
+        Some((file, entry)) => keys::section_of(app, file, entry),
+        None if app.selection.is_none() => app.key_form,
+        None => None,
+    };
+    let state_for = (here.clone(), key_form);
+    if app.inspector.entry != state_for {
         app.inspector = InspectorState {
-            entry: here,
+            entry: state_for,
             ..InspectorState::default()
         };
     }
+    app.key_form_shown = key_form.is_some();
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
@@ -133,6 +146,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 crate::ui::add_button(app, ui);
             });
             ui.separator();
+            if let Some(section) = key_form {
+                let assign = match &current {
+                    Some((file, Entry::Assign(a))) => {
+                        Some((file.clone(), a.syntax().text_range().start()))
+                    }
+                    _ => None,
+                };
+                keys::form(app, ui, section, assign);
+                return;
+            }
             let (Some((file, entry)), Some(at)) = (current, at) else {
                 ui.weak("Nothing selected.");
                 return;
@@ -212,9 +235,10 @@ fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 }
             }
         }
+        // Theme and settings entries have their section's form (see `show`); other sections
+        // are shown as written.
         Entry::Section(_) | Entry::Assign(_) | Entry::Error(_) => {
             read_only_grid(ui, &cx.entry);
-            ui.weak("Theme and settings forms arrive in Plan 5.");
         }
     }
 }

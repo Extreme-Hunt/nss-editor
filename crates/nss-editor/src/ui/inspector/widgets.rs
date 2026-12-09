@@ -1,14 +1,18 @@
-//! The value widgets of the form: text, number, checkbox, choice, type grid, image, and the
-//! highlighted expression edit. Text-like widgets show a draft while focused and commit every
-//! change as typing; the others commit once per change.
+//! The value widgets of the form: text, number, checkbox, choice, type grid, image, colour,
+//! sides and colour list, and the highlighted expression edit. Text-like widgets show a draft
+//! while focused and commit every change as typing, as do drags in the theme and settings forms
+//! (one undo step per drag); the others commit once per change.
 
-use eframe::egui::{self, Button, Checkbox, ComboBox, DragValue, RichText, TextBuffer};
+use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
+use eframe::egui::{self, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider};
+use eframe::egui::{Response, TextBuffer};
 use nss_model::Root;
-use nss_model::form::{FieldSpec, FieldState, Literal, Widget, preferred_choice_style};
+use nss_model::form::{FieldState, Literal, Widget, preferred_choice_style};
+use nss_model::literal::parse_color;
 use nss_model::schema::TYPE_NAMES;
 use rowan::TextSize;
 
-use super::fields::{Mode, commit, value_id};
+use super::fields::{Mode, value_id};
 use super::{FieldKey, FormCx, set_draft};
 use crate::app::App;
 use crate::document::EditKind;
@@ -22,21 +26,50 @@ const TYPE_COLUMNS: usize = 4;
 /// The size of a rendered icon, in points.
 const ICON: f32 = 18.0;
 
-/// The widget of a field in `value` mode.
+/// The field's new state, planned on the live parse.
+pub(super) type Planned = Box<dyn FnOnce(&Root) -> Option<FieldState>>;
+
+/// A change a widget asks for: how it is committed, and what the field becomes.
+pub(super) struct Change {
+    pub kind: EditKind,
+    pub new: Planned,
+}
+
+impl Change {
+    fn to(kind: EditKind, lit: Literal) -> Change {
+        Change {
+            kind,
+            new: Box::new(move |_| Some(FieldState::Literal(lit))),
+        }
+    }
+}
+
+/// How a number is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Numbers {
+    /// A `DragValue` committed once, on release (item properties).
+    OnRelease,
+    /// A slider over the range (a `DragValue` when unbounded) committed while dragged, one undo
+    /// step per drag (theme and settings keys).
+    Live,
+}
+
+/// The widget of a field (property `name`, or a key) in `value` mode; the change asked for.
 pub(super) fn value_widget(
     app: &mut App,
     ui: &mut egui::Ui,
-    cx: &FormCx,
-    spec: &'static FieldSpec,
+    name: &'static str,
+    widget: Widget,
     key: &FieldKey,
     state: &FieldState,
-) {
-    let label = format!("{} value", spec.name);
+    numbers: Numbers,
+) -> Option<Change> {
+    let label = format!("{name} value");
     let lit = match state {
         FieldState::Literal(l) => Some(l),
         _ => None,
     };
-    match (spec.widget, lit) {
+    match (widget, lit) {
         // A text keeps its draft while focused, even when what was typed reads back as an
         // expression (`%` in a single-quoted string).
         (Widget::Text, _) | (Widget::Image, None | Some(Literal::Text(_))) => {
@@ -44,58 +77,179 @@ pub(super) fn value_widget(
                 Some(Literal::Text(s)) => s.clone(),
                 _ => String::new(),
             };
-            if let Some(text) = text_edit(app, ui, key, &label, current, false) {
-                commit(app, cx, spec, EditKind::Typing, |_| {
-                    Some(FieldState::Literal(Literal::Text(text)))
-                });
-            }
+            let text = text_edit(app, ui, key, &label, current, false)?;
+            Some(Change::to(EditKind::Typing, Literal::Text(text)))
         }
         (Widget::Image, Some(Literal::Glyph(c))) => {
             let current = format!("{:04X}", u32::from(*c));
-            if let Some(text) = text_edit(app, ui, key, &label, current, true) {
-                let glyph = u32::from_str_radix(text.trim().trim_start_matches("\\u"), 16)
-                    .ok()
-                    .and_then(char::from_u32);
-                if let Some(c) = glyph {
-                    commit(app, cx, spec, EditKind::Typing, |_| {
-                        Some(FieldState::Literal(Literal::Glyph(c)))
-                    });
-                }
-            }
+            let text = text_edit(app, ui, key, &label, current, true);
             ui.weak("glyph (hex)");
+            let glyph = u32::from_str_radix(text?.trim().trim_start_matches("\\u"), 16)
+                .ok()
+                .and_then(char::from_u32)?;
+            Some(Change::to(EditKind::Typing, Literal::Glyph(glyph)))
         }
-        (Widget::Number { min, max, int }, Some(Literal::Number(n))) => {
-            if let Some(v) = number(ui, key, &label, *n, min, max, int) {
-                commit(app, cx, spec, EditKind::Other, |_| {
-                    Some(FieldState::Literal(Literal::Number(v)))
-                });
+        (Widget::Number { min, max, int }, Some(Literal::Number(n))) => match numbers {
+            Numbers::OnRelease => {
+                let v = number(ui, key, &label, *n, min, max, int)?;
+                Some(Change::to(EditKind::Other, Literal::Number(v)))
             }
-        }
+            Numbers::Live => {
+                let v = live_number(app, ui, &label, *n, min, max, int)?;
+                Some(Change::to(EditKind::Typing, Literal::Number(v)))
+            }
+        },
         (Widget::Bool, Some(Literal::Bool(b, style))) => {
             let mut on = *b;
             let changed = ui
                 .name_inputs(&label, |ui| ui.add(Checkbox::without_text(&mut on)))
                 .changed();
-            if changed {
-                let style = *style;
-                commit(app, cx, spec, EditKind::Other, |_| {
-                    Some(FieldState::Literal(Literal::Bool(on, style)))
-                });
-            }
+            changed.then(|| Change::to(EditKind::Other, Literal::Bool(on, *style)))
         }
         (Widget::Choice(members) | Widget::ChoiceOrInt(members), Some(lit)) => {
-            choice(app, ui, cx, spec, key, &label, members, lit);
+            choice(ui, name, widget, key, &label, members, lit)
         }
         (Widget::TypeList, Some(Literal::TypeList(list))) => {
-            if let Some(new) = type_grid(ui, key, list) {
-                commit(app, cx, spec, EditKind::Other, |_| {
-                    Some(FieldState::Literal(Literal::TypeList(new)))
-                });
-            }
+            let new = type_grid(ui, key, list)?;
+            Some(Change::to(EditKind::Other, Literal::TypeList(new)))
         }
+        (Widget::Color, Some(Literal::Color(c))) => {
+            let new = color_button(app, ui, &label, c)?;
+            Some(Change::to(EditKind::Typing, Literal::Color(new)))
+        }
+        (Widget::ColorList(_), Some(Literal::Colors(list))) => {
+            let mut new = None;
+            for (i, c) in list.iter().enumerate() {
+                if let Some(c) = color_button(app, ui, &format!("{label} {}", i + 1), c) {
+                    let mut list = list.clone();
+                    list[i] = c;
+                    new = Some(list);
+                }
+            }
+            Some(Change::to(EditKind::Typing, Literal::Colors(new?)))
+        }
+        (Widget::Sides, Some(Literal::Sides(v))) => sides(app, ui, &label, v),
         _ => {
             ui.weak("(edit as ƒx)");
+            None
         }
+    }
+}
+
+/// A colour button opening egui's picker (with alpha); the new colour, `#rrggbbaa`, when the
+/// picker changed it. Changes while the picker is open commit as typing: opening it starts a
+/// new undo step. A token egui cannot show is left to ƒx.
+fn color_button(app: &mut App, ui: &mut egui::Ui, label: &str, current: &str) -> Option<String> {
+    let Some([r, g, b, a]) = parse_color(current) else {
+        ui.weak("(edit as ƒx)");
+        return None;
+    };
+    let mut color = Color32::from_rgba_unmultiplied(r, g, b, a);
+    let response = color_edit_button_srgba(ui, &mut color, Alpha::OnlyBlend);
+    let name = label.to_string();
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(name));
+    if response.clicked() {
+        app.end_typing();
+    }
+    if !response.changed() {
+        return None;
+    }
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+}
+
+/// A number over the field's range: a slider (with a box to type the value) when bounded, a
+/// `DragValue` otherwise. The new value on every change; a new drag starts a new undo step.
+fn live_number(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    label: &str,
+    current: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+    int: bool,
+) -> Option<f64> {
+    let lo = min.unwrap_or(f64::MIN);
+    let hi = max.unwrap_or(f64::MAX).max(lo);
+    let mut v = current;
+    fn typed(v: &mut f64, lo: f64, hi: f64, int: bool) -> DragValue<'_> {
+        DragValue::new(v)
+            .range(lo..=hi)
+            .speed(0.1)
+            .max_decimals(if int { 0 } else { 2 })
+            // Typed digits commit once, on Enter or when focus leaves.
+            .update_while_editing(false)
+    }
+    let response: Response = match (min, max) {
+        (Some(lo), Some(hi)) => {
+            let mut slider = Slider::new(&mut v, lo..=hi).show_value(false);
+            if int {
+                slider = slider.integer();
+            }
+            let slid = ui.name_inputs(label, |ui| ui.add(slider));
+            let boxed = ui.name_inputs(format!("{label} number"), |ui| {
+                ui.add(typed(&mut v, lo, hi, int))
+            });
+            slid | boxed
+        }
+        _ => ui.name_inputs(label, |ui| ui.add(typed(&mut v, lo, hi, int))),
+    };
+    if response.drag_started() {
+        app.end_typing();
+    }
+    v = if int {
+        v.round()
+    } else {
+        (v * 100.0).round() / 100.0
+    };
+    v = v.clamp(lo, hi);
+    (v != current).then_some(v)
+}
+
+/// `n`, `[x, y]` or `[l, r, t, b]`: an arity selector and one `DragValue` per number.
+fn sides(app: &mut App, ui: &mut egui::Ui, label: &str, v: &[f64]) -> Option<Change> {
+    let mut change = None;
+    for (n, text) in [(1, "n"), (2, "x,y"), (4, "l,r,t,b")] {
+        let selected = v.len() == n;
+        if ui.add(Button::selectable(selected, text)).clicked() && !selected {
+            change = Some(Change::to(EditKind::Other, Literal::Sides(arity(v, n))));
+        }
+    }
+    for (i, x) in v.iter().enumerate() {
+        let mut x2 = *x;
+        let response = ui.name_inputs(format!("{label} {}", i + 1), |ui| {
+            ui.add(
+                DragValue::new(&mut x2)
+                    .speed(0.1)
+                    .max_decimals(2)
+                    .update_while_editing(false),
+            )
+        });
+        if response.drag_started() {
+            app.end_typing();
+        }
+        if x2 != *x {
+            let mut new = v.to_vec();
+            new[i] = (x2 * 100.0).round() / 100.0;
+            change = Some(Change::to(EditKind::Typing, Literal::Sides(new)));
+        }
+    }
+    change
+}
+
+/// `v` as `n` numbers: `[x, y]` is left and right `x`, top and bottom `y`.
+fn arity(v: &[f64], n: usize) -> Vec<f64> {
+    let (x, y) = match v {
+        [n] => (*n, *n),
+        [x, y] => (*x, *y),
+        [l, _, t, _] => (*l, *t),
+        _ => (0.0, 0.0),
+    };
+    match n {
+        1 => vec![x],
+        2 => vec![x, y],
+        _ => vec![x, x, y, y],
     }
 }
 
@@ -211,24 +365,22 @@ fn number(
     (done && v != current).then_some(v)
 }
 
-/// A combo of the members (and for `pos`, a number).
-#[allow(clippy::too_many_arguments)]
+/// A combo of the members (and for `pos`, a number); the change picked.
 fn choice(
-    app: &mut App,
     ui: &mut egui::Ui,
-    cx: &FormCx,
-    spec: &'static FieldSpec,
+    name: &'static str,
+    widget: Widget,
     key: &FieldKey,
     label: &str,
     members: &'static [&'static str],
     lit: &Literal,
-) {
+) -> Option<Change> {
     const NUMBER: &str = "number";
-    let with_number = matches!(spec.widget, Widget::ChoiceOrInt(_));
+    let with_number = matches!(widget, Widget::ChoiceOrInt(_));
     let (shown, style) = match lit {
         Literal::Choice(text, style) => (text.clone(), Some(*style)),
         Literal::Number(_) => (NUMBER.to_string(), None),
-        _ => return,
+        _ => return None,
     };
     let mut picked: Option<&'static str> = None;
     ui.name_inputs(label, |ui| {
@@ -251,31 +403,27 @@ fn choice(
     if let Literal::Number(n) = lit
         && let Some(v) = number(ui, key, &format!("{label} number"), *n, None, None, true)
     {
-        commit(app, cx, spec, EditKind::Other, |_| {
-            Some(FieldState::Literal(Literal::Number(v)))
-        });
+        return Some(Change::to(EditKind::Other, Literal::Number(v)));
     }
-    let Some(m) = picked else { return };
-    let new = match (m, style) {
-        (NUMBER, None) => return,
+    let new = match (picked?, style) {
+        (NUMBER, None) => return None,
         (NUMBER, Some(_)) => Literal::Number(0.0),
         // The member as written when it is the current one: no case-only rewrite.
         (m, Some(style)) if m.eq_ignore_ascii_case(&shown) => Literal::Choice(shown, style),
         (m, Some(style)) => Literal::Choice(m.to_string(), style),
         (m, None) => {
-            let name = spec.name;
-            commit(app, cx, spec, EditKind::Other, |root| {
-                Some(FieldState::Literal(Literal::Choice(
-                    m.to_string(),
-                    preferred_choice_style(root, name),
-                )))
+            return Some(Change {
+                kind: EditKind::Other,
+                new: Box::new(move |root| {
+                    Some(FieldState::Literal(Literal::Choice(
+                        m.to_string(),
+                        preferred_choice_style(root, name),
+                    )))
+                }),
             });
-            return;
         }
     };
-    commit(app, cx, spec, EditKind::Other, |_| {
-        Some(FieldState::Literal(new))
-    });
+    Some(Change::to(EditKind::Other, new))
 }
 
 /// The type names, each off, included (green) or excluded (red, struck through). A click

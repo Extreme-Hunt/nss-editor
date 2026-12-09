@@ -16,6 +16,18 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.panels.right, "Inspector panel");
                 ui.checkbox(&mut app.panels.bottom, "Problems panel");
                 ui.checkbox(&mut app.panels.preview, "Preview");
+                ui.separator();
+                // The section's form in the inspector, as its outline group shows it.
+                for (label, section) in [("Theme", "theme"), ("Settings", "settings")] {
+                    if ui
+                        .add_enabled(app.ws.is_some(), egui::Button::new(label))
+                        .clicked()
+                    {
+                        app.panels.right = true;
+                        app.show_key_form(section);
+                        ui.close();
+                    }
+                }
             });
         });
     });

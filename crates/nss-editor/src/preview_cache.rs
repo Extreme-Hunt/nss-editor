@@ -1,14 +1,15 @@
 //! What is worked out once per preview build and looked up after: the inspector's field values
 //! and icons (cached per entry and name, so a repaint evaluates nothing) and the outline's marks.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nss_eval::{Scenario, System, Value};
+use nss_model::project::Project;
 use nss_preview::{
-    Explain, FieldValue, IconSource, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv,
-    ResolvedTheme, SourceRef, field_value, icon_source,
+    Explain, FieldValue, IconSource, KeyValue, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv,
+    ResolvedTheme, SourceRef, field_value, icon_source, key_values, target_file,
 };
 use nss_syntax::SyntaxNode;
 
@@ -123,6 +124,44 @@ impl PreviewCache {
         self.evaluations += 1;
         self.icons.insert(key, icon.clone());
         icon
+    }
+}
+
+/// The keys of one section (`theme` or `settings`) as one build saw them: every key's sources
+/// and effective value, and the file new keys go to by default.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SectionKeys {
+    pub values: BTreeMap<String, KeyValue>,
+    pub target: PathBuf,
+}
+
+/// The theme and settings keys of one build.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BuildKeys {
+    pub theme: SectionKeys,
+    pub settings: SectionKeys,
+}
+
+impl BuildKeys {
+    /// Worked out once per build, in the environment the tree was built in.
+    pub fn of(project: &Project, tree: &MenuTree, env: &PreviewEnv) -> BuildKeys {
+        let section = |name: &str| SectionKeys {
+            values: key_values(project, tree, env, name),
+            target: target_file(project, name),
+        };
+        BuildKeys {
+            theme: section("theme"),
+            settings: section("settings"),
+        }
+    }
+
+    /// `section`'s keys; `None` for a section without a form.
+    pub fn section(&self, section: &str) -> Option<&SectionKeys> {
+        match section {
+            "theme" => Some(&self.theme),
+            "settings" => Some(&self.settings),
+            _ => None,
+        }
     }
 }
 

@@ -13,6 +13,7 @@ use nss_model::{Entry, Root};
 use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;
 
+use super::widgets::Numbers;
 use super::{FieldKey, FormCx, draft_written, keep_draft, read_only_value, widgets};
 use crate::app::App;
 use crate::document::EditKind;
@@ -23,6 +24,8 @@ pub(super) enum Mode {
     Unset,
     /// A bare flag: `admin`.
     Flag,
+    /// The bare word `default` (theme keys that take it).
+    Default,
     /// A literal in the field's widget.
     Value,
     /// The raw expression.
@@ -80,7 +83,20 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
                 return;
             }
             match mode {
-                Mode::Value => widgets::value_widget(app, ui, cx, spec, &key, &state),
+                Mode::Value => {
+                    let change = widgets::value_widget(
+                        app,
+                        ui,
+                        spec.name,
+                        spec.widget,
+                        &key,
+                        &state,
+                        Numbers::OnRelease,
+                    );
+                    if let Some(c) = change {
+                        commit(app, cx, spec, c.kind, c.new);
+                    }
+                }
                 Mode::Expr => {
                     let current = match &state {
                         FieldState::Expr(t) => t.clone(),
@@ -93,7 +109,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
                     };
                     expr_field(app, ui, cx, spec, &key, current);
                 }
-                Mode::Unset | Mode::Flag | Mode::Block => {}
+                Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
             }
             if spec.name == "image" && cx.entry.prop("image").is_some() {
                 widgets::entry_icon(app, ui, cx);
@@ -348,7 +364,7 @@ const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8c, 0x2a);
 /// Longest evaluated text shown in the row; the rest is in the tooltip.
 const SHOWN_CHARS: usize = 40;
 
-fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
+pub(super) fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
     let Some(shown) = shown else { return };
     match shown {
         Shown::Pending => {

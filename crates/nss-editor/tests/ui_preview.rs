@@ -367,8 +367,9 @@ fn inspector_says_when_it_has_nothing() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("File");
     harness.run();
-    let theme = harness.state().workspace().unwrap().outline().theme[0].clone();
-    select_node(&mut harness, &theme);
+    // A variable: the theme section that used to be checked here now shows its form.
+    let var = harness.state().workspace().unwrap().outline().variables[0].clone();
+    select_node(&mut harness, &var);
     assert!(inspector_has(&harness, "No preview information"));
 }
 

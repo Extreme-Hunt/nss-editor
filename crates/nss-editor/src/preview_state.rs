@@ -7,8 +7,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenarios};
-use nss_model::flatten_project;
-use nss_model::literal::{LiteralValue, literal_value};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
     PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme,
@@ -17,7 +15,8 @@ use nss_syntax::SyntaxNode;
 
 use crate::app::Selection;
 use crate::preview_cache::{
-    BuildMarks, BuildView, ExplainCache, PreviewCache, chain_to, find_source, mark_key, node_at,
+    BuildKeys, BuildMarks, BuildView, ExplainCache, PreviewCache, SectionKeys, chain_to,
+    find_source, mark_key, node_at,
 };
 use crate::workspace::Workspace;
 
@@ -77,6 +76,8 @@ pub struct PreviewState {
     explained: ExplainCache,
     /// The inspector's evaluated fields and icons, for the current build only.
     cache: PreviewCache,
+    /// The theme and settings keys of the last build; `None` before the first.
+    keys: Option<BuildKeys>,
 }
 
 /// What a laid-out [`DrawList`] depends on besides the tree.
@@ -131,6 +132,7 @@ impl PreviewState {
             marks: BuildMarks::default(),
             explained: ExplainCache::default(),
             cache: PreviewCache::default(),
+            keys: None,
         }
     }
 
@@ -219,6 +221,17 @@ impl PreviewState {
             _ => None,
         };
         (build, cache)
+    }
+
+    /// The keys of `section` (`theme` or `settings`) as the last build saw them: their sources
+    /// and effective values. `None` before the first build.
+    pub(crate) fn keys(&self, section: &str) -> Option<&SectionKeys> {
+        self.keys.as_ref()?.section(section)
+    }
+
+    /// The submenu hover delay: the effective `settings.showdelay` of the last build.
+    pub fn show_delay(&self) -> Duration {
+        self.show_delay
     }
 
     /// How many times the tree has been built.
@@ -313,10 +326,12 @@ impl PreviewState {
                 theme_dark: theme.dark,
                 image_colors: theme.image_colors,
             };
-            (theme, build_menu_with_budget(&project, &env, budget))
+            let tree = build_menu_with_budget(&project, &env, budget);
+            let keys = BuildKeys::of(&project, &tree, &env);
+            (theme, tree, keys)
         }));
         self.build_time = started.elapsed();
-        let Ok((theme, tree)) = built else {
+        let Ok((theme, tree, keys)) = built else {
             // Keep the last good tree, and do not retry until the text or scenario changes.
             let note = "preview build failed; showing the last good menu".to_string();
             if !self.notes.contains(&note) {
@@ -326,7 +341,8 @@ impl PreviewState {
             self.dirty = false;
             return;
         };
-        self.show_delay = show_delay(&project);
+        self.show_delay = show_delay(&keys.settings);
+        self.keys = Some(keys);
 
         let mut notes = Vec::new();
         if let Some(e) = &self.load_error {
@@ -469,16 +485,15 @@ impl PreviewState {
     }
 }
 
-/// `settings.showdelay` (milliseconds, the last literal value wins), else the default.
-fn show_delay(project: &nss_model::project::Project) -> Duration {
-    flatten_project(project, "settings")
-        .into_iter()
-        .filter(|a| a.assign.path == ["showdelay"])
-        .filter_map(|a| match literal_value(&a.assign.value) {
-            Some(LiteralValue::Number(n)) if n.is_finite() => Some(n),
+/// The effective `settings.showdelay` (milliseconds), else the default.
+fn show_delay(settings: &SectionKeys) -> Duration {
+    settings
+        .values
+        .get("showdelay")
+        .and_then(|kv| match &kv.value {
+            FieldValue::Text(t) => t.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
             _ => None,
         })
-        .next_back()
         .map_or(DEFAULT_SHOW_DELAY, |ms| {
             Duration::from_millis(ms.clamp(0.0, MAX_SHOW_DELAY_MS) as u64)
         })

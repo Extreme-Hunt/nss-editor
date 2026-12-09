@@ -1,7 +1,7 @@
 //! The eframe app: owns the workspace, the open tabs and the UI state, and
 //! runs one frame of input handling, external-change syncing and drawing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -117,6 +117,15 @@ pub struct App {
     typing_target: Option<(PathBuf, egui::Id)>,
     /// The inspector form's drafts and chosen modes.
     pub(crate) inspector: ui::inspector::InspectorState,
+    /// The section (`theme` or `settings`) whose form the inspector shows while no entry is
+    /// selected: its outline group or View menu entry was chosen.
+    pub(crate) key_form: Option<&'static str>,
+    /// The inspector showed a theme or settings form last frame (it needs the preview's build
+    /// for its sources, even with the preview hidden).
+    pub(crate) key_form_shown: bool,
+    /// Where new keys of a section go, when the user chose another file than the default; kept
+    /// for the project's session.
+    pub(crate) key_targets: HashMap<&'static str, PathBuf>,
     /// The selection the outline last revealed (opened parents, scrolled to).
     pub(crate) revealed: Option<Selection>,
     pub(crate) outline_mode: OutlineMode,
@@ -176,6 +185,9 @@ impl App {
             cursor_fix: None,
             typing_target: None,
             inspector: ui::inspector::InspectorState::default(),
+            key_form: None,
+            key_form_shown: false,
+            key_targets: HashMap::new(),
             revealed: None,
             outline_mode: OutlineMode::Project,
             dialogs: Dialogs::default(),
@@ -256,6 +268,8 @@ impl App {
         self.cursor_fix = None;
         self.typing_target = None;
         self.inspector = ui::inspector::InspectorState::default();
+        self.key_form = None;
+        self.key_targets.clear();
         self.revealed = None;
         self.dialogs.diff = None;
         Ok(())
@@ -337,7 +351,9 @@ impl App {
     /// font index is warmed on a background thread first; until it is ready the build is
     /// provisional (font checks answer false) and is redone once the scan finishes.
     fn update_preview(&mut self, ctx: &egui::Context) {
-        if !self.panels.preview {
+        // The inspector says again this frame whether it shows a form (it may be hidden now).
+        let key_form = std::mem::take(&mut self.key_form_shown);
+        if !self.panels.preview && !key_form {
             return;
         }
         let Some(ws) = self.ws.as_ref() else { return };
@@ -409,6 +425,14 @@ impl App {
         // The cursor arriving there must not re-derive the selection.
         self.synced_cursor = Some((file.clone(), byte));
         self.selection = Some(Selection { file, ..sel });
+        self.key_form = None;
+    }
+
+    /// Shows the form of `section` (`theme` or `settings`) in the inspector, as when its
+    /// outline group is chosen: the selection is cleared.
+    pub fn show_key_form(&mut self, section: &'static str) {
+        self.selection = None;
+        self.key_form = Some(section);
     }
 
     /// [`Self::select`], and the range is also selected in the text (the caret at its start)
@@ -439,6 +463,7 @@ impl App {
             file: file.clone(),
             range: e.syntax().text_range(),
         });
+        self.key_form = None;
         self.synced_cursor = Some((file, byte));
     }
 
@@ -709,6 +734,12 @@ impl App {
             doc.break_coalescing();
         }
         self.typing_target = Some(key);
+    }
+
+    /// The next `Typing` edit starts a new undo step, whatever it types into (a new drag of the
+    /// same slider, say).
+    pub(crate) fn end_typing(&mut self) {
+        self.typing_target = None;
     }
 
     pub(crate) fn save_active(&mut self) {

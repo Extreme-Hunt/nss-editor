@@ -84,6 +84,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         toggle: None,
     };
     let mut add: Option<NewEntry> = None;
+    let mut group_clicked: Option<&'static str> = None;
+    let key_form = app.key_form;
     app.revealed = sel.clone();
     let active = app.active.clone();
     let mode = &mut app.outline_mode;
@@ -145,6 +147,24 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                         ];
                         for (salt, title, nodes) in groups {
                             let reveal = rows.reveal && contains(nodes, rows.sel);
+                            if let Some(section) = form_section(salt) {
+                                // The header itself is a row: it shows the section's form.
+                                let id = ui.make_persistent_id(("outline_group", salt));
+                                let mut state =
+                                    CollapsingState::load_with_default_open(ui.ctx(), id, false);
+                                if reveal {
+                                    state.set_open(true);
+                                }
+                                let selected = rows.sel.is_none() && key_form == Some(section);
+                                state
+                                    .show_header(ui, |ui| {
+                                        if ui.selectable_label(selected, &title).clicked() {
+                                            group_clicked = Some(section);
+                                        }
+                                    })
+                                    .body(|ui| node_rows(ui, nodes, &mut rows));
+                                continue;
+                            }
                             egui::CollapsingHeader::new(title)
                                 .id_salt(("outline_group", salt))
                                 .default_open(salt == "menus")
@@ -197,10 +217,22 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(kind) = add {
         app.add_entry(kind);
     }
+    if let Some(section) = group_clicked {
+        app.show_key_form(section);
+    }
     if let (Some(payload), Some(slot)) = (payload, slot)
         && let Some(target) = drop_target(app, &slot.row, slot.place)
     {
         drop_feedback(app, ui, &payload, target, slot.mark);
+    }
+}
+
+/// The section whose form an outline group header shows (`theme`, `settings`).
+fn form_section(group: &str) -> Option<&'static str> {
+    match group {
+        "theme" => Some("theme"),
+        "settings" => Some("settings"),
+        _ => None,
     }
 }
 
