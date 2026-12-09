@@ -82,6 +82,24 @@ fn forms() -> Vec<(ImageChoice, &'static str)> {
             r"'C:\Windows\System32\shell32.dll,-16769'",
         ),
         (
+            ImageChoice::File {
+                path: r"C:\Program Files\Nilesoft Shell\icons\git.SVG".into(),
+                index: 0,
+            },
+            r"image.svgf('C:\Program Files\Nilesoft Shell\icons\git.SVG')",
+        ),
+        (
+            ImageChoice::Svg(r#"<?xml version="1.0"?><!-- x --><svg/>"#.into()),
+            r#"'<?xml version="1.0"?><!-- x --><svg/>'"#,
+        ),
+        (
+            ImageChoice::File {
+                path: "x".into(),
+                index: 0,
+            },
+            "'x'",
+        ),
+        (
             ImageChoice::Svg(SVG.into()),
             r#"'<svg viewBox="0 0 16 16"><path fill="@image.color1" d="M0 0h16v16H0z"/></svg>'"#,
         ),
@@ -187,6 +205,17 @@ fn image_raw_evaluates_to_the_choice() {
         eval(&image_raw(&r, &svg)),
         Value::Str(r#"<svg><text a="1">it's `x` \n</text></svg>"#.into())
     );
+    // An SVG file goes through `image.svgf`, its path verbatim: what the preview reads as a file.
+    let svg_file = ImageChoice::File {
+        path: r"C:\Program Files\Nilesoft Shell\icons\git.svg".into(),
+        index: 0,
+    };
+    for r in [root(""), backticks] {
+        assert_eq!(
+            eval(&image_raw(&r, &svg_file)),
+            Value::Str(r"svgf:C:\Program Files\Nilesoft Shell\icons\git.svg".into())
+        );
+    }
 }
 
 #[test]
@@ -226,6 +255,8 @@ fn image_choice_only_exact_forms() {
         "sys.is11 ? icon.copy : icon.cut",
         "16",
         "#ff8800 // trailing comment",
+        "image.svgf('a.png')",
+        "image.svgf('a.svg', 1)",
     ] {
         assert_eq!(image_choice(text), None, "{text}");
     }

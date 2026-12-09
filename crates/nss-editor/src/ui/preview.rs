@@ -935,14 +935,8 @@ fn paint_row(
     }
 }
 
-/// Paints `icon` in a `size`-point square as the preview's rows do (the inspector's image
-/// fields). Nothing without a theme.
-pub(crate) fn paint_icon_in(app: &mut App, ui: &mut egui::Ui, icon: &IconSource, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    paint_icon_at(app, ui, rect, icon);
-}
-
-/// Paints `icon` into `rect` as the preview's rows do. Nothing without a theme.
+/// Paints `icon` into `rect` as the preview's rows do (the inspector's image fields and the
+/// image picker). Nothing without a theme.
 pub(crate) fn paint_icon_at(app: &mut App, ui: &egui::Ui, rect: Rect, icon: &IconSource) {
     let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
     let Some(theme) = app.preview.theme.as_ref() else {

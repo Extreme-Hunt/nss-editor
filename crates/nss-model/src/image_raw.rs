@@ -38,7 +38,8 @@ pub enum ImageChoice {
 /// - `icon.name` for a built-in or a declaration;
 /// - `\uXXXX` for a bare glyph, else `[\uXXXX, color, size, 'font']` without trailing unset
 ///   parts and with `null` for an unset one before a set one;
-/// - `'path'`, or `'path,index'` for an index other than 0;
+/// - `'path'`, or `'path,index'` for an index other than 0; `image.svgf('path')` for an
+///   `.svg` file (index 0);
 /// - the SVG as a string;
 /// - `#rrggbb`, or `image.rect(#rrggbb, size)`.
 pub fn image_raw(root: &Root, choice: &ImageChoice) -> String {
@@ -68,6 +69,10 @@ pub fn image_raw(root: &Root, choice: &ImageChoice) -> String {
                 .map(|p| p.unwrap_or_else(|| "null".into()))
                 .collect();
             format!("[{}]", parts.join(", "))
+        }
+        // Shell reads an SVG file through `image.svgf`; a plain path names a bitmap or icon.
+        ImageChoice::File { path, index: 0 } if is_svg_file(path) => {
+            format!("image.svgf({})", verbatim(path, preferred))
         }
         ImageChoice::File { path, index } => {
             let text = if *index == 0 {
@@ -163,7 +168,7 @@ pub fn image_choice(value_text: &str) -> Option<ImageChoice> {
                 return Some(ImageChoice::Swatch { color, size: None });
             }
             let body = verbatim_of(&value)?;
-            if body.trim_start().get(..4)?.eq_ignore_ascii_case("<svg") {
+            if is_svg(&body) {
                 return Some(ImageChoice::Svg(body));
             }
             Some(file_of(body))
@@ -176,19 +181,34 @@ pub fn image_choice(value_text: &str) -> Option<ImageChoice> {
                 .next()
                 .filter(|a| a.kind() == SyntaxKind::ARG_LIST)?;
             let callee: String = tokens(&callee).into_iter().map(|(_, t)| t).collect();
-            if !callee.eq_ignore_ascii_case("image.rect") {
-                return None;
-            }
-            match args.children().collect::<Vec<_>>().as_slice() {
-                [color, size] => Some(ImageChoice::Swatch {
+            match (
+                callee.to_ascii_lowercase().as_str(),
+                args.children().collect::<Vec<_>>().as_slice(),
+            ) {
+                ("image.rect", [color, size]) => Some(ImageChoice::Swatch {
                     color: color_of(color)?,
                     size: Some(size_of(size)?),
                 }),
+                ("image.svgf", [path]) => {
+                    let path = verbatim_of(path)?;
+                    is_svg_file(&path).then_some(ImageChoice::File { path, index: 0 })
+                }
                 _ => None,
             }
         }
         _ => None,
     }
+}
+
+/// Inline SVG markup: `<svg`, possibly after an `<?xml …?>` prolog or a comment.
+fn is_svg(body: &str) -> bool {
+    let t = body.trim_start();
+    t.starts_with('<') && t.to_ascii_lowercase().contains("<svg")
+}
+
+/// A path to an `.svg` file.
+fn is_svg_file(path: &str) -> bool {
+    path.trim_end().to_ascii_lowercase().ends_with(".svg")
 }
 
 /// `[\uXXXX, color?, size?, font?]` with `null` for a skipped part and no trailing `null`.

@@ -200,6 +200,7 @@ fn picker_file_index() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);
     let path = file(&td, "develop.nss");
+    let before = text_of(&harness, &path);
     select_at(&mut harness, &path, COMMIT);
     open_picker(&mut harness, "image");
     click_in_picker(&mut harness, "File");
@@ -214,6 +215,38 @@ fn picker_file_index() {
     assert!(
         text.contains(r"item(title='commit'     image='C:\Windows\explorer.exe,2'  cmd-line"),
         "{text}"
+    );
+    // One undo step.
+    assert!(undo(&mut harness, &path));
+    assert_eq!(text_of(&harness, &path), before);
+    assert!(!undo(&mut harness, &path));
+}
+
+#[test]
+fn picker_writes_an_svg_file() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    let path = file(&td, "develop.nss");
+    select_at(&mut harness, &path, COMMIT);
+    open_picker(&mut harness, "image");
+    click_in_picker(&mut harness, "File");
+    type_in_picker(&mut harness, "file path", r"C:\icons\git.svg");
+    click_in_picker(&mut harness, "OK");
+    let text = text_of(&harness, &path);
+    assert!(
+        text.contains(r"item(title='commit'     image=image.svgf('C:\icons\git.svg')  cmd-line"),
+        "{text}"
+    );
+    // It reads back as that file: the picker opens on the File tab with the path.
+    open_picker(&mut harness, "image");
+    assert_eq!(selected_tab(&harness), "File");
+    assert_eq!(
+        harness
+            .get_by_label("Image picker")
+            .get_by_label("file path")
+            .value()
+            .as_deref(),
+        Some(r"C:\icons\git.svg")
     );
 }
 

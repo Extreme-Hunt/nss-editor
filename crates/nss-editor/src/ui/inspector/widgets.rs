@@ -540,22 +540,26 @@ pub(super) fn picked(current: String, choice: ImageChoice) -> Change {
 }
 
 /// The icon the selected item or menu shows in the preview.
+/// Its slot is taken while the preview catches up too, so the row never reflows when it shows.
 pub(super) fn entry_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON), egui::Sense::hover());
     let Some(entry) = &cx.refreshed else { return };
     let range = entry.syntax().text_range();
     if let Some(icon) = app.preview.icon(app.system.as_ref(), &cx.file, range, None) {
-        preview::paint_icon_in(app, ui, &icon, ICON);
+        preview::paint_icon_at(app, ui, rect, &icon);
     }
 }
 
 /// The icon an image declaration (named `name`) gives.
+/// Like [`entry_icon`], its slot is always taken.
 pub(super) fn decl_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, name: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(ICON), egui::Sense::hover());
     let Some(entry) = &cx.refreshed else { return };
     let range = entry.syntax().text_range();
     if let Some(icon) = app
         .preview
         .icon(app.system.as_ref(), &cx.file, range, Some(name))
     {
-        preview::paint_icon_in(app, ui, &icon, ICON);
+        preview::paint_icon_at(app, ui, rect, &icon);
     }
 }

@@ -172,14 +172,13 @@ fn read_glyph_codes(path: &Path, face: u32) -> Vec<char> {
             if !(sub.is_unicode() || symbol) {
                 continue;
             }
-            sub.codepoints(|cp| {
-                if (0xE000..=0xF8FF).contains(&cp)
-                    && sub.glyph_index(cp).is_some_and(|g| g.0 != 0)
-                    && let Some(c) = char::from_u32(cp)
-                {
-                    codes.push(c);
-                }
-            });
+            // One lookup per private-use code point: walking the table's own ranges could be
+            // billions of calls for a malformed one.
+            codes.extend(
+                (0xE000..=0xF8FFu32)
+                    .filter(|cp| sub.glyph_index(*cp).is_some_and(|g| g.0 != 0))
+                    .filter_map(char::from_u32),
+            );
         }
         codes.sort_unstable();
         codes.dedup();

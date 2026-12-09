@@ -106,6 +106,9 @@ pub(crate) struct ImagePicker {
     glyph_color: Option<Colour>,
     glyph_size: Option<f64>,
     codes: Option<(String, Vec<char>)>,
+    /// The font combo's entries, and whether they include the installed fonts.
+    fonts: Option<Vec<String>>,
+    fonts_complete: bool,
     // File.
     path: String,
     index: i32,
@@ -148,6 +151,8 @@ impl ImagePicker {
             glyph_color: None,
             glyph_size: None,
             codes: None,
+            fonts: None,
+            fonts_complete: false,
             path: String::new(),
             index: 0,
             svg: String::new(),
@@ -432,16 +437,10 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     let index = FontIndex::ready();
     ui.horizontal(|ui| {
         ui.label("Font");
-        let mut fonts: Vec<String> = Vec::new();
-        for f in [p.default_font.as_str(), FLUENT, MDL2] {
-            if !fonts.iter().any(|x| x.eq_ignore_ascii_case(f)) {
-                fonts.push(f.to_string());
-            }
-        }
-        for f in index.map(FontIndex::families).unwrap_or_default() {
-            if !fonts.iter().any(|x| x.eq_ignore_ascii_case(&f)) {
-                fonts.push(f);
-            }
+        // Built once, when the installed fonts are known (the first three until then).
+        if p.fonts.is_none() || (index.is_some() && !p.fonts_complete) {
+            p.fonts = Some(font_list(&p.default_font, index));
+            p.fonts_complete = index.is_some();
         }
         let mut picked = None;
         ui.name_inputs("glyph font", |ui| {
@@ -449,7 +448,7 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
                 .selected_text(&p.font)
                 .width(220.0)
                 .show_ui(ui, |ui| {
-                    for f in &fonts {
+                    for f in p.fonts.iter().flatten() {
                         if ui.selectable_label(f == &p.font, f).clicked() {
                             picked = Some(f.clone());
                         }
@@ -500,7 +499,7 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     if p.codes.as_ref().is_none_or(|(f, _)| f != &p.font) {
         p.codes = Some((p.font.clone(), glyph_codes(&path, face)));
     }
-    let codes = p.codes.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
+    let codes: &[char] = p.codes.as_ref().map_or(&[], |(_, c)| c);
     if codes.is_empty() {
         ui.weak("This font has no private-use glyphs.");
         return;
@@ -527,6 +526,19 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     if let Some(code) = picked {
         p.code = code;
     }
+}
+
+/// The fonts the combo lists: the default glyph font, Segoe Fluent Icons, Segoe MDL2 Assets,
+/// then every installed family, each once (case-insensitively).
+fn font_list(default_font: &str, index: Option<&FontIndex>) -> Vec<String> {
+    let installed = index.map(FontIndex::families).unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    [default_font, FLUENT, MDL2]
+        .into_iter()
+        .map(str::to_string)
+        .chain(installed)
+        .filter(|f| seen.insert(f.to_lowercase()))
+        .collect()
 }
 
 /// The egui family of the installed font `name`, once egui has it.
