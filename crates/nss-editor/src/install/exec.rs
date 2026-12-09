@@ -1,8 +1,9 @@
 //! Running a relink plan, all or nothing: every entry is checked before the first change, each
 //! change is recorded, and a failure undoes the recorded changes in reverse.
 //!
-//! Only links are ever removed. Real entries are moved to the backup, never deleted, and no
-//! link is followed while removing or moving.
+//! Only links are ever removed. Real entries are moved to the backup by a rename on the same
+//! volume (never copied, never deleted), and moved back by a rename on rollback; a link is
+//! never moved, followed or removed through. Nothing in the backup folder is ever deleted.
 
 use super::EntryState;
 use super::plan::{Action, RelinkPlan, Step, validate_shape};
@@ -96,10 +97,8 @@ pub fn execute(plan: &RelinkPlan, ops: &dyn LinkOps) -> ExecReport {
             continue;
         }
         ops.begin_step(i);
-        if let Err((why, damage)) = run_step(plan, step, ops, &mut undo) {
+        if let Err(why) = run_step(plan, step, ops, &mut undo) {
             report.failed = Some((step.name.clone(), why));
-            // A change the step could neither finish nor undo: the install is not as it was.
-            report.rollback_errors.extend(damage);
             rollback(ops, undo, &mut report);
             return report;
         }
@@ -121,19 +120,16 @@ fn check_expect(plan: &RelinkPlan, step: &Step, ops: &dyn LinkOps) -> Result<Ent
     }
 }
 
-/// Why a step failed, and what it left half done that rollback cannot restore.
-type StepError = (String, Option<String>);
-
 fn run_step(
     plan: &RelinkPlan,
     step: &Step,
     ops: &dyn LinkOps,
     undo: &mut Vec<Undo>,
-) -> Result<(), StepError> {
+) -> Result<(), String> {
     let path = plan.install_dir.join(&step.name);
-    let fail = |what: &str, e: io::Error| (format!("{what}: {e}"), None);
+    let fail = |what: &str, e: io::Error| format!("{what}: {e}");
     // Checked again right before the change, for the old link's kind as well.
-    let state = check_expect(plan, step, ops).map_err(|why| (why, None))?;
+    let state = check_expect(plan, step, ops)?;
     match &step.action {
         Action::Keep => {}
         Action::Link { target, dir } => {
@@ -142,16 +138,8 @@ fn run_step(
                     let to = plan.backup_dir.join(&step.name);
                     ops.create_dir_all(&plan.backup_dir)
                         .map_err(|e| fail("could not make the backup folder", e))?;
-                    ops.move_to(&path, &to).map_err(|e| {
-                        let damage = is_partial_move(&e).then(|| {
-                            format!(
-                                "{} was partly moved: a full copy is in {}",
-                                path.display(),
-                                to.display()
-                            )
-                        });
-                        (format!("could not move it to the backup: {e}"), damage)
-                    })?;
+                    ops.move_to(&path, &to)
+                        .map_err(|e| fail("could not move it to the backup", e))?;
                     undo.push(Undo::Moved {
                         from: path.clone(),
                         to,
@@ -180,7 +168,7 @@ fn run_step(
         }
         Action::Unlink => {
             let EntryState::Link { target, dir } = state else {
-                return Err(("not a link, not removed".into(), None));
+                return Err("not a link, not removed".into());
             };
             ops.unlink(&path, dir)
                 .map_err(|e| fail("could not remove the link", e))?;
@@ -204,7 +192,13 @@ fn rollback(ops: &dyn LinkOps, undo: Vec<Undo>, report: &mut ExecReport) {
             ),
             Undo::Moved { from, to } => (
                 format!("moving {} back to {}", to.display(), from.display()),
-                ops.move_to(to, from),
+                // The backup folder is the user's: something swapped in there since is never
+                // moved into the install if it is a link.
+                if matches!(ops.state(to), EntryState::Link { .. }) {
+                    Err(io::Error::other("it is a link now, not moved"))
+                } else {
+                    ops.move_to(to, from)
+                },
             ),
             Undo::Unlinked { link, target, dir } => (
                 format!("re-linking {} to {}", link.display(), target.display()),
@@ -216,24 +210,6 @@ fn rollback(ops: &dyn LinkOps, undo: Vec<Undo>, report: &mut ExecReport) {
         }
     }
     report.rolled_back = report.rollback_errors.is_empty();
-}
-
-/// The error of a move that copied everything but removed only part of the source (only
-/// across volumes): the source is partly gone and the full copy is at the destination.
-#[derive(Debug)]
-pub struct PartialMove(pub String);
-
-impl std::fmt::Display for PartialMove {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for PartialMove {}
-
-/// Whether `e` is a [`PartialMove`].
-pub fn is_partial_move(e: &io::Error) -> bool {
-    e.get_ref().is_some_and(|inner| inner.is::<PartialMove>())
 }
 
 // The real file system --------------------------------------------------------------------
@@ -292,128 +268,25 @@ impl LinkOps for RealLinks {
         }
     }
 
+    /// A rename only: on one volume it moves the entry itself, so nothing is copied, deleted
+    /// or followed. Across volumes it fails (validation keeps the backup on the install's
+    /// volume). Refuses an occupied destination and a source that is a link.
     fn move_to(&self, from: &Path, to: &Path) -> io::Result<()> {
         if exists_no_follow(to) {
             return Err(already_exists(to));
         }
-        match std::fs::rename(from, to) {
-            Err(e) if crosses_devices(&e) => copy_then_remove(from, to),
-            r => r,
+        if std::fs::symlink_metadata(from)?.file_type().is_symlink() {
+            return Err(io::Error::other(format!(
+                "{} is a link, not moved",
+                from.display()
+            )));
         }
+        std::fs::rename(from, to)
     }
 
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         std::fs::create_dir_all(p)
     }
-}
-
-fn crosses_devices(e: &io::Error) -> bool {
-    // ERROR_NOT_SAME_DEVICE on Windows.
-    e.kind() == io::ErrorKind::CrossesDevices || (cfg!(windows) && e.raw_os_error() == Some(17))
-}
-
-/// A move across volumes: copy, then remove the source's real files and folders. A folder
-/// holding any link is refused before anything is copied, so nothing is ever copied or
-/// removed through a link. A failed copy leaves the source as it was and the partial copy where
-/// it is: nothing in the backup folder (writable by the user, while this may run elevated) is
-/// ever deleted. A failed removal after a full copy is a [`PartialMove`].
-pub(crate) fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
-    let ft = std::fs::symlink_metadata(from)?.file_type();
-    if ft.is_symlink() {
-        return Err(io::Error::other(format!(
-            "{} is a link, not copied",
-            from.display()
-        )));
-    }
-    if !ft.is_dir() {
-        std::fs::copy(from, to)?;
-        // A file is removed whole or not at all, so a failure leaves the source as it was.
-        return std::fs::remove_file(from).map_err(|e| {
-            io::Error::other(format!(
-                "copied to {} but could not remove {}: {e}",
-                to.display(),
-                from.display()
-            ))
-        });
-    }
-    if let Some(link) = first_link(from)? {
-        return Err(io::Error::other(format!(
-            "{} holds the link {}, not moved across volumes",
-            from.display(),
-            link.display()
-        )));
-    }
-    if let Err(e) = copy_tree(from, to) {
-        return Err(io::Error::other(format!(
-            "{e}; {} is unchanged, a partial copy is left in {}",
-            from.display(),
-            to.display()
-        )));
-    }
-    remove_real_tree(from).map_err(|e| {
-        io::Error::other(PartialMove(format!(
-            "copied to {} but could not remove all of {}: {e}",
-            to.display(),
-            from.display()
-        )))
-    })
-}
-
-/// The first link anywhere under `dir`, without following any.
-fn first_link(dir: &Path) -> io::Result<Option<PathBuf>> {
-    for e in std::fs::read_dir(dir)? {
-        let e = e?;
-        let ft = e.file_type()?;
-        if ft.is_symlink() {
-            return Ok(Some(e.path()));
-        }
-        if ft.is_dir()
-            && let Some(link) = first_link(&e.path())?
-        {
-            return Ok(Some(link));
-        }
-    }
-    Ok(None)
-}
-
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::create_dir(to)?;
-    for e in std::fs::read_dir(from)? {
-        let e = e?;
-        let ft = e.file_type()?;
-        let dest = to.join(e.file_name());
-        if ft.is_symlink() {
-            return Err(io::Error::other(format!(
-                "{} is a link, not copied",
-                e.path().display()
-            )));
-        } else if ft.is_dir() {
-            copy_tree(&e.path(), &dest)?;
-        } else {
-            std::fs::copy(e.path(), dest)?;
-        }
-    }
-    Ok(())
-}
-
-/// Removes a folder of real files and folders, bottom up. Stops at a link rather than
-/// removing it or anything through it. Never `remove_dir_all`.
-fn remove_real_tree(dir: &Path) -> io::Result<()> {
-    for e in std::fs::read_dir(dir)? {
-        let e = e?;
-        let ft = e.file_type()?;
-        if ft.is_symlink() {
-            return Err(io::Error::other(format!(
-                "{} is a link, not removed",
-                e.path().display()
-            )));
-        } else if ft.is_dir() {
-            remove_real_tree(&e.path())?;
-        } else {
-            std::fs::remove_file(e.path())?;
-        }
-    }
-    std::fs::remove_dir(dir)
 }
 
 // The fake --------------------------------------------------------------------------------
@@ -431,8 +304,10 @@ pub enum FakeNode {
 pub struct FakeLinks {
     nodes: RefCell<BTreeMap<PathBuf, FakeNode>>,
     log: RefCell<Vec<String>>,
-    /// (step, n, partly): fail the n-th symlink, unlink or move of that step, once each.
-    fail: RefCell<Vec<(usize, usize, bool)>>,
+    /// (step, n): fail the n-th symlink, unlink or move of that step, once each.
+    fail: RefCell<Vec<(usize, usize)>>,
+    /// Made a link (to the second path) when an injected failure fires.
+    swap_on_failure: RefCell<Option<(PathBuf, PathBuf)>>,
     step: Cell<Option<usize>>,
     ops_in_step: Cell<usize>,
 }
@@ -497,34 +372,44 @@ impl FakeLinks {
     /// counted and never fails. Rollback's changes after a failure count on from the failed
     /// step's, so adding `fail_at_op(s, k + 1)` to `fail_at_op(s, k)` fails the first undo.
     pub fn fail_at_op(&self, step: usize, n: usize) {
-        self.fail.borrow_mut().push((step, n, false));
+        self.fail.borrow_mut().push((step, n));
     }
 
-    /// Makes the first change of step `step`, which must be a move, a [`PartialMove`]: the
-    /// source's contents go to the destination and the source folder itself stays behind.
-    pub fn fail_move_partway_at(&self, step: usize) {
-        self.fail.borrow_mut().push((step, 0, true));
+    /// When an injected failure fires, replaces whatever is at `p` with a link to `target`: a
+    /// stand-in for someone swapping in a link while Apply runs.
+    pub fn on_failure_make_link(&self, p: &Path, target: &Path) {
+        *self.swap_on_failure.borrow_mut() = Some((p.to_path_buf(), target.to_path_buf()));
     }
 
     fn put(&self, p: &Path, node: FakeNode) {
         self.nodes.borrow_mut().insert(p.to_path_buf(), node);
     }
 
-    /// The failure injected for this change, if any: Some(partly).
-    fn injected(&self) -> Option<bool> {
-        let step = self.step.get()?;
+    /// Whether a failure is injected for this change.
+    fn injected(&self) -> bool {
+        let Some(step) = self.step.get() else {
+            return false;
+        };
         let n = self.ops_in_step.get();
         self.ops_in_step.set(n + 1);
         let mut fail = self.fail.borrow_mut();
-        let i = fail.iter().position(|&(s, k, _)| s == step && k == n)?;
-        Some(fail.remove(i).2)
+        let Some(i) = fail.iter().position(|&(s, k)| s == step && k == n) else {
+            return false;
+        };
+        fail.remove(i);
+        drop(fail);
+        if let Some((p, target)) = self.swap_on_failure.borrow_mut().take() {
+            self.remove(&p);
+            self.link(&p, &target, true);
+        }
+        true
     }
 
     fn change(&self, what: &str) -> io::Result<()> {
-        match self.injected() {
-            None => Ok(()),
-            Some(_) => Err(io::Error::other(format!("injected failure: {what}"))),
+        if self.injected() {
+            return Err(io::Error::other(format!("injected failure: {what}")));
         }
+        Ok(())
     }
 
     fn fake_error(msg: String) -> io::Error {
@@ -576,20 +461,25 @@ impl LinkOps for FakeLinks {
 
     fn move_to(&self, from: &Path, to: &Path) -> io::Result<()> {
         let what = format!("move {} -> {}", from.display(), to.display());
-        let partly = match self.injected() {
-            None => false,
-            Some(true) => true,
-            Some(false) => return Err(io::Error::other(format!("injected failure: {what}"))),
-        };
+        self.change(&what)?;
         let mut nodes = self.nodes.borrow_mut();
         if nodes.contains_key(to) {
             return Err(already_exists(to));
         }
-        if !nodes.contains_key(from) {
-            return Err(Self::fake_error(format!(
-                "{} does not exist",
-                from.display()
-            )));
+        match nodes.get(from) {
+            None => {
+                return Err(Self::fake_error(format!(
+                    "{} does not exist",
+                    from.display()
+                )));
+            }
+            Some(FakeNode::Link { .. }) => {
+                return Err(Self::fake_error(format!(
+                    "{} is a link, not moved",
+                    from.display()
+                )));
+            }
+            _ => {}
         }
         let moved: Vec<PathBuf> = nodes
             .keys()
@@ -600,15 +490,7 @@ impl LinkOps for FakeLinks {
             let node = nodes.remove(&k).unwrap();
             nodes.insert(to.join(k.strip_prefix(from).unwrap()), node);
         }
-        self.log.borrow_mut().push(what.clone());
-        if partly {
-            // Copied whole, but the emptied source folder could not be removed.
-            let root = nodes[to].clone();
-            nodes.insert(from.to_path_buf(), root);
-            return Err(io::Error::other(PartialMove(format!(
-                "injected partial failure: {what}"
-            ))));
-        }
+        self.log.borrow_mut().push(what);
         Ok(())
     }
 
@@ -629,74 +511,5 @@ impl LinkOps for FakeLinks {
     fn begin_step(&self, index: usize) {
         self.step.set(Some(index));
         self.ops_in_step.set(0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut out = Vec::new();
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            if e.file_type().unwrap().is_dir() {
-                out.extend(files(&e.path()));
-            } else {
-                out.push((
-                    e.path().strip_prefix(dir).unwrap().to_path_buf(),
-                    std::fs::read(e.path()).unwrap(),
-                ));
-            }
-        }
-        out.sort();
-        out
-    }
-
-    /// The cross-volume fallback, run directly (a rename on one volume never needs it).
-    #[test]
-    fn copy_then_remove_moves_real_trees() {
-        let td = tempfile::tempdir().unwrap();
-        let from = td.path().join("from");
-        std::fs::create_dir_all(from.join("sub")).unwrap();
-        std::fs::write(from.join("a"), "a").unwrap();
-        std::fs::write(from.join("sub").join("b"), "b").unwrap();
-        let before = files(&from);
-        let to = td.path().join("to");
-        copy_then_remove(&from, &to).unwrap();
-        assert!(!from.exists());
-        assert_eq!(files(&to), before);
-
-        let f = td.path().join("f");
-        std::fs::write(&f, "f").unwrap();
-        copy_then_remove(&f, &td.path().join("g")).unwrap();
-        assert!(!f.exists());
-        assert_eq!(std::fs::read(td.path().join("g")).unwrap(), b"f");
-    }
-
-    /// A folder holding a junction is refused before anything is copied or removed.
-    #[cfg(windows)]
-    #[test]
-    fn copy_then_remove_refuses_a_tree_with_a_link() {
-        let td = tempfile::tempdir().unwrap();
-        let outside = td.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("keep"), "keep").unwrap();
-        let from = td.path().join("from");
-        std::fs::create_dir(&from).unwrap();
-        std::fs::write(from.join("a"), "a").unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(from.join("j"))
-            .arg(&outside)
-            .output()
-            .is_ok_and(|o| o.status.success());
-        assert!(made, "could not make a junction");
-        let to = td.path().join("to");
-        assert!(copy_then_remove(&from, &to).is_err());
-        assert!(!to.exists());
-        assert_eq!(std::fs::read(from.join("a")).unwrap(), b"a");
-        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
-        // Leave no junction behind for the tempdir's cleanup to walk through.
-        std::fs::remove_dir(from.join("j")).unwrap();
     }
 }

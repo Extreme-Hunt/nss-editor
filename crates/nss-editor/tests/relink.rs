@@ -781,40 +781,6 @@ fn failed_rollback_is_reported() {
     );
 }
 
-/// A move that copied everything but removed only part of the source (across volumes) is
-/// damage rollback cannot undo: the report says where the full copy is.
-#[test]
-fn partial_move_is_not_reported_as_rolled_back() {
-    let td = tempfile::tempdir().unwrap();
-    let (fake, plan) = fake_world(td.path());
-    fake.fail_move_partway_at(1);
-    let report = execute(&plan, &fake);
-    assert!(!report.ok);
-    assert_eq!(report.failed.as_ref().unwrap().0, "scripts");
-    assert!(!report.rolled_back);
-    let copy = plan.backup_dir.join("scripts").display().to_string();
-    assert!(
-        report
-            .rollback_errors
-            .iter()
-            .any(|e| e.contains("partly moved") && e.contains(&copy)),
-        "{report:?}"
-    );
-    assert!(report.summary().contains("rollback incomplete"));
-    assert_eq!(
-        fake.read(&plan.backup_dir.join("scripts").join("s.ps1")),
-        Some(b"script".to_vec())
-    );
-    // The earlier step was still undone.
-    assert_eq!(
-        fake.state(&plan.install_dir.join("imports")),
-        EntryState::Link {
-            target: td.path().join("old").join("imports"),
-            dir: true
-        }
-    );
-}
-
 /// The JSON the helper reads, pinned; anything it does not know is refused.
 #[test]
 fn plan_json_shape_is_pinned() {
@@ -874,4 +840,120 @@ fn unreadable_history_is_left_alone() {
     assert!(history::record(&dir, set(1)).is_err());
     assert!(dir.join("link-history.json").is_dir());
     assert!(!dir.join("link-history.json.bad").exists());
+}
+
+/// A drive letter other than the one the tempdir is on (validation only: it need not exist).
+#[cfg(windows)]
+fn other_drive(near: &Path) -> PathBuf {
+    let here = near
+        .to_string_lossy()
+        .chars()
+        .next()
+        .unwrap()
+        .to_ascii_uppercase();
+    let letter = if here == 'Q' { 'R' } else { 'Q' };
+    PathBuf::from(format!(r"{letter}:\nss-editor-data"))
+}
+
+/// Real entries are moved by a rename, so a backup on another drive is refused when anything
+/// real would move, by `validate` and by `build_plan` alike; a plan that moves nothing may.
+#[cfg(windows)]
+#[test]
+fn backup_on_another_drive_is_refused() {
+    let td = tempfile::tempdir().unwrap();
+    let install = make_install(td.path());
+    let project = make_project(td.path(), "proj");
+    let elsewhere = other_drive(td.path());
+    let same_drive = "the backup folder must be on the same drive as the install";
+
+    // Nothing real to move: fine.
+    let plan = build_plan(&install, &project, &BTreeSet::new(), now(), &elsewhere).unwrap();
+    assert_eq!(validate(&plan), Ok(()));
+
+    // A real shell.nss would move: refused.
+    std::fs::write(install.dir.join("shell.nss"), "real").unwrap();
+    let err = build_plan(&install, &project, &BTreeSet::new(), now(), &elsewhere).unwrap_err();
+    assert_eq!(err, PlanError::BackupDir(same_drive.into()));
+    assert!(err.to_string().contains(same_drive));
+    let mut plan = build_plan(
+        &install,
+        &project,
+        &BTreeSet::new(),
+        now(),
+        &td.path().join("data"),
+    )
+    .unwrap();
+    plan.backup_dir = elsewhere.join("backups").join("x");
+    assert_eq!(
+        validate(&plan),
+        Err(PlanError::BackupDir(same_drive.into()))
+    );
+}
+
+/// Rollback never moves a link from the (user-writable) backup folder into the install: one
+/// swapped in for a backed-up entry is refused and reported.
+#[test]
+fn rollback_refuses_a_linked_backup_entry() {
+    let td = tempfile::tempdir().unwrap();
+    let (fake, plan) = fake_world(td.path());
+    let backup = plan.backup_dir.join("scripts");
+    let evil = td.path().join("evil");
+    fake.on_failure_make_link(&backup, &evil);
+    fake.fail_at(2);
+    let report = execute(&plan, &fake);
+    assert!(!report.ok);
+    assert!(!report.rolled_back);
+    assert!(
+        report
+            .rollback_errors
+            .iter()
+            .any(|e| e.contains("scripts") && e.contains("link")),
+        "{report:?}"
+    );
+    assert!(report.summary().contains("rollback incomplete"));
+    // The link stayed in the backup; the install's scripts was not replaced by it.
+    assert_eq!(
+        fake.state(&backup),
+        EntryState::Link {
+            target: evil,
+            dir: true
+        }
+    );
+    assert_eq!(
+        fake.state(&plan.install_dir.join("scripts")),
+        EntryState::Missing
+    );
+    // The other undos still ran.
+    assert_eq!(
+        fake.state(&plan.install_dir.join("imports")),
+        EntryState::Link {
+            target: td.path().join("old").join("imports"),
+            dir: true
+        }
+    );
+}
+
+/// On disk, `RealLinks::move_to` never moves a link and never replaces anything.
+#[cfg(windows)]
+#[test]
+fn real_move_refuses_links_and_occupied_targets() {
+    let td = tempfile::tempdir().unwrap();
+    let target = td.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("f"), "f").unwrap();
+    let j = td.path().join("j");
+    assert!(common::make_junction(&target, &j));
+    assert!(RealLinks.move_to(&j, &td.path().join("moved")).is_err());
+    assert!(matches!(entry_state(&j), EntryState::Link { .. }));
+    std::fs::remove_dir(&j).unwrap();
+
+    std::fs::write(td.path().join("a"), "a").unwrap();
+    std::fs::write(td.path().join("b"), "b").unwrap();
+    assert!(
+        RealLinks
+            .move_to(&td.path().join("a"), &td.path().join("b"))
+            .is_err()
+    );
+    assert_eq!(std::fs::read(td.path().join("b")).unwrap(), b"b");
+    assert_eq!(std::fs::read(td.path().join("a")).unwrap(), b"a");
 }

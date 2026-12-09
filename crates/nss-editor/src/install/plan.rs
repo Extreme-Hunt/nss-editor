@@ -226,12 +226,42 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
         return Err(PlanError::Target(name.clone(), why));
     }
     // Through any link or junction on the way, too.
-    if is_within(&resolve(&plan.backup_dir), &real_inst) {
+    let real_backup = resolve(&plan.backup_dir);
+    if is_within(&real_backup, &real_inst) {
         return Err(PlanError::BackupDir(
             "it is inside the install folder".into(),
         ));
     }
+    // Real entries are moved by a rename, which only works on one volume.
+    let moves_real_entries = plan.steps.iter().any(|s| {
+        matches!(s.action, Action::Link { .. })
+            && matches!(s.expect, Expect::RealFile | Expect::RealDir)
+    });
+    if moves_real_entries && volume(&real_backup) != volume(&real_inst) {
+        return Err(PlanError::BackupDir(
+            "the backup folder must be on the same drive as the install".into(),
+        ));
+    }
     Ok(())
+}
+
+/// The volume a path is on, as a comparable key: the drive letter, or the UNC server and
+/// share, in lower case (`C:\x` and `\\?\C:\x` give the same key).
+fn volume(path: &Path) -> Option<String> {
+    use std::path::Prefix;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return None;
+    };
+    Some(match prefix.kind() {
+        Prefix::Disk(d) | Prefix::VerbatimDisk(d) => (d as char).to_ascii_lowercase().to_string(),
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
+            r"\\{}\{}",
+            server.to_string_lossy(),
+            share.to_string_lossy()
+        )
+        .to_lowercase(),
+        _ => prefix.as_os_str().to_string_lossy().to_lowercase(),
+    })
 }
 
 /// The rules that need no disk: the executor checks them itself before anything changes.
@@ -300,10 +330,14 @@ pub(crate) fn validate_shape(plan: &RelinkPlan) -> Result<(), PlanError> {
     Ok(())
 }
 
-/// Whether `inst/name`, when it opens anything, opens the entry listed under `name` (any
-/// case) in `on_disk`, the lower-cased names `read_dir` gives.
+/// Whether `inst/name` opens either nothing at all or the entry listed under `name` (any
+/// case) in `on_disk`, the lower-cased names `read_dir` gives. Any error but "not found"
+/// counts as no.
 fn opens_itself(inst: &Path, on_disk: &HashSet<String>, name: &str) -> bool {
-    std::fs::symlink_metadata(inst.join(name)).is_err() || on_disk.contains(&name.to_lowercase())
+    match std::fs::symlink_metadata(inst.join(name)) {
+        Ok(_) => on_disk.contains(&name.to_lowercase()),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// One normal path component that Windows opens as exactly that name: not empty, `.` or `..`;
@@ -396,6 +430,16 @@ mod tests {
         assert!(opens_itself(td.path(), &on_disk, "missing"));
         assert!(!opens_itself(td.path(), &on_disk, "shell.dll."));
         assert!(!opens_itself(td.path(), &on_disk, "shell.dll "));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn volumes_compare_by_drive_or_share() {
+        let v = |p: &str| volume(Path::new(p));
+        assert_eq!(v(r"C:\a"), v(r"\\?\c:\b"));
+        assert_ne!(v(r"C:\a"), v(r"D:\a"));
+        assert_eq!(v(r"\\srv\share\a"), v(r"\\?\UNC\SRV\Share\b"));
+        assert_ne!(v(r"\\srv\one\a"), v(r"\\srv\two\a"));
     }
 
     #[test]
