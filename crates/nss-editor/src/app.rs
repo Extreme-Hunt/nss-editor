@@ -9,8 +9,12 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
 use nss_model::ast::entry_at;
+use nss_model::edit::{EditError, TextEdit, map_range};
+use nss_model::edit_entries::FileMove;
+use nss_model::{Entry, Root};
 use rowan::{TextRange, TextSize};
 
+use crate::document::EditKind;
 use crate::fonts::FontIndex;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
@@ -377,6 +381,105 @@ impl App {
             range: e.syntax().text_range(),
         });
         self.synced_cursor = Some((file, byte));
+    }
+
+    /// The entry the selection starts at, in the live parse (not the refresh's).
+    pub fn current_entry(&mut self) -> Option<(PathBuf, Entry)> {
+        let sel = self.selection.clone()?;
+        let doc = self.ws.as_mut()?.doc_mut(&sel.file)?;
+        let entry = entry_at(&doc.parsed().root, sel.range.start())?;
+        Some((sel.file, entry))
+    }
+
+    /// Selects the entry at `offset` in `file`'s live parse; clears the selection when none is.
+    pub fn select_after_edit(&mut self, file: &Path, offset: TextSize) {
+        let range = self
+            .ws
+            .as_mut()
+            .and_then(|ws| ws.doc_mut(file))
+            .and_then(|doc| entry_at(&doc.parsed().root, offset))
+            .map(|e| e.syntax().text_range());
+        match range {
+            Some(range) => self.select(Selection {
+                file: file.to_path_buf(),
+                range,
+            }),
+            None => self.selection = None,
+        }
+    }
+
+    /// The one way to edit a file from the UI: `plan` sees the document's current parse (never
+    /// the refresh's, up to 150 ms old), its edits are applied as one undo step (`Typing` ones
+    /// coalesce), and the selection follows its entry. No edits: nothing happens.
+    pub fn edit_file(
+        &mut self,
+        file: &Path,
+        kind: EditKind,
+        plan: impl FnOnce(&Root) -> Vec<TextEdit>,
+    ) -> Result<(), EditError> {
+        let doc = self
+            .ws
+            .as_mut()
+            .and_then(|ws| ws.doc_mut(file))
+            .ok_or(EditError::UnknownFile)?;
+        let edits = plan(&doc.parsed().root);
+        self.apply_planned(file, &edits, kind, Instant::now())
+    }
+
+    /// Applies a move between two files as one undo step in each, the source first. When the
+    /// target fails after the source went through, the source is undone.
+    pub fn edit_two_files(
+        &mut self,
+        mv: FileMove,
+        source: &Path,
+        target: &Path,
+    ) -> Result<(), EditError> {
+        let now = Instant::now();
+        let selection = self.selection.clone();
+        self.apply_planned(source, &mv.source, EditKind::Other, now)?;
+        if let Err(e) = self.apply_planned(target, &mv.target, EditKind::Other, now) {
+            if !mv.source.is_empty()
+                && let Some(doc) = self.ws.as_mut().and_then(|ws| ws.doc_mut(source))
+            {
+                doc.undo();
+            }
+            self.selection = selection;
+            return Err(e);
+        }
+        self.status_note = Some("moved between files: undo in each file".into());
+        Ok(())
+    }
+
+    fn apply_planned(
+        &mut self,
+        file: &Path,
+        edits: &[TextEdit],
+        kind: EditKind,
+        now: Instant,
+    ) -> Result<(), EditError> {
+        let ws = self.ws.as_mut().ok_or(EditError::UnknownFile)?;
+        let doc = ws.doc_mut(file).ok_or(EditError::UnknownFile)?;
+        if edits.is_empty() {
+            return Ok(());
+        }
+        doc.apply_as(edits, kind, now)?;
+        let path = doc.path().to_path_buf();
+        ws.edited(now);
+        let Some(sel) = self.selection.as_mut().filter(|s| s.file == path) else {
+            return Ok(());
+        };
+        match map_range(sel.range, edits) {
+            Some(range) => sel.range = range,
+            None => {
+                let first = edits
+                    .iter()
+                    .map(|e| e.range.start())
+                    .min()
+                    .unwrap_or_default();
+                self.select_after_edit(&path, first);
+            }
+        }
+        Ok(())
     }
 
     pub fn set_cursor_byte(&mut self, byte: usize) {

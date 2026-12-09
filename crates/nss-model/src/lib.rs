@@ -15,5 +15,6 @@ pub mod schema;
 pub mod templates;
 
 pub use ast::*;
+pub use edit::map_range;
 pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project, walk_entries};
 pub use literal::{LiteralValue, literal_value, string_value};

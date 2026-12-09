@@ -46,6 +46,8 @@ pub enum EditError {
     DifferentFiles,
     /// `move_entry_between` within one tree; use `move_entry`.
     SameFile,
+    /// The editor has no such document open.
+    UnknownFile,
 }
 
 impl std::fmt::Display for EditError {
@@ -61,6 +63,7 @@ impl std::fmt::Display for EditError {
                 write!(f, "the entry and the target are in different files")
             }
             EditError::SameFile => write!(f, "the entry and the target are in the same file"),
+            EditError::UnknownFile => write!(f, "the file is not part of the project"),
         }
     }
 }
@@ -93,6 +96,45 @@ pub fn apply_edits(text: &str, edits: &[TextEdit]) -> Result<String, EditError> 
     }
     out.push_str(&text[pos..]);
     Ok(out)
+}
+
+/// Where `range` ends up after `edits` (non-overlapping, any order) are applied. An insert at
+/// the range's start counts as before it. `None` when an edit replaces text that overlaps the
+/// start; an edit cutting into the end leaves the range ending after the new text.
+pub fn map_range(range: TextRange, edits: &[TextEdit]) -> Option<TextRange> {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|e| (e.range.start(), e.range.end()));
+    let (start, end) = (
+        i64::from(u32::from(range.start())),
+        i64::from(u32::from(range.end())),
+    );
+    let (mut new_start, mut new_end) = (start, end);
+    let mut delta = 0i64;
+    for e in sorted {
+        let (es, ee) = (
+            i64::from(u32::from(e.range.start())),
+            i64::from(u32::from(e.range.end())),
+        );
+        let change = e.insert.len() as i64 - (ee - es);
+        if ee <= start {
+            new_start += change;
+            new_end += change;
+        } else if es <= start {
+            return None;
+        } else if es < end {
+            if ee <= end {
+                new_end += change;
+            } else {
+                new_end = es + delta + e.insert.len() as i64;
+                break;
+            }
+        } else {
+            break;
+        }
+        delta += change;
+    }
+    let to_size = |n: i64| u32::try_from(n).ok().map(TextSize::from);
+    Some(TextRange::new(to_size(new_start)?, to_size(new_end)?))
 }
 
 /// The value to write for a property.

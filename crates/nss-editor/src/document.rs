@@ -101,8 +101,18 @@ impl Document {
     }
 
     pub fn apply(&mut self, edits: &[TextEdit], now: Instant) -> Result<(), EditError> {
+        self.apply_as(edits, EditKind::Other, now)
+    }
+
+    /// Applies `edits` as one undo step; `Typing` ones within a second of the last share it.
+    pub fn apply_as(
+        &mut self,
+        edits: &[TextEdit],
+        kind: EditKind,
+        now: Instant,
+    ) -> Result<(), EditError> {
         let new = apply_edits(&self.text, edits)?;
-        self.set_text(new, EditKind::Other, now);
+        self.set_text(new, kind, now);
         Ok(())
     }
 

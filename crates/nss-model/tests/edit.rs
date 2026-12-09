@@ -1,6 +1,47 @@
 use nss_model::edit::*;
 use nss_model::*;
 
+fn te(start: u32, end: u32, insert: &str) -> TextEdit {
+    TextEdit {
+        range: rowan::TextRange::new(start.into(), end.into()),
+        insert: insert.into(),
+    }
+}
+
+fn r(start: u32, end: u32) -> rowan::TextRange {
+    rowan::TextRange::new(start.into(), end.into())
+}
+
+#[test]
+fn map_range_cases() {
+    // Before the range: it shifts by the length change.
+    assert_eq!(map_range(r(10, 20), &[te(0, 2, "abcde")]), Some(r(13, 23)));
+    assert_eq!(map_range(r(10, 20), &[te(3, 3, "xy")]), Some(r(12, 22)));
+    assert_eq!(map_range(r(10, 20), &[te(0, 4, "")]), Some(r(6, 16)));
+    // An insert right at the start counts as before it.
+    assert_eq!(map_range(r(10, 20), &[te(10, 10, "ab")]), Some(r(12, 22)));
+    // After the range (or at its end): unchanged.
+    assert_eq!(map_range(r(10, 20), &[te(20, 20, "zz")]), Some(r(10, 20)));
+    assert_eq!(map_range(r(10, 20), &[te(25, 30, "")]), Some(r(10, 20)));
+    // Inside: the end moves, the start stays.
+    assert_eq!(map_range(r(10, 20), &[te(12, 14, "abcd")]), Some(r(10, 22)));
+    assert_eq!(map_range(r(10, 20), &[te(15, 15, "x")]), Some(r(10, 21)));
+    // Over the start: no answer.
+    assert_eq!(map_range(r(10, 20), &[te(8, 12, "")]), None);
+    assert_eq!(map_range(r(10, 20), &[te(10, 15, "n")]), None);
+    assert_eq!(map_range(r(10, 20), &[te(5, 25, "")]), None);
+    // Several edits, given out of order.
+    assert_eq!(
+        map_range(
+            r(10, 20),
+            &[te(30, 31, "q"), te(0, 1, "abc"), te(12, 13, "")]
+        ),
+        Some(r(12, 21))
+    );
+    // An edit cutting the end keeps the start and ends after the new text.
+    assert_eq!(map_range(r(10, 20), &[te(15, 25, "ab")]), Some(r(10, 17)));
+}
+
 fn first_item(src: &str) -> Item {
     let (root, _) = Root::parse(src);
     root.entries()
