@@ -524,7 +524,7 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     });
     // The font's glyphs: only installed fonts can be listed.
     let family = font_family(ui.ctx(), index, &p.font);
-    let face = index.and_then(|i| i.find_face(&p.font));
+    let face = index.and_then(|i| i.find_face(&p.font, 400, false));
     let Some((path, face)) = face else {
         ui.weak(if index.is_none() {
             "Reading the installed fonts…"
@@ -581,8 +581,8 @@ fn font_list(default_font: &str, index: Option<&FontIndex>) -> Vec<String> {
 /// The egui family of the installed font `name`, once egui has it.
 fn font_family(ctx: &egui::Context, index: Option<&FontIndex>, name: &str) -> Option<FontFamily> {
     let index = index?;
-    index.find_face(name)?;
-    match ensure_font(ctx, index, name) {
+    index.find_face(name, 400, false)?;
+    match ensure_font(ctx, index, name, 400, false) {
         (f, None) => usable(ctx, f),
         _ => None,
     }

@@ -231,7 +231,13 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
     let (Some(index), Some(theme)) = (FontIndex::ready(), p.theme.as_ref()) else {
         return fallback;
     };
-    let (text, note) = ensure_font(ctx, index, &theme.font_name);
+    let (text, note) = ensure_font(
+        ctx,
+        index,
+        &theme.font_name,
+        theme.font_weight,
+        theme.font_italic,
+    );
     let text = usable(ctx, text).unwrap_or(FontFamily::Proportional);
     let mut glyph_names: Vec<String> = theme.glyph_font.iter().cloned().collect();
     glyph_names.extend(["Segoe Fluent Icons".into(), "Segoe MDL2 Assets".into()]);
@@ -239,7 +245,7 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
         glyph_names
             .iter()
             .filter(|n| index.find(n).is_some())
-            .find_map(|n| match ensure_font(ctx, index, n) {
+            .find_map(|n| match ensure_font(ctx, index, n, 400, false) {
                 (f, None) => usable(ctx, f),
                 _ => None,
             })
@@ -972,10 +978,12 @@ fn paint_icon(
         let ctx = painter.ctx();
         let family = font
             .zip(FontIndex::ready())
-            .and_then(|(name, index)| match ensure_font(ctx, index, name) {
-                (f, None) => usable(ctx, f),
-                _ => None,
-            })
+            .and_then(
+                |(name, index)| match ensure_font(ctx, index, name, 400, false) {
+                    (f, None) => usable(ctx, f),
+                    _ => None,
+                },
+            )
             .or_else(|| s.fonts.glyph.clone());
         match family {
             Some(f) => {

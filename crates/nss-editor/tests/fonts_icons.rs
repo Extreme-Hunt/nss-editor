@@ -38,14 +38,14 @@ fn font_lookup_matches_family_aliases_and_falls_back() {
     assert!(g == "segoeicons.ttf" || g == "segmdl2.ttf", "{g}");
 
     let ctx = egui::Context::default();
-    let (fam, note) = ensure_font(&ctx, index, "JetBrainsMono NF");
+    let (fam, note) = ensure_font(&ctx, index, "JetBrainsMono NF", 400, false);
     assert_eq!(fam, egui::FontFamily::Name("JetBrainsMono NF".into()));
     assert_eq!(note, None);
     assert!(font_registered(&ctx, "JetBrainsMono NF"));
-    let (again, note) = ensure_font(&ctx, index, "JetBrainsMono NF");
+    let (again, note) = ensure_font(&ctx, index, "JetBrainsMono NF", 400, false);
     assert_eq!((again, note), (fam, None));
 
-    let (fam, note) = ensure_font(&ctx, index, "No Such Font 123");
+    let (fam, note) = ensure_font(&ctx, index, "No Such Font 123", 400, false);
     assert_eq!(fam, egui::FontFamily::Proportional);
     assert_eq!(
         note.as_deref(),
@@ -348,14 +348,14 @@ fn fonts_are_registered_once_per_face_and_misses_are_remembered() {
     }
     let index = FontIndex::scan();
     let ctx = egui::Context::default();
-    let (a, _) = ensure_font(&ctx, index, "Segoe UI");
-    let (b, _) = ensure_font(&ctx, index, "segoe ui");
-    let (c, _) = ensure_font(&ctx, index, "SEGOE UI");
+    let (a, _) = ensure_font(&ctx, index, "Segoe UI", 400, false);
+    let (b, _) = ensure_font(&ctx, index, "segoe ui", 400, false);
+    let (c, _) = ensure_font(&ctx, index, "SEGOE UI", 400, false);
     assert_eq!(a, b);
     assert_eq!(b, c);
     assert_eq!(nss_editor::fonts::fonts_loaded(&ctx), 1);
     for _ in 0..3 {
-        let (f, note) = ensure_font(&ctx, index, "No Such Font 123");
+        let (f, note) = ensure_font(&ctx, index, "No Such Font 123", 400, false);
         assert_eq!(f, egui::FontFamily::Proportional);
         assert!(note.is_some());
     }
@@ -384,7 +384,7 @@ fn glyph_codes_and_families() {
         1
     );
     for name in ["Segoe Fluent Icons", "Segoe MDL2 Assets"] {
-        let (path, face) = index.find_face(name).expect(name);
+        let (path, face) = index.find_face(name, 400, false).expect(name);
         let codes = glyph_codes(&path, face);
         assert!(codes.contains(&'\u{E115}'), "{name}");
         assert!(codes.len() > 500, "{name}: {}", codes.len());
@@ -392,9 +392,22 @@ fn glyph_codes_and_families() {
         assert!(codes.windows(2).all(|w| w[0] < w[1]));
     }
     // A text font has few private-use glyphs; a missing file or face has none.
-    let (path, face) = index.find_face("Segoe UI").expect("Segoe UI");
+    let (path, face) = index.find_face("Segoe UI", 400, false).expect("Segoe UI");
     assert!(glyph_codes(&path, face).len() < 50);
     assert!(glyph_codes(Path::new(r"C:\no\such.ttf"), 0).is_empty());
-    let (path, _) = index.find_face("Segoe Fluent Icons").unwrap();
+    let (path, _) = index.find_face("Segoe Fluent Icons", 400, false).unwrap();
     assert!(glyph_codes(&path, 7).is_empty());
+}
+
+/// On this machine: the plain family name resolves to the Regular file, not a Nerd Font weight
+/// file such as ExtraBold.
+#[test]
+#[ignore = "reads the machine's installed fonts"]
+fn jetbrains_mono_nf_resolves_to_the_regular_file() {
+    let index = FontIndex::scan();
+    let (path, _) = index
+        .find_face("JetBrainsMono NF", 400, false)
+        .expect("JetBrainsMono NF installed");
+    let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
+    assert!(name.contains("regular"), "got {name}");
 }

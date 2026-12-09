@@ -28,7 +28,11 @@ struct Face {
     families: Vec<String>,
     /// Lowercase full name (name ID 4).
     full: Vec<String>,
-    regular: bool,
+    /// OS/2 `usWeightClass` (400 when the font has no OS/2 table).
+    weight: u16,
+    italic: bool,
+    /// A variable font with a weight axis: it serves every weight.
+    variable: bool,
     /// [`normalise`]d `families` and `full`, computed once at scan time.
     norm: Vec<String>,
     /// The family as the font spells it (typographic family, else family).
@@ -62,6 +66,19 @@ fn be32(b: &[u8], at: usize) -> Option<u32> {
 
 fn be16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+/// The style facts of the face at `off`: OS/2 weight class and italic bit, and whether it has an
+/// `fvar` table (a variable font).
+fn read_style(f: &mut File, off: u64) -> (u16, bool, bool) {
+    let os2 = read_table(f, off, b"OS/2", 1 << 16);
+    let weight = os2.as_deref().and_then(|t| be16(t, 4)).unwrap_or(400);
+    let italic = os2
+        .as_deref()
+        .and_then(|t| be16(t, 62))
+        .is_some_and(|sel| sel & 1 != 0);
+    let variable = read_table(f, off, b"fvar", 1 << 16).is_some();
+    (weight, italic, variable)
 }
 
 /// The faces of one font file.
@@ -111,7 +128,7 @@ fn read_table(f: &mut File, off: u64, tag: &[u8; 4], max: u32) -> Option<Vec<u8>
 fn read_face(f: &mut File, path: &Path, index: u32, off: u64) -> Option<Face> {
     let table = read_table(f, off, b"name", MAX_NAME_TABLE)?;
     let names = ttf_parser::name::Table::parse(&table)?.names;
-    let (mut families, mut full, mut regular) = (Vec::new(), Vec::new(), false);
+    let (mut families, mut full, mut italic_name) = (Vec::new(), Vec::new(), false);
     let (mut family, mut typographic) = (None, None);
     for n in names {
         let Some(text) = n.to_string() else { continue };
@@ -126,17 +143,20 @@ fn read_face(f: &mut File, path: &Path, index: u32, off: u64) -> Option<Face> {
                 families.push(lower);
             }
             name_id::FULL_NAME => full.push(lower),
-            name_id::SUBFAMILY => regular |= lower == "regular",
+            name_id::TYPOGRAPHIC_SUBFAMILY => italic_name |= lower.contains("italic"),
             _ => {}
         }
     }
+    let (weight, italic_bit, variable) = read_style(f, off);
     let norm = families.iter().chain(&full).map(|n| normalise(n)).collect();
     (!families.is_empty() || !full.is_empty()).then(|| Face {
         path: path.to_path_buf(),
         index,
         families,
         full,
-        regular,
+        weight,
+        italic: italic_bit || italic_name,
+        variable,
         norm,
         shown: typographic.or(family),
     })
@@ -308,26 +328,25 @@ impl FontIndex {
         FontIndex { faces }
     }
 
-    /// The file and face index of `family`: a case-insensitive match on the family, typographic
-    /// family or full name, then on the normalised form (no whitespace, `NF` = `Nerd Font`). Of
-    /// several styles the Regular one wins.
-    pub fn find_face(&self, family: &str) -> Option<(PathBuf, u32)> {
+    /// The file and face index of `family` in the given weight (CSS scale, 100..900) and slant: a
+    /// case-insensitive match on the family or typographic family, else on the full name, else
+    /// on the normalised form (no whitespace, `NF` = `Nerd Font`). Of the matching faces an
+    /// italic match wins, then the nearest weight (a variable font counts as every weight), the
+    /// lighter face on a tie.
+    pub fn find_face(&self, family: &str, weight: u16, italic: bool) -> Option<(PathBuf, u32)> {
         let want = family.trim().to_lowercase();
         if want.is_empty() {
             return None;
         }
         let best = |hit: &dyn Fn(&Face) -> bool| {
-            let mut it = self.faces.iter().filter(|f| hit(f));
-            let first = it.next()?;
-            let pick = if first.regular {
-                first
-            } else {
-                self.faces
-                    .iter()
-                    .filter(|f| hit(f))
-                    .find(|f| f.regular)
-                    .unwrap_or(first)
-            };
+            let pick = self.faces.iter().filter(|f| hit(f)).min_by_key(|f| {
+                let distance = if f.variable {
+                    0
+                } else {
+                    f.weight.abs_diff(weight)
+                };
+                (f.italic != italic, distance, f.weight)
+            })?;
             Some((pick.path.clone(), pick.index))
         };
         best(&|f| f.families.contains(&want))
@@ -346,8 +365,9 @@ impl FontIndex {
         out
     }
 
+    /// The Regular (400, upright) face of `family`.
     pub fn find(&self, family: &str) -> Option<PathBuf> {
-        self.find_face(family).map(|(p, _)| p)
+        self.find_face(family, 400, false).map(|(p, _)| p)
     }
 
     /// Segoe Fluent Icons (`SegoeIcons.ttf`), else Segoe MDL2 Assets (`segmdl2.ttf`).
@@ -438,43 +458,58 @@ fn missing(family: &str) -> (egui::FontFamily, Option<String>) {
     )
 }
 
-/// Registers the installed font `family` with egui once, under `FontFamily::Name(..)`. Another
-/// spelling of a font already registered returns that font's family, so one file is loaded once.
+/// The key (and egui family name) of `family` in a weight and slant; plain `family` for the
+/// default Regular, so [`font_registered`] with a bare family name keeps working.
+fn style_key(family: &str, weight: u16, italic: bool) -> String {
+    match (weight, italic) {
+        (400, false) => family.to_string(),
+        _ => format!("{family} [{weight}{}]", if italic { " italic" } else { "" }),
+    }
+}
+
+/// Registers the installed font `family` in `weight` and slant with egui once, under
+/// `FontFamily::Name(..)`. Another spelling of a font already registered returns that font's family, so one file is loaded once.
 /// A font that is missing or unreadable gives `Proportional` (Segoe UI) and a note; the miss is
 /// remembered, so a repeated call costs a map lookup.
 pub fn ensure_font(
     ctx: &egui::Context,
     index: &FontIndex,
     family: &str,
+    weight: u16,
+    italic: bool,
 ) -> (egui::FontFamily, Option<String>) {
+    let request = style_key(family, weight, italic);
+    let request = request.as_str();
     let guard = registered(ctx);
     let Ok(mut state) = guard.lock() else {
         return (egui::FontFamily::Proportional, None);
     };
-    if let Some(known) = state.by_request.get(family) {
+    if let Some(known) = state.by_request.get(request) {
         return match known {
             Some(f) => (f.clone(), None),
             None => missing(family),
         };
     }
-    let Some((path, face)) = index.find_face(family) else {
-        state.by_request.insert(family.to_string(), None);
+    let Some((path, face)) = index.find_face(family, weight, italic) else {
+        state.by_request.insert(request.to_string(), None);
         return missing(family);
     };
     let key = (path, face);
     if let Some(f) = state.loaded.get(&key).cloned() {
-        state.by_request.insert(family.to_string(), Some(f.clone()));
+        state
+            .by_request
+            .insert(request.to_string(), Some(f.clone()));
         return (f, None);
     }
     let Ok(bytes) = std::fs::read(&key.0) else {
-        state.by_request.insert(family.to_string(), None);
+        state.by_request.insert(request.to_string(), None);
         return missing(family);
     };
-    let named = egui::FontFamily::Name(family.into());
+    let named = egui::FontFamily::Name(request.into());
     let mut data = egui::FontData::from_owned(bytes);
     data.index = face;
     ctx.add_font(egui::FontInsert::new(
-        &format!("nss-font:{family}"),
+        &format!("nss-font:{request}"),
         data,
         vec![egui::epaint::text::InsertFontFamily {
             family: named.clone(),
@@ -484,7 +519,7 @@ pub fn ensure_font(
     state.loaded.insert(key, named.clone());
     state
         .by_request
-        .insert(family.to_string(), Some(named.clone()));
+        .insert(request.to_string(), Some(named.clone()));
     (named, None)
 }
 
@@ -499,5 +534,90 @@ mod tests {
         assert!(index.find("Segoe UI").is_none());
         let (_, failed) = guarded(|| FontIndex::from_dirs(&[]));
         assert!(!failed);
+    }
+}
+
+#[cfg(test)]
+mod face_choice {
+    use super::*;
+
+    fn face(file: &str, weight: u16, italic: bool, variable: bool) -> Face {
+        Face {
+            path: PathBuf::from(file),
+            index: 0,
+            // Nerd Font style files: legacy family carries the style, ID 16 the family.
+            families: vec![
+                "jetbrainsmono nf".into(),
+                format!("jetbrainsmono nf {file}"),
+            ],
+            full: Vec::new(),
+            weight,
+            italic,
+            variable,
+            norm: vec![normalise("JetBrainsMono NF")],
+            shown: Some("JetBrainsMono NF".into()),
+        }
+    }
+
+    fn family() -> FontIndex {
+        // Deliberately not in weight order: ExtraBold comes first, as it did on disk.
+        let faces = [
+            ("ExtraBold", 800, false),
+            ("Thin", 100, false),
+            ("Light", 300, false),
+            ("Bold", 700, false),
+            ("Regular", 400, false),
+            ("Medium", 500, false),
+            ("Italic", 400, true),
+            ("BoldItalic", 700, true),
+        ]
+        .map(|(n, w, i)| face(n, w, i, false));
+        FontIndex {
+            faces: faces.to_vec(),
+        }
+    }
+
+    fn pick(index: &FontIndex, weight: u16, italic: bool) -> String {
+        let (path, _) = index.find_face("JetBrainsMono NF", weight, italic).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn plain_name_picks_regular_face() {
+        assert_eq!(pick(&family(), 400, false), "Regular");
+    }
+
+    #[test]
+    fn weight_picks_nearest() {
+        let index = family();
+        assert_eq!(pick(&index, 100, false), "Thin");
+        assert_eq!(pick(&index, 500, false), "Medium");
+        assert_eq!(pick(&index, 700, false), "Bold");
+        assert_eq!(pick(&index, 900, false), "ExtraBold");
+        // 350 is equally far from Light and Regular: the lighter face.
+        assert_eq!(pick(&index, 350, false), "Light");
+    }
+
+    #[test]
+    fn italic_prefers_italic() {
+        let index = family();
+        assert_eq!(pick(&index, 400, true), "Italic");
+        assert_eq!(pick(&index, 700, true), "BoldItalic");
+        assert_eq!(pick(&index, 600, true), "BoldItalic");
+    }
+
+    #[test]
+    fn variable_font_serves_every_weight() {
+        let index = FontIndex {
+            faces: vec![
+                face("Var", 400, false, true),
+                face("Fixed", 300, false, false),
+            ],
+        };
+        assert_eq!(pick(&index, 700, false), "Var");
+        let only = FontIndex {
+            faces: vec![face("Var", 400, false, true)],
+        };
+        assert_eq!(pick(&only, 900, false), "Var");
     }
 }
