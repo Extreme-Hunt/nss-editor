@@ -791,9 +791,12 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
+        // A reload since the last frame (e.g. a conflict's "Reload") before any key acts.
+        self.follow_reloads();
         // Before any TextEdit is drawn, so egui's own undo never sees these keys.
         self.handle_shortcuts(&ctx, now);
         self.sync_external(&ctx, now);
+        self.follow_reloads();
         self.handle_close_request(&ctx);
         self.sync_selection();
         self.update_preview(&ctx);
@@ -842,6 +845,16 @@ impl App {
 
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
             ctx.request_repaint_after(REFRESH_DELAY);
+        }
+    }
+
+    /// A reload from disk replaced a document's text behind the app's back: the selection and
+    /// caret move with it as with any other edit, so nothing acts on a stale offset.
+    fn follow_reloads(&mut self) {
+        let Some(ws) = self.ws.as_mut() else { return };
+        for (file, old, new) in ws.take_reloads() {
+            let edits: Vec<TextEdit> = diff_edit(&old, &new).into_iter().collect();
+            self.follow_edits(&file, &edits, true);
         }
     }
 

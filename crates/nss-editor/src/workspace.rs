@@ -74,6 +74,9 @@ pub struct Workspace {
     stale: Vec<PathBuf>,
     /// Counts refreshes: what the preview was built from.
     generation: u64,
+    /// Documents whose text a reload from disk replaced, with the text before and after, in
+    /// order, until the app takes them (see [`Self::take_reloads`]).
+    reloads: Vec<(PathBuf, String, String)>,
 }
 
 impl Workspace {
@@ -99,6 +102,7 @@ impl Workspace {
             last_good: BTreeMap::new(),
             stale: Vec::new(),
             generation: 0,
+            reloads: Vec::new(),
         };
         ws.refresh();
         Ok(ws)
@@ -347,11 +351,22 @@ impl Workspace {
         let Some(doc) = self.docs.get_mut(&key) else {
             return;
         };
+        let old = doc.text().to_string();
         match doc.on_disk_change(sf.text) {
             DiskChange::Unchanged => {}
-            DiskChange::Reloaded => self.pending = Some(Instant::now()),
+            DiskChange::Reloaded => {
+                self.reloads
+                    .push((key.clone(), old, doc.text().to_string()));
+                self.pending = Some(Instant::now());
+            }
             DiskChange::Conflict => self.queue_conflict(&key, ConflictKind::Modified),
         }
+    }
+
+    /// The reloads from disk since the last call: (file, text before, text after), in order.
+    /// The app moves what points into the old text (selection, caret) with them.
+    pub(crate) fn take_reloads(&mut self) -> Vec<(PathBuf, String, String)> {
+        std::mem::take(&mut self.reloads)
     }
 
     /// Settles a queued conflict. `Reload` takes the disk's state (a deleted
@@ -382,7 +397,12 @@ impl Workspace {
                     return;
                 };
                 if let Some(doc) = self.docs.get_mut(&key) {
+                    let old = doc.text().to_string();
                     doc.reload(sf.text);
+                    if doc.text() != old {
+                        self.reloads
+                            .push((key.clone(), old, doc.text().to_string()));
+                    }
                 }
                 self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
                 self.pending = Some(Instant::now());

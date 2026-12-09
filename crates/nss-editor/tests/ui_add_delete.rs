@@ -483,3 +483,27 @@ fn stale_row_left_click_changes_nothing() {
         );
     }
 }
+
+#[test]
+fn reload_from_disk_keeps_the_selection_on_its_entry() {
+    let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+    let f = shell(&td);
+    harness.get_by_label("Outline").get_by_label("b").click();
+    harness.run();
+    // Another program adds an entry above both; the clean file reloads. `b`'s old offset is
+    // now `a`'s.
+    change_on_disk(
+        &mut harness,
+        &f,
+        "item(title='z')\nitem(title='a')\nitem(title='b')\n",
+    );
+    assert!(text(&harness, &f).starts_with("item(title='z')"));
+    harness.key_press(Key::Delete);
+    harness.run();
+    let t = text(&harness, &f);
+    assert!(
+        t == "item(title='z')\nitem(title='a')\n"
+            || t == "item(title='z')\nitem(title='a')\nitem(title='b')\n",
+        "{t:?}"
+    );
+}
