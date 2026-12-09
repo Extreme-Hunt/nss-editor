@@ -6,8 +6,8 @@
 //! and an undetermined value leaves the previously resolved value alone.
 //!
 //! Deliberately ignored (the preview does not draw them): `background.tintcolor`,
-//! `background.image`, `item.text.align`, `border.padding`, `image.scale`, `layout.width`, and a single non-array
-//! `image.color` (only the `[c1, c2, c3]` form, or `image.color1/2/3`, is read).
+//! `background.image`, `item.text.align`, `border.padding`, `image.scale`, `layout.width`,
+//! and a single non-array `image.color` (only the `[c1, c2, c3]` form, or `image.color1/2/3`, is read).
 //!
 //! The gradient focus point (`background.gradient.radial = [cx, cy, r, fx, fy]`) is ignored; when
 //! given, `sources` carries `background.gradient.radial.focus` so a caller can say so.

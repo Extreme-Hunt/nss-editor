@@ -252,3 +252,31 @@ fn wallpaper_comes_from_the_system() {
             .any(|(r, _, tex)| *tex && r.contains_rect(row))
     );
 }
+
+#[test]
+fn switching_away_during_a_load_drops_the_image() {
+    let (td, mut harness) = acrylic_project();
+    let png = td.path().join("sea.png");
+    write_png(&png, 96, 64);
+    harness.state_mut().set_backdrop(Backdrop::Image(png));
+    // One frame starts the image's preparation; switch before it is collected.
+    harness.step();
+    assert!(harness.state().backdrop_loading());
+    harness.state_mut().set_backdrop(Backdrop::Light);
+    // Give the abandoned worker time to finish, then draw a few frames.
+    std::thread::sleep(Duration::from_millis(500));
+    settle(&mut harness);
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert_eq!(harness.state().backdrop(), &Backdrop::Light);
+    assert_eq!(harness.state().backdrop_note(), None);
+    assert!(painted_under(&harness, "Alpha", LIGHT));
+    let row = row_rect(&harness, "Alpha");
+    assert!(
+        !rects(&harness)
+            .iter()
+            .any(|(r, _, tex)| *tex && r.contains_rect(row)),
+        "no image texture after switching to Light"
+    );
+}

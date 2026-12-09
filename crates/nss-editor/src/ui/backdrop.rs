@@ -41,7 +41,7 @@ const BLUR_RADIUS: f32 = 24.0;
 const BLUR_PASSES: usize = 3;
 /// Decoder limits: no image file may make the editor allocate without bound.
 const MAX_IMAGE_EDGE: u32 = 16384;
-const MAX_IMAGE_ALLOC: u64 = 512 << 20;
+const MAX_IMAGE_ALLOC: u64 = 256 << 20;
 const NO_WALLPAPER: &str = "No wallpaper image";
 
 /// `background.effect` values that blur what is behind the menu: acrylic (3), mica (4) and
@@ -58,6 +58,8 @@ pub enum Backdrop {
     Light,
     Checkered,
     Image(PathBuf),
+    /// The desktop wallpaper's file, looked up when Wallpaper is picked (and at startup): after
+    /// changing the Windows wallpaper, pick Wallpaper again to see the new one.
     Wallpaper,
 }
 
@@ -109,7 +111,13 @@ struct Key {
 impl Key {
     fn of(area: Rect, ppp: f32) -> Key {
         let bucket = |points: f32| {
-            let px = (points.max(1.0) * ppp).ceil() as u32;
+            // Clamped first: a non-finite or huge size must not overflow the bucket arithmetic.
+            let px = points * ppp;
+            let px = if px.is_finite() {
+                px.clamp(1.0, (MAX_LONG_SIDE * 4) as f32).ceil() as u32
+            } else {
+                1
+            };
             px.div_ceil(SIZE_BUCKET).max(1) * SIZE_BUCKET
         };
         Key {
@@ -340,8 +348,17 @@ impl BackdropView {
         let (tx, rx) = mpsc::channel();
         let (ctx, path, source) = (ctx.clone(), path.to_path_buf(), self.source.clone());
         std::thread::spawn(move || {
+            // A panic in a decoder or the blur is a failed image, never a stuck "loading".
+            let result =
+                std::panic::catch_unwind(|| prepare(source, &path, key)).unwrap_or_else(|_| {
+                    Err(format!(
+                        "Backdrop image could not be read: {}",
+                        path.display()
+                    ))
+                });
             // The receiver may be gone (another backdrop was chosen): nothing to do then.
-            let _ = tx.send(prepare(source, &path, key));
+            let _ = tx.send(result);
+            // Always, so the UI collects the result (or the failure) on the next frame.
             ctx.request_repaint();
         });
         self.job = Some((key, rx));
@@ -417,7 +434,7 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
     limits.max_image_height = Some(MAX_IMAGE_EDGE);
     limits.max_alloc = Some(MAX_IMAGE_ALLOC);
     reader.limits(limits);
-    let mut img = reader.decode().map_err(|_| unreadable())?.to_rgba8();
+    let mut img = reader.decode().map_err(|_| unreadable())?.into_rgba8();
     let (w, h) = img.dimensions();
     if w.max(h) > MAX_LONG_SIDE {
         let f = MAX_LONG_SIDE as f32 / w.max(h) as f32;
