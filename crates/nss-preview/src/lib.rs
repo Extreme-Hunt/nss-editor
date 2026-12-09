@@ -3,6 +3,7 @@
 
 mod drop;
 mod icons;
+mod key_values;
 mod layout;
 mod matchers;
 mod pipeline;
@@ -12,6 +13,7 @@ mod tree;
 
 pub use drop::{Dragged, DropPlan, DropTarget, Placement, describe, plan_drop};
 pub use icons::{IconSource, icon_source, substitute_svg_colors};
+pub use key_values::{KeySource, KeyValue, key_values, target_file};
 pub use layout::{
     CHEVRON_W, DrawList, FontSpec, MIN_PANEL_WIDTH, NodePath, PRect, Panel, Row, SUBMENU_OVERLAP,
     TEXT_GAP, TextMeasure, layout_with_icons,
