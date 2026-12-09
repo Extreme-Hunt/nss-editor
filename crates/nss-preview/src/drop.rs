@@ -333,11 +333,19 @@ fn plan_preview_entry(
         Ok(p) => p,
         Err(refused) => return refused,
     };
-    let is_dragged = |n: &MenuNode| n.source.as_ref().is_some_and(|s| is_entry(s, from));
-    if chain.iter().any(|n| is_dragged(n)) {
+    // A node on the path written inside the dragged entry is the entry or one of its
+    // descendants, even when `menu=` shows it elsewhere.
+    let range = e.syntax().text_range();
+    let written_inside = |n: &MenuNode| {
+        n.source
+            .as_ref()
+            .is_some_and(|s| same_file(&s.file, &from_file) && range.contains(s.range.start()))
+    };
+    if chain.iter().any(|n| written_inside(n)) {
         return refuse("a menu can't go inside itself");
     }
     let index = index.min(children.len());
+    let is_dragged = |n: &MenuNode| n.source.as_ref().is_some_and(|s| is_entry(s, from));
     let own = children.iter().position(is_dragged);
     if own.is_some_and(|p| index == p || index == p + 1) {
         return refuse("that is where it already is");
@@ -347,11 +355,38 @@ fn plan_preview_entry(
     {
         return plan;
     }
+    if chain.is_empty()
+        && let Some(plan) = move_out_to_root(from, &from_file, &e)
+    {
+        return plan;
+    }
     DropPlan::SetPlacement {
         entry: from.clone(),
         menu: menu_placement(&chain),
         pos: pos_placement(children.len(), index, own),
     }
+}
+
+/// For a root drop of an entry written inside a menu body, where removing `menu=` would leave it
+/// in that body: a move to the root of its own file, right after its top-level ancestor.
+fn move_out_to_root(from: &SourceRef, from_file: &Path, e: &Entry) -> Option<DropPlan> {
+    let Some(Container::Menu(_)) = container_of(e) else {
+        return None;
+    };
+    let top = e
+        .syntax()
+        .ancestors()
+        .find(|n| n.parent().is_some_and(|p| p.kind() == SyntaxKind::ROOT))
+        .and_then(Entry::cast)?;
+    let root = Root::cast(top.syntax().parent()?)?;
+    let at = index_in(&Container::Root(root), &top)? + 1;
+    Some(DropPlan::Move {
+        from: from.clone(),
+        file: from_file.to_path_buf(),
+        menu_start: None,
+        index: at,
+        note: has_placement(e).then(|| PLACED_NOTE.to_string()),
+    })
 }
 
 /// A source move next to the slot's neighbour (the child at `index`, else the one before it),

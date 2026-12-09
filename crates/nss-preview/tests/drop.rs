@@ -280,7 +280,8 @@ fn preview_into_system_menu_sets_placement() {
         }
     );
 
-    // At the root, next to a system item: menu= goes.
+    // At the root, next to a system item, for an entry written in a menu body: removing menu=
+    // would leave it in that body, so it moves to its file's root, after the Terminal menu.
     let git_bash = source(&tree, "Git Bash");
     let plan = plan_drop(
         &project,
@@ -290,10 +291,30 @@ fn preview_into_system_menu_sets_placement() {
     );
     assert_eq!(
         plan,
+        DropPlan::Move {
+            from: git_bash.clone(),
+            file: file(&project, "imports/terminal.nss"),
+            menu_start: None,
+            index: 1,
+            note: None,
+        }
+    );
+
+    // At a later slot of the menu it sits in: its old slot no longer counts. Command Prompt is
+    // child 0 of Terminal; slot 5 is before the system item there, so pos=4.
+    let prompt = source(&tree, "Command Prompt");
+    let plan = plan_drop(
+        &project,
+        &tree,
+        &Dragged::Entry(prompt.clone()),
+        &preview(&tree, "Terminal", 5),
+    );
+    assert_eq!(
+        plan,
         DropPlan::SetPlacement {
-            entry: git_bash.clone(),
-            menu: Placement::Remove,
-            pos: set("1"),
+            entry: prompt,
+            menu: set("Terminal"),
+            pos: set("4"),
         }
     );
 
@@ -668,4 +689,55 @@ fn describe_names_the_rule() {
             assert!(text.contains(n), "{n:?} not in {text:?}");
         }
     }
+}
+
+/// Menu A holds menu B, which `menu=` shows inside Target instead.
+const NESTED: &str = "menu(title='A'){\n\tmenu(title='B' menu='Target'){\n\t\titem(title='x')\n\t}\n\titem(title='y')\n}\nmenu(title='Target'){\n\titem(title='z')\n}\n";
+
+#[test]
+fn nested_menu_with_menu_prop() {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), NESTED).unwrap();
+    let project = Project::open(td.path()).unwrap();
+    let tree = build(&project);
+    let b = path_of(&tree, "B");
+    assert_eq!(node(&tree, &NodePath(b.0[..1].to_vec())).title, "Target");
+
+    // A into B (its own descendant, shown elsewhere), at every slot.
+    let a = Dragged::Entry(source(&tree, "A"));
+    for index in 0..=1 {
+        let plan = plan_drop(
+            &project,
+            &tree,
+            &a,
+            &DropTarget::Preview {
+                parent: b.clone(),
+                index,
+            },
+        );
+        assert!(refused(&plan), "{index}: {plan:?}");
+    }
+
+    // B to the root: it moves out of A's body, after A; its menu= still decides where it shows.
+    let b_src = source(&tree, "B");
+    let plan = plan_drop(
+        &project,
+        &tree,
+        &Dragged::Entry(b_src.clone()),
+        &preview(&tree, "", 0),
+    );
+    let DropPlan::Move {
+        from,
+        file: f,
+        menu_start,
+        index,
+        note,
+    } = &plan
+    else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(from, &b_src);
+    assert_eq!(f, &file(&project, "shell.nss"));
+    assert_eq!((*menu_start, *index), (None, 1));
+    assert!(note.as_deref().is_some_and(|n| n.contains("menu=/pos=")));
 }
