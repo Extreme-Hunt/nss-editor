@@ -46,7 +46,7 @@ document is written when the previous plan is done, so it can build on the real 
   - Theme-driven painting, including fonts and icons (SVG via resvg, exe/ico icons, glyphs).
   - Hover submenus and click-to-select.
   - **Delivers:** a live preview of the user's real config for any scenario.
-- [ ] **Plan 4: Inspector forms**
+- [ ] **Plan 4: Inspector forms** ([plan](plans/2026-12-09-plan-4-inspector-forms.md))
   - Per-entry forms, with an unset / literal / expression mode on every field.
   - Evaluated values shown next to each field.
   - Add, delete and drag-to-move entries in the outline and the preview, following the `pos=`/`menu=`
@@ -69,8 +69,8 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1, 2 and 3 are **done** (2026-12-09). Next: write Plan 4 (inspector forms), opening with
-the Plan 3 backlog below.
+Plans 1, 2 and 3 are **done** (2026-12-09). **Plan 4** (inspector forms) is written and **awaiting
+review** before implementation starts. It opens with the Plan 3 backlog below.
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Using the preview:** the panel above the editor shows the menu for the scenario picked in the scenario bar
   (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
