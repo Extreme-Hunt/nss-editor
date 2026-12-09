@@ -11,6 +11,7 @@ pub mod preview_state;
 pub mod projects;
 #[cfg(windows)]
 pub mod real_system;
+pub mod shell_font;
 mod ui;
 pub mod watcher;
 #[cfg(windows)]

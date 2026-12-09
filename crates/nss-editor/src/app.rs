@@ -19,7 +19,7 @@ use rowan::{Direction, TextRange, TextSize};
 
 use crate::config::{Settings, load_recent, push_recent};
 use crate::document::EditKind;
-use crate::fonts::FontIndex;
+use crate::fonts::{FontIndex, ShellFont, set_shell_font};
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
 use crate::install::{Elevate, FoundBy, Install, RealElevate, active_project};
@@ -186,6 +186,8 @@ pub struct App {
     pub(crate) drop_cache: Option<crate::drop::DropCache>,
     /// `shell.log` lines for the problems list, and the Reload prompt's session state.
     pub(crate) shell_log: ui::reload::ShellLog,
+    /// Shell's own glyph font, from the install's `shell.dll` (read when the install is set).
+    pub(crate) shell_font: Option<Arc<ShellFont>>,
 }
 
 /// The machine the app evaluates against.
@@ -255,6 +257,7 @@ impl App {
             show_delay: None,
             drop_cache: None,
             shell_log: ui::reload::ShellLog::default(),
+            shell_font: None,
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -266,6 +269,7 @@ impl App {
     /// Sets the detected Shell install (the caller detects it; see `install::detect`).
     pub fn with_install(mut self, install: Option<Install>) -> App {
         self.install = install;
+        self.load_shell_font();
         self.refresh_install_detected();
         self.refresh_active();
         self
@@ -318,9 +322,20 @@ impl App {
         };
     }
 
+    /// Reads Shell's glyph font from the install's `shell.dll` (read as data, never loaded);
+    /// without an install or the font, glyphs use the Segoe icon fonts.
+    fn load_shell_font(&mut self) {
+        self.shell_font = self
+            .install
+            .as_ref()
+            .and_then(|i| ShellFont::load(&i.dir.join("shell.dll")))
+            .map(Arc::new);
+    }
+
     /// Replaces the detected Shell install (e.g. after the user picks another).
     pub fn set_install(&mut self, install: Option<Install>) {
         self.install = install;
+        self.load_shell_font();
         // The recorded length was of the old install's shell.log.
         self.shell_log.forget_mark();
         self.refresh_install_detected();
@@ -1007,6 +1022,7 @@ impl App {
         self.handle_close_request(&ctx);
         ui::reload::tick(self, &ctx);
         self.sync_selection();
+        set_shell_font(&ctx, self.shell_font.as_ref());
         self.update_preview(&ctx);
         self.preview.sync_selection(self.selection.as_ref());
 

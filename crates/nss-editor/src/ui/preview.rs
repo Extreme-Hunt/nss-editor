@@ -26,11 +26,14 @@ use nss_preview::{
 use nss_preview::{Gradient, GradientShape, PreviewEnv, ResolvedTheme};
 
 use crate::app::{App, Selection};
-use crate::fonts::{FontIndex, ensure_font, font_retry, take_gave_up};
+use crate::fonts::{
+    FontIndex, ShellGlyphs, ensure_font, font_retry, glyph_family, shell_glyphs, take_gave_up,
+};
 use crate::icons::{IconCache, builtin_glyph};
 use crate::preview_cache::FontsPending;
 use crate::preview_cache::node_at;
 use crate::preview_state::{LayoutKey, PreviewState};
+use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::scenario_bar;
 use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, row_menu};
 
@@ -219,14 +222,45 @@ struct Fonts {
     text: FontFamily,
     /// Segoe Fluent Icons or MDL2 (or the theme's `image.glyph`), when installed and loaded.
     glyph: Option<FontFamily>,
+    /// Shell's own glyph font, when loaded and the theme names no glyph font: it draws the
+    /// glyphs it has, ahead of `glyph`.
+    shell: Option<ShellGlyphs>,
+}
+
+impl Fonts {
+    /// The family glyph `ch` is drawn with when the config names no font for it.
+    fn glyph_for(&self, ch: char) -> Option<FontFamily> {
+        glyph_family(ch, self.shell.as_ref(), self.glyph.clone())
+    }
+}
+
+/// The egui family of the glyph font `name` once egui has it: an installed font, or Shell's own
+/// glyph font (`Nilesoft.Shell`) when it is loaded. Fonts that are not there are not looked up.
+pub(crate) fn glyph_font_named(
+    ctx: &Context,
+    index: Option<&FontIndex>,
+    name: &str,
+) -> Option<FontFamily> {
+    let index = index?;
+    let shell = shell_glyphs(ctx).is_some() && name.trim().eq_ignore_ascii_case(SHELL_FONT_FAMILY);
+    if !shell && index.find(name).is_none() {
+        return None;
+    }
+    match ensure_font(ctx, index, name, 400, false) {
+        (f, None) => usable(ctx, f),
+        _ => None,
+    }
 }
 
 /// The theme's font and the glyph font, once the font index is ready and egui has them;
-/// until then (and in tests, which never scan) the default proportional font.
+/// until then (and in tests, which never scan) the default proportional font. Shell's own glyph
+/// font needs no index.
 fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
+    let shell = shell_glyphs(ctx).filter(|g| usable(ctx, g.family().clone()).is_some());
     let fallback = Fonts {
         text: FontFamily::Proportional,
         glyph: None,
+        shell: shell.clone(),
     };
     let (Some(index), Some(theme)) = (FontIndex::ready(), p.theme.as_ref()) else {
         return fallback;
@@ -239,16 +273,15 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
         theme.font_italic,
     );
     let text = usable(ctx, text).unwrap_or(FontFamily::Proportional);
-    let mut glyph_names: Vec<String> = theme.glyph_font.iter().cloned().collect();
-    glyph_names.extend(["Segoe Fluent Icons".into(), "Segoe MDL2 Assets".into()]);
-    let glyph = index.glyph_font().and_then(|_| {
-        glyph_names
-            .iter()
-            .filter(|n| index.find(n).is_some())
-            .find_map(|n| match ensure_font(ctx, index, n, 400, false) {
-                (f, None) => usable(ctx, f),
-                _ => None,
-            })
+    // A glyph font the theme names draws every glyph, as in Shell.
+    let themed = theme
+        .glyph_font
+        .as_deref()
+        .and_then(|n| glyph_font_named(ctx, Some(index), n));
+    let glyph = themed.clone().or_else(|| {
+        ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
+            .into_iter()
+            .find_map(|n| glyph_font_named(ctx, Some(index), n))
     });
     if let Some(note) = note {
         p.add_note(note);
@@ -256,7 +289,11 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
     for family in take_gave_up(ctx) {
         p.add_note(format!("font '{family}' did not load, using Segoe UI"));
     }
-    Fonts { text, glyph }
+    Fonts {
+        text,
+        glyph,
+        shell: if themed.is_some() { None } else { shell },
+    }
 }
 
 /// `family` once egui has it (a font registered this frame becomes active next frame).
@@ -801,8 +838,8 @@ fn side_effect_rect(r: Rect) -> Rect {
 
 /// A glyph in the glyph font, or `fallback` in the text font when there is none.
 fn glyph_text(fonts: &Fonts, ch: char, fallback: &str, size: f32) -> (String, FontId) {
-    match &fonts.glyph {
-        Some(f) => (ch.to_string(), FontId::new(size, f.clone())),
+    match fonts.glyph_for(ch) {
+        Some(f) => (ch.to_string(), FontId::new(size, f)),
         None => (fallback.to_string(), FontId::new(size, fonts.text.clone())),
     }
 }
@@ -984,7 +1021,7 @@ fn paint_icon(
                     _ => None,
                 },
             )
-            .or_else(|| s.fonts.glyph.clone());
+            .or_else(|| s.fonts.glyph_for(ch));
         match family {
             Some(f) => {
                 painter.text(

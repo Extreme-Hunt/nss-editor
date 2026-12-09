@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
 use eframe::egui::{
-    self, Button, Color32, ComboBox, DragValue, FontFamily, FontId, Rect, RichText, Sense,
-    TextureHandle, TextureOptions, UiBuilder, Vec2,
+    self, Button, Color32, ComboBox, DragValue, FontId, Rect, RichText, Sense, TextureHandle,
+    TextureOptions, UiBuilder, Vec2,
 };
 use nss_model::ast::{AstNode, ImageDecl};
 use nss_model::image_raw::{ImageChoice, image_choice};
@@ -20,9 +20,10 @@ use nss_preview::{IconSource, substitute_svg_colors};
 use rowan::TextRange;
 
 use crate::app::App;
-use crate::fonts::{FontIndex, ensure_font, glyph_codes};
+use crate::fonts::{FontIndex, glyph_codes, shell_glyphs};
 use crate::icons::{builtin_glyph, svg_problem};
-use crate::ui::preview::{paint_icon_at, usable};
+use crate::shell_font::SHELL_FONT_FAMILY;
+use crate::ui::preview::{glyph_font_named, paint_icon_at, usable};
 
 /// The most images a picker grid rasterises in one frame.
 pub(crate) const NEW_IMAGES_PER_FRAME: usize = 16;
@@ -138,6 +139,11 @@ impl ImagePicker {
             .theme
             .as_ref()
             .and_then(|t| t.glyph_font.clone())
+            .or_else(|| {
+                app.shell_font
+                    .is_some()
+                    .then(|| SHELL_FONT_FAMILY.to_string())
+            })
             .unwrap_or_else(|| FLUENT.to_string());
         let mut p = ImagePicker {
             tab: Tab::Icons,
@@ -472,11 +478,12 @@ fn icons_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker, budget: &mut
 /// A font combo, the glyph's code, colour and size, and a grid of the font's glyphs.
 fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     let index = FontIndex::ready();
+    let loaded = shell_glyphs(ui.ctx());
     ui.horizontal(|ui| {
         ui.label("Font");
-        // Built once, when the installed fonts are known (the first three until then).
+        // Built once, when the installed fonts are known (the first few until then).
         if p.fonts.is_none() || (index.is_some() && !p.fonts_complete) {
-            p.fonts = Some(font_list(&p.default_font, index));
+            p.fonts = Some(font_list(&p.default_font, loaded.is_some(), index));
             p.fonts_complete = index.is_some();
         }
         let mut picked = None;
@@ -522,19 +529,27 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
         }
         optional_size(ui, "size", "glyph size", &mut p.glyph_size);
     });
-    // The font's glyphs: only installed fonts can be listed.
-    let family = font_family(ui.ctx(), index, &p.font);
-    let face = index.and_then(|i| i.find_face(&p.font, 400, false));
-    let Some((path, face)) = face else {
+    // The font's glyphs: only installed fonts, and Shell's own glyph font, can be listed.
+    let shell = loaded.filter(|_| p.font.trim().eq_ignore_ascii_case(SHELL_FONT_FAMILY));
+    let face = || index.and_then(|i| i.find_face(&p.font, 400, false));
+    if shell.is_none() && face().is_none() {
         ui.weak(if index.is_none() {
             "Reading the installed fonts…"
         } else {
             "This font is not installed: type the glyph's code."
         });
         return;
+    }
+    let family = match &shell {
+        Some(g) => usable(ui.ctx(), g.family().clone()),
+        None => glyph_font_named(ui.ctx(), index, &p.font),
     };
     if p.codes.as_ref().is_none_or(|(f, _)| f != &p.font) {
-        p.codes = Some((p.font.clone(), glyph_codes(&path, face)));
+        let codes = match &shell {
+            Some(g) => g.codes().to_vec(),
+            None => face().map_or_else(Vec::new, |(path, face)| glyph_codes(&path, face)),
+        };
+        p.codes = Some((p.font.clone(), codes));
     }
     let codes: &[char] = p.codes.as_ref().map_or(&[], |(_, c)| c);
     if codes.is_empty() {
@@ -565,27 +580,20 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     }
 }
 
-/// The fonts the combo lists: the default glyph font, Segoe Fluent Icons, Segoe MDL2 Assets,
-/// then every installed family, each once (case-insensitively).
-fn font_list(default_font: &str, index: Option<&FontIndex>) -> Vec<String> {
+/// The fonts the combo lists: the default glyph font, Shell's own glyph font (when `shell` is
+/// loaded), Segoe Fluent Icons, Segoe MDL2 Assets, then every installed family, each once
+/// (case-insensitively).
+fn font_list(default_font: &str, shell: bool, index: Option<&FontIndex>) -> Vec<String> {
     let installed = index.map(FontIndex::families).unwrap_or_default();
     let mut seen = std::collections::HashSet::new();
-    [default_font, FLUENT, MDL2]
+    let shell = shell.then_some(SHELL_FONT_FAMILY);
+    [Some(default_font), shell, Some(FLUENT), Some(MDL2)]
         .into_iter()
+        .flatten()
         .map(str::to_string)
         .chain(installed)
         .filter(|f| seen.insert(f.to_lowercase()))
         .collect()
-}
-
-/// The egui family of the installed font `name`, once egui has it.
-fn font_family(ctx: &egui::Context, index: Option<&FontIndex>, name: &str) -> Option<FontFamily> {
-    let index = index?;
-    index.find_face(name, 400, false)?;
-    match ensure_font(ctx, index, name, 400, false) {
-        (f, None) => usable(ctx, f),
-        _ => None,
-    }
 }
 
 /// A checkbox "`text`" and, when on, a `DragValue` (named `label value`).

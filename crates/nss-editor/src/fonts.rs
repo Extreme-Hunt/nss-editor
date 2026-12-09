@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use ttf_parser::name_id;
 
+use crate::shell_font::SHELL_FONT_FAMILY;
+
 /// Name table size beyond which a file is not a sane font.
 const MAX_NAME_TABLE: u32 = 1 << 20;
 const MAX_TABLES: usize = 512;
@@ -182,31 +184,35 @@ fn face_offset(f: &mut File, face: u32) -> Option<u64> {
 /// Largest `cmap` table read.
 const MAX_CMAP: u32 = 8 << 20;
 
+/// The private-use code points (U+E000–U+F8FF) `cmap` maps to a glyph, in order.
+fn cmap_codes(cmap: ttf_parser::cmap::Table) -> Vec<char> {
+    let mut codes = Vec::new();
+    for sub in cmap.subtables {
+        // Unicode tables, and the Windows symbol table icon fonts use.
+        let symbol = sub.platform_id == ttf_parser::PlatformId::Windows && sub.encoding_id == 0;
+        if !(sub.is_unicode() || symbol) {
+            continue;
+        }
+        // One lookup per private-use code point: walking the table's own ranges could be
+        // billions of calls for a malformed one.
+        codes.extend(
+            (0xE000..=0xF8FFu32)
+                .filter(|cp| sub.glyph_index(*cp).is_some_and(|g| g.0 != 0))
+                .filter_map(char::from_u32),
+        );
+    }
+    codes.sort_unstable();
+    codes.dedup();
+    codes
+}
+
 /// The private-use code points (U+E000–U+F8FF) the face maps to a glyph, in order.
 fn read_glyph_codes(path: &Path, face: u32) -> Vec<char> {
     let read = || -> Option<Vec<char>> {
         let mut f = File::open(path).ok()?;
         let off = face_offset(&mut f, face)?;
         let table = read_table(&mut f, off, b"cmap", MAX_CMAP)?;
-        let cmap = ttf_parser::cmap::Table::parse(&table)?;
-        let mut codes = Vec::new();
-        for sub in cmap.subtables {
-            // Unicode tables, and the Windows symbol table icon fonts use.
-            let symbol = sub.platform_id == ttf_parser::PlatformId::Windows && sub.encoding_id == 0;
-            if !(sub.is_unicode() || symbol) {
-                continue;
-            }
-            // One lookup per private-use code point: walking the table's own ranges could be
-            // billions of calls for a malformed one.
-            codes.extend(
-                (0xE000..=0xF8FFu32)
-                    .filter(|cp| sub.glyph_index(*cp).is_some_and(|g| g.0 != 0))
-                    .filter_map(char::from_u32),
-            );
-        }
-        codes.sort_unstable();
-        codes.dedup();
-        Some(codes)
+        Some(cmap_codes(ttf_parser::cmap::Table::parse(&table)?))
     };
     catch_unwind(AssertUnwindSafe(read))
         .ok()
@@ -232,6 +238,76 @@ pub fn glyph_codes(path: &Path, face: u32) -> Vec<char> {
         map.insert(key, codes.clone());
     }
     codes
+}
+
+/// Shell's own glyph font (see [`crate::shell_font`]), loaded once per install.
+pub struct ShellFont {
+    bytes: Arc<Vec<u8>>,
+    codes: Arc<[char]>,
+}
+
+impl ShellFont {
+    /// The font in the `shell.dll` at `shell_dll`, when it has one.
+    pub fn load(shell_dll: &Path) -> Option<ShellFont> {
+        crate::shell_font::shell_glyph_font(shell_dll).map(ShellFont::from_bytes)
+    }
+
+    /// The font file `bytes`, and the private-use code points it has a glyph for.
+    pub fn from_bytes(bytes: Vec<u8>) -> ShellFont {
+        let read = || -> Option<Vec<char>> {
+            let face = ttf_parser::Face::parse(&bytes, 0).ok()?;
+            Some(cmap_codes(face.tables().cmap?))
+        };
+        let codes = catch_unwind(AssertUnwindSafe(read))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        ShellFont {
+            bytes: Arc::new(bytes),
+            codes: codes.into(),
+        }
+    }
+
+    /// The private-use code points the font has a glyph for, in order.
+    pub fn codes(&self) -> &[char] {
+        &self.codes
+    }
+}
+
+/// Shell's glyph font as registered with egui: its family, and the code points it covers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellGlyphs {
+    family: egui::FontFamily,
+    codes: Arc<[char]>,
+}
+
+impl ShellGlyphs {
+    pub fn family(&self) -> &egui::FontFamily {
+        &self.family
+    }
+
+    /// The private-use code points the font has a glyph for, in order.
+    pub fn codes(&self) -> &[char] {
+        &self.codes
+    }
+
+    pub fn has(&self, ch: char) -> bool {
+        self.codes.binary_search(&ch).is_ok()
+    }
+}
+
+/// The family to draw glyph `ch` with when the config names no font for it: Shell's own glyph
+/// font when it has `ch` (Shell's glyphs, U+E000–U+E29A), else `default` (Segoe Fluent Icons or
+/// MDL2, or the theme's glyph font).
+pub fn glyph_family(
+    ch: char,
+    shell: Option<&ShellGlyphs>,
+    default: Option<egui::FontFamily>,
+) -> Option<egui::FontFamily> {
+    match shell {
+        Some(s) if s.has(ch) => Some(s.family.clone()),
+        _ => default,
+    }
 }
 
 fn is_font_file(p: &Path) -> bool {
@@ -392,6 +468,10 @@ struct FontState {
     tries: HashMap<String, u32>,
     /// Families that used up their tries, not yet reported by [`take_gave_up`].
     gave_up: Vec<String>,
+    /// Shell's glyph font in use, and what it is registered as.
+    shell: Option<(Arc<ShellFont>, ShellGlyphs)>,
+    /// How many Shell glyph fonts were registered (each under its own name).
+    shell_fonts: u32,
 }
 
 /// How many repaints the preview asks for while egui activates a registered font.
@@ -489,6 +569,11 @@ pub fn ensure_font(
     let Ok(mut state) = guard.lock() else {
         return (egui::FontFamily::Proportional, None);
     };
+    if let Some((_, shell)) = &state.shell
+        && family.trim().eq_ignore_ascii_case(SHELL_FONT_FAMILY)
+    {
+        return (shell.family.clone(), None);
+    }
     if let Some(known) = state.by_request.get(request) {
         return match known {
             Some(f) => (f.clone(), None),
@@ -526,6 +611,58 @@ pub fn ensure_font(
         .by_request
         .insert(request.to_string(), Some(named.clone()));
     (named, None)
+}
+
+/// Makes `font` Shell's glyph font for this context (`None`: there is none, and glyphs use the
+/// Segoe icon fonts). A font not seen before is handed to egui once, under its own family; the
+/// same font again costs a pointer compare, so this may run every frame.
+pub fn set_shell_font(ctx: &egui::Context, font: Option<&Arc<ShellFont>>) {
+    let guard = registered(ctx);
+    let Ok(mut state) = guard.lock() else {
+        return;
+    };
+    let same = match (&state.shell, font) {
+        (Some((old, _)), Some(new)) => Arc::ptr_eq(old, new),
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    let Some(font) = font else {
+        state.shell = None;
+        return;
+    };
+    state.shell_fonts += 1;
+    let name = match state.shell_fonts {
+        1 => SHELL_FONT_FAMILY.to_string(),
+        n => format!("{SHELL_FONT_FAMILY} #{n}"),
+    };
+    let family = egui::FontFamily::Name(name.as_str().into());
+    let blob: egui::epaint::text::Blob = font.bytes.clone();
+    ctx.add_font(egui::FontInsert::new(
+        &format!("nss-font:{name}"),
+        egui::FontData::from_blob(blob, 0),
+        vec![egui::epaint::text::InsertFontFamily {
+            family: family.clone(),
+            priority: egui::epaint::text::FontPriority::Highest,
+        }],
+    ));
+    let glyphs = ShellGlyphs {
+        family,
+        codes: font.codes.clone(),
+    };
+    state.shell = Some((font.clone(), glyphs));
+}
+
+/// Shell's glyph font as [`set_shell_font`] registered it, when there is one.
+pub fn shell_glyphs(ctx: &egui::Context) -> Option<ShellGlyphs> {
+    registered(ctx)
+        .lock()
+        .ok()?
+        .shell
+        .as_ref()
+        .map(|(_, g)| g.clone())
 }
 
 #[cfg(test)]
@@ -636,5 +773,43 @@ mod face_choice {
             faces: vec![face("Var", 400, false, true)],
         };
         assert_eq!(pick(&only, 900, false), "Var");
+    }
+}
+
+#[cfg(test)]
+mod shell_glyphs {
+    use super::*;
+
+    fn shell(codes: &[char]) -> ShellGlyphs {
+        ShellGlyphs {
+            family: egui::FontFamily::Name(SHELL_FONT_FAMILY.into()),
+            codes: codes.into(),
+        }
+    }
+
+    #[test]
+    fn glyph_lookup_prefers_shell_font_for_its_glyphs() {
+        let segoe = Some(egui::FontFamily::Name("Segoe Fluent Icons".into()));
+        let s = shell(&['\u{E0F3}', '\u{E253}']);
+        assert_eq!(
+            glyph_family('\u{E253}', Some(&s), segoe.clone()),
+            Some(s.family().clone())
+        );
+        // A code point the Shell font lacks still falls to Segoe.
+        assert_eq!(glyph_family('\u{E700}', Some(&s), segoe.clone()), segoe);
+        assert_eq!(glyph_family('\u{E254}', Some(&s), segoe.clone()), segoe);
+    }
+
+    #[test]
+    fn without_shell_font_glyphs_use_segoe() {
+        let segoe = Some(egui::FontFamily::Name("Segoe Fluent Icons".into()));
+        assert_eq!(glyph_family('\u{E253}', None, segoe.clone()), segoe);
+        assert_eq!(glyph_family('\u{E253}', None, None), None);
+    }
+
+    #[test]
+    fn a_font_without_glyphs_covers_nothing() {
+        let font = ShellFont::from_bytes(b"not a font".to_vec());
+        assert!(font.codes().is_empty());
     }
 }

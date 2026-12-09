@@ -411,3 +411,35 @@ fn jetbrains_mono_nf_resolves_to_the_regular_file() {
     let name = path.file_name().unwrap().to_string_lossy().to_lowercase();
     assert!(name.contains("regular"), "got {name}");
 }
+
+/// On this machine: Shell's own glyph font, read from the installed `shell.dll` (read only, never
+/// loaded), has Shell's glyphs and egui draws them with it.
+#[test]
+#[ignore = "reads the installed shell.dll"]
+fn reads_real_fonticon() {
+    use nss_editor::fonts::{ShellFont, glyph_family, set_shell_font, shell_glyphs};
+    use std::sync::Arc;
+    let dll = Path::new(r"C:\Program Files\Nilesoft Shell\shell.dll");
+    let bytes = nss_editor::shell_font::shell_glyph_font(dll).expect("FONTICON in shell.dll");
+    let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
+    for ch in ['\u{E253}', '\u{E0F3}'] {
+        assert!(face.glyph_index(ch).is_some_and(|g| g.0 != 0), "{ch:?}");
+    }
+    let font = Arc::new(ShellFont::from_bytes(bytes));
+    assert!(font.codes().contains(&'\u{E253}'));
+    assert!(
+        font.codes()
+            .iter()
+            .all(|c| ('\u{E000}'..='\u{E29A}').contains(c))
+    );
+
+    let ctx = egui::Context::default();
+    set_shell_font(&ctx, Some(&font));
+    let glyphs = shell_glyphs(&ctx).expect("registered");
+    let family = glyph_family('\u{E253}', Some(&glyphs), None).unwrap();
+    ctx.run_ui(Default::default(), |_| {})
+        .textures_delta
+        .clear();
+    let id = egui::FontId::new(16.0, family);
+    assert!(ctx.fonts_mut(|f| f.has_glyph(&id, '\u{E253}')));
+}
