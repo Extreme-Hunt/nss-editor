@@ -1,0 +1,5 @@
+# rustup picks this toolchain for the project. GNU, not MSVC: .cargo/config.toml
+# links with the GNU toolchain's bundled rust-lld and CRT objects.
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnu"
+components = ["clippy", "rustfmt"]
