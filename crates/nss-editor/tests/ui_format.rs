@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use common::*;
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers};
 use nss_editor::app::App;
 use nss_editor::config::{IndentSetting, Settings, load_settings, save_settings};
 use nss_editor::document::EditKind;
@@ -48,8 +48,20 @@ fn open_shell(src: &str) -> (tempfile::TempDir, H, std::path::PathBuf) {
     (td, h, file)
 }
 
+/// Presses Shift+Alt+F as a real window does: egui-winit sends the key and its text `F` in one
+/// frame (it holds text back only for Ctrl/Cmd). The harness's own key presses carry no text.
 fn format_key(h: &mut H) {
-    h.key_press_modifiers(Modifiers::SHIFT.plus(Modifiers::ALT), Key::F);
+    let modifiers = Modifiers::SHIFT.plus(Modifiers::ALT);
+    let key = |pressed| Event::Key {
+        key: Key::F,
+        physical_key: Some(Key::F),
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    h.input_mut()
+        .events
+        .extend([key(true), Event::Text("F".into()), key(false)]);
     h.run();
 }
 
@@ -63,7 +75,7 @@ fn shift_alt_f_formats_in_one_undo_step() {
     let (_td, mut h, file) = open_shell(MESSY);
     let want = formatted(MESSY, Indent::Detect);
     assert_ne!(want, MESSY);
-    // With the editor focused: the TextEdit never sees the key.
+    // With the editor focused: the TextEdit sees neither the key nor its text.
     type_in_editor(&mut h, "");
     format_key(&mut h);
     assert_eq!(doc_text(&h, &file), want);

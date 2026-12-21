@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use eframe::egui::{self, Event, InputState, Key, KeyboardShortcut, Modifiers, ViewportCommand};
 use nss_eval::System;
 use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit, map_range};
 use nss_model::edit_entries::{Container, FileMove, allowed_in, delete_entry, insert_entry};
@@ -1279,7 +1279,7 @@ impl App {
             let undo = i.consume_shortcut(&UNDO);
             let save_all = i.consume_shortcut(&SAVE_ALL);
             let save = i.consume_shortcut(&SAVE);
-            let format = i.consume_shortcut(&FORMAT);
+            let format = consume_shortcut_and_text(i, &FORMAT);
             (redo, undo, save_all, save, format)
         });
         // Behind a modal prompt the keys are swallowed: the document must not
@@ -1437,6 +1437,25 @@ fn map_offset(byte: usize, edits: &[TextEdit]) -> usize {
         }
     }
     byte.saturating_add_signed(delta)
+}
+
+/// `consume_shortcut` for a shortcut without Ctrl. For those the window also sends the text the
+/// key types (`F` for Shift+Alt+F), right after the key: it goes too, or the focused text field
+/// would type it.
+fn consume_shortcut_and_text(i: &mut InputState, shortcut: &KeyboardShortcut) -> bool {
+    let mut pressed = false;
+    let mut after_key = false;
+    i.events.retain(|event| {
+        let its_text = after_key && matches!(event, Event::Text(_));
+        after_key = matches!(
+            event,
+            Event::Key { key, modifiers, pressed: true, .. }
+                if *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers)
+        );
+        pressed |= after_key;
+        !after_key && !its_text
+    });
+    pressed
 }
 
 impl eframe::App for App {

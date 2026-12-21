@@ -71,9 +71,9 @@ fn golden_taskbar() {
         rows(&t.root),
         [
             "Terminal >",
-            "—", // Go To's sep=sep.both (before). real screenshot shows none here; Shell's sep.top/sep.both handling unverified — see docs/todo.md open question
+            "—", // Go To's sep=sep.both (before), as in the 2026-12-21 screenshot
             "Go To >",
-            "—", // Go To's sep=sep.both (after). real screenshot shows none here; Shell's sep.top/sep.both handling unverified — see docs/todo.md open question
+            "—", // Go To's sep=sep.both (after), as in the 2026-12-21 screenshot
             "Apps >",
             "Settings",
             "—",
@@ -129,7 +129,7 @@ fn golden_folder_background() {
         "Refresh",
         "—",
         "More options >",
-        "—", // Terminal's sep=sep.top. real screenshot shows none here; Shell's sep.top/sep.both handling unverified — see docs/todo.md open question
+        "—", // Terminal's sep=sep.top. The older screenshot shows none here; not re-checked — see docs/todo.md
         "Terminal >",
         "File manage >",
         "Develop >",

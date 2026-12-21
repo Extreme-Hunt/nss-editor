@@ -211,15 +211,12 @@ Plans 1–8 are **done** (2026-12-09).
     privilege" without Developer Mode; turn it on to run them. Apply itself runs elevated.
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
-- **Open question (Plan 7, Task 4): `sep.top` / `sep.both` on the config's own entries.** Your
-  Windows 11 screenshots show no separator where terminal.nss (`sep=sep.top`) and goto.nss
-  (`sep=sep.both`) ask for one next to another Shell entry: taskbar Terminal — Go To — Apps, and
-  folder background More options — Terminal. `sep=sep.bottom` (develop.nss) and literal
-  `sep=both` (taskbar.nss) do show. The preview keeps the documented meaning and shows those
-  separators; `crates/nss-preview/tests/golden_user.rs` marks each spot. The folder background
-  can't decide it: the separator between Develop and Go To may come from Develop's `sep.bottom`
-  rather than Go To's `sep.both`. The deciding check is the taskbar: change goto.nss to
-  `sep='both'` and right-click the taskbar; separators around Go To mean `sep.both` is the cause.
+- **Separators, answered 2026-12-21 (Plan 7, Task 4):** `sep=sep.both` and `sep='both'` draw the
+  same taskbar menu on Windows 11, with separators on both sides of Go To. That is what the preview
+  draws (`golden_taskbar`). The earlier screenshot without them is not explained. Terminal's
+  `sep=sep.top` in the folder background was not re-checked.
+- **UI review (2026-12-21):** 12 findings, none started:
+  [docs/reviews/2026-12-21-ui-review.md](reviews/2026-12-21-ui-review.md).
 
 ## Review: Plan 1
 
@@ -517,7 +514,7 @@ Preview fidelity, 6 tasks, reviewed per task plus a final whole-branch review (2
   - On Windows 10 the results change too: new entries sit after the first Windows group, and
     "Copy as path" / "Open PowerShell window here" need Shift (your Terminal menu shows the
     PowerShell row only with Shift, as on a real system).
-- **Open question:** separators from `sep.top` / `sep.both` (see Current).
+- **Separators from `sep.both`:** answered, the preview was right (see Current).
 - **Follow-ups (from reviews):**
   1. Fonts: the variable-font check reads at most 64 KiB and doesn't look for a weight axis;
      font parsing is covered only by an ignored test; a theme naming `Nilesoft.Shell` as its
@@ -546,8 +543,8 @@ Editor polish, 4 tasks, reviewed per task plus a final whole-branch review (2026
 - **Decisions to check:**
   - Formatting collapses hand-aligned columns inside property lists to one space (rule 4 as
     approved). Your `imports/develop.nss` aligns some columns: Format document would change
-    those lines. Format is only run when you ask (format on save is off); say if you'd rather
-    keep alignment.
+    those lines. Format is only run when you ask (format on save is off). Kept
+    as is (your call, 2026-12-21).
   - Detect picks tabs for your files. A file with no indented lines falls back to 4 spaces.
   - The preview panel's size is remembered per position while the app runs, but resets on
     restart (the app doesn't keep egui's window state); the position itself is saved.
@@ -558,6 +555,8 @@ Editor polish, 4 tasks, reviewed per task plus a final whole-branch review (2026
 - **Not checked by hand:** the gutter's look (the app opens no file at launch and manual runs
   are launch + screenshot only), and whether Shift+Alt+F reaches the editor on real Windows
   (Alt may focus the menu bar; Edit → Format document always works).
+  Checked 2026-12-21: the shortcut works, but it also typed `F`. The key's text is now removed with
+  the key; the UI test sends both, as a real window does.
 - **Follow-ups (from reviews):**
   1. Gutter: unfocused files lay out the caret row every frame; marker texts are rebuilt every
      frame; bracket matching re-parses once per edit on the UI thread; no tests for line numbers
