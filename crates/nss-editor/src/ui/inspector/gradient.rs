@@ -220,7 +220,7 @@ fn selected_stop(
     stop: &Stop,
 ) -> Option<Change> {
     let mut change = None;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(format!("Stop {}", i + 1));
         if let Some(c) = color_button(app, ui, "gradient stop color", &stop.color) {
             let mut new = stops.to_vec();

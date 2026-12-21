@@ -164,3 +164,39 @@ fn hidden_preview_works_in_every_position() {
         assert!(h.query_by_label("Preview").is_some());
     }
 }
+
+/// Nothing the inspector shows widens it, and in a small window the preview and editor keep
+/// their share.
+#[test]
+fn selecting_entries_never_squeezes_the_editor() {
+    let (_td, mut h) = fixture();
+    open_develop(&mut h);
+    // The preview spans what the side panels leave.
+    let width = |h: &H| preview_rect(h).width();
+    let text = active_text(&h);
+    let before = width(&h);
+    for needle in ["item(", "menu(", "title='Notepad'"] {
+        let at = text.find(needle).expect(needle);
+        h.state_mut().set_cursor_byte(at + 1);
+        h.run();
+        assert!(h.state().selection().is_some(), "{needle}");
+        assert!(
+            width(&h) >= before - 1.0,
+            "{needle}: {before} -> {}",
+            width(&h)
+        );
+    }
+    for section in ["theme", "settings", "variables", "images"] {
+        h.state_mut().show_key_form(section);
+        h.run();
+        assert!(
+            width(&h) >= before - 1.0,
+            "{section}: {before} -> {}",
+            width(&h)
+        );
+    }
+    h.set_size(vec2(760.0, 560.0));
+    h.run();
+    let r = preview_rect(&h);
+    assert!(r.width() >= 190.0 && r.height() >= 200.0, "{r:?}");
+}

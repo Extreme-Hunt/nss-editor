@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Sense, Stroke, StrokeKind, Vec2};
 use nss_model::edit::set_decl_value;
 use nss_model::edit_entries::insert_entry;
 use nss_model::outline::{OutlineKind, OutlineNode};
@@ -24,9 +24,8 @@ use crate::ui::image_picker::{NEW_IMAGES_PER_FRAME, Painted, paint_budgeted};
 pub(super) const VARIABLES: &str = "variables";
 pub(super) const IMAGES: &str = "images";
 
-const NAME_W: f32 = 130.0;
-const VALUE_W: f32 = 250.0;
-const EVALUATED_W: f32 = 200.0;
+/// The space under a variable's two lines.
+const ROW_GAP: f32 = 8.0;
 /// The rendered image of a cell, and the cell it sits in, in points.
 const IMAGE: f32 = 32.0;
 const CELL: Vec2 = Vec2::new(104.0, 62.0);
@@ -45,10 +44,12 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, group: &str) {
         if ui.button("Add").clicked() {
             add(app, kind);
         }
+    });
+    ui.horizontal(|ui| {
         ui.label("Filter");
         let mut filter = std::mem::take(&mut app.inspector.list_filter);
         ui.name_inputs(format!("{noun} filter"), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut filter).desired_width(160.0))
+            ui.add(egui::TextEdit::singleline(&mut filter).desired_width(f32::INFINITY))
         });
         app.inspector.list_filter = filter;
     });
@@ -152,29 +153,25 @@ fn select_node(app: &mut App, node: &OutlineNode) {
     );
 }
 
+/// One variable per row of two lines, so the list fits the panel at any width.
 fn variable_table(app: &mut App, ui: &mut egui::Ui, rows: &[OutlineNode]) {
-    ui.horizontal(|ui| {
-        for (w, title) in [
-            (NAME_W, "Name"),
-            (VALUE_W, "Value"),
-            (EVALUATED_W, "Evaluated"),
-            (100.0, "File"),
-        ] {
-            ui.add_sized([w, ui.spacing().interact_size.y], egui::Label::new(title));
-        }
-    });
-    let height = ui.spacing().interact_size.y + 4.0;
-    egui::ScrollArea::both()
+    let line = ui.spacing().interact_size.y;
+    let height = 2.0 * line + ui.spacing().item_spacing.y + ROW_GAP;
+    egui::ScrollArea::vertical()
         .id_salt("inspector_variables")
         .auto_shrink([false, false])
         .show_rows(ui, height, rows.len(), |ui, range| {
             for node in &rows[range] {
-                variable_row(app, ui, node, height);
+                ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
+                    ui.set_min_height(height);
+                    variable_row(app, ui, node);
+                });
             }
         });
 }
 
-fn variable_row(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode, height: f32) {
+/// The name and what it evaluates to, then the value and where it is written.
+fn variable_row(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode) {
     let Some(Entry::VarDecl(decl)) = row_entry(app, node) else {
         return;
     };
@@ -191,33 +188,35 @@ fn variable_row(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode, height: f3
     let label = format!("{name} value");
     let link = place(app, &node.file, start);
     ui.horizontal(|ui| {
-        ui.set_height(height);
-        ui.add_sized(
-            [NAME_W, height],
-            egui::Label::new(egui::RichText::new(&name).monospace()),
-        );
-        ui.allocate_ui(Vec2::new(VALUE_W, height), |ui| {
-            ui.set_width(VALUE_W);
-            match &value {
-                Some(v) if v.text().to_string().contains('\n') => {
-                    ui.monospace("(several lines: edit in text)");
-                }
-                Some(v) => {
-                    if let Some(text) = expr_edit(app, ui, &key, &label, v.text().to_string())
-                        && !text.trim().is_empty()
-                    {
-                        commit(app, node, &name, &key, &text);
-                    }
-                }
-                None => {
-                    ui.weak("(no value)");
-                }
-            }
-        });
-        ui.allocate_ui(Vec2::new(EVALUATED_W, height), |ui| {
-            ui.set_width(EVALUATED_W);
+        ui.monospace(&name);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             value_label(ui, evaluated);
         });
+    });
+    ui.horizontal(|ui| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let link_width = ui
+            .painter()
+            .layout_no_wrap(link.clone(), font, Color32::WHITE)
+            .size()
+            .x;
+        let after = link_width + ui.spacing().item_spacing.x;
+        match &value {
+            Some(v) if v.text().to_string().contains('\n') => {
+                ui.weak("(several lines)")
+                    .on_hover_text("Edit it in the text");
+            }
+            Some(v) => {
+                if let Some(text) = expr_edit(app, ui, &key, &label, v.text().to_string(), after)
+                    && !text.trim().is_empty()
+                {
+                    commit(app, node, &name, &key, &text);
+                }
+            }
+            None => {
+                ui.weak("(no value)");
+            }
+        }
         if ui.link(link).on_hover_text("Show in the text").clicked() {
             select_node(app, node);
         }

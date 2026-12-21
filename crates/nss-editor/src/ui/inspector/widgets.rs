@@ -21,12 +21,14 @@ use crate::highlight::{HighlightTheme, classify, layout_job};
 use crate::ui::image_picker::{self, ImagePicker, Outcome};
 use crate::ui::preview;
 
-const GREEN: egui::Color32 = egui::Color32::from_rgb(0x3f, 0xb9, 0x50);
-const RED: egui::Color32 = egui::Color32::from_rgb(0xe5, 0x48, 0x4d);
-/// Type-grid columns.
-const TYPE_COLUMNS: usize = 4;
+/// The width a type-grid column gets at least.
+const TYPE_COLUMN: f32 = 84.0;
 /// The size of a rendered icon, in points.
 const ICON: f32 = 18.0;
+/// What follows an image field on its line: the "…" button and the icon.
+pub(super) const AFTER_IMAGE: f32 = 64.0;
+/// The "glyph (hex)" label after a glyph's field.
+const AFTER_GLYPH: f32 = 84.0;
 
 /// The field's new state, planned on the live parse.
 pub(super) type Planned = Box<dyn FnOnce(&Root) -> Option<FieldState>>;
@@ -79,12 +81,18 @@ pub(super) fn value_widget(
                 Some(Literal::Text(s)) => s.clone(),
                 _ => String::new(),
             };
-            let text = text_edit(app, ui, key, &label, current, false)?;
+            let after = if matches!(widget, Widget::Image) {
+                AFTER_IMAGE
+            } else {
+                0.0
+            };
+            let text = text_edit(app, ui, key, &label, current, false, after)?;
             Some(Change::to(EditKind::Typing, Literal::Text(text)))
         }
         (Widget::Image, Some(Literal::Glyph(c))) => {
             let current = format!("{:04X}", u32::from(*c));
-            let text = text_edit(app, ui, key, &label, current, true);
+            let after = AFTER_IMAGE + AFTER_GLYPH;
+            let text = text_edit(app, ui, key, &label, current, true, after);
             ui.weak("glyph (hex)");
             let glyph = u32::from_str_radix(text?.trim().trim_start_matches("\\u"), 16)
                 .ok()
@@ -274,7 +282,13 @@ fn arity(v: &[f64], n: usize) -> Vec<f64> {
     }
 }
 
-/// A single-line text edit showing the draft while focused; the new text when it changed.
+/// The width of a text field that leaves `after` for what follows it on its line.
+fn field_width(ui: &egui::Ui, after: f32) -> f32 {
+    (ui.available_width() - after).max(80.0)
+}
+
+/// A single-line text edit showing the draft while focused; the new text when it changed. It
+/// fills its line but for `after`.
 fn text_edit(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -282,6 +296,7 @@ fn text_edit(
     label: &str,
     current: String,
     monospace: bool,
+    after: f32,
 ) -> Option<String> {
     let id = value_id(key);
     let mut buf = match app.inspector.drafts.get(key) {
@@ -290,7 +305,7 @@ fn text_edit(
     };
     let mut edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
-        .desired_width(ui.available_width().clamp(80.0, 220.0));
+        .desired_width(field_width(ui, after));
     if monospace {
         edit = edit.font(egui::TextStyle::Monospace);
     }
@@ -301,13 +316,15 @@ fn text_edit(
     })
 }
 
-/// The monospace, highlighted ƒx edit; the new text when it changed.
+/// The monospace, highlighted ƒx edit; the new text when it changed. It fills its line but for
+/// `after`.
 pub(super) fn expr_edit(
     app: &mut App,
     ui: &mut egui::Ui,
     key: &FieldKey,
     label: &str,
     current: String,
+    after: f32,
 ) -> Option<String> {
     let id = value_id(key);
     let mut buf = match app.inspector.drafts.get(key) {
@@ -327,7 +344,7 @@ pub(super) fn expr_edit(
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
         .code_editor()
-        .desired_width(ui.available_width().clamp(120.0, 260.0))
+        .desired_width(field_width(ui, after))
         .layouter(&mut layouter);
     let changed = ui.name_inputs(label, |ui| ui.add(edit)).changed();
     changed.then(|| {
@@ -447,7 +464,7 @@ fn choice(
     Some(Change::to(EditKind::Other, new))
 }
 
-/// The type names, each off, included (green) or excluded (red, struck through). A click
+/// The type names, each off, included (highlighted) or excluded (struck through as well). A click
 /// cycles one name; the new list when one was clicked. Names keep their place and spelling.
 fn type_grid(
     ui: &mut egui::Ui,
@@ -456,13 +473,13 @@ fn type_grid(
 ) -> Option<Vec<(String, bool)>> {
     let find = |name: &str| list.iter().position(|(n, _)| n.eq_ignore_ascii_case(name));
     let mut clicked = None;
+    let columns = ((ui.available_width() / TYPE_COLUMN) as usize).max(1);
     egui::Grid::new(("inspector_types", key)).show(ui, |ui| {
         for (i, name) in TYPE_NAMES.iter().enumerate() {
             let state = find(name).map(|i| list[i].1);
             let text = match state {
-                None => RichText::new(*name),
-                Some(false) => RichText::new(*name).color(GREEN),
-                Some(true) => RichText::new(*name).color(RED).strikethrough(),
+                None | Some(false) => RichText::new(*name),
+                Some(true) => RichText::new(*name).strikethrough(),
             };
             let hover = match state {
                 None => "not listed: click to include",
@@ -476,7 +493,7 @@ fn type_grid(
             {
                 clicked = Some(*name);
             }
-            if (i + 1) % TYPE_COLUMNS == 0 {
+            if (i + 1) % columns == 0 {
                 ui.end_row();
             }
         }

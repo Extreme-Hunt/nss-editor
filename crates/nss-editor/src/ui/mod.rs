@@ -16,6 +16,7 @@ pub(crate) mod problems;
 pub(crate) mod reload;
 pub(crate) mod scenario_bar;
 pub(crate) mod status;
+pub(crate) mod style;
 pub(crate) mod switch_back;
 pub(crate) mod tabs;
 

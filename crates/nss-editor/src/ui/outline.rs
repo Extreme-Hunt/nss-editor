@@ -351,7 +351,9 @@ fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) {
     let mut label = egui::RichText::new(&n.label);
     if let Some(reason) = rows.preview.hidden_reason(&n.file, n.range) {
         // Left out of the preview in this scenario.
-        label = label.weak();
+        if !selected {
+            label = label.weak();
+        }
         tip = format!(
             "{tip}
 Hidden: {reason}"

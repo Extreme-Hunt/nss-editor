@@ -22,7 +22,7 @@ use nss_preview::{KeySource, KeyValue};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextSize;
 
-use super::fields::{Mode, Shown, value_id, value_label};
+use super::fields::{Mode, Shown, needs_own_line, value_id, value_label};
 use super::widgets::{self, Numbers};
 use super::{FieldKey, draft_written, keep_draft, read_only_value};
 use crate::app::{App, Selection};
@@ -470,47 +470,33 @@ fn key_row(
                         value_label(ui, shown);
                     });
                 });
-                ui.horizontal_wrapped(|ui| {
-                    let (Some(state), Some(mode)) = (state, mode) else {
-                        ui.weak("…")
-                            .on_hover_text("waiting for the preview to catch up with the text");
-                        return;
-                    };
-                    if let Some(to) = mode_selector(ui, field, mode, &state) {
-                        switch(app, section, field, row, to, &state);
-                        return;
-                    }
-                    match mode {
-                        Mode::Value => {
-                            let change = widgets::value_widget(
-                                app,
-                                ui,
-                                field.key,
-                                field.widget,
-                                &key,
-                                &state,
-                                Numbers::Live,
-                            );
-                            if let Some(c) = change {
-                                commit(app, section, field, row, c.kind, c.new);
-                            }
+                // A slider with its box, or anything next to the extra "default" button, is too wide
+                // to stay beside the mode buttons.
+                let wide = field.default_word || matches!(field.widget, Widget::Number { .. });
+                let own_line = mode
+                    .is_some_and(|m| needs_own_line(m, field.widget) || (m == Mode::Value && wide));
+                let go_on = ui
+                    .horizontal_wrapped(|ui| {
+                        let (Some(state), Some(mode)) = (&state, mode) else {
+                            ui.weak("…")
+                                .on_hover_text("waiting for the preview to catch up with the text");
+                            return false;
+                        };
+                        if let Some(to) = mode_selector(ui, field, mode, state) {
+                            switch(app, section, field, row, to, state);
+                            return false;
                         }
-                        Mode::Expr => expr_field(app, ui, section, field, row, &state),
-                        _ => {}
-                    }
-                    if field.widget == Widget::Image {
-                        let current = row
-                            .site
-                            .as_ref()
-                            .and_then(|s| s.value.as_ref())
-                            .map(|v| v.text().to_string())
-                            .unwrap_or_default();
-                        if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
-                            let change = widgets::picked(current, choice);
-                            commit(app, section, field, row, change.kind, change.new);
+                        if !own_line {
+                            key_value(app, ui, section, field, row, mode, state);
                         }
-                    }
-                });
+                        true
+                    })
+                    .inner;
+                if let (true, true, Some(state), Some(mode)) = (go_on, own_line, &state, mode) {
+                    ui.horizontal_wrapped(|ui| {
+                        key_value(app, ui, section, field, row, mode, state);
+                    });
+                }
                 if let Some(kv) = kv {
                     sources_line(app, ui, &kv.sources);
                 }
@@ -624,6 +610,42 @@ fn default_literal(field: &KeyField) -> Option<Literal> {
     })
 }
 
+/// The key's value in `mode`: its widget, and for an image the picker.
+fn key_value(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    section: &'static str,
+    field: &'static KeyField,
+    row: &Row,
+    mode: Mode,
+    state: &FieldState,
+) {
+    let key = row.key(field);
+    match mode {
+        Mode::Value => {
+            let change =
+                widgets::value_widget(app, ui, field.key, field.widget, &key, state, Numbers::Live);
+            if let Some(c) = change {
+                commit(app, section, field, row, c.kind, c.new);
+            }
+        }
+        Mode::Expr => expr_field(app, ui, section, field, row, state),
+        _ => {}
+    }
+    if field.widget == Widget::Image {
+        let current = row
+            .site
+            .as_ref()
+            .and_then(|s| s.value.as_ref())
+            .map(|v| v.text().to_string())
+            .unwrap_or_default();
+        if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
+            let change = widgets::picked(current, choice);
+            commit(app, section, field, row, change.kind, change.new);
+        }
+    }
+}
+
 /// The ƒx field of a key: committed on every change, except while empty.
 fn expr_field(
     app: &mut App,
@@ -650,7 +672,12 @@ fn expr_field(
     }
     let key = row.key(field);
     let label = format!("{} value", field.key);
-    if let Some(text) = widgets::expr_edit(app, ui, &key, &label, current)
+    let after = if field.widget == Widget::Image {
+        widgets::AFTER_IMAGE
+    } else {
+        0.0
+    };
+    if let Some(text) = widgets::expr_edit(app, ui, &key, &label, current, after)
         && !text.trim().is_empty()
     {
         // What is typed as ƒx stays ƒx, even when it reads back as a literal.

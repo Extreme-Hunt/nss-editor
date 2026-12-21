@@ -71,64 +71,99 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
                 value_label(ui, shown);
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            if mode == Mode::Block {
-                if let Some(PropValue::Block(n)) = cx.entry.prop(spec.name).map(|p| p.value()) {
-                    let text = n.text().to_string();
-                    read_only_value(app, ui, &cx.file, &text, n.text_range());
-                }
-                return;
-            }
-            if let Some(to) = mode_selector(ui, spec, mode, &state) {
-                switch(app, cx, spec, &key, to, &state);
-                return;
-            }
-            match mode {
-                Mode::Value => {
-                    let change = widgets::value_widget(
-                        app,
-                        ui,
-                        spec.name,
-                        spec.widget,
-                        &key,
-                        &state,
-                        Numbers::OnRelease,
-                    );
-                    if let Some(c) = change {
-                        commit(app, cx, spec, c.kind, c.new);
+        let own_line = needs_own_line(mode, spec.widget);
+        let go_on = ui
+            .horizontal_wrapped(|ui| {
+                if mode == Mode::Block {
+                    if let Some(PropValue::Block(n)) = cx.entry.prop(spec.name).map(|p| p.value()) {
+                        let text = n.text().to_string();
+                        read_only_value(app, ui, &cx.file, &text, n.text_range());
                     }
+                    return false;
                 }
-                Mode::Expr => {
-                    let current = match &state {
-                        FieldState::Expr(t) => t.clone(),
-                        FieldState::Literal(_) => cx
-                            .entry
-                            .prop(spec.name)
-                            .and_then(|p| p.value_text())
-                            .unwrap_or_default(),
-                        _ => String::new(),
-                    };
-                    expr_field(app, ui, cx, spec, &key, current);
+                if let Some(to) = mode_selector(ui, spec, mode, &state) {
+                    switch(app, cx, spec, &key, to, &state);
+                    return false;
                 }
-                Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
+                if !own_line {
+                    field_value(app, ui, cx, spec, &key, mode, &state);
+                }
+                true
+            })
+            .inner;
+        if go_on && own_line {
+            ui.horizontal_wrapped(|ui| field_value(app, ui, cx, spec, &key, mode, &state));
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// Whether a value goes on a line of its own under the mode buttons: beside them a wide one would
+/// have no room, or widen the panel.
+pub(super) fn needs_own_line(mode: Mode, widget: Widget) -> bool {
+    match mode {
+        Mode::Expr => true,
+        Mode::Value => matches!(
+            widget,
+            Widget::Text | Widget::Image | Widget::TypeList | Widget::Gradient
+        ),
+        _ => false,
+    }
+}
+
+/// The field's value in `mode`: its widget, and for an image the picker and the icon.
+fn field_value(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    cx: &FormCx,
+    spec: &'static FieldSpec,
+    key: &FieldKey,
+    mode: Mode,
+    state: &FieldState,
+) {
+    match mode {
+        Mode::Value => {
+            let change = widgets::value_widget(
+                app,
+                ui,
+                spec.name,
+                spec.widget,
+                key,
+                state,
+                Numbers::OnRelease,
+            );
+            if let Some(c) = change {
+                commit(app, cx, spec, c.kind, c.new);
             }
-            if spec.widget == Widget::Image {
-                let current = cx
+        }
+        Mode::Expr => {
+            let current = match state {
+                FieldState::Expr(t) => t.clone(),
+                FieldState::Literal(_) => cx
                     .entry
                     .prop(spec.name)
                     .and_then(|p| p.value_text())
-                    .unwrap_or_default();
-                if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
-                    let change = widgets::picked(current, choice);
-                    commit(app, cx, spec, change.kind, change.new);
-                }
-            }
-            if spec.name == "image" && cx.entry.prop("image").is_some() {
-                widgets::entry_icon(app, ui, cx);
-            }
-        });
-    });
-    ui.add_space(2.0);
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            expr_field(app, ui, cx, spec, key, current);
+        }
+        Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
+    }
+    if spec.widget == Widget::Image {
+        let current = cx
+            .entry
+            .prop(spec.name)
+            .and_then(|p| p.value_text())
+            .unwrap_or_default();
+        if let Some(choice) = widgets::image_picker(app, ui, key, &current) {
+            let change = widgets::picked(current, choice);
+            commit(app, cx, spec, change.kind, change.new);
+        }
+    }
+    if spec.name == "image" && cx.entry.prop("image").is_some() {
+        widgets::entry_icon(app, ui, cx);
+    }
 }
 
 /// The id of a field's text-like widget.
@@ -269,7 +304,12 @@ fn expr_field(
         return;
     }
     let label = format!("{} value", spec.name);
-    if let Some(text) = widgets::expr_edit(app, ui, key, &label, current)
+    let after = if spec.widget == Widget::Image {
+        widgets::AFTER_IMAGE
+    } else {
+        0.0
+    };
+    if let Some(text) = widgets::expr_edit(app, ui, key, &label, current, after)
         && !text.trim().is_empty()
     {
         // What is typed as ƒx stays ƒx, even when it reads back as a literal.
@@ -316,9 +356,14 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 return;
             };
             let current = value.text().to_string();
+            let after = match &cx.entry {
+                Entry::ImageDecl(_) => widgets::AFTER_IMAGE,
+                _ => 0.0,
+            };
             if current.contains('\n') {
                 read_only_value(app, ui, &cx.file, &current, value.text_range());
-            } else if let Some(text) = widgets::expr_edit(app, ui, &key, "value value", current)
+            } else if let Some(text) =
+                widgets::expr_edit(app, ui, &key, "value value", current, after)
                 && !text.trim().is_empty()
             {
                 app.typing_into(&cx.file, value_id(&key));
@@ -409,11 +454,13 @@ pub(super) fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
                 Some((cut, _)) => format!("{}…", &t[..cut]),
                 None => t.clone(),
             };
-            ui.weak(short).on_hover_text(t);
+            ui.add(egui::Label::new(RichText::new(short).weak()).truncate())
+                .on_hover_text(t);
         }
         Shown::Value(FieldValue::CantEvaluate(r)) => {
             let text = format!("can't evaluate: {}", visible(&r));
-            ui.label(RichText::new(text).color(ORANGE));
+            ui.add(egui::Label::new(RichText::new(&text).color(ORANGE)).truncate())
+                .on_hover_text(text);
         }
         Shown::Value(FieldValue::SideEffect) => {
             ui.weak("side effect skipped");

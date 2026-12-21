@@ -70,6 +70,10 @@ pub struct PreviewState {
     extra_notes: Vec<String>,
     /// The "Save scenario as…" name prompt, while shown.
     pub(crate) save_name: Option<String>,
+    /// The scenario bar shows every setting of the scenario, not only the common ones.
+    pub(crate) scenario_open: bool,
+    /// The notes about the menu's build are unfolded.
+    pub(crate) notes_open: bool,
     /// What the outline marks, by entry; rebuilt with the tree.
     marks: BuildMarks,
     /// `explain` for the inspector's entry, kept until the selection or the tree changes.
@@ -129,6 +133,8 @@ impl PreviewState {
             selected: None,
             extra_notes: Vec::new(),
             save_name: None,
+            scenario_open: false,
+            notes_open: false,
             marks: BuildMarks::default(),
             explained: ExplainCache::default(),
             cache: PreviewCache::default(),

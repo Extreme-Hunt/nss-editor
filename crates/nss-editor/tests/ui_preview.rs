@@ -405,13 +405,14 @@ fn save_scenario_never_overwrites_a_broken_file() {
         "{notes:?}"
     );
 
+    edit_scenario(&mut harness);
     harness
-        .get_by_label("Scenario")
+        .get_by_label("Scenario bar")
         .get_by_label("Save scenario as…")
         .click();
     harness.run();
     harness
-        .get_by_label("Scenario")
+        .get_by_label("Scenario bar")
         .get_by_label("Save")
         .click();
     harness.run();
@@ -477,12 +478,57 @@ fn rebuild_keeps_hover_opened_chain() {
     assert_eq!(harness.state().preview().open, open);
 }
 
+/// Unfolds the scenario bar's settings.
+fn edit_scenario(harness: &mut H) {
+    harness.get_by_label("Edit scenario").click();
+    harness.run();
+}
+
+/// Folding the settings right after typing a path keeps what was typed.
+#[test]
+fn folding_the_scenario_keeps_a_typed_path() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    edit_scenario(&mut harness);
+    harness.get_by_label("Path").click();
+    harness.run();
+    harness.get_by_label("Path").type_text("abcde");
+    harness.step();
+    edit_scenario(&mut harness);
+    assert!(harness.query_by_label("Path").is_none());
+    assert!(harness.state().preview().scenario().paths[0].contains("abcde"));
+}
+
+/// Several notes of one build fold into a line; clicking it lists them.
+#[test]
+fn build_notes_fold_into_one_line() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("Taskbar");
+    harness.run();
+    let notes = harness.state().preview().notes.clone();
+    assert!(notes.len() > 1, "{notes:?}");
+    assert!(harness.query_by_label(&notes[0]).is_none());
+    harness
+        .get_by_label(&format!("{} notes about this menu", notes.len()))
+        .click();
+    harness.run();
+    // They sit under the menu, not over it.
+    let menu = harness
+        .get_by_label("Preview")
+        .get_by_label("Terminal")
+        .rect();
+    let first = harness.get_by_label(&notes[0]).rect();
+    assert!(first.min.y > menu.max.y + 100.0, "{first:?} {menu:?}");
+}
+
 #[test]
 fn path_field_rebuilds_once_after_typing() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("File");
     harness.run();
     let rebuilds = harness.state().preview().rebuild_count();
+    edit_scenario(&mut harness);
     harness.get_by_label("Path").click();
     harness.run();
     harness.get_by_label("Path").type_text("abcde");
@@ -556,6 +602,7 @@ fn windows_selector_decides_copy_as_path() {
     harness.run();
     assert!(copy_as_path_shown(&mut harness), "Windows 11");
 
+    edit_scenario(&mut harness);
     harness.get_by_label("Windows").click();
     harness.run();
     harness.get_by_label("Windows 10").click();

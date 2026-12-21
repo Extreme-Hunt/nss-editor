@@ -42,6 +42,12 @@ pub struct Selection {
     pub range: TextRange,
 }
 
+/// The project panel's width at first; its header row needs it.
+const LEFT_WIDTH: f32 = 240.0;
+/// The largest share of the window's width each side panel takes.
+const MAX_LEFT_SHARE: f32 = 0.3;
+const MAX_RIGHT_SHARE: f32 = 0.4;
+
 /// The preview's smallest size along the split, and what the editor keeps.
 const MIN_PREVIEW_WIDTH: f32 = 240.0;
 const MIN_PREVIEW_HEIGHT: f32 = 120.0;
@@ -185,6 +191,8 @@ pub struct App {
     pub(crate) format_note: Option<String>,
     /// The title last sent to the window (it is sent only when it changes).
     sent_title: String,
+    /// The text colours are set (once, on the first frame).
+    styled: bool,
     /// Shell loads the open project (see `refresh_active`).
     root_is_active: bool,
     /// The install is the one the elevated helper finds (see `install_is_detected`).
@@ -275,6 +283,7 @@ impl App {
             status_note: None,
             format_note: None,
             sent_title: String::new(),
+            styled: false,
             root_is_active: false,
             install_detected: false,
             project_menu_open: false,
@@ -1151,6 +1160,10 @@ impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
+        if !self.styled {
+            self.styled = true;
+            ui::style::apply(&ctx);
+        }
         // A reload since the last frame (e.g. a conflict's "Reload") before any key acts.
         self.follow_reloads();
         // Before any TextEdit is drawn, so egui's own undo never sees these keys.
@@ -1177,10 +1190,14 @@ impl App {
                 .resizable(true)
                 .show(ui, |ui| ui::problems::show(self, ui));
         }
+        // Capped, so neither what the side panels show nor a small window squeezes the preview
+        // and the editor out.
+        let width = ui.available_width();
         if self.panels.left {
             egui::Panel::left("project_panel")
                 .resizable(true)
-                .default_size(240.0)
+                .default_size(LEFT_WIDTH)
+                .max_size((width * MAX_LEFT_SHARE).max(LEFT_WIDTH))
                 .show(ui, |ui| {
                     ui::file_tree::show(self, ui);
                     ui.separator();
@@ -1191,6 +1208,7 @@ impl App {
             egui::Panel::right("inspector_panel")
                 .resizable(true)
                 .default_size(340.0)
+                .max_size(width * MAX_RIGHT_SHARE)
                 .show(ui, |ui| ui::inspector::show(self, ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {

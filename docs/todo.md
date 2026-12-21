@@ -117,8 +117,9 @@ Plans 1–8 are **done** (2026-12-09).
   - The preview stays above the editor by default; the chosen position is remembered (D3).
 - **Preview fidelity (Plan 7):** the preview uses the font face for `font.weight`, Shell's own
   glyph font from the install's `shell.dll`, icons from `inherit`, commands and packages, the
-  Windows 11 item tables, and Shift-only items. The scenario bar has the Windows version, the
-  mouse buttons and "Backdrop ▾" / "Image…": the menu is drawn over Dark (default), Light,
+  Windows 11 item tables, and Shift-only items. The scenario bar has the scenario, Shift and
+  "Backdrop ▾" / "Image…"; "Edit scenario" unfolds the target, path, held keys and mouse buttons,
+  the Windows version and theme, and "Save scenario as…". The menu is drawn over Dark (default), Light,
   Checkered, an image file (png, jpg, bmp) or your desktop wallpaper, with its real
   `background.opacity`. An acrylic or mica menu (`background.effect` 3, 4 or 5) shows a blurred
   copy of the backdrop under it, tinted by `effect = [3, tint, opacity]`; Windows' noise texture
@@ -215,7 +216,8 @@ Plans 1–8 are **done** (2026-12-09).
   same taskbar menu on Windows 11, with separators on both sides of Go To. That is what the preview
   draws (`golden_taskbar`). The earlier screenshot without them is not explained. Terminal's
   `sep=sep.top` in the folder background was not re-checked.
-- **UI review (2026-12-21):** 12 findings, none started:
+- **UI review (2026-12-21):** 12 findings; 1, 2, 3, 10 and 11 are fixed, the
+  rest are open:
   [docs/reviews/2026-12-21-ui-review.md](reviews/2026-12-21-ui-review.md).
 
 ## Review: Plan 1

@@ -1,4 +1,5 @@
 //! The scenario bar above the preview: which simulated right-click the preview evaluates.
+//! One row holds what is switched often; "Edit scenario" unfolds the rest, one topic per row.
 //! Edits change the current scenario in memory; "Save scenario as…" writes the list.
 
 use std::time::Instant;
@@ -8,6 +9,7 @@ use nss_eval::{BackOf, DriveKind, Scenario, Target};
 
 use crate::app::App;
 use crate::config::Backdrop;
+use crate::preview_state::PreviewState;
 use crate::workspace::REFRESH_DELAY;
 
 const TARGETS: [(Target, &str); 19] = [
@@ -76,6 +78,11 @@ fn windows_name(build: u32) -> String {
     }
 }
 
+/// What the backdrop's label, choice and "Image…" take side by side.
+const BACKDROP_WIDTH: f32 = 250.0;
+/// The width of the row names in the unfolded settings.
+const NAME_WIDTH: f32 = 64.0;
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let root = app.ws.as_ref().map(|ws| ws.root().to_path_buf());
     let backdrop = app.backdrop.choice().clone();
@@ -83,10 +90,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut new_backdrop = None;
     let p = &mut app.preview;
     let mut error = None;
-    ui.scope_builder(UiBuilder::new().accessibility_label("Scenario"), |ui| {
+    ui.scope_builder(UiBuilder::new().accessibility_label("Scenario bar"), |ui| {
         ui.horizontal_wrapped(|ui| {
             let mut current = p.current;
-            let label = ui.label("Scenarios");
+            let label = ui.label("Scenario");
             egui::ComboBox::from_id_salt("nss_scenario_pick")
                 .selected_text(p.scenario().name.clone())
                 .show_ui(ui, |ui| {
@@ -99,122 +106,202 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             p.select_scenario(current);
 
             let mut sc: Scenario = p.scenario().clone();
-            let label = ui.label("Target");
-            egui::ComboBox::from_id_salt("nss_scenario_target")
-                .selected_text(target_name(sc.target))
-                .show_ui(ui, |ui| {
-                    for (t, name) in TARGETS {
-                        ui.selectable_value(&mut sc.target, t, name);
-                    }
-                    ui.selectable_value(&mut sc.target, Target::Start, "Start");
-                })
-                .response
-                .labelled_by(label.id);
-
-            let path_label = ui.label("Path");
-            // Typing fills a draft; the scenario (and so the preview) takes it once typing has
-            // paused for the refresh delay, or the field loses focus.
-            let mut first = match &p.path_draft {
-                Some((draft, _)) => draft.clone(),
-                None => sc.paths.first().cloned().unwrap_or_default(),
-            };
-            let edit = ui
-                .add(egui::TextEdit::singleline(&mut first).desired_width(220.0))
-                .labelled_by(path_label.id);
-            if edit.changed() {
-                p.path_draft = Some((first, Instant::now()));
-            }
-            if let Some((draft, since)) = &p.path_draft {
-                let quiet = since.elapsed();
-                if edit.has_focus() && quiet < REFRESH_DELAY {
-                    ui.ctx().request_repaint_after(REFRESH_DELAY - quiet);
-                } else {
-                    match sc.paths.first_mut() {
-                        Some(slot) => *slot = draft.clone(),
-                        None if !draft.is_empty() => sc.paths.push(draft.clone()),
-                        None => {}
-                    }
-                    p.path_draft = None;
-                    // The build happens at the start of the next frame.
-                    ui.ctx().request_repaint();
-                }
-            }
-            let count_label = ui.label("Count");
-            let mut count = sc.paths.len();
-            ui.add(egui::DragValue::new(&mut count).range(0..=64))
-                .labelled_by(count_label.id);
-            resize_paths(&mut sc.paths, count);
-
-            ui.checkbox(&mut sc.keys.shift, "Shift");
-            ui.checkbox(&mut sc.keys.ctrl, "Ctrl");
-            ui.checkbox(&mut sc.keys.alt, "Alt");
-            ui.checkbox(&mut sc.keys.win, "Win");
-            ui.checkbox(&mut sc.keys.lbutton, "Left button");
-            ui.checkbox(&mut sc.keys.rbutton, "Right button");
-            let label = ui.label("Windows");
-            egui::ComboBox::from_id_salt("nss_scenario_windows")
-                .selected_text(windows_name(sc.windows_build))
-                .show_ui(ui, |ui| {
-                    // A saved scenario may carry another build: keep it selectable.
-                    let mut builds = vec![WINDOWS_10, WINDOWS_11];
-                    if !builds.contains(&sc.windows_build) {
-                        builds.push(sc.windows_build);
-                    }
-                    for b in builds {
-                        ui.selectable_value(&mut sc.windows_build, b, windows_name(b));
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-            let mode = if sc.dark { "Dark" } else { "Light" };
-            if ui
-                .button(mode)
-                .on_hover_text("Switch the simulated Windows theme")
-                .clicked()
-            {
-                sc.dark = !sc.dark;
-            }
-            ui.checkbox(&mut sc.use_real_paths, "use real paths")
-                .on_hover_text("Answer path checks for the selection from the real disk");
+            ui.checkbox(&mut sc.keys.shift, "Shift")
+                .on_hover_text("Shift is held while right-clicking");
             p.edit_scenario(sc);
-
-            match &mut p.save_name {
-                None => {
-                    if ui
-                        .add_enabled(root.is_some(), egui::Button::new("Save scenario as…"))
-                        .clicked()
-                    {
-                        p.save_name = Some(p.scenario().name.clone());
-                    }
-                }
-                Some(name) => {
-                    let name_label = ui.label("Name");
-                    let field = ui
-                        .add(egui::TextEdit::singleline(name).desired_width(140.0))
-                        .labelled_by(name_label.id);
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let save = ui.button("Save").clicked() || enter;
-                    let cancel = ui.button("Cancel").clicked();
-                    if save && let Some(root) = &root {
-                        let name = name.clone();
-                        match p.save_as(root, &name) {
-                            Ok(()) => p.save_name = None,
-                            Err(e) => error = Some(e),
-                        }
-                    } else if cancel {
-                        p.save_name = None;
-                    }
-                }
+            let summary = summary(p.scenario());
+            let edit = egui::Button::new("Edit scenario").selected(p.scenario_open);
+            if ui.add(edit).on_hover_text(summary).clicked() {
+                p.scenario_open = !p.scenario_open;
             }
-
+            // Its label never ends a row without it.
+            if ui.available_size_before_wrap().x < BACKDROP_WIDTH {
+                ui.end_row();
+            }
             new_backdrop = backdrop_picker(ui, &backdrop, backdrop_note.as_deref());
         });
+        let mut sc: Scenario = p.scenario().clone();
+        if p.scenario_open {
+            details(p, ui, &mut sc);
+            p.edit_scenario(sc);
+            ui.horizontal_wrapped(|ui| save_as(p, ui, root.as_deref(), &mut error));
+        } else if let Some((draft, _)) = p.path_draft.take() {
+            // Folded while a path was being typed: it counts as finished.
+            set_first_path(&mut sc, draft);
+            p.edit_scenario(sc);
+            ui.ctx().request_repaint();
+        }
     });
     if let Some(e) = error {
         app.status_error = Some(e);
     }
     if let Some(b) = new_backdrop {
         app.set_backdrop(b);
+    }
+}
+
+/// What the folded settings hold, for the toggle's tooltip.
+fn summary(sc: &Scenario) -> String {
+    let held: Vec<&str> = [
+        (sc.keys.ctrl, "Ctrl"),
+        (sc.keys.alt, "Alt"),
+        (sc.keys.win, "Win"),
+        (sc.keys.lbutton, "left button"),
+        (sc.keys.rbutton, "right button"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    let mut lines = vec![format!("Target: {}", target_name(sc.target))];
+    match sc.paths.as_slice() {
+        [] => {}
+        [one] => lines.push(format!("Path: {one}")),
+        [first, rest @ ..] => lines.push(format!("Path: {first} and {} more", rest.len())),
+    }
+    if !held.is_empty() {
+        lines.push(format!("Held: {}", held.join(", ")));
+    }
+    let theme = if sc.dark { "dark" } else { "light" };
+    lines.push(format!("{}, {theme}", windows_name(sc.windows_build)));
+    lines.join("\n")
+}
+
+fn set_first_path(sc: &mut Scenario, path: String) {
+    match sc.paths.first_mut() {
+        Some(slot) => *slot = path,
+        None if !path.is_empty() => sc.paths.push(path),
+        None => {}
+    }
+}
+
+/// A row of the unfolded settings: its name in a fixed column, then its controls, which get the
+/// name's id.
+fn row(ui: &mut egui::Ui, name: &str, controls: impl FnOnce(&mut egui::Ui, egui::Id)) {
+    ui.horizontal_wrapped(|ui| {
+        let size = egui::vec2(NAME_WIDTH, ui.spacing().interact_size.y);
+        let label = ui
+            .allocate_ui_with_layout(
+                size,
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(NAME_WIDTH);
+                    ui.label(name)
+                },
+            )
+            .inner;
+        controls(ui, label.id);
+    });
+}
+
+/// Every setting of the scenario that isn't in the bar itself.
+fn details(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario) {
+    row(ui, "Target", |ui, name| {
+        egui::ComboBox::from_id_salt("nss_scenario_target")
+            .selected_text(target_name(sc.target))
+            .show_ui(ui, |ui| {
+                for (t, name) in TARGETS {
+                    ui.selectable_value(&mut sc.target, t, name);
+                }
+                ui.selectable_value(&mut sc.target, Target::Start, "Start");
+            })
+            .response
+            .labelled_by(name);
+        let mut count = sc.paths.len();
+        ui.add(
+            egui::DragValue::new(&mut count)
+                .range(0..=64)
+                .suffix(" selected"),
+        )
+        .on_hover_text("How many files or folders are selected");
+        resize_paths(&mut sc.paths, count);
+    });
+    row(ui, "Path", |ui, name| {
+        // Typing fills a draft; the scenario (and so the preview) takes it once typing has
+        // paused for the refresh delay, or the field loses focus.
+        let mut first = match &p.path_draft {
+            Some((draft, _)) => draft.clone(),
+            None => sc.paths.first().cloned().unwrap_or_default(),
+        };
+        let width = ui.available_width().clamp(80.0, 360.0);
+        let edit = ui
+            .add(egui::TextEdit::singleline(&mut first).desired_width(width))
+            .labelled_by(name);
+        if edit.changed() {
+            p.path_draft = Some((first, Instant::now()));
+        }
+        if let Some((draft, since)) = p.path_draft.take() {
+            let quiet = since.elapsed();
+            if edit.has_focus() && quiet < REFRESH_DELAY {
+                p.path_draft = Some((draft, since));
+                ui.ctx().request_repaint_after(REFRESH_DELAY - quiet);
+            } else {
+                set_first_path(sc, draft);
+                // The build happens at the start of the next frame.
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.checkbox(&mut sc.use_real_paths, "Check on disk")
+            .on_hover_text("Answer path checks for the selection from the real disk");
+    });
+    row(ui, "Held", |ui, _| {
+        ui.checkbox(&mut sc.keys.ctrl, "Ctrl");
+        ui.checkbox(&mut sc.keys.alt, "Alt");
+        ui.checkbox(&mut sc.keys.win, "Win");
+        ui.checkbox(&mut sc.keys.lbutton, "Left button");
+        ui.checkbox(&mut sc.keys.rbutton, "Right button");
+    });
+    row(ui, "Windows", |ui, name| {
+        egui::ComboBox::from_id_salt("nss_scenario_windows")
+            .selected_text(windows_name(sc.windows_build))
+            .show_ui(ui, |ui| {
+                // A saved scenario may carry another build: keep it selectable.
+                let mut builds = vec![WINDOWS_10, WINDOWS_11];
+                if !builds.contains(&sc.windows_build) {
+                    builds.push(sc.windows_build);
+                }
+                for b in builds {
+                    ui.selectable_value(&mut sc.windows_build, b, windows_name(b));
+                }
+            })
+            .response
+            .labelled_by(name);
+        for (dark, name) in [(false, "Light theme"), (true, "Dark theme")] {
+            ui.radio_value(&mut sc.dark, dark, name);
+        }
+    });
+}
+
+/// "Save scenario as…", or its name prompt.
+fn save_as(
+    p: &mut PreviewState,
+    ui: &mut egui::Ui,
+    root: Option<&std::path::Path>,
+    error: &mut Option<String>,
+) {
+    let Some(name) = &mut p.save_name else {
+        if ui
+            .add_enabled(root.is_some(), egui::Button::new("Save scenario as…"))
+            .clicked()
+        {
+            p.save_name = Some(p.scenario().name.clone());
+        }
+        return;
+    };
+    let name_label = ui.label("Name");
+    let field = ui
+        .add(egui::TextEdit::singleline(name).desired_width(140.0))
+        .labelled_by(name_label.id);
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let save = ui.button("Save").clicked() || enter;
+    let cancel = ui.button("Cancel").clicked();
+    if save && let Some(root) = root {
+        let name = name.clone();
+        match p.save_as(root, &name) {
+            Ok(()) => p.save_name = None,
+            Err(e) => *error = Some(e),
+        }
+    } else if cancel {
+        p.save_name = None;
     }
 }
 

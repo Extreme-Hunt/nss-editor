@@ -157,6 +157,7 @@ fn list_link_selects() {
     show_list(&mut harness, "variables");
     let node = &vars[0];
     harness
+        .get_by_label("Inspector")
         .get_all_by_role(eframe::egui::accesskit::Role::Link)
         .next()
         .unwrap()

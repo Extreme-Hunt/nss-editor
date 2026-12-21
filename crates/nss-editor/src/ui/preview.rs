@@ -43,7 +43,8 @@ const MARGIN: f32 = 16.0;
 const CHEVRON: char = '\u{E76C}';
 const CHECKMARK: char = '\u{E73E}';
 const RADIO: char = '\u{E915}';
-const MAX_NOTES_SHOWN: usize = 4;
+/// How many notes unfold, so the menu keeps its room.
+const MAX_NOTES_SHOWN: usize = 6;
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     scenario_bar::show(app, ui);
@@ -76,7 +77,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     // panel's size never depends on an estimate of the notes' height.
     let out = ui
         .with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            notes(ui, &p.notes);
+            notes(ui, p);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 let area = ui.available_rect_before_wrap();
                 backdrop.paint(&ctx, ui.painter(), area, app.system.as_ref());
@@ -134,16 +135,45 @@ struct MenuOut {
     drag_started: Option<Dragged>,
 }
 
-/// The preview's notes, small, under the menu (called in a bottom-up layout); past
-/// [`MAX_NOTES_SHOWN`] the rest are behind a hover.
-fn notes(ui: &mut egui::Ui, notes: &[String]) {
-    if notes.len() > MAX_NOTES_SHOWN {
-        let more = notes.len() - MAX_NOTES_SHOWN;
-        ui.small(format!("… and {more} more"))
-            .on_hover_text(notes[MAX_NOTES_SHOWN..].join("\n"));
+/// The preview's notes, small, under the menu (called in a bottom-up layout). What the menu's
+/// build noted is folded into one line; anything else (a failed build, a broken file) always
+/// shows.
+fn notes(ui: &mut egui::Ui, p: &mut PreviewState) {
+    let from_build = p.tree.as_ref().map_or(&[][..], |t| &t.notes);
+    let (build, other): (Vec<&String>, Vec<&String>) =
+        p.notes.iter().partition(|n| from_build.contains(n));
+    let line = |ui: &mut egui::Ui, note: &str| {
+        ui.add(egui::Label::new(egui::RichText::new(note).small()).truncate())
+            .on_hover_text(note);
+    };
+    let mut toggled = false;
+    match build.as_slice() {
+        [] => {}
+        [one] => line(ui, one),
+        many => {
+            let text = if p.notes_open {
+                "Hide notes".to_string()
+            } else {
+                format!("{} notes about this menu", many.len())
+            };
+            let all = many.iter().map(|n| n.as_str()).collect::<Vec<_>>();
+            toggled = ui
+                .link(egui::RichText::new(text).small())
+                .on_hover_text(all.join("\n"))
+                .clicked();
+            if p.notes_open {
+                // Bottom-up: the last one first. The link's tooltip has any beyond these.
+                for note in all.iter().take(MAX_NOTES_SHOWN).rev() {
+                    line(ui, note);
+                }
+            }
+        }
     }
-    for note in notes.iter().take(MAX_NOTES_SHOWN).rev() {
-        ui.small(note);
+    for note in other.iter().rev() {
+        line(ui, note);
+    }
+    if toggled {
+        p.notes_open = !p.notes_open;
     }
 }
 

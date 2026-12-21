@@ -51,11 +51,13 @@ fn file_rows(app: &App, ui: &mut egui::Ui, files: &[PathBuf], open: &mut Option<
         let reachable = ws.is_reachable(f);
         let mut text = egui::RichText::new(file_label(app, f));
         let mut hover = f.display().to_string();
+        let selected = app.active.as_deref() == Some(f.as_path());
         if !reachable {
-            text = text.color(ui.visuals().weak_text_color());
+            if !selected {
+                text = text.color(ui.visuals().weak_text_color());
+            }
             hover.push_str("\nNot imported by shell.nss");
         }
-        let selected = app.active.as_deref() == Some(f.as_path());
         if ui
             .selectable_label(selected, text)
             .on_hover_text(hover)
