@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
 use eframe::egui::{
     self, Button, Color32, ComboBox, DragValue, FontId, Rect, RichText, Sense, TextureHandle,
-    TextureOptions, UiBuilder, Vec2,
+    TextureOptions, UiBuilder, Vec2, WidgetInfo, accesskit::Role,
 };
 use nss_model::ast::{AstNode, ImageDecl};
 use nss_model::image_raw::{ImageChoice, image_choice};
@@ -24,6 +24,7 @@ use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{builtin_glyph, svg_problem};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::preview::{glyph_font_named, paint_icon_at, usable};
+use crate::ui::{dialog_width, focus_first, focus_ring};
 
 /// The most images a picker grid rasterises in one frame.
 pub(crate) const NEW_IMAGES_PER_FRAME: usize = 16;
@@ -36,7 +37,11 @@ const GRID_HEIGHT: f32 = 260.0;
 const FLUENT: &str = "Segoe Fluent Icons";
 const MDL2: &str = "Segoe MDL2 Assets";
 const FILE_TYPES: [&str; 6] = ["exe", "dll", "ico", "png", "bmp", "svg"];
-const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8c, 0x2a);
+/// The picker's width, and the height of its tabs beside the grid's.
+const WIDTH: f32 = 540.0;
+const TAB_EXTRA: f32 = 90.0;
+/// What the window's heading, tabs and buttons take beside a tab's content.
+const CHROME: f32 = 150.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -283,9 +288,14 @@ fn glyph_of(code: &str) -> Option<char> {
 pub(crate) fn show(app: &mut App, ctx: &egui::Context, p: &mut ImagePicker) -> Outcome {
     let mut outcome = Outcome::Open;
     let mut budget = NEW_IMAGES_PER_FRAME;
+    // Smaller in a window (or at a zoom) without room for all of it.
+    let size = Vec2::new(
+        dialog_width(ctx, WIDTH),
+        (ctx.content_rect().height() - CHROME).clamp(150.0, GRID_HEIGHT + TAB_EXTRA),
+    );
     let modal = egui::Modal::new(egui::Id::unique("image_picker")).show(ctx, |ui| {
         ui.scope_builder(UiBuilder::new().accessibility_label("Image picker"), |ui| {
-            ui.set_width(540.0);
+            ui.set_width(size.x);
             ui.heading("Pick an image");
             ui.horizontal(|ui| {
                 for (tab, name) in TABS {
@@ -295,8 +305,8 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context, p: &mut ImagePicker) -> O
                 }
             });
             ui.separator();
-            ui.allocate_ui(Vec2::new(540.0, GRID_HEIGHT + 90.0), |ui| {
-                ui.set_min_size(Vec2::new(540.0, GRID_HEIGHT + 90.0));
+            ui.allocate_ui(size, |ui| {
+                ui.set_min_size(size);
                 match p.tab {
                     Tab::Icons => icons_tab(app, ui, p, &mut budget),
                     Tab::Glyphs => glyphs_tab(ui, p),
@@ -377,13 +387,16 @@ pub(crate) fn paint_budgeted(
 /// A cell of a grid: a square button named `label`; clicked?
 fn cell(ui: &mut egui::Ui, label: &str, hover: &str, selected: bool) -> (Rect, bool) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(CELL), Sense::click());
-    let name = label.to_string();
-    ui.ctx()
-        .accesskit_node_builder(response.id, |n| n.set_label(name));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
+    if response.gained_focus() {
+        // The next row too: only visible rows are laid out, so Tab could not go on to it.
+        ui.scroll_to_rect(rect.expand(CELL), None);
+    }
     let visuals = ui.style().interact_selectable(&response, selected);
     if selected || response.hovered() {
         ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
     }
+    focus_ring(ui, &response);
     let clicked = response.on_hover_text(hover).clicked();
     (rect, clicked)
 }
@@ -396,7 +409,8 @@ fn grid(ui: &mut egui::Ui, id: &str, count: usize, mut each: impl FnMut(&mut egu
     let rows = count.div_ceil(columns);
     egui::ScrollArea::vertical()
         .id_salt(id)
-        .max_height(GRID_HEIGHT)
+        // Room for the line under the grid.
+        .max_height((ui.available_height() - 24.0).clamp(CELL, GRID_HEIGHT))
         .auto_shrink([false, true])
         .show_rows(ui, CELL, rows, |ui, range| {
             for row in range {
@@ -414,7 +428,8 @@ fn icons_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker, budget: &mut
     ui.horizontal(|ui| {
         ui.label("Filter");
         ui.name_inputs("icon filter", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut p.filter).desired_width(200.0))
+            let filter = ui.add(egui::TextEdit::singleline(&mut p.filter).desired_width(200.0));
+            focus_first(&filter);
         });
     });
     let filter = p.filter.trim().to_lowercase();
@@ -515,14 +530,14 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
             )
         });
         let mut on = p.glyph_color.is_some();
-        if ui.checkbox(&mut on, "colour").changed() {
+        if ui.checkbox(&mut on, "color").changed() {
             p.glyph_color = on.then(|| Colour::from_shown(Color32::WHITE));
         }
         if let Some(c) = &mut p.glyph_color {
             let mut shown = c.shown;
             let r = color_edit_button_srgba(ui, &mut shown, Alpha::OnlyBlend);
             ui.ctx()
-                .accesskit_node_builder(r.id, |n| n.set_label("glyph colour"));
+                .accesskit_node_builder(r.id, |n| n.set_label("glyph color"));
             if r.changed() {
                 *c = Colour::from_shown(shown);
             }
@@ -681,7 +696,9 @@ fn svg_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker) {
     let problem = p.svg_checked.as_ref().and_then(|(_, w)| w.clone());
     match problem {
         Some(why) if !p.svg.trim().is_empty() => {
-            ui.label(RichText::new(format!("can't render: {why}")).color(ORANGE));
+            ui.label(
+                RichText::new(format!("can't render: {why}")).color(ui.visuals().warn_fg_color),
+            );
         }
         Some(_) => {}
         None => live_preview(app, ui, p, IconSource::Svg(svg)),
@@ -723,18 +740,18 @@ fn live_preview(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker, src: Icon
 /// A colour button, the CSS colour names, an optional size and the swatch.
 fn swatch_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     ui.horizontal(|ui| {
-        ui.label("Colour");
+        ui.label("Color");
         let mut shown = p.swatch.shown;
         let r = color_edit_button_srgba(ui, &mut shown, Alpha::Opaque);
         ui.ctx()
-            .accesskit_node_builder(r.id, |n| n.set_label("swatch colour"));
+            .accesskit_node_builder(r.id, |n| n.set_label("swatch color"));
         if r.changed() {
             p.swatch = Colour::from_shown(shown.to_opaque());
         }
         let mut picked = None;
-        ui.name_inputs("named colour", |ui| {
+        ui.name_inputs("named color", |ui| {
             ComboBox::from_id_salt("image_picker_named")
-                .selected_text("named colour")
+                .selected_text("named color")
                 .show_ui(ui, |ui| {
                     for (name, c) in nss_eval::css_color_names() {
                         if ui.selectable_label(false, *name).clicked() {

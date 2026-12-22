@@ -484,3 +484,61 @@ fn pending_cursor_for_another_file_is_dropped() {
     harness.run();
     assert_ne!(harness.state().cursor_byte(), Some(5));
 }
+
+#[test]
+fn conflict_prompt_focuses_what_loses_nothing() {
+    let focused = |h: &H, name: &str| h.get_by_label(name).is_focused();
+    let (td, mut harness) = fixture();
+    conflict_on_develop(&td, &mut harness);
+    assert!(focused(&harness, "View diff"));
+    // The path is written one way.
+    let path = harness
+        .get_by_label_contains("was changed by another program")
+        .accesskit_node()
+        .value()
+        .unwrap();
+    assert!(
+        !path.contains(if cfg!(windows) { '/' } else { '\\' }),
+        "{path}"
+    );
+
+    harness.get_by_label("Keep mine").click();
+    harness.run();
+    let path = develop(&td);
+    std::fs::remove_file(&path).unwrap();
+    harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .handle_fs_change(FsChange::Removed(path));
+    harness.run();
+    assert!(focused(&harness, "Keep mine"));
+}
+
+/// The diff uses the room of the window, also when it opens in a dialog that was small.
+#[test]
+fn conflict_diff_is_tall_enough_to_read() {
+    let (td, mut harness) = fixture();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, "x");
+    let lines = "other\n".repeat(60);
+    change_on_disk(&mut harness, &develop(&td), &lines);
+    harness.set_size(egui::vec2(760.0, 560.0));
+    harness.run();
+    harness.get_by_label("View diff").click();
+    harness.run();
+    let window = harness.ctx.content_rect();
+    let shown = harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|s| match &s.shape {
+            egui::Shape::Text(t) => {
+                t.galley.text().starts_with(['+', '-'])
+                    && s.clip_rect.intersect(window).contains(t.pos)
+            }
+            _ => false,
+        })
+        .count();
+    assert!(shown >= 12, "{shown}");
+}

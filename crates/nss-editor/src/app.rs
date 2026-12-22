@@ -250,6 +250,10 @@ pub struct App {
     /// The zoom factor as last seen; a change (View menu, Ctrl+Plus and so on) is saved in
     /// `settings.json`.
     zoom: f32,
+    /// What had the keyboard focus before a dialog opened; it gets it back once the dialog is
+    /// gone (`restore_focus`).
+    focus_before_dialog: Option<egui::Id>,
+    restore_focus: bool,
 }
 
 /// The machine the app evaluates against.
@@ -332,6 +336,8 @@ impl App {
             format_on_save: settings.format_on_save,
             indent: settings.indent,
             zoom: settings.zoom.unwrap_or(1.0).clamp(0.2, 5.0),
+            focus_before_dialog: None,
+            restore_focus: false,
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -1247,6 +1253,10 @@ impl App {
             self.zoom = ctx.zoom_factor();
             self.save_setting(|s| s.zoom = Some(ctx.zoom_factor()));
         }
+        let dialog = self.modal_open() || self.inspector.picker_open();
+        if !dialog && !self.restore_focus {
+            self.focus_before_dialog = ctx.memory(|m| m.focused());
+        }
         // A reload since the last frame (e.g. a conflict's "Reload") before any key acts.
         self.follow_reloads();
         // Before any TextEdit is drawn, so egui's own undo never sees these keys.
@@ -1320,9 +1330,28 @@ impl App {
         } else {
             ui::conflict::show(self, &ctx);
         }
+        self.restore_focus |= dialog;
+        if self.restore_focus && !self.modal_open() && !self.inspector.picker_open() {
+            self.give_focus_back(&ctx);
+        }
 
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
             ctx.request_repaint_after(REFRESH_DELAY);
+        }
+    }
+
+    /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog
+    /// from having the focus until the frame after next.
+    fn give_focus_back(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            ctx.request_repaint();
+            return;
+        }
+        self.restore_focus = false;
+        if let Some(id) = self.focus_before_dialog.take()
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            ctx.memory_mut(|m| m.request_focus(id));
         }
     }
 

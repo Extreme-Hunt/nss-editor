@@ -388,6 +388,24 @@ fn shortcuts_do_nothing_behind_the_picker() {
     assert_ne!(std::fs::read(&path).unwrap(), saved);
 }
 
+#[test]
+fn undo_in_the_picker_undoes_its_own_text() {
+    let (_td, mut harness, path, text) = edited_behind_the_picker();
+    let filter = |h: &H| {
+        h.get_by_label("Image picker")
+            .get_by_label("icon filter")
+            .value()
+    };
+    // The filter has the focus from the start.
+    harness.event(egui::Event::Text("cop".into()));
+    harness.run();
+    assert_eq!(filter(&harness).as_deref(), Some("cop"));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_eq!(filter(&harness).as_deref().unwrap_or(""), "");
+    assert_eq!(text_of(&harness, &path), text);
+}
+
 /// Another program removes the entry the picker was opened for: the next entry now starts where
 /// it did, and must not get the image.
 #[test]
@@ -420,4 +438,41 @@ fn picker_closes_when_its_file_changes() {
             .unwrap()
             .is_dirty()
     );
+}
+
+#[test]
+fn picker_cells_tell_their_state() {
+    let (td, mut harness) = fixture_with_commit_image("icon.copy");
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    open_picker(&mut harness, "image");
+    // The built-in icon and the project's own `@copy`: one of them is the value.
+    type_in_picker(&mut harness, "icon filter", "copy");
+    let picker = harness.get_by_label("Image picker");
+    let cells: Vec<_> = picker.query_all_by_label("copy").collect();
+    assert_eq!(cells.len(), 2);
+    for cell in &cells {
+        assert_eq!(cell.accesskit_node().role(), Role::Button);
+    }
+    let selected = |c: &&_| NodeT::accesskit_node(*c).toggled() == Some(Toggled::True);
+    assert_eq!(cells.iter().filter(selected).count(), 1);
+}
+
+#[test]
+fn focus_returns_after_the_picker() {
+    let (td, mut harness) = fixture();
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("image")
+        .get_by_label("pick image")
+        .focus();
+    harness.run();
+    let button = harness.ctx.memory(|m| m.focused());
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Image picker").is_some());
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Image picker").is_none());
+    assert_eq!(harness.ctx.memory(|m| m.focused()), button);
 }
