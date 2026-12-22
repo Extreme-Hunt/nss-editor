@@ -85,7 +85,8 @@ enum Undo {
 }
 
 /// Runs `plan`. Refuses it, changing nothing, when its shape is bad or any entry is no
-/// longer what the plan expects (or a backup to move back is not there). On a failure, undoes every change already made, in reverse.
+/// longer what the plan expects (or a backup to move back is not there). On a failure, undoes
+/// every change already made, in reverse.
 pub fn execute(plan: &RelinkPlan, ops: &dyn LinkOps) -> ExecReport {
     if let Err(e) = validate_shape(plan) {
         return ExecReport::refused("plan", e.to_string());

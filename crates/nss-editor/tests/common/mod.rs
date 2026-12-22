@@ -169,7 +169,7 @@ pub fn change_on_disk(harness: &mut H, path: &Path, text: &str) {
 
 /// Fails with the reason when this process may not create symlinks. Tests that need a real
 /// symlink are `#[ignore]`d, so a run says it left them out; with Developer Mode on, run them
-/// with `cargo test -p nss-editor -- --ignored symlink`.
+/// with `cargo test -p nss-editor --test relink --test install_state --test ui_apply -- --ignored`.
 pub fn require_symlinks(dir: &Path) {
     assert!(
         can_symlink(dir),

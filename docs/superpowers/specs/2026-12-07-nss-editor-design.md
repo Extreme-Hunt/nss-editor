@@ -296,10 +296,12 @@ install.
        with `--relink <plan.json>`.
      - That instance only creates, replaces or removes symlinks and moves real entries to or from
        the backup per the plan, then exits.
-     - The previous targets, and where real entries are moved, are recorded first in `%LOCALAPPDATA%\nss-editor\link-history.json`.
+     - The previous targets, and where real entries are moved, are recorded first in
+       `%LOCALAPPDATA%\nss-editor\link-history.json`.
 - **Real files in the install** (a plain install that was never linked): Apply first moves them to
   `%LOCALAPPDATA%\nss-editor\backups\<timestamp>\`, offering to copy that folder to a new project
-  (the backup keeps the install's permissions, so it isn't editable itself), and then links. Real files are never overwritten in place.
+  (the backup keeps the install's permissions, so it isn't editable itself), and then
+  links. Real files are never overwritten in place.
 - Links are file and directory **symbolic links**, the same kind the install uses today (not
   junctions). They are created by the elevated instance, so Developer Mode isn't needed.
 - **Switch back…** lists earlier link sets from the history and re-applies one the same way.
