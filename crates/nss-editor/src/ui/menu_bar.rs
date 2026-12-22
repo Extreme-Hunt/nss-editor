@@ -86,12 +86,45 @@ fn zoom_items(ui: &mut egui::Ui) {
     }
 }
 
-fn file_menu(app: &mut App, ui: &mut egui::Ui) {
-    if ui.button("Open folder…").clicked()
-        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-    {
-        // A failure is shown in the status bar.
+/// Asks for a folder and opens it as the project. A failure is shown in the status bar.
+pub(crate) fn open_folder(app: &mut App) {
+    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
         let _ = app.open_project(&dir);
+    }
+}
+
+/// Asks for a folder, makes a new project in it and opens that.
+pub(crate) fn create_project(app: &mut App) {
+    let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+        return;
+    };
+    match new_project(&dir) {
+        Ok(()) => {
+            let _ = app.open_project(&dir);
+        }
+        Err(e) => app.status_error = Some(format!("Could not create a project: {e}")),
+    }
+}
+
+/// Opens the project the install's links point at.
+pub(crate) fn open_active(app: &mut App) {
+    match app.install.as_ref().and_then(active_project) {
+        Some(dir) => {
+            let _ = app.open_project(&dir);
+        }
+        None if app.install.is_none() => {
+            app.status_note = Some("No Shell install was found".into());
+        }
+        None => {
+            app.status_note =
+                Some("The install holds real files; Apply a project to make one active".into());
+        }
+    }
+}
+
+fn file_menu(app: &mut App, ui: &mut egui::Ui) {
+    if ui.button("Open folder…").clicked() {
+        open_folder(app);
     }
     let mut pick = None;
     ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
@@ -172,16 +205,9 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
 
 fn project_menu(app: &mut App, ui: &mut egui::Ui) {
     let has_project = app.ws.is_some();
-    if ui.button("New project…").clicked()
-        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-    {
+    if ui.button("New project…").clicked() {
         ui.close();
-        match new_project(&dir) {
-            Ok(()) => {
-                let _ = app.open_project(&dir);
-            }
-            Err(e) => app.status_error = Some(format!("Could not create a project: {e}")),
-        }
+        create_project(app);
     }
     let copy = egui::Button::new("Copy project…");
     if ui.add_enabled(has_project, copy).clicked()
@@ -207,18 +233,7 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
     }
     if ui.button("Open active project").clicked() {
         ui.close();
-        match app.install.as_ref().and_then(active_project) {
-            Some(dir) => {
-                let _ = app.open_project(&dir);
-            }
-            None if app.install.is_none() => {
-                app.status_note = Some("No Shell install was found".into());
-            }
-            None => {
-                app.status_note =
-                    Some("The install holds real files; Apply a project to make one active".into());
-            }
-        }
+        open_active(app);
     }
     ui.separator();
     let to_folder = egui::Button::new("Export to folder…");

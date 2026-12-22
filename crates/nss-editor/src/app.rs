@@ -6,12 +6,13 @@ mod entries;
 mod files;
 mod install;
 mod layout;
+mod panels;
 mod selection;
 mod settings;
 mod shortcuts;
 mod watch;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -225,6 +226,8 @@ pub struct App {
     /// The zoom factor as last seen; a change (View menu, Ctrl+Plus and so on) is saved in
     /// `settings.json`.
     zoom: f32,
+    /// The sizes the user gave the panels (`panels`; saved in `settings.json`).
+    panel_sizes: BTreeMap<String, f32>,
     /// What had the keyboard focus before a dialog opened; it gets it back once the dialog is
     /// gone (`restore_focus`).
     focus_before_dialog: Option<egui::Id>,
@@ -322,6 +325,7 @@ impl App {
             format_on_save: settings.format_on_save,
             indent: settings.indent,
             zoom: settings.zoom.unwrap_or(1.0).clamp(0.2, 5.0),
+            panel_sizes: settings.panel_sizes,
             focus_before_dialog: None,
             restore_focus: false,
         };

@@ -302,3 +302,94 @@ fn zoom_is_in_the_view_menu_and_saved() {
     assert_eq!(zoom(&mut h, "Reset zoom"), 1.0);
     assert_eq!(load_settings(&cfg).zoom, Some(1.0));
 }
+
+/// The inspector's width with the gap before it: from the preview to the window's edge.
+fn inspector_width(h: &H) -> f32 {
+    h.ctx.content_rect().max.x - preview_rect(h).max.x
+}
+
+/// Drags from `from` by `by`, a few points per frame.
+fn drag(h: &mut H, from: egui::Pos2, by: egui::Vec2) {
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.step();
+    for i in 1..=5 {
+        h.hover_at(from + by * (i as f32 / 5.0));
+        h.step();
+    }
+    h.drop_at(from + by);
+    h.run();
+}
+
+/// The edge between the inspector and the middle, dragged `by` points.
+fn drag_inspector(h: &mut H, by: f32) {
+    let r = preview_rect(h);
+    // The middle's margin is between the preview and the edge.
+    drag(h, egui::pos2(r.max.x + 8.0, r.center().y), vec2(by, 0.0));
+}
+
+#[test]
+fn panel_sizes_survive_a_restart() {
+    let (td, _) = fixture();
+    let cfg = tempfile::tempdir().unwrap();
+    let start = |size: egui::Vec2| {
+        let app = App::new(
+            Some(td.path().to_path_buf()),
+            Some(cfg.path().to_path_buf()),
+        );
+        let mut h = harness_for(app);
+        h.set_size(size);
+        h.run();
+        h
+    };
+    let big = vec2(1400.0, 900.0);
+    let mut h = start(big);
+    let before = inspector_width(&h);
+    drag_inspector(&mut h, -100.0);
+    let wide = inspector_width(&h);
+    assert!((wide - before - 100.0).abs() < 4.0, "{before} -> {wide}");
+    let preview = preview_rect(&h);
+    drag(
+        &mut h,
+        egui::pos2(preview.center().x, preview.max.y),
+        vec2(0.0, -60.0),
+    );
+    let height = preview_rect(&h).height();
+    assert!((preview.height() - height - 60.0).abs() < 4.0, "{height}");
+
+    let h = start(big);
+    assert!((inspector_width(&h) - wide).abs() < 1.0);
+    assert!((preview_rect(&h).height() - height).abs() < 1.0);
+
+    // A window too small for it caps the size, and does not forget it.
+    let mut h = start(vec2(1000.0, 700.0));
+    assert!(inspector_width(&h) <= 416.0);
+    h.set_size(big);
+    h.run();
+    assert!((inspector_width(&h) - wide).abs() < 1.0);
+    let h = start(big);
+    assert!((inspector_width(&h) - wide).abs() < 1.0);
+}
+
+#[test]
+fn unusable_saved_sizes_are_ignored() {
+    let (td, _) = fixture();
+    let cfg = tempfile::tempdir().unwrap();
+    let app = || {
+        App::new(
+            Some(td.path().to_path_buf()),
+            Some(cfg.path().to_path_buf()),
+        )
+    };
+    let default = inspector_width(&harness_for(app()));
+    for json in [
+        r#"{"panel_sizes":{"inspector":-5,"gone":3}}"#,
+        r#"{"panel_sizes":"wide","format_on_save":true}"#,
+    ] {
+        std::fs::write(cfg.path().join("settings.json"), json).unwrap();
+        let h = harness_for(app());
+        assert_eq!(inspector_width(&h), default, "{json}");
+    }
+    assert!(load_settings(cfg.path()).format_on_save);
+}

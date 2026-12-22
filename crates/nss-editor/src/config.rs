@@ -2,6 +2,7 @@
 
 use nss_model::format::Indent;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -181,6 +182,9 @@ pub struct Settings {
     /// The window's zoom factor; `None` is 1.
     #[serde(deserialize_with = "or_default")]
     pub zoom: Option<f32>,
+    /// The panels' sizes as the user dragged them, by name (`app/panels.rs`).
+    #[serde(deserialize_with = "or_default")]
+    pub panel_sizes: BTreeMap<String, f32>,
 }
 
 /// The saved settings; the defaults when none were saved. A file that can't be read or parsed

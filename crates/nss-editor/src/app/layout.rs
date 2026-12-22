@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, ViewportCommand};
+use eframe::egui::{self, Rangef, ViewportCommand};
 
 use crate::config::PreviewPos;
 use crate::fonts::{FontIndex, set_shell_font};
@@ -11,11 +11,16 @@ use crate::ui;
 use crate::workspace::{REFRESH_DELAY, RETRY_DELAY, Workspace};
 
 use super::App;
+use super::panels::{Edge, Sized};
 use super::watch::WATCH_RETRY;
 
 /// The project panel's width at first; its header row needs it.
 pub(super) const LEFT_WIDTH: f32 = 240.0;
 
+/// The least width a side panel can be dragged to.
+pub(super) const MIN_SIDE: f32 = 200.0;
+/// The inspector's width at first.
+pub(super) const INSPECTOR_WIDTH: f32 = 340.0;
 /// The largest share of the window's width each side panel takes.
 pub(super) const MAX_LEFT_SHARE: f32 = 0.3;
 
@@ -132,41 +137,12 @@ impl App {
         self.forget_settled_saves();
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);
-        if self.panels.bottom {
-            egui::Panel::bottom("problems_panel")
-                .resizable(true)
-                .max_size((ui.available_height() - MIN_MAIN_HEIGHT).max(60.0))
-                .show(ui, |ui| ui::problems::show(self, ui));
+        if self.ws.is_none() {
+            // The panels would all be empty.
+            egui::CentralPanel::default().show(ui, |ui| ui::start::show(self, ui));
+        } else {
+            self.show_panels(ui, now);
         }
-        // Capped, so neither what the side panels show nor a small window squeezes the preview
-        // and the editor out.
-        let width = ui.available_width();
-        let one_column = self.panels.left && self.panels.right && width < SPLIT_WIDTH;
-        if one_column {
-            self.show_side_column(ui);
-        }
-        if self.panels.left && !one_column {
-            egui::Panel::left("project_panel")
-                .resizable(true)
-                .default_size(LEFT_WIDTH)
-                .max_size((width * MAX_LEFT_SHARE).max(LEFT_WIDTH))
-                .show(ui, |ui| self.show_project_panel(ui));
-        }
-        if self.panels.right && !one_column {
-            egui::Panel::right("inspector_panel")
-                .resizable(true)
-                .default_size(340.0)
-                .max_size((width * MAX_RIGHT_SHARE).min(ui.available_width() - MIN_CENTER))
-                .show(ui, |ui| ui::inspector::show(self, ui));
-        }
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.preview_rect = None;
-            if self.panels.preview && self.ws.is_some() {
-                self.show_preview_panel(ui);
-            }
-            ui::tabs::show(self, ui);
-            ui::editor::show(self, ui, now);
-        });
         self.inspector.close_lost_picker();
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
@@ -201,6 +177,59 @@ impl App {
         }
     }
 
+    fn show_panels(&mut self, ui: &mut egui::Ui, now: Instant) {
+        if self.panels.bottom {
+            let max = (ui.available_height() - MIN_MAIN_HEIGHT).max(60.0);
+            let panel = Sized {
+                name: "problems",
+                edge: Edge::Bottom,
+                default: None,
+                range: Rangef::new(20.0, max),
+                whole: None,
+                frame: None,
+            };
+            self.show_sized(ui, panel, ui::problems::show);
+        }
+        // Capped, so neither what the side panels show nor a small window squeezes the preview
+        // and the editor out.
+        let width = ui.available_width();
+        let one_column = self.panels.left && self.panels.right && width < SPLIT_WIDTH;
+        if one_column {
+            self.show_side_column(ui);
+        }
+        if self.panels.left && !one_column {
+            let panel = Sized {
+                name: "project",
+                edge: Edge::Left,
+                default: Some(LEFT_WIDTH),
+                range: Rangef::new(MIN_SIDE, (width * MAX_LEFT_SHARE).max(LEFT_WIDTH)),
+                whole: None,
+                frame: None,
+            };
+            self.show_sized(ui, panel, App::show_project_panel);
+        }
+        if self.panels.right && !one_column {
+            let max = (width * MAX_RIGHT_SHARE).min(ui.available_width() - MIN_CENTER);
+            let panel = Sized {
+                name: "inspector",
+                edge: Edge::Right,
+                default: Some(INSPECTOR_WIDTH),
+                range: Rangef::new(MIN_SIDE.min(max), max),
+                whole: None,
+                frame: None,
+            };
+            self.show_sized(ui, panel, ui::inspector::show);
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.preview_rect = None;
+            if self.panels.preview {
+                self.show_preview_panel(ui);
+            }
+            ui::tabs::show(self, ui);
+            ui::editor::show(self, ui, now);
+        });
+    }
+
     /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog
     /// from having the focus until the frame after next.
     pub(super) fn give_focus_back(&mut self, ctx: &egui::Context) {
@@ -223,34 +252,39 @@ impl App {
     }
 
     /// The project panel with the inspector below it, for a narrow window.
-    pub(super) fn show_side_column(&mut self, ui: &mut egui::Ui) {
+    fn show_side_column(&mut self, ui: &mut egui::Ui) {
         let max = (ui.available_width() - MIN_CENTER).clamp(MIN_COLUMN_WIDTH, LEFT_WIDTH * 1.5);
-        egui::Panel::left("side_column")
-            .resizable(true)
-            .default_size(COLUMN_WIDTH)
-            .size_range(MIN_COLUMN_WIDTH..=max)
-            .show(ui, |ui| {
-                // The same height with or without a selection, so a click in the outline does not
-                // move the row clicked.
-                let height = ui.available_height();
-                egui::Panel::bottom("side_column_inspector")
-                    .frame(egui::Frame::NONE)
-                    .resizable(true)
-                    .default_size(height * 0.55)
-                    .size_range(height * 0.3..=height * 0.75)
-                    .show(ui, |ui| {
-                        ui.set_min_height(ui.available_height());
-                        ui::inspector::show(self, ui);
-                    });
-                egui::CentralPanel::no_frame().show(ui, |ui| self.show_project_panel(ui));
+        let column = Sized {
+            name: "side_column",
+            edge: Edge::Left,
+            default: Some(COLUMN_WIDTH),
+            range: Rangef::new(MIN_COLUMN_WIDTH, max),
+            whole: None,
+            frame: None,
+        };
+        self.show_sized(ui, column, |app, ui| {
+            // The same height with or without a selection, so a click in the outline does not
+            // move the row clicked.
+            let height = ui.available_height();
+            let inspector = Sized {
+                name: "side_column_inspector",
+                edge: Edge::Bottom,
+                default: Some(height * 0.55),
+                range: Rangef::new(height * 0.3, height * 0.75),
+                whole: Some(height),
+                frame: Some(egui::Frame::NONE),
+            };
+            app.show_sized(ui, inspector, |app, ui| {
+                ui.set_min_height(ui.available_height());
+                ui::inspector::show(app, ui);
             });
+            egui::CentralPanel::no_frame().show(ui, |ui| app.show_project_panel(ui));
+        });
     }
 
     /// The preview, docked to the chosen side of the central area, or above the editor while the
-    /// area is too narrow for both side by side. Each side has its own panel id, so egui
-    /// remembers one size per orientation; so does a small area, whose sizes would otherwise
-    /// stay behind when the window grows again. The editor keeps `MIN_EDITOR` along the split
-    /// axis; in a window too small for that, the two share it.
+    /// area is too narrow for both side by side. Each side has its own size. The editor keeps
+    /// `MIN_EDITOR` along the split axis; in a window too small for that, the two share it.
     pub(super) fn show_preview_panel(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_size();
         let chosen = self.panels.preview_pos;
@@ -266,20 +300,21 @@ impl App {
             PreviewPos::Left | PreviewPos::Right => (MIN_PREVIEW_WIDTH, PREVIEW_WIDTH, area.x),
         };
         let max = (along - MIN_EDITOR).max(along / 2.0).max(min);
-        let small = max < default;
-        let panel = |id: &'static str, side: fn(egui::Id) -> egui::Panel| {
-            side(egui::Id::unique((id, small)))
-                .resizable(true)
-                .default_size(default.clamp(min, max))
-                .size_range(min..=max)
+        let (name, edge) = match pos {
+            PreviewPos::Top => ("preview_top", Edge::Top),
+            PreviewPos::Bottom => ("preview_bottom", Edge::Bottom),
+            PreviewPos::Left => ("preview_left", Edge::Left),
+            PreviewPos::Right => ("preview_right", Edge::Right),
         };
-        let body = |ui: &mut egui::Ui| ui::preview::show(self, ui);
-        let shown = match pos {
-            PreviewPos::Top => panel("preview_panel_top", egui::Panel::top).show(ui, body),
-            PreviewPos::Bottom => panel("preview_panel_bottom", egui::Panel::bottom).show(ui, body),
-            PreviewPos::Left => panel("preview_panel_left", egui::Panel::left).show(ui, body),
-            PreviewPos::Right => panel("preview_panel_right", egui::Panel::right).show(ui, body),
+        let panel = Sized {
+            name,
+            edge,
+            default: Some(default),
+            range: Rangef::new(min, max),
+            whole: None,
+            frame: None,
         };
-        self.preview_rect = Some(shown.response.rect);
+        let rect = self.show_sized(ui, panel, ui::preview::show);
+        self.preview_rect = Some(rect);
     }
 }
