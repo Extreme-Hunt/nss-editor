@@ -633,11 +633,15 @@ process of the same user during Apply, replacing `ttf-parser` (unmaintained, no 
 - Two older bugs that lost text: Enter on "Edit in text" replaced the text it selected, and Del after
   a click on a Windows item deleted the entry selected before it.
 
-**Checked:** 1206 tests pass (12 ignored: they need symlinks), clippy and fmt are clean, the release
-build works, screenshots at 1280x800 and 760x560.
+**Checked:** 1207 tests pass (12 ignored: they need symlinks), clippy and fmt are clean, screenshots
+at 1280x800 and 760x560. The release build was used on a copy of the config through Windows UI
+Automation (what screen readers use): start screen, recents, duplicate, move, undo to the exact
+bytes, save, project search and completion. That found menus staying open after Enter; fixed.
 
 **Known gaps**
-- Never tried in the running app, with the real clipboard, an input method (IME) or a screen reader.
+- Not tried in the running app: the real mouse, the real clipboard, an input method (IME), a screen
+  reader itself.
+- After undoing a move, the moved entry is no longer selected.
 - References inside pasted text are not renamed when its variable or image gets a new name.
 - With the preview hidden, outline names fall back to the written text after an edit.
 - Ctrl+Z undoes in the open file only, not an edit a theme or settings form made in another one.
