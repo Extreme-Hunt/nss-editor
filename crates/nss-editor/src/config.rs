@@ -21,12 +21,47 @@ pub fn data_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("nss-editor"))
 }
 
-/// The saved list, most recent first. A missing or corrupt file is an empty list.
+/// Parses the JSON file `path`: `None` when there is none. A byte order mark, as some editors
+/// add, is skipped. Text that is not the JSON expected is `InvalidData`.
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let value = serde_json::from_str(json)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    Ok(Some(value))
+}
+
+/// Writes `value` as JSON next to `path` and renames it over, so a crash never leaves half a
+/// file.
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
+    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    let result = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// The saved list, most recent first. A missing or unreadable file is an empty list.
 pub fn load_recent(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_to_string(dir.join(FILE_NAME))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<PathBuf>>(&s).ok())
-        .unwrap_or_default()
+    read_recent(dir).unwrap_or_default()
+}
+
+/// The saved list; a missing or corrupt file is an empty one, a file that can't be read (in
+/// use, say) an error.
+fn read_recent(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    match read_json(&dir.join(FILE_NAME)) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(Vec::new()),
+        list => Ok(list?.unwrap_or_default()),
+    }
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -34,15 +69,14 @@ fn same(a: &Path, b: &Path) -> bool {
 }
 
 /// Moves `project` to the front (deduplicated case-insensitively), keeps at
-/// most 10 entries, saves, and returns the new list.
+/// most 10 entries, saves, and returns the new list. A list that can't be read is not saved
+/// over.
 pub fn push_recent(dir: &Path, project: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut list = load_recent(dir);
+    let mut list = read_recent(dir)?;
     list.retain(|p| !same(p, project));
     list.insert(0, project.to_path_buf());
     list.truncate(MAX_RECENT);
-    std::fs::create_dir_all(dir)?;
-    let json = serde_json::to_string_pretty(&list).map_err(io::Error::other)?;
-    std::fs::write(dir.join(FILE_NAME), json)?;
+    write_json(&dir.join(FILE_NAME), &list)?;
     Ok(list)
 }
 
@@ -146,16 +180,17 @@ pub struct Settings {
     pub indent: IndentSetting,
 }
 
-/// The saved settings. A missing or corrupt file gives the defaults.
+/// The saved settings; the defaults when none were saved. A file that can't be read or parsed
+/// is an error: saving over it would lose the settings in it.
+pub fn read_settings(dir: &Path) -> io::Result<Settings> {
+    Ok(read_json(&dir.join(SETTINGS_FILE))?.unwrap_or_default())
+}
+
+/// [`read_settings`], with the defaults for a file that can't be read.
 pub fn load_settings(dir: &Path) -> Settings {
-    std::fs::read_to_string(dir.join(SETTINGS_FILE))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    read_settings(dir).unwrap_or_default()
 }
 
 pub fn save_settings(dir: &Path, settings: &Settings) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let json = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
-    std::fs::write(dir.join(SETTINGS_FILE), json)
+    write_json(&dir.join(SETTINGS_FILE), settings)
 }
