@@ -290,11 +290,14 @@ fn light_and_invert() {
 fn name_resolution_order() {
     let ctx = TestCtx::new();
     let mut ev = Evaluator::new(&ctx);
-    // ctx.member is last for a single segment.
-    assert_eq!(ev.eval_text("foo").value, Value::Str("ctx".into()));
-    // A variable beats ctx.
+    // What the context knows beats a variable; `$` reaches the variable.
     ev.set_var("foo", Value::Number(1.0));
-    assert_eq!(ev.eval_text("foo").value, Value::Number(1.0));
+    assert_eq!(ev.eval_text("foo").value, Value::Str("ctx".into()));
+    assert_eq!(ev.eval_text("$foo").value, Value::Number(1.0));
+    // A namespace has no value of its own, and still hides the variable.
+    ev.set_var("path", Value::Number(1.0));
+    assert!(ev.eval_text("path").undetermined.is_some());
+    assert_eq!(ev.eval_text("$path").value, Value::Number(1.0));
     // A constant beats a variable.
     ev.set_var("true", Value::Number(5.0));
     assert_eq!(ev.eval_text("true").value, Value::Bool(true));

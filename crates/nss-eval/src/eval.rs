@@ -26,6 +26,8 @@ const MAX_EVAL_TEXT: usize = 64 << 10;
 const DEADLINE_BYTES: u64 = 64 << 10;
 /// The deadline is checked every this many steps.
 const DEADLINE_STRIDE: u32 = 64;
+/// Starts the text `indexof` gives: `indexof:<offset>:<title>`. Only `pos` can use it.
+pub(crate) const INDEXOF_TAG: &str = "indexof:";
 const LIMIT_REASON: &str = "evaluation limit";
 const BUDGET_REASON: &str = "preview time budget";
 
@@ -110,6 +112,54 @@ const CONSTANT_WORDS: &[&str] = &[
     "maximized",
     "static",
     "label",
+];
+
+/// Shell's namespaces and other names a variable cannot be read by without `$`: `$path = 1` is
+/// `$path`, as a bare `path` is the namespace.
+const NAMESPACES: &[&str] = &[
+    "app",
+    "appx",
+    "clipboard",
+    "cmd",
+    "color",
+    "command",
+    "effect",
+    "font",
+    "icon",
+    "id",
+    "image",
+    "img",
+    "ini",
+    "input",
+    "io",
+    "key",
+    "keys",
+    "loc",
+    "mode",
+    "msg",
+    "package",
+    "path",
+    "pos",
+    "process",
+    "reg",
+    "regex",
+    "sel",
+    "sep",
+    "str",
+    "svg",
+    "sys",
+    "system",
+    "theme",
+    "this",
+    "tip",
+    "title",
+    "type",
+    "user",
+    "uwp",
+    "view",
+    "vis",
+    "window",
+    "wnd",
 ];
 
 fn constant(word: &str) -> Option<Value> {
@@ -468,11 +518,15 @@ impl<'c> Evaluator<'c> {
             if let Some(c) = constant(first) {
                 return Ok(c);
             }
-            if self.vars.contains_key(first) {
-                return self.read_var(first);
-            }
             let ctx = self.ctx;
-            return ctx.member(self, &parts);
+            return match ctx.member(self, &parts) {
+                Err(EvalError::Undetermined(_))
+                    if self.vars.contains_key(first) && !NAMESPACES.contains(&first.as_str()) =>
+                {
+                    self.read_var(first)
+                }
+                other => other,
+            };
         }
         if first == "var" {
             return self.var_chain(&parts, 1, None);
@@ -694,9 +748,10 @@ impl<'c> Evaluator<'c> {
                 self.charge(cost(&item))?;
                 Ok(item)
             }
-            Value::Str(s) => Ok(at
-                .and_then(|i| s.chars().nth(i))
-                .map_or(Value::Null, |c| Value::Str(c.to_string()))),
+            Value::Str(s) => Ok(match at.map(|i| utf16_sub(&s, i, 1)) {
+                Some(c) if !c.is_empty() => Value::Str(c),
+                _ => Value::Null,
+            }),
             _ => undetermined("cannot index"),
         }
     }
@@ -834,9 +889,21 @@ fn member_name(node: &SyntaxNode) -> Option<String> {
         .map(|t| t.text().to_lowercase())
 }
 
+/// Shell's strings are UTF-16: every length and index counts its units.
+pub(crate) fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// `len` units of `s` from `start`; half of a surrogate pair becomes U+FFFD.
+pub(crate) fn utf16_sub(s: &str, start: usize, len: usize) -> String {
+    char::decode_utf16(s.encode_utf16().skip(start).take(len))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
 fn member_length(v: &Value) -> Result<f64, EvalError> {
     match v {
-        Value::Str(s) => Ok(s.chars().count() as f64),
+        Value::Str(s) => Ok(utf16_len(s) as f64),
         Value::Array(a) => Ok(a.len() as f64),
         Value::Null => Ok(0.0),
         _ => undetermined("length of non-string"),
@@ -913,7 +980,11 @@ pub(crate) fn values_equal(a: &Value, b: &Value) -> bool {
 /// The non-short-circuit binary operators.
 fn binary(op: SyntaxKind, l: &Value, r: &Value) -> Result<Value, EvalError> {
     use SyntaxKind as K;
+    let is_place = |v: &Value| matches!(v, Value::Str(s) if s.starts_with(INDEXOF_TAG));
     match op {
+        K::PLUS | K::MINUS if is_place(l) || is_place(r) => {
+            undetermined("indexof() is a place, not a number")
+        }
         K::PLUS if matches!(l, Value::Str(_)) || matches!(r, Value::Str(_)) => {
             let (a, b) = (l.to_text(), r.to_text());
             if a.len() + b.len() > MAX_STRING_BYTES {

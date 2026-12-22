@@ -5,7 +5,8 @@
 //! calls and, with no arguments, for dotted members such as `color.red` or `str.empty`.
 
 use crate::eval::{
-    EvalError, Evaluator, MAX_STRING_BYTES, apply_member, cost, shift, values_equal,
+    EvalError, Evaluator, INDEXOF_TAG, MAX_STRING_BYTES, apply_member, cost, shift, utf16_len,
+    utf16_sub, values_equal,
 };
 use crate::value::{Rgba, Value};
 use regex::{Regex, RegexBuilder};
@@ -109,10 +110,12 @@ fn global_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
         "greater" => yes(Value::Bool(num(a, 0)? > num(a, 1)?)),
         "less" => yes(Value::Bool(num(a, 0)? < num(a, 1)?)),
         "shl" | "shr" => shift(num(a, 0)?, num(a, 1)?, f == "shl").map(Some),
-        // The preview resolves the tag against the sibling items' titles to find the 1-based
-        // `pos` Shell would compute. Used by the user's develop.nss:9:
-        // `pos=indexof('Open with VSCodium', 1)`.
-        "indexof" => made(ev, format!("indexof:{}:{}", num(a, 1)? as i64, text(a, 0))),
+        // The preview resolves the tag against the sibling items' titles: the entry goes that many
+        // places after the item (0, right before it, when not given), as in Shell.
+        "indexof" => {
+            let offset = if a.len() > 1 { num(a, 1)? as i64 } else { 0 };
+            made(ev, format!("{INDEXOF_TAG}{offset}:{}", text(a, 0)))
+        }
         "random" => random(ev, a),
         "print" => {
             ev.mark_side_effect();
@@ -161,7 +164,7 @@ fn random(ev: &mut Evaluator, a: &[Value]) -> R {
 
 // ---- str --------------------------------------------------------------------------------------
 
-/// Lowercases per char so that char indexes of the folded text match the original.
+/// Lowercases per char so that the indexes of the folded text match the original.
 fn fold(s: &str) -> String {
     s.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
@@ -184,30 +187,33 @@ fn any_needle(ev: &mut Evaluator, needle: &Value, work: usize, pred: impl Fn(&st
     yes(Value::Bool(false))
 }
 
-fn chars_between(s: &str, start: usize, len: usize) -> String {
-    s.chars().skip(start).take(len).collect()
-}
-
-/// The char index of `needle` in `hay`, ignoring case: the first at or after `from`, or the last.
+/// The index of `needle` in `hay`, ignoring case: the first at or after `from`, or the last.
 fn find_in(hay: &str, needle: &str, from: usize, last: bool) -> Option<usize> {
     let (hay, needle) = (fold(hay), fold(needle));
-    let start = match hay.char_indices().nth(from) {
-        Some((at, _)) => at,
-        None if from == hay.chars().count() => hay.len(),
-        None => return None,
-    };
+    if from > utf16_len(&hay) {
+        return None;
+    }
+    let mut units = 0;
+    let start = hay
+        .char_indices()
+        .find(|(_, c)| {
+            let here = units >= from;
+            units += c.len_utf16();
+            here
+        })
+        .map_or(hay.len(), |(at, _)| at);
     let at = if last {
         hay.rfind(&needle)
     } else {
         hay[start..].find(&needle).map(|i| start + i)
     };
-    at.map(|i| hay[..i].chars().count())
+    at.map(|i| utf16_len(&hay[..i]))
 }
 
 fn str_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
     let s = text(a, 0);
     match f {
-        "len" | "length" => yes(Value::Number(s.chars().count() as f64)),
+        "len" | "length" => yes(Value::Number(utf16_len(&s) as f64)),
         "lower" => made(ev, s.to_lowercase()),
         "upper" => made(ev, s.to_uppercase()),
         "trim" => made(ev, s.trim().to_string()),
@@ -246,29 +252,24 @@ fn str_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
         "remove" => {
             let start = count(a, 1).unwrap_or(0);
             let len = count(a, 2).unwrap_or(usize::MAX);
-            let kept = s
-                .chars()
-                .take(start)
-                .chain(s.chars().skip(start.saturating_add(len)));
-            made(ev, kept.collect())
+            let head = utf16_sub(&s, 0, start);
+            let tail = utf16_sub(&s, start.saturating_add(len), usize::MAX);
+            made(ev, head + &tail)
         }
         "sub" => {
             let start = count(a, 1).unwrap_or(0);
-            made(
-                ev,
-                chars_between(&s, start, count(a, 2).unwrap_or(usize::MAX)),
-            )
+            made(ev, utf16_sub(&s, start, count(a, 2).unwrap_or(usize::MAX)))
         }
-        "left" => made(ev, chars_between(&s, 0, count(a, 1).unwrap_or(0))),
+        "left" => made(ev, utf16_sub(&s, 0, count(a, 1).unwrap_or(0))),
         "right" => {
             let n = count(a, 1).unwrap_or(0);
-            let skip = s.chars().count().saturating_sub(n);
-            made(ev, chars_between(&s, skip, n))
+            let skip = utf16_len(&s).saturating_sub(n);
+            made(ev, utf16_sub(&s, skip, n))
         }
         "padleft" | "padright" => {
             let width = count(a, 1).unwrap_or(0);
             let pad = text(a, 2).chars().next().unwrap_or(' ');
-            let missing = width.saturating_sub(s.chars().count());
+            let missing = width.saturating_sub(utf16_len(&s));
             if s.len()
                 .saturating_add(missing.saturating_mul(pad.len_utf8()))
                 > MAX_STRING_BYTES
@@ -437,17 +438,21 @@ fn parent(p: &str) -> String {
     }
 }
 
+/// The parts joined with one `\` as Shell does it, on the text alone: an absolute part does not
+/// start over, and an empty part gives what follows it.
 fn join_paths(parts: &[Value]) -> String {
     let mut acc = String::new();
-    for part in parts.iter().map(Value::to_text).filter(|t| !t.is_empty()) {
-        if acc.is_empty() || root_len(&part) > 0 {
+    for part in parts.iter().map(Value::to_text) {
+        if acc.is_empty() || part.is_empty() {
             acc = part;
-        } else {
-            if !acc.ends_with(is_sep) {
-                acc.push('\\');
-            }
-            acc.push_str(&part);
+            continue;
         }
+        match (acc.ends_with('\\'), part.starts_with('\\')) {
+            (true, true) => acc.truncate(acc.trim_end_matches('\\').len()),
+            (false, false) => acc.push('\\'),
+            _ => {}
+        }
+        acc.push_str(&part);
     }
     acc
 }

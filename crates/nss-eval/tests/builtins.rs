@@ -487,3 +487,52 @@ fn shift_operators_and_functions_agree() {
         );
     }
 }
+
+#[test]
+fn path_combine_joins_text_as_shell_does() {
+    for (text, want) in [
+        (r"path.combine('C:\a', '\b')", r"C:\a\b"),
+        (r"path.combine('C:\a\', '\b')", r"C:\a\b"),
+        (r"path.combine('C:\a', 'D:\b')", r"C:\a\D:\b"),
+        (r"path.combine('', 'b')", "b"),
+        // An empty part empties what came before it.
+        (r"path.combine('C:\a', '')", ""),
+        (r"path.combine('C:\a', '', 'b')", "b"),
+    ] {
+        assert_eq!(val(text), s(want), "{text}");
+    }
+}
+
+#[test]
+fn lengths_and_indexes_count_utf16_units() {
+    let n = |n: f64| Value::Number(n);
+    assert_eq!(val("len('\u{1F600}')"), n(2.0));
+    assert_eq!(val("str.len('a\u{1F600}b')"), n(4.0));
+    assert_eq!(val("str.find('\u{1F600}b', 'B')"), n(2.0));
+    assert_eq!(val("str.find('b\u{1F600}b', 'B', 1)"), n(3.0));
+    assert_eq!(val("str.sub('\u{1F600}bc', 2, 1)"), s("b"));
+    assert_eq!(val("str.left('\u{1F600}bc', 2)"), s("\u{1F600}"));
+    assert_eq!(val("str.right('a\u{1F600}', 2)"), s("\u{1F600}"));
+    assert_eq!(val("str.remove('a\u{1F600}b', 1, 2)"), s("ab"));
+    assert_eq!(val("str.padleft('\u{1F600}', 3, '.')"), s(".\u{1F600}"));
+    assert_eq!(val("'\u{1F600}b'[2]"), s("b"));
+    // Half a surrogate pair is not text.
+    assert_eq!(val("str.left('\u{1F600}', 1)"), s("\u{FFFD}"));
+}
+
+#[test]
+fn indexof_is_a_place_not_a_text() {
+    // Without an offset the entry goes right before the item it names.
+    assert_eq!(val("indexof('Copy')"), s("indexof:0:Copy"));
+    for text in [
+        "indexof('Copy', 1) + 1",
+        "1 + indexof('Copy')",
+        "indexof('Copy') - 1",
+    ] {
+        assert_eq!(
+            run(text).undetermined.as_deref(),
+            Some("indexof() is a place, not a number"),
+            "{text}"
+        );
+    }
+}
