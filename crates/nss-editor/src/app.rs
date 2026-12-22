@@ -120,6 +120,16 @@ pub(crate) enum OutlineMode {
     File,
 }
 
+/// A save that failed.
+pub(crate) struct SaveError {
+    file: PathBuf,
+    /// The document's version then: once the text changed and nothing is unsaved (undone,
+    /// reloaded), there is nothing left to save.
+    version: Option<u64>,
+    /// `imports\develop.nss: Access is denied.`
+    why: String,
+}
+
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 const REDO_SHIFT_Z: KeyboardShortcut =
@@ -193,12 +203,15 @@ pub struct App {
     pub(crate) gutter: GutterCache,
     pub(crate) panels: Panels,
     preview_rect: Option<egui::Rect>,
-    /// The last error, shown in the status bar.
     /// The preview is above the editor because the window is too narrow for the chosen side.
     pub(crate) preview_stacked: bool,
+    /// The last error, shown in the status bar until something succeeds (see `succeeded`) or the
+    /// user dismisses it.
     pub(crate) status_error: Option<String>,
-    /// The last failed save, shown in the status bar until a save succeeds.
-    pub(crate) save_error: Option<String>,
+    /// The files whose last save failed, shown in the status bar until each is saved.
+    save_errors: Vec<SaveError>,
+    /// Why files are not watched for changes, shown in the status bar while they aren't.
+    pub(crate) watch_error: Option<String>,
     /// A passing remark in the status bar (e.g. which system item was clicked).
     pub(crate) status_note: Option<String>,
     /// What the last format said (refused, or what Format all changed and skipped); its own
@@ -298,7 +311,8 @@ impl App {
                 preview_pos: settings.preview_pos,
             },
             status_error: None,
-            save_error: None,
+            save_errors: Vec::new(),
+            watch_error: None,
             status_note: None,
             format_note: None,
             sent_title: String::new(),
@@ -468,7 +482,8 @@ impl App {
     fn try_open_project(&mut self, root: &Path) -> io::Result<()> {
         let ws = Workspace::open(root)?;
         self.status_error = None;
-        self.save_error = None;
+        self.save_errors.clear();
+        self.watch_error = None;
         if let Some(dir) = &self.config_dir {
             match push_recent(dir, ws.root()) {
                 Ok(list) => self.recent = list,
@@ -972,6 +987,7 @@ impl App {
         doc.apply_as(edits, kind, now)?;
         let path = doc.path().to_path_buf();
         ws.edited(now);
+        self.edited();
         self.follow_edits(&path, edits, true);
         Ok(())
     }
@@ -1061,13 +1077,53 @@ impl App {
     }
 
     fn write_active(&mut self) {
-        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
+        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.clone()) else {
             return;
         };
-        self.save_error = ws
-            .save(path)
-            .err()
-            .map(|e| format!("Could not save {}: {e}", path.display()));
+        let dirty = ws.doc(&path).is_some_and(|d| d.is_dirty());
+        match ws.save(&path) {
+            Ok(()) => {
+                self.save_errors.retain(|e| e.file != path);
+                if dirty {
+                    self.succeeded();
+                }
+            }
+            Err(e) => self.save_failed(&path, &e),
+        }
+    }
+
+    /// Records that saving `path` failed; it shows until the file is saved.
+    pub(crate) fn save_failed(&mut self, path: &Path, why: &io::Error) {
+        let Some(ws) = &self.ws else { return };
+        let shown = ui::shown_path(path.strip_prefix(ws.root()).unwrap_or(path));
+        let doc = ws.doc(path);
+        let file = doc.map_or(path, |d| d.path()).to_path_buf();
+        let version = doc.map(|d| d.version());
+        self.save_errors.retain(|e| e.file != file);
+        self.save_errors.push(SaveError {
+            file,
+            version,
+            why: format!("{shown}: {why}"),
+        });
+    }
+
+    /// The failed saves as one message.
+    pub(crate) fn save_error(&self) -> Option<String> {
+        let list: Vec<&str> = self.save_errors.iter().map(|e| e.why.as_str()).collect();
+        (!list.is_empty()).then(|| format!("Could not save {}", list.join("; ")))
+    }
+
+    /// The user changed something (other than by typing in the editor): what was said before is
+    /// about earlier text.
+    fn edited(&mut self) {
+        self.succeeded();
+        self.format_note = None;
+    }
+
+    /// Something the user asked for worked: messages about earlier attempts are over.
+    pub(crate) fn succeeded(&mut self) {
+        self.status_error = None;
+        self.status_note = None;
     }
 
     /// Save (or Save all) as the user asked for it: when that saved changes of the project
@@ -1088,7 +1144,10 @@ impl App {
             self.write_all()
         } else {
             self.write_active();
-            self.save_error.is_none()
+            !self
+                .save_errors
+                .iter()
+                .any(|e| self.active.as_ref() == Some(&e.file))
         };
         if dirty && saved {
             self.offer_reload();
@@ -1115,17 +1174,16 @@ impl App {
         let Some(ws) = self.ws.as_mut() else {
             return true;
         };
+        let dirty = !ws.dirty_files().is_empty();
         let failed = ws.save_all();
-        if failed.is_empty() {
-            self.save_error = None;
-            return true;
+        self.save_errors.clear();
+        for (path, why) in &failed {
+            self.save_failed(path, why);
         }
-        let list: Vec<String> = failed
-            .iter()
-            .map(|(p, e)| format!("{}: {e}", p.display()))
-            .collect();
-        self.save_error = Some(format!("Could not save {}", list.join("; ")));
-        false
+        if dirty && failed.is_empty() {
+            self.succeeded();
+        }
+        failed.is_empty()
     }
 
     pub(crate) fn undo(&mut self, now: Instant) {
@@ -1154,6 +1212,7 @@ impl App {
         let edits: Vec<TextEdit> = diff_edit(&old, doc.text()).into_iter().collect();
         let path = doc.path().to_path_buf();
         ws.edited(now);
+        self.edited();
         self.follow_edits(&path, &edits, true);
     }
 
@@ -1207,6 +1266,7 @@ impl App {
             self.sent_title = title;
         }
 
+        self.forget_settled_saves();
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);
         if self.panels.bottom {
@@ -1417,10 +1477,13 @@ impl App {
             if dirs != self.watched {
                 let wake = ctx.clone();
                 match Watcher::new(&dirs, move || wake.request_repaint()) {
-                    Ok(w) => self.watcher = Some(w),
+                    Ok(w) => {
+                        self.watcher = Some(w);
+                        self.watch_error = None;
+                    }
                     Err(e) => {
                         self.watcher = None;
-                        self.status_error = Some(format!("Could not watch for changes: {e}"));
+                        self.watch_error = Some(format!("Could not watch for changes: {e}"));
                     }
                 }
                 self.watched = dirs;
@@ -1432,6 +1495,15 @@ impl App {
         {
             self.active = self.tabs.last().cloned();
         }
+    }
+
+    /// Drops the failed saves there is nothing left to save of.
+    fn forget_settled_saves(&mut self) {
+        let Some(ws) = &self.ws else { return };
+        self.save_errors.retain(|e| {
+            ws.doc(&e.file)
+                .is_some_and(|d| d.is_dirty() || e.version == Some(d.version()))
+        });
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {

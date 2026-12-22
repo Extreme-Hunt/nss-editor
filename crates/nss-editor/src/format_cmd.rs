@@ -89,7 +89,7 @@ impl App {
         let real_root = std::fs::canonicalize(&root).ok();
         let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
         let now = Instant::now();
-        let (mut changed, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut changed, mut skipped) = (Vec::new(), Vec::new());
         let mut wrote = false;
         for file in files {
             let name = file
@@ -128,7 +128,7 @@ impl App {
             if save && let Some(ws) = self.ws.as_mut() {
                 match ws.save(&file) {
                     Ok(()) => wrote = true,
-                    Err(e) => failed.push(format!("{name}: {e}")),
+                    Err(e) => self.save_failed(&file, &e),
                 }
             }
             changed.push(name);
@@ -146,9 +146,6 @@ impl App {
             ));
         }
         self.format_note = Some(note);
-        if !failed.is_empty() {
-            self.save_error = Some(format!("Could not save {}", failed.join("; ")));
-        }
         if wrote {
             self.offer_reload();
         }
@@ -159,6 +156,7 @@ impl App {
     /// does); the status bar says why.
     pub(crate) fn format_for_save(&mut self, files: &[PathBuf]) {
         if !self.format_on_save {
+            self.format_note = None;
             return;
         }
         let now = Instant::now();

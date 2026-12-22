@@ -307,6 +307,7 @@ fn export(
     let unsaved = app.dirty_count() > 0;
     match run(&root) {
         Ok(report) => {
+            app.succeeded();
             app.status_note = Some(report_note(
                 "Exported",
                 &format!("to a {what}"),

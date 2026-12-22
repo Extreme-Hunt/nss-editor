@@ -525,7 +525,7 @@ fn start(app: &mut App, ctx: &egui::Context, d: &ApplyDialog) -> Result<Phase, S
     let plan = match &d.source {
         Source::Project(root) => {
             if d.save_first && app.dirty_count() > 0 && !app.save_all() {
-                let why = app.save_error.clone().unwrap_or("Could not save".into());
+                let why = app.save_error().unwrap_or("Could not save".into());
                 return Err(format!("{why}{UNCHANGED}"));
             }
             build_plan(&install, root, &d.remove, d.now, &data_dir)
