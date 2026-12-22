@@ -1,12 +1,14 @@
 //! The value widgets of the form: text, number, checkbox, choice, type grid, image, colour,
 //! sides and colour list, and the highlighted expression edit. Text-like widgets show a draft
-//! while focused and commit every change as typing, as do drags in the theme and settings forms
-//! (one undo step per drag); the others commit once per change.
+//! while focused and commit every change as typing, as do typed numbers (what is typed is always
+//! in the document when it is saved) and drags in the theme and settings forms (one undo step per
+//! drag); the others commit once per change.
 
 use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
 use eframe::egui::{self, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider};
 use eframe::egui::{Response, TextBuffer};
 use nss_model::Root;
+use nss_model::edit::EditError;
 use nss_model::form::{FieldState, Literal, Widget, preferred_choice_style};
 use nss_model::image_raw::{ImageChoice, image_raw};
 use nss_model::literal::parse_color;
@@ -14,7 +16,7 @@ use nss_model::schema::TYPE_NAMES;
 use rowan::TextSize;
 
 use super::fields::{Mode, value_id};
-use super::{FieldKey, FormCx, set_draft};
+use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
@@ -51,7 +53,7 @@ impl Change {
 /// How a number is edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Numbers {
-    /// A `DragValue` committed once, on release (item properties).
+    /// A `DragValue`: a drag commits once, on release (item properties).
     OnRelease,
     /// A slider over the range (a `DragValue` when unbounded) committed while dragged, one undo
     /// step per drag (theme and settings keys).
@@ -96,13 +98,18 @@ pub(super) fn value_widget(
             ui.weak("glyph (hex)");
             let glyph = u32::from_str_radix(text?.trim().trim_start_matches("\\u"), 16)
                 .ok()
-                .and_then(char::from_u32)?;
+                .and_then(char::from_u32);
+            let Some(glyph) = glyph else {
+                let why = "this is not the hex code of a character";
+                settle_draft(app, ui, key, Err(EditError::InvalidValue(why.into())));
+                return None;
+            };
             Some(Change::to(EditKind::Typing, Literal::Glyph(glyph)))
         }
         (Widget::Number { min, max, int }, Some(Literal::Number(n))) => match numbers {
             Numbers::OnRelease => {
-                let v = number(ui, key, &label, *n, min, max, int)?;
-                Some(Change::to(EditKind::Other, Literal::Number(v)))
+                let (kind, v) = number(ui, key, &label, *n, min, max, int)?;
+                Some(Change::to(kind, Literal::Number(v)))
             }
             Numbers::Live => {
                 let v = live_number(app, ui, &label, *n, min, max, int)?;
@@ -196,8 +203,6 @@ fn live_number(
             .range(lo..=hi)
             .speed(0.1)
             .max_decimals(if int { 0 } else { 2 })
-            // Typed digits commit once, on Enter or when focus leaves.
-            .update_while_editing(false)
     }
     // A new drag, a click on the slider or typing into a box starts a new undo step.
     let starts = |r: &Response| r.drag_started() || r.clicked() || r.gained_focus();
@@ -248,12 +253,7 @@ fn sides(app: &mut App, ui: &mut egui::Ui, label: &str, v: &[f64]) -> Option<Cha
     for (i, x) in v.iter().enumerate() {
         let mut x2 = *x;
         let response = ui.name_inputs(format!("{label} {}", i + 1), |ui| {
-            ui.add(
-                DragValue::new(&mut x2)
-                    .speed(0.1)
-                    .max_decimals(2)
-                    .update_while_editing(false),
-            )
+            ui.add(DragValue::new(&mut x2).speed(0.1).max_decimals(2))
         });
         if response.drag_started() || response.clicked() || response.gained_focus() {
             app.end_typing();
@@ -309,14 +309,25 @@ fn text_edit(
     if monospace {
         edit = edit.font(egui::TextStyle::Monospace);
     }
-    let changed = ui.name_inputs(label, |ui| ui.add(edit)).changed();
-    changed.then(|| {
+    let response = ui.name_inputs(label, |ui| ui.add(edit));
+    mark_unapplied(app, ui, key, &response);
+    response.changed().then(|| {
         set_draft(app, key, Mode::Value, buf.clone());
         buf
     })
 }
 
-/// The monospace, highlighted ƒx edit; the new text when it changed. It fills its line but for
+/// Outlines the field `response` while its text is not applied (the row says why).
+fn mark_unapplied(app: &App, ui: &egui::Ui, key: &FieldKey, response: &Response) {
+    if unapplied(app, key).is_some() {
+        let stroke = egui::Stroke::new(1.0, ui.visuals().error_fg_color);
+        ui.painter()
+            .rect_stroke(response.rect, 2.0, stroke, egui::StrokeKind::Inside);
+    }
+}
+
+/// The monospace, highlighted ƒx edit; the new text to commit when it changed (not when it is
+/// back to what is written, `current`). It fills its line but for
 /// `after`.
 pub(super) fn expr_edit(
     app: &mut App,
@@ -329,7 +340,7 @@ pub(super) fn expr_edit(
     let id = value_id(key);
     let mut buf = match app.inspector.drafts.get(key) {
         Some(d) if d.mode == Mode::Expr => d.text.clone(),
-        _ => current,
+        _ => current.clone(),
     };
     let theme = if ui.visuals().dark_mode {
         HighlightTheme::dark()
@@ -346,11 +357,17 @@ pub(super) fn expr_edit(
         .code_editor()
         .desired_width(field_width(ui, after))
         .layouter(&mut layouter);
-    let changed = ui.name_inputs(label, |ui| ui.add(edit)).changed();
-    changed.then(|| {
-        set_draft(app, key, Mode::Expr, buf.clone());
-        buf
-    })
+    let response = ui.name_inputs(label, |ui| ui.add(edit));
+    mark_unapplied(app, ui, key, &response);
+    if !response.changed() {
+        return None;
+    }
+    set_draft(app, key, Mode::Expr, buf.clone());
+    if buf.trim() == current.trim() {
+        settle_draft(app, ui, key, Ok(()));
+        return None;
+    }
+    Some(buf)
 }
 
 /// The highlighting of an expression: classified as the value of a declaration.
@@ -366,7 +383,8 @@ fn expr_job(text: &str, theme: &HighlightTheme, font: egui::FontId) -> egui::tex
     layout_job(text, &classes, &[], theme, font)
 }
 
-/// A `DragValue` within the field's range. A drag commits once, on release.
+/// A `DragValue` within the field's range; the new value and how to commit it. A drag commits
+/// once, on release; what is typed, as it is typed.
 fn number(
     ui: &mut egui::Ui,
     key: &FieldKey,
@@ -375,7 +393,7 @@ fn number(
     min: Option<f64>,
     max: Option<f64>,
     int: bool,
-) -> Option<f64> {
+) -> Option<(EditKind, f64)> {
     let id = value_id(key);
     let mut v = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(current);
     let lo = min.unwrap_or(f64::MIN);
@@ -385,9 +403,7 @@ fn number(
             DragValue::new(&mut v)
                 .range(lo..=hi)
                 .speed(if int { 0.1 } else { 0.05 })
-                .max_decimals(if int { 0 } else { 6 })
-                // Typed digits commit once, on Enter or when focus leaves.
-                .update_while_editing(false),
+                .max_decimals(if int { 0 } else { 6 }),
         )
     });
     if int {
@@ -398,9 +414,14 @@ fn number(
         ui.data_mut(|d| d.insert_temp(id, v));
         return None;
     }
+    let kind = if r.has_focus() {
+        EditKind::Typing
+    } else {
+        EditKind::Other
+    };
     let done = r.drag_stopped() || r.changed();
     ui.data_mut(|d| d.remove::<f64>(id));
-    (done && v != current).then_some(v)
+    (done && v != current).then_some((kind, v))
 }
 
 /// A combo of the members (and for `pos`, a number); the change picked.
@@ -439,9 +460,9 @@ fn choice(
             });
     });
     if let Literal::Number(n) = lit
-        && let Some(v) = number(ui, key, &format!("{label} number"), *n, None, None, true)
+        && let Some((kind, v)) = number(ui, key, &format!("{label} number"), *n, None, None, true)
     {
-        return Some(Change::to(EditKind::Other, Literal::Number(v)));
+        return Some(Change::to(kind, Literal::Number(v)));
     }
     let new = match (picked?, style) {
         (NUMBER, None) => return None,

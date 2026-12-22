@@ -128,9 +128,30 @@ fn allowed_in_matches_container_rules() {
 fn invalid_source_is_rejected() {
     let (root, _) = Root::parse("item(title='a')\n");
     let c = Container::Root(root);
-    for text in ["", "item(a) item(b)"] {
+    for text in ["", "item(a) item(b)", "item(title='x'", "item(title=)"] {
         assert_eq!(insert_entry(&c, 0, text), Err(EditError::InvalidSource));
     }
+}
+
+#[test]
+fn an_inserted_comment_does_not_swallow_the_line() {
+    let new = "item(title='x') // c";
+    let src = "  menu(title='m'){ item(title='a') }\n";
+    let menu = Container::Menu(menu_in(&Root::parse(src).0));
+    assert_eq!(
+        apply_edits(src, &insert_entry(&menu, 0, new).unwrap()).unwrap(),
+        "  menu(title='m'){ item(title='x') // c\n  item(title='a') }\n"
+    );
+    // At the end of a one-line block.
+    let src = "theme{ a = 1 }\n";
+    let Some(Entry::Section(s)) = Root::parse(src).0.entries().next() else {
+        panic!("a section")
+    };
+    let c = Container::Section(s);
+    assert_eq!(
+        apply_edits(src, &insert_entry(&c, 1, "b = 2 // c").unwrap()).unwrap(),
+        "theme{ a = 1 b = 2 // c\n }\n"
+    );
 }
 
 #[test]

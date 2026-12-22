@@ -5,6 +5,7 @@ use crate::ast::{AstNode, Entry, Import, Root};
 use crate::project::{Project, key_of, resolve_import};
 use nss_syntax::SyntaxNode;
 use rowan::TextRange;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// One assignment under a section, with its path relative to the section.
@@ -23,6 +24,10 @@ pub struct ProjectAssign {
     pub file: PathBuf,
     pub assign: FlatAssign,
 }
+
+/// Maximum number of imports one walk follows. The depth cap alone leaves the work exponential:
+/// files that each import the next one twice double it per level. Far above any real project.
+pub(crate) const MAX_IMPORTS: usize = 4096;
 
 /// Maximum number of files on the import walk stack (cycle-independent cap).
 pub(crate) const MAX_IMPORT_DEPTH: usize = 32;
@@ -53,11 +58,13 @@ pub(crate) type ScopeHook<'a> = dyn FnMut(Scope) + 'a;
 /// through `resolve`, and the target's top-level entries are walked with the
 /// importing position's section prefix, so a partial inside `theme{ }` lands
 /// under `theme`. A file already on the current walk stack is skipped (cycle
-/// guard), and the stack never exceeds [`MAX_IMPORT_DEPTH`] files. Language
+/// guard), the stack never exceeds [`MAX_IMPORT_DEPTH`] files, and at most
+/// [`MAX_IMPORTS`] imports are followed. Language
 /// imports are reported but never followed.
 pub(crate) fn walk_imports(file: &Path, root: &Root, resolve: &mut Resolver, visit: &mut Visitor) {
     ImportWalk {
         stack: vec![key_of(file)],
+        followed: 0,
         prefix: Vec::new(),
         resolve,
         visit,
@@ -78,6 +85,7 @@ pub(crate) fn walk_tree(
 ) {
     ImportWalk {
         stack: vec![key_of(file)],
+        followed: 0,
         prefix: Vec::new(),
         resolve,
         visit,
@@ -88,6 +96,8 @@ pub(crate) fn walk_tree(
 
 struct ImportWalk<'a, 'r, 'v, 's> {
     stack: Vec<std::ffi::OsString>,
+    /// How many imports the walk has followed so far.
+    followed: usize,
     prefix: Vec<String>,
     resolve: &'a mut Resolver<'r>,
     visit: &'a mut Visitor<'v>,
@@ -126,7 +136,7 @@ impl ImportWalk<'_, '_, '_, '_> {
     }
 
     fn follow(&mut self, file: &Path, imp: &Import, entry: &Entry) {
-        if self.stack.len() >= MAX_IMPORT_DEPTH {
+        if self.stack.len() >= MAX_IMPORT_DEPTH || self.followed >= MAX_IMPORTS {
             return;
         }
         let Some((target, root)) = (self.resolve)(file, imp) else {
@@ -136,6 +146,7 @@ impl ImportWalk<'_, '_, '_, '_> {
         if self.stack.contains(&key) {
             return;
         }
+        self.followed += 1;
         self.stack.push(key);
         self.scoped(entry, &target, root.entries().collect());
         self.stack.pop();
@@ -205,15 +216,19 @@ pub fn flatten_project(project: &Project, section: &str) -> Vec<ProjectAssign> {
     out
 }
 
-/// Resolves imports against the project's in-memory files.
+/// Resolves imports against the project's in-memory files; a file is parsed once.
 pub(crate) fn project_resolver(
     project: &Project,
 ) -> impl FnMut(&Path, &Import) -> Option<(PathBuf, Root)> + '_ {
-    |from, imp| {
+    let mut parsed: HashMap<PathBuf, Root> = HashMap::new();
+    move |from, imp| {
         let literal = imp.path_literal()?;
         let to = resolve_import(from.parent()?, &literal)?;
         let sf = project.file(&to)?;
-        Some((sf.path.clone(), Root::parse(&sf.text).0))
+        let root = parsed
+            .entry(sf.path.clone())
+            .or_insert_with(|| Root::parse(&sf.text).0);
+        Some((sf.path.clone(), root.clone()))
     }
 }
 

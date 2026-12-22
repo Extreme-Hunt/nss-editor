@@ -65,6 +65,24 @@ pub fn parse_color(text: &str) -> Option<[u8; 4]> {
     })
 }
 
+/// A colour token Shell reads, as written.
+pub(crate) fn color_of(expr: &SyntaxNode) -> Option<String> {
+    match literal_value(expr)? {
+        LiteralValue::Color(c) if parse_color(&c).is_some() => Some(c),
+        _ => None,
+    }
+}
+
+/// The source text of a glyph: `\uXXXX` (`\UXXXXXXXX` beyond the BMP).
+pub(crate) fn glyph_literal(ch: char) -> String {
+    let n = u32::from(ch);
+    if n <= 0xFFFF {
+        format!("\\u{n:04X}")
+    } else {
+        format!("\\U{n:08X}")
+    }
+}
+
 fn number(text: &str) -> Option<f64> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(hex) => u64::from_str_radix(hex, 16).ok().map(|n| n as f64),
@@ -165,19 +183,20 @@ fn unescape_dq(s: &str) -> String {
             'U' => 8,
             _ => 0,
         };
-        let digits = rest[1..]
+        let after = &rest[e.len_utf8()..];
+        let digits = after
             .chars()
             .take(max)
             .take_while(char::is_ascii_hexdigit)
             .count();
         let decoded = (digits > 0)
-            .then(|| u32::from_str_radix(&rest[1..1 + digits], 16).ok())
+            .then(|| u32::from_str_radix(&after[..digits], 16).ok())
             .flatten()
             .and_then(char::from_u32);
         match decoded {
             Some(ch) => {
                 out.push(ch);
-                rest = &rest[1 + digits..];
+                rest = &after[digits..];
             }
             None => out.push('\\'),
         }

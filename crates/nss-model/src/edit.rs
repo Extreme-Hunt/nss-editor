@@ -4,8 +4,8 @@
 //! bytes an edit touches change.
 
 use crate::aliases::canonical_prop;
-use crate::ast::{AstNode, Entry, HasProps, Property, Root};
-use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use crate::ast::{AstNode, Entry, HasProps, PropValue, Property, Root, child_of_kind, full_text};
+use nss_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken};
 use rowan::{TextRange, TextSize};
 
 /// Replace `range` with `insert` (pure insertion when the range is empty).
@@ -40,6 +40,11 @@ pub enum EditError {
         entry: &'static str,
         container: &'static str,
     },
+    /// The text for a value is not exactly one complete value; why.
+    InvalidValue(String),
+    /// The file has a syntax error at the value, so where the value ends is a guess: replacing
+    /// or removing it could take the text after it along.
+    BrokenValue,
     /// The entry source is not exactly one entry.
     InvalidSource,
     /// `move_entry` across trees; use `move_entry_between`.
@@ -58,6 +63,11 @@ impl std::fmt::Display for EditError {
             EditError::NotAllowedHere { entry, container } => {
                 write!(f, "a {entry} cannot go in a {container}")
             }
+            EditError::InvalidValue(why) => write!(f, "{why}"),
+            EditError::BrokenValue => write!(
+                f,
+                "the text has a syntax error here; fix it in the text first"
+            ),
             EditError::InvalidSource => write!(f, "the source is not exactly one entry"),
             EditError::DifferentFiles => {
                 write!(f, "the entry and the target are in different files")
@@ -175,7 +185,8 @@ pub fn diff_edit(old: &str, new: &str) -> Option<TextEdit> {
 pub enum NewValue {
     /// A bare flag: `name`.
     Bare,
-    /// Expression source text, inserted verbatim: `name=<text>`.
+    /// Expression source text: `name=<text>`. Only one complete value is accepted (see
+    /// [`check_value`]); blanks around it are dropped.
     Raw(String),
 }
 
@@ -185,32 +196,122 @@ fn token_of(node: &SyntaxNode, kinds: &[SyntaxKind]) -> Option<SyntaxToken> {
         .find(|t| kinds.contains(&t.kind()))
 }
 
-fn child_node(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
-    node.children().find(|c| c.kind() == kind)
-}
-
-fn full_text(node: &SyntaxNode) -> String {
-    node.ancestors()
-        .last()
-        .unwrap_or_else(|| node.clone())
-        .text()
-        .to_string()
-}
-
-/// Set (or add) a property. See the module rules: an existing property keeps
-/// its written name and only its value span changes; a missing one is appended
-/// under the canonical name.
-pub fn set_property(entry: &impl HasProps, canonical: &str, value: NewValue) -> Vec<TextEdit> {
-    match entry.prop(canonical) {
-        Some(p) => set_existing(&p, value),
-        None => add_property(entry, &canonical_prop(canonical), value),
+/// `raw` without the blanks around it, when it is exactly one complete value: one expression
+/// with no syntax error, and nothing (a comment, a second value) beside it. Anything else is
+/// [`EditError::InvalidValue`]: written into a file, it would join with the text after it.
+/// Every edit that writes a value checks it with this.
+pub fn check_value(raw: &str) -> Result<&str, EditError> {
+    const PREFIX: &str = "$_= ";
+    let invalid = |why: &str| Err(EditError::InvalidValue(why.to_string()));
+    let text = raw.trim();
+    if text.is_empty() {
+        return invalid("there is no value");
+    }
+    let (root, errors) = Root::parse(&format!("{PREFIX}{text}"));
+    let value = root.entries().next().and_then(|e| match e {
+        Entry::VarDecl(d) => d.value(),
+        _ => None,
+    });
+    let Some(value) = value else {
+        return invalid(errors.first().map_or("this is not a value", |e| &e.message));
+    };
+    let end = value.text_range().end();
+    // What follows the value: something the expression does not take.
+    let rest = std::iter::successors(value.last_token(), SyntaxToken::next_token)
+        .skip(1)
+        .find(|t| t.kind() != SyntaxKind::WHITESPACE);
+    let within = |e: &&SyntaxError| e.range.start() < end || rest.is_none();
+    if let Some(e) = errors.iter().find(within) {
+        return invalid(&e.message);
+    }
+    match rest {
+        Some(t) if t.kind().is_trivia() => invalid("a comment can't be part of a value"),
+        Some(t) => invalid(&format!("unexpected `{}` after the value", t.text())),
+        // A property's `{…}` ends the value; as an expression more could follow it.
+        None if text.starts_with('{') && value.kind() != SyntaxKind::BLOCK_EXPR => {
+            invalid("nothing can follow a `{ }` block")
+        }
+        None => Ok(text),
     }
 }
 
-fn set_existing(p: &Property, value: NewValue) -> Vec<TextEdit> {
+/// `node`, unless the parse can't be trusted to say where that value ends: it has a syntax error,
+/// or is followed by a `.` (an unfinished `sel.`) or by a `=` or `:` (it took the name of the
+/// next property or key), or its property list is never closed.
+pub(crate) fn whole(node: &SyntaxNode) -> Result<&SyntaxNode, EditError> {
+    let next = std::iter::successors(node.last_token(), SyntaxToken::next_token)
+        .skip(1)
+        .find(|t| !t.kind().is_trivia());
+    let cut = next.is_some_and(|t| {
+        matches!(
+            t.kind(),
+            SyntaxKind::DOT | SyntaxKind::EQ | SyntaxKind::COLON
+        )
+    });
+    // In a list that is never closed, a `f(` may have taken the `)` meant for the list.
+    let unclosed = node
+        .ancestors()
+        .find(|a| a.kind() == SyntaxKind::PROP_LIST)
+        .is_some_and(|l| token_of(&l, &[SyntaxKind::R_PAREN]).is_none());
+    if cut || unclosed || check_value(&node.text().to_string()).is_err() {
+        return Err(EditError::BrokenValue);
+    }
+    Ok(node)
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The edit replacing the value `node` with `raw`: nothing when that is what is written. A blank
+/// is added when `raw` would otherwise run into a word right after the value (`'a'cmd=…`).
+pub(crate) fn replace_value(node: &SyntaxNode, raw: &str) -> Result<Vec<TextEdit>, EditError> {
+    let raw = check_value(raw)?;
+    if node.text() == raw {
+        return Ok(Vec::new());
+    }
+    let r = whole(node)?.text_range();
+    let blank = if raw.ends_with(is_word) && word_follows(node) {
+        " "
+    } else {
+        ""
+    };
+    Ok(vec![TextEdit::new(
+        r.start(),
+        r.end(),
+        format!("{raw}{blank}"),
+    )])
+}
+
+/// Whether a word directly follows `node`.
+fn word_follows(node: &SyntaxNode) -> bool {
+    node.last_token()
+        .and_then(|t| t.next_token())
+        .is_some_and(|t| t.text().starts_with(is_word))
+}
+
+/// Set (or add) a property. See the module rules: an existing property keeps
+/// its written name and only its value span changes; a missing one is added
+/// under the canonical name, after the last property (before it when that one is unfinished).
+pub fn set_property(
+    entry: &impl HasProps,
+    canonical: &str,
+    value: NewValue,
+) -> Result<Vec<TextEdit>, EditError> {
+    let value = match value {
+        NewValue::Raw(raw) => NewValue::Raw(check_value(&raw)?.to_string()),
+        NewValue::Bare => NewValue::Bare,
+    };
+    match entry.prop(canonical) {
+        Some(p) => set_existing(&p, value),
+        None => Ok(add_property(entry, &canonical_prop(canonical), value)),
+    }
+}
+
+fn set_existing(p: &Property, value: NewValue) -> Result<Vec<TextEdit>, EditError> {
     let node = p.syntax();
-    let Some(name) = child_node(node, SyntaxKind::PROP_NAME) else {
-        return Vec::new();
+    let Some(name) = child_of_kind(node, SyntaxKind::PROP_NAME) else {
+        return Ok(Vec::new());
     };
     let name_end = name.text_range().end();
     let assign = token_of(node, &[SyntaxKind::EQ, SyntaxKind::COLON]);
@@ -220,19 +321,20 @@ fn set_existing(p: &Property, value: NewValue) -> Vec<TextEdit> {
             SyntaxKind::PROP_NAME | SyntaxKind::ERROR | SyntaxKind::KEY_PATH
         )
     });
-    match (value, assign, value_node) {
+    if let (NewValue::Raw(text), Some(_), Some(v)) = (&value, &assign, &value_node) {
         // name=old -> name=new
-        (NewValue::Raw(text), Some(_), Some(v)) => vec![TextEdit::new(
-            v.text_range().start(),
-            v.text_range().end(),
-            text,
-        )],
+        return replace_value(v, text);
+    }
+    // name=old, name{ block } -> up to the end of the value.
+    let to = match &value_node {
+        Some(v) => Some((whole(v)?.text_range().end(), word_follows(v))),
+        None => None,
+    };
+    Ok(match (value, assign, to) {
         // name{ block } -> name=new; the block has no `=` to reuse
-        (NewValue::Raw(text), None, Some(v)) => vec![TextEdit::new(
-            name_end,
-            v.text_range().end(),
-            format!("={text}"),
-        )],
+        (NewValue::Raw(text), _, Some((end, _))) => {
+            vec![TextEdit::new(name_end, end, format!("={text}"))]
+        }
         // name= (broken) -> name=new; never a second `=`
         (NewValue::Raw(text), Some(a), None) => {
             vec![TextEdit::insert_at(a.text_range().end(), text)]
@@ -241,18 +343,14 @@ fn set_existing(p: &Property, value: NewValue) -> Vec<TextEdit> {
         (NewValue::Raw(text), None, None) => {
             vec![TextEdit::insert_at(name_end, format!("={text}"))]
         }
-        // name=old -> name
-        (NewValue::Bare, Some(_), Some(v)) => {
-            vec![TextEdit::new(name_end, v.text_range().end(), "")]
+        // name=old, name{ block } -> name, which must not run into a word after the value
+        (NewValue::Bare, _, Some((end, word))) => {
+            vec![TextEdit::new(name_end, end, if word { " " } else { "" })]
         }
         // name= (broken) -> name
         (NewValue::Bare, Some(a), None) => vec![TextEdit::new(name_end, a.text_range().end(), "")],
-        // name{ block } -> name
-        (NewValue::Bare, None, Some(v)) => {
-            vec![TextEdit::new(name_end, v.text_range().end(), "")]
-        }
         (NewValue::Bare, None, None) => Vec::new(),
-    }
+    })
 }
 
 fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextEdit> {
@@ -261,7 +359,7 @@ fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextE
         NewValue::Raw(v) => format!("{name}={v}"),
     };
     let node = entry.syntax();
-    let Some(list) = child_node(node, SyntaxKind::PROP_LIST) else {
+    let Some(list) = child_of_kind(node, SyntaxKind::PROP_LIST) else {
         // `separator` -> `separator(name=value)`
         return match node.first_token() {
             Some(head) => vec![TextEdit::insert_at(
@@ -284,8 +382,20 @@ fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextE
     let open_end = token_of(&list, &[SyntaxKind::L_PAREN])
         .map_or(list.text_range().start(), |t| t.text_range().end());
     let last_end = last.text_range().end();
+    // A half-typed last property (`image=`, `where=a &&`) would take what follows as its value.
+    let prop = Property::cast(last.clone());
+    let unfinished = prop.is_some_and(|p| match p.value() {
+        PropValue::Bare => p.has_assign(),
+        PropValue::Expr(v) | PropValue::Block(v) => whole(&v).is_err(),
+    });
     let multiline = src[usize::from(open_end)..usize::from(last_end)].contains('\n');
     if !multiline {
+        if unfinished {
+            return vec![TextEdit::insert_at(
+                last.text_range().start(),
+                format!("{text} "),
+            )];
+        }
         return vec![TextEdit::insert_at(last_end, format!(" {text}"))];
     }
     let before = &src[..usize::from(last.text_range().start())];
@@ -300,6 +410,12 @@ fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextE
     } else {
         "\n"
     };
+    if unfinished {
+        return vec![TextEdit::insert_at(
+            last.text_range().start(),
+            format!("{text}{nl}{indent}"),
+        )];
+    }
     // A trailing `//` comment belongs to the last property's line: go after it.
     let after = usize::from(last_end);
     let line_end = src[after..].find('\n').map_or(src.len(), |i| after + i);
@@ -318,18 +434,15 @@ fn add_property(entry: &impl HasProps, name: &str, value: NewValue) -> Vec<TextE
 /// Replace the value expression of a variable (`$x = old`) or image declaration (`@x = old`)
 /// with `raw`, touching only the value's range. Empty when `raw` is the current value, when
 /// the declaration has no value, and for any other entry.
-pub fn set_decl_value(entry: &Entry, raw: &str) -> Vec<TextEdit> {
+pub fn set_decl_value(entry: &Entry, raw: &str) -> Result<Vec<TextEdit>, EditError> {
     let value = match entry {
         Entry::VarDecl(d) => d.value(),
         Entry::ImageDecl(d) => d.value(),
         _ => None,
     };
     match value {
-        Some(v) if v.text() != raw => {
-            let r = v.text_range();
-            vec![TextEdit::new(r.start(), r.end(), raw)]
-        }
-        _ => Vec::new(),
+        Some(v) => replace_value(&v, raw),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -345,7 +458,7 @@ pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> 
     let node = entry.syntax();
     let src = full_text(node);
 
-    if let Some(list) = child_node(node, SyntaxKind::PROP_LIST)
+    if let Some(list) = child_of_kind(node, SyntaxKind::PROP_LIST)
         && matched.len() == all.len()
         && list_holds_only(&list, &matched)
     {
@@ -387,10 +500,12 @@ pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> 
                     .take_while(|c| *c == ' ' || *c == '\t')
                     .count();
             }
+            // The words on both sides stay two words (`a=x b='y'c=1` without `b`).
+            let joins = src[..s].ends_with(is_word) && src[e..].starts_with(is_word);
             TextEdit::new(
                 TextSize::try_from(s).unwrap(),
                 TextSize::try_from(e).unwrap(),
-                "",
+                if joins { " " } else { "" },
             )
         })
         .collect()
@@ -471,24 +586,27 @@ pub fn string_literal_styled(s: &str, preferred: QuoteStyle) -> String {
         QuoteStyle::Single => format!("'{}'", s.replace('@', "@@")),
         QuoteStyle::Backtick => format!("`{}`", s.replace('@', "@@")),
         // Double-quoted strings do not interpolate, so `@` stays as is.
-        QuoteStyle::Double => {
-            let mut out = String::with_capacity(s.len() + 2);
-            out.push('"');
-            for c in s.chars() {
-                match c {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:04X}", c as u32)),
-                    c => out.push(c),
-                }
-            }
-            out.push('"');
-            out
+        QuoteStyle::Double => double_quoted(s),
+    }
+}
+
+/// `s` as a `"…"` literal, with everything such a string can't hold as it is escaped.
+pub(crate) fn double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:04X}", c as u32)),
+            c => out.push(c),
         }
     }
+    out.push('"');
+    out
 }
 
 /// The quote style most used for string values of `canonical` in the file

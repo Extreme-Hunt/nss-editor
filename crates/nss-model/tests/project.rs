@@ -357,3 +357,20 @@ fn import_from_the_network_is_not_looked_up() {
     assert!(diags[0].message.contains("not checked"), "{diags:?}");
     assert_eq!(diags[0].severity, nss_model::diagnostics::Severity::Info);
 }
+
+#[test]
+fn repeated_imports_do_not_multiply_without_end() {
+    let td = tempfile::tempdir().unwrap();
+    let n = 24;
+    std::fs::write(td.path().join("shell.nss"), "import 'f0.nss'\n").unwrap();
+    for i in 0..n {
+        let next = format!("import 'f{0}.nss'\nimport 'f{0}.nss'\n", i + 1);
+        std::fs::write(td.path().join(format!("f{i}.nss")), next).unwrap();
+    }
+    std::fs::write(td.path().join(format!("f{n}.nss")), "").unwrap();
+    let p = Project::open(td.path()).unwrap();
+    // 2^24 follows without the cap.
+    let mut entries = 0usize;
+    nss_model::walk_entries(&p, &mut |_, _, _| entries += 1);
+    assert!((n..20_000).contains(&entries), "{entries}");
+}

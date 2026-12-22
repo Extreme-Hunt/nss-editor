@@ -3,7 +3,7 @@
 //! line breaks and the BOM stay as they are.
 
 use crate::ast::{Assign, AstNode, Entry, Root, Section};
-use crate::edit::TextEdit;
+use crate::edit::{EditError, TextEdit, check_value, replace_value, whole};
 use crate::edit_entries::{Container, delete_entry, indent_unit, insert_entry};
 use crate::keys::{KeyField, canonical_key};
 use nss_syntax::{SyntaxKind, SyntaxNode};
@@ -19,6 +19,16 @@ pub struct KeySite {
     pub written: String,
     pub assign: Assign,
     pub value: Option<SyntaxNode>,
+}
+
+impl KeySite {
+    /// The value's source text; empty when none is written (`size =`).
+    pub fn value_text(&self) -> String {
+        self.value
+            .as_ref()
+            .map(|v| v.text().to_string())
+            .unwrap_or_default()
+    }
 }
 
 /// The `KEY_PATH` of `node` as written, without trivia.
@@ -142,33 +152,42 @@ fn deepest_block(root: &Root, section: &str, key: &[String]) -> Option<(Section,
     best
 }
 
-/// True when `key = raw` parses, on its own, as exactly one assignment with a value and no
-/// syntax error: `raw` cannot smuggle in a second key or close a block.
-fn is_one_value(key: &[String], raw: &str) -> bool {
-    let (root, errors) = Root::parse(&format!("{} = {raw}", key.join(".")));
-    let mut entries = root.entries();
-    matches!(
-        (entries.next(), entries.next()),
-        (Some(Entry::Assign(a)), None) if a.value().is_some()
-    ) && errors.is_empty()
+/// The index a new entry goes to at the end of `c`: before a last assignment or declaration that
+/// is unfinished (`size =`), which would take the new entry's name as its value.
+fn end_of(c: &Container) -> usize {
+    let entries = c.entries();
+    let value = match entries.last() {
+        Some(Entry::Assign(a)) => a.value(),
+        Some(Entry::VarDecl(d)) => d.value(),
+        Some(Entry::ImageDecl(d)) => d.value(),
+        _ => return entries.len(),
+    };
+    if value.is_some_and(|v| whole(&v).is_ok()) {
+        entries.len()
+    } else {
+        entries.len() - 1
+    }
 }
 
 /// Add `field` to `section` with the value `raw`; call it only when the key is not yet in this
 /// file. The key goes, as the last entry, into the deepest block already on its path, spelled
 /// as `write_as` minus what the block gives, and indented like that block's entries. With no
 /// block of the section in the file, a `section{ … }` block is appended. `key = value` or
-/// `key=value` follows the block's assignments, then the file's, else `key = value`. Returns no
-/// edits when `raw` is not a single value.
-pub fn set_key(root: &Root, section: &str, field: &KeyField, raw: &str) -> Vec<TextEdit> {
+/// `key=value` follows the block's assignments, then the file's, else `key = value`. Fails when
+/// `raw` is not a single value (see [`check_value`]).
+pub fn set_key(
+    root: &Root,
+    section: &str,
+    field: &KeyField,
+    raw: &str,
+) -> Result<Vec<TextEdit>, EditError> {
+    let raw = check_value(raw)?;
     let key: Vec<String> = field.write_as.split('.').map(str::to_string).collect();
-    if !is_one_value(&key, raw) {
-        return Vec::new();
-    }
     let file_eq = majority_eq(root.syntax().descendants().filter_map(Assign::cast));
     let line = |rest: &[String], eq: Option<&str>| {
         format!("{}{}{raw}", rest.join("."), eq.or(file_eq).unwrap_or(" = "))
     };
-    let planned = match deepest_block(root, section, &lowercase(&key)) {
+    match deepest_block(root, section, &lowercase(&key)) {
         Some((block, covered)) => {
             let siblings = block.children().into_iter().filter_map(|e| match e {
                 Entry::Assign(a) => Some(a),
@@ -176,7 +195,7 @@ pub fn set_key(root: &Root, section: &str, field: &KeyField, raw: &str) -> Vec<T
             });
             let src = line(&key[covered..], majority_eq(siblings));
             let c = Container::Section(block);
-            insert_entry(&c, c.entries().len(), &src)
+            insert_entry(&c, end_of(&c), &src)
         }
         None => {
             // Multi-line; `insert_entry` writes the file's line breaks.
@@ -187,33 +206,31 @@ pub fn set_key(root: &Root, section: &str, field: &KeyField, raw: &str) -> Vec<T
                 line(&key, None)
             );
             let c = Container::Root(root.clone());
-            insert_entry(&c, c.entries().len(), &src)
+            insert_entry(&c, end_of(&c), &src)
         }
-    };
-    planned.unwrap_or_default()
+    }
 }
 
 /// Replace the value of an existing key with `raw`: only the value's bytes change. With no
-/// value written (`size =`), `raw` goes after the `=`.
-pub fn set_key_value(site: &KeySite, raw: &str) -> Vec<TextEdit> {
+/// value written (`size =`), `raw` goes after the `=`. Fails when `raw` is not a single value.
+pub fn set_key_value(site: &KeySite, raw: &str) -> Result<Vec<TextEdit>, EditError> {
     if let Some(v) = &site.value {
-        return vec![TextEdit {
-            range: v.text_range(),
-            insert: raw.to_string(),
-        }];
+        return replace_value(v, raw);
     }
+    let raw = check_value(raw)?;
     let eq = site
         .assign
         .syntax()
         .children_with_tokens()
         .filter_map(|e| e.into_token())
         .find(|t| t.kind() == SyntaxKind::EQ);
-    eq.map(|t| TextEdit {
-        range: rowan::TextRange::empty(t.text_range().end()),
-        insert: format!(" {raw}"),
-    })
-    .into_iter()
-    .collect()
+    Ok(eq
+        .map(|t| TextEdit {
+            range: rowan::TextRange::empty(t.text_range().end()),
+            insert: format!(" {raw}"),
+        })
+        .into_iter()
+        .collect())
 }
 
 /// Remove the key's assignment: its whole line (with a trailing `//` comment) when it has the

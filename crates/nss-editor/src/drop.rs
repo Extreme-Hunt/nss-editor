@@ -407,7 +407,8 @@ fn placement_field(root: &Root, entry: &Entry, name: &str, place: &DropPlace) ->
         }
         DropPlace::Set(s) => FieldState::Literal(Literal::Text(s.clone())),
     };
-    field_edits(root, entry, spec, &new)
+    // A value with a syntax error in it is left as it is.
+    field_edits(root, entry, spec, &new).unwrap_or_default()
 }
 
 /// `menu=` and `pos=` of the entry starting at `start`, as one list of edits (one undo step).

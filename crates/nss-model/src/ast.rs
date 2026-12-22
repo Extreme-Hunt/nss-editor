@@ -130,11 +130,29 @@ impl Entry {
     }
 }
 
+/// The text of the whole tree `node` is in.
+pub(crate) fn full_text(node: &SyntaxNode) -> String {
+    node.ancestors()
+        .last()
+        .unwrap_or_else(|| node.clone())
+        .text()
+        .to_string()
+}
+
+/// The non-trivia tokens below `node`.
+pub(crate) fn tokens(node: &SyntaxNode) -> Vec<(SyntaxKind, String)> {
+    node.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .map(|t| (t.kind(), t.text().to_string()))
+        .collect()
+}
+
 fn entries_of(node: &SyntaxNode) -> Vec<Entry> {
     node.children().filter_map(Entry::cast).collect()
 }
 
-fn child_of_kind(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
+pub(crate) fn child_of_kind(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxNode> {
     node.children().find(|c| c.kind() == kind)
 }
 

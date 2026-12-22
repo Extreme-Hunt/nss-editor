@@ -3,6 +3,8 @@
 
 use std::sync::LazyLock;
 
+/// What a value is. Diagnostics check `Number` (its range) and `TypeList` only; the other kinds
+/// document the reference and are not checked.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ValueKind {
     Bool,

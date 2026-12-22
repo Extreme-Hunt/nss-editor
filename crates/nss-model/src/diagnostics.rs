@@ -32,6 +32,8 @@ pub enum DiagCode {
     DuplicateImage,
     Legacy,
     MissingImport,
+    /// The import's target is on disk but not among the project's files.
+    NotLoadedImport,
     UnresolvedImport,
 }
 
@@ -322,6 +324,23 @@ pub fn check_project(project: &Project) -> Vec<Diagnostic> {
             suggestion: None,
         });
     }
+    let loaded: HashSet<_> = project.files.keys().map(|p| key_of(p)).collect();
+    for e in project.imports.iter().filter(|e| e.exists) {
+        if !loaded.contains(&key_of(&e.to)) {
+            out.push(Diagnostic {
+                file: e.from.clone(),
+                range: e.range,
+                severity: Severity::Warning,
+                code: DiagCode::NotLoadedImport,
+                message: format!(
+                    "'{}' is left out of the preview and the outline, though Shell loads it: {}",
+                    e.to.display(),
+                    why_not_loaded(project, &e.to)
+                ),
+                suggestion: None,
+            });
+        }
+    }
     for (file, range) in &project.unresolved {
         out.push(Diagnostic {
             file: file.clone(),
@@ -335,6 +354,26 @@ pub fn check_project(project: &Project) -> Vec<Diagnostic> {
     out.extend(check_sections(project));
     out.sort_by(|a, b| (&a.file, a.range.start()).cmp(&(&b.file, b.range.start())));
     out
+}
+
+/// Why the file `to`, which is on disk, is not among the project's files.
+fn why_not_loaded(project: &Project, to: &Path) -> String {
+    let key = key_of(to);
+    if let Some((_, e)) = project.errors.iter().find(|(p, _)| key_of(p) == key) {
+        return format!("it can't be read ({e})");
+    }
+    let root = key_of(&project.root);
+    if !to.ancestors().any(|a| key_of(a) == root) {
+        "it is outside the project folder".into()
+    } else if !to
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("nss"))
+    {
+        "its name does not end in .nss".into()
+    } else {
+        "its folder is a link to one already loaded under another name; import it by that name"
+            .into()
+    }
 }
 
 /// `settings` / `theme` key checks. Reachable files are flattened through the import graph (so

@@ -255,7 +255,7 @@ fn normalize(p: &Path) -> PathBuf {
 }
 
 pub(crate) fn resolve_import(importing_dir: &Path, literal: &str) -> Option<PathBuf> {
-    if literal.is_empty() || literal.contains('@') {
+    if literal.is_empty() {
         return None;
     }
     let sep = if cfg!(windows) { '/' } else { '\\' };

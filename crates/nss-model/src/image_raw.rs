@@ -1,13 +1,14 @@
 //! What the image picker writes: the source text of each kind of image choice, and reading such
 //! text back into a choice (to open the picker on the right tab).
 //!
-//! File paths and SVG markup are source text: they go inside the quotes verbatim, as users write
-//! them (`'C:\Program Files\…'`, an SVG with `@image.color1` for Shell to fill in). A quote that
-//! would need no escaping is chosen; only `"` strings escape, so they come last.
+//! SVG markup is source text: it goes inside the quotes verbatim (`@image.color1` is for Shell to
+//! fill in). So does a file path (`'C:\Program Files\…'`), except that an `@` in it is a plain
+//! character and is written `@@`. A quote that would need no escaping is chosen; only `"` strings
+//! escape, so they come last.
 
-use crate::ast::{Entry, Root};
-use crate::edit::{QuoteStyle, preferred_quote, string_literal_styled};
-use crate::literal::{LiteralValue, literal_value, parse_color, string_value};
+use crate::ast::{Entry, Root, tokens};
+use crate::edit::{QuoteStyle, double_quoted, preferred_quote, string_literal_styled};
+use crate::literal::{LiteralValue, color_of, glyph_literal, literal_value, string_value};
 use nss_syntax::{SyntaxKind, SyntaxNode, is_unterminated};
 
 /// One image the picker can write.
@@ -72,7 +73,7 @@ pub fn image_raw(root: &Root, choice: &ImageChoice) -> String {
         }
         // Shell reads an SVG file through `image.svgf`; a plain path names a bitmap or icon.
         ImageChoice::File { path, index: 0 } if is_svg_file(path) => {
-            format!("image.svgf({})", verbatim(path, preferred))
+            format!("image.svgf({})", quoted_path(path, preferred))
         }
         ImageChoice::File { path, index } => {
             let text = if *index == 0 {
@@ -80,7 +81,7 @@ pub fn image_raw(root: &Root, choice: &ImageChoice) -> String {
             } else {
                 format!("{path},{index}")
             };
-            verbatim(&text, preferred)
+            quoted_path(&text, preferred)
         }
         ImageChoice::Svg(svg) => verbatim(svg, preferred),
         ImageChoice::Swatch { color, size: None } => color.clone(),
@@ -91,23 +92,22 @@ pub fn image_raw(root: &Root, choice: &ImageChoice) -> String {
     }
 }
 
-/// `\uXXXX` (`\UXXXXXXXX` beyond the BMP).
-fn glyph_literal(ch: char) -> String {
-    let n = u32::from(ch);
-    if n <= 0xFFFF {
-        format!("\\u{n:04X}")
-    } else {
-        format!("\\U{n:08X}")
+/// The path `text` inside quotes: `@` doubled, or it would start an interpolation; else verbatim.
+fn quoted_path(text: &str, preferred: QuoteStyle) -> String {
+    match verbatim(text, preferred) {
+        // `"` strings don't interpolate.
+        s if s.starts_with('"') => s,
+        s => s.replace('@', "@@"),
     }
 }
 
 /// `text` inside quotes as it is: in `preferred`, else the first of `'`, backtick, `"` that needs
-/// no escaping. When none fits, `"` with `\` and `"` escaped.
+/// no escaping. When none fits, `"` with escapes.
 fn verbatim(text: &str, preferred: QuoteStyle) -> String {
     let fits = |q: QuoteStyle| match q {
         QuoteStyle::Single => !text.contains('\''),
         QuoteStyle::Backtick => !text.contains('`'),
-        QuoteStyle::Double => !text.contains('"') && !text.contains('\\'),
+        QuoteStyle::Double => !text.contains(['"', '\\', '\n', '\r']),
     };
     let style = [
         preferred,
@@ -121,7 +121,7 @@ fn verbatim(text: &str, preferred: QuoteStyle) -> String {
         Some(QuoteStyle::Single) => format!("'{text}'"),
         Some(QuoteStyle::Backtick) => format!("`{text}`"),
         Some(QuoteStyle::Double) => format!("\"{text}\""),
-        None => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
+        None => double_quoted(text),
     }
 }
 
@@ -171,7 +171,8 @@ pub fn image_choice(value_text: &str) -> Option<ImageChoice> {
             if is_svg(&body) {
                 return Some(ImageChoice::Svg(body));
             }
-            Some(file_of(body))
+            // An interpolated path (`@app.dir`) is not a path the picker can show.
+            Some(file_of(string_of(&value)?))
         }
         SyntaxKind::ARRAY_EXPR => glyph_array(&value),
         SyntaxKind::CALL_EXPR => {
@@ -190,7 +191,7 @@ pub fn image_choice(value_text: &str) -> Option<ImageChoice> {
                     size: Some(size_of(size)?),
                 }),
                 ("image.svgf", [path]) => {
-                    let path = verbatim_of(path)?;
+                    let path = string_of(path)?;
                     is_svg_file(&path).then_some(ImageChoice::File { path, index: 0 })
                 }
                 _ => None,
@@ -259,15 +260,6 @@ fn file_of(body: String) -> ImageChoice {
     }
 }
 
-/// The non-trivia tokens below `node`.
-fn tokens(node: &SyntaxNode) -> Vec<(SyntaxKind, String)> {
-    node.descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| !t.kind().is_trivia())
-        .map(|t| (t.kind(), t.text().to_string()))
-        .collect()
-}
-
 fn is_null(node: &SyntaxNode) -> bool {
     node.kind() == SyntaxKind::NAME_REF
         && matches!(tokens(node).as_slice(), [(SyntaxKind::IDENT, w)] if w.eq_ignore_ascii_case("null"))
@@ -284,14 +276,6 @@ fn glyph_of(node: &SyntaxNode) -> Option<char> {
     }
     match literal_value(node)? {
         LiteralValue::Glyph(c) => Some(c),
-        _ => None,
-    }
-}
-
-/// A colour token, as written.
-fn color_of(node: &SyntaxNode) -> Option<String> {
-    match literal_value(node)? {
-        LiteralValue::Color(c) if parse_color(&c).is_some() => Some(c),
         _ => None,
     }
 }

@@ -35,7 +35,7 @@ fn state_of(text: &str, n: usize, name: &str) -> FieldState {
 fn write(text: &str, n: usize, name: &str, new: &FieldState) -> String {
     let (root, _) = Root::parse(text);
     let e = nth_entry(&root, n);
-    let edits = field_edits(&root, &e, spec(e.kind_name(), name), new);
+    let edits = field_edits(&root, &e, spec(e.kind_name(), name), new).unwrap();
     apply_edits(text, &edits).unwrap()
 }
 
@@ -395,11 +395,11 @@ fn force_write(root: &Root, e: &Entry, f: &FieldSpec, lit: &Literal) -> Vec<edit
     });
     let v = NewValue::Raw(render_literal(root, f.name, lit, current.as_ref()));
     match e {
-        Entry::Item(n) => set_property(n, f.name, v),
-        Entry::Menu(n) => set_property(n, f.name, v),
-        Entry::Separator(n) => set_property(n, f.name, v),
-        Entry::Modify(n) => set_property(n, f.name, v),
-        Entry::Remove(n) => set_property(n, f.name, v),
+        Entry::Item(n) => set_property(n, f.name, v).unwrap(),
+        Entry::Menu(n) => set_property(n, f.name, v).unwrap(),
+        Entry::Separator(n) => set_property(n, f.name, v).unwrap(),
+        Entry::Modify(n) => set_property(n, f.name, v).unwrap(),
+        Entry::Remove(n) => set_property(n, f.name, v).unwrap(),
         _ => unreachable!(),
     }
 }
@@ -428,7 +428,7 @@ fn round_trip_every_fixture_property() {
                     f.name
                 );
                 assert!(
-                    field_edits(&root, &e, f, &state).is_empty(),
+                    field_edits(&root, &e, f, &state).unwrap().is_empty(),
                     "{at}: {state:?}"
                 );
                 if state != FieldState::Unset {

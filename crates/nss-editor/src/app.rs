@@ -1014,6 +1014,9 @@ impl App {
         if edits.is_empty() {
             return;
         }
+        if let Some(note) = self.inspector.follow(file, edits) {
+            self.status_note = Some(note);
+        }
         if carets {
             for slot in [
                 &mut self.cursor,
@@ -1175,6 +1178,10 @@ impl App {
     }
 
     pub(crate) fn undo(&mut self, now: Instant) {
+        // Text typed into a form that is not in the document yet goes first.
+        if self.inspector.discard_unapplied() {
+            return;
+        }
         self.history_step(now, History::Undo);
     }
 

@@ -27,7 +27,7 @@ fn menu_container(src: &str) -> Container {
 #[test]
 fn set_block_valued_property_without_equals() {
     let src = "item(title='a' args{ x = 1 })";
-    let edits = set_property(&first_item(src), "args", NewValue::Raw("'z'".into()));
+    let edits = set_property(&first_item(src), "args", NewValue::Raw("'z'".into())).unwrap();
     let out = apply_edits(src, &edits).unwrap();
     assert_eq!(out, "item(title='a' args='z')");
     assert!(Root::parse(&out).1.is_empty());
@@ -36,14 +36,22 @@ fn set_block_valued_property_without_equals() {
 #[test]
 fn bare_removes_block_value_of_property() {
     let src = "item(title='a' args{ x = 1 })";
-    let out = apply_edits(src, &set_property(&first_item(src), "args", NewValue::Bare)).unwrap();
+    let out = apply_edits(
+        src,
+        &set_property(&first_item(src), "args", NewValue::Bare).unwrap(),
+    )
+    .unwrap();
     assert_eq!(out, "item(title='a' args)");
 }
 
 #[test]
 fn append_property_goes_after_trailing_comment() {
     let src = "item(\n\ttitle='a'\n\tcmd='b' // run\n)";
-    let out = apply_edits(src, &set_property(&first_item(src), "vis", NewValue::Bare)).unwrap();
+    let out = apply_edits(
+        src,
+        &set_property(&first_item(src), "vis", NewValue::Bare).unwrap(),
+    )
+    .unwrap();
     assert_eq!(out, "item(\n\ttitle='a'\n\tcmd='b' // run\n\tvis\n)");
 }
 

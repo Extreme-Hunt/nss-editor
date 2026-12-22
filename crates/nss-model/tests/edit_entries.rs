@@ -502,3 +502,51 @@ fn noop_moves_are_byte_exact() {
     assert!(move_in_root(src, 1, 2).unwrap().is_empty());
     assert!(move_in_root(src, 1, 99).unwrap().is_empty());
 }
+
+#[test]
+fn a_comment_holding_an_opener_moves_whole() {
+    let src = "item(title='0')\n/* old notes\n/* inner */\nitem(title='a')\nitem(title='b')\n";
+    let root = root_container(src);
+    let a = root.entries()[1].clone();
+    assert_eq!(
+        apply_edits(src, &move_entry(&a, &root, 0).unwrap()).unwrap(),
+        "/* old notes\n/* inner */\nitem(title='a')\nitem(title='0')\nitem(title='b')\n"
+    );
+    assert_eq!(
+        apply_edits(src, &insert_entry(&root, 1, "separator").unwrap()).unwrap(),
+        "item(title='0')\nseparator\n/* old notes\n/* inner */\nitem(title='a')\nitem(title='b')\n"
+    );
+    // Two comments on one line, and one that spans lines: the whole block.
+    let src = "item(title='0')\n/* a */ /* b */\n/* c\n\n d */ // e\nitem(title='a')\n";
+    let root = root_container(src);
+    let a = root.entries()[1].clone();
+    assert_eq!(
+        apply_edits(src, &move_entry(&a, &root, 0).unwrap()).unwrap(),
+        "/* a */ /* b */\n/* c\n\n d */ // e\nitem(title='a')\nitem(title='0')\n"
+    );
+}
+
+#[test]
+fn a_string_ending_like_a_comment_is_not_one() {
+    let src = "item(title='0' cmd='x\n// y')\nitem(title='a')\n";
+    let root = root_container(src);
+    let a = root.entries()[1].clone();
+    assert_eq!(
+        apply_edits(src, &move_entry(&a, &root, 0).unwrap()).unwrap(),
+        "item(title='a')\nitem(title='0' cmd='x\n// y')\n"
+    );
+}
+
+/// Finding the indent takes about as long as a parse, however many strings the file has.
+#[test]
+fn indent_unit_is_linear() {
+    let line = "    item(title='a' where=str.len('x')>2 cmd='c' args='d')\n";
+    let src = format!("menu(title='m')\n{{\n{}}}\n", line.repeat(20_000));
+    let start = std::time::Instant::now();
+    Root::parse(&src);
+    let parse = start.elapsed();
+    let start = std::time::Instant::now();
+    assert_eq!(indent_unit(&src), "    ");
+    let took = start.elapsed();
+    assert!(took < parse * 4, "{took:?}, a parse takes {parse:?}");
+}
