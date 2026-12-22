@@ -847,21 +847,24 @@ fn binary(op: SyntaxKind, l: &Value, r: &Value) -> Result<Value, EvalError> {
     }
 }
 
+/// `<<`, `>>`, `shl()` and `shr()`, on the whole parts of the operands.
+pub(crate) fn shift(a: f64, b: f64, left: bool) -> Result<Value, EvalError> {
+    let x = to_int(a);
+    let shifted = u32::try_from(to_int(b)).ok().and_then(|by| {
+        if left {
+            x.checked_shl(by)
+        } else {
+            x.checked_shr(by)
+        }
+    });
+    shifted
+        .map(|v| Value::Number(v as f64))
+        .ok_or(EvalError::Undetermined("shift out of range".into()))
+}
+
 fn numeric(op: SyntaxKind, a: f64, b: f64) -> Result<Value, EvalError> {
     use SyntaxKind as K;
     let (x, y) = (to_int(a), to_int(b));
-    let shift = |left: bool| {
-        let by = u32::try_from(y).ok();
-        let r = by.and_then(|s| {
-            if left {
-                x.checked_shl(s)
-            } else {
-                x.checked_shr(s)
-            }
-        });
-        r.map(|v| Value::Number(v as f64))
-            .ok_or(EvalError::Undetermined("shift out of range".into()))
-    };
     match op {
         K::PLUS => Ok(Value::Number(a + b)),
         K::MINUS => Ok(Value::Number(a - b)),
@@ -876,8 +879,8 @@ fn numeric(op: SyntaxKind, a: f64, b: f64) -> Result<Value, EvalError> {
         K::AMP => Ok(Value::Number((x & y) as f64)),
         K::PIPE => Ok(Value::Number((x | y) as f64)),
         K::CARET => Ok(Value::Number((x ^ y) as f64)),
-        K::SHL => shift(true),
-        K::SHR => shift(false),
+        K::SHL => shift(a, b, true),
+        K::SHR => shift(a, b, false),
         _ => undetermined("syntax"),
     }
 }

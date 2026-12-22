@@ -460,3 +460,32 @@ fn tokens(text: &str) -> Vec<(&str, SyntaxKind)> {
         })
         .collect()
 }
+
+#[test]
+fn env_expansion_has_one_rule() {
+    use nss_eval::expand_env;
+    let env = |n: &str| (n == "TMP" || n == "ProgramFiles(x86)").then(|| "V".to_string());
+    for (text, want) in [
+        (r"%TMP%\a", r"V\a"),
+        ("%ProgramFiles(x86)%", "V"),
+        ("%NOPE%TMP%", "%NOPE%TMP%"),
+        ("5% of 10%", "5% of 10%"),
+        ("100%", "100%"),
+        ("%%TMP%", "%V"),
+    ] {
+        assert_eq!(expand_env(text, env), want, "{text}");
+    }
+}
+
+#[test]
+fn shift_operators_and_functions_agree() {
+    assert_eq!(val("shl(1, 4)"), val("1 << 4"));
+    assert_eq!(val("shr(-16, 2)"), val("-16 >> 2"));
+    for text in ["shl(1, 64)", "1 << 64", "shr(1, -1)", "1 >> -1"] {
+        assert_eq!(
+            run(text).undetermined.as_deref(),
+            Some("shift out of range"),
+            "{text}"
+        );
+    }
+}

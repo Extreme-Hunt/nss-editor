@@ -4,7 +4,9 @@
 //! evaluator's deterministic `random` state). Namespace contexts call [`call_builtin`] first, for
 //! calls and, with no arguments, for dotted members such as `color.red` or `str.empty`.
 
-use crate::eval::{EvalError, Evaluator, MAX_STRING_BYTES, apply_member, cost, values_equal};
+use crate::eval::{
+    EvalError, Evaluator, MAX_STRING_BYTES, apply_member, cost, shift, values_equal,
+};
 use crate::value::{Rgba, Value};
 use regex::{Regex, RegexBuilder};
 
@@ -98,21 +100,7 @@ fn global_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
         "not" => yes(Value::Bool(!arg(a, 0).truthy())),
         "greater" => yes(Value::Bool(num(a, 0)? > num(a, 1)?)),
         "less" => yes(Value::Bool(num(a, 0)? < num(a, 1)?)),
-        "shl" | "shr" => {
-            let (x, y) = (num(a, 0)? as i64, num(a, 1)? as i64);
-            let by = u32::try_from(y).ok();
-            let r = by.and_then(|s| {
-                if f == "shl" {
-                    x.checked_shl(s)
-                } else {
-                    x.checked_shr(s)
-                }
-            });
-            match r {
-                Some(v) => yes(Value::Number(v as f64)),
-                None => undetermined("shift out of range"),
-            }
-        }
+        "shl" | "shr" => shift(num(a, 0)?, num(a, 1)?, f == "shl").map(Some),
         // The preview resolves the tag against the sibling items' titles to find the 1-based
         // `pos` Shell would compute. Used by the user's develop.nss:9:
         // `pos=indexof('Open with VSCodium', 1)`.
