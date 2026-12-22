@@ -12,6 +12,14 @@ pub trait System {
     fn attributes(&self, p: &str) -> Option<u32>;
     fn package_path(&self, name: &str) -> Option<String>;
     fn reg_get(&self, key: &str, value: &str) -> Option<Value>;
+    /// Whether the key exists, or with `value` whether it holds a value of that name, of any type.
+    fn reg_exists(&self, key: &str, value: Option<&str>) -> bool {
+        self.reg_get(key, value.unwrap_or_default()).is_some()
+    }
+    /// Whether asking about `p` could leave the machine. Such a path is never queried.
+    fn is_remote(&self, p: &str) -> bool {
+        is_network_path(p)
+    }
     fn font_exists(&self, family: &str) -> bool;
     fn env(&self, name: &str) -> Option<String>;
     /// `"desktop"`, `"prog32"`, `"sendto"`, ...
@@ -134,6 +142,17 @@ impl System for MemoSystem<'_> {
             _ => None,
         }
     }
+    fn reg_exists(&self, key: &str, value: Option<&str>) -> bool {
+        let (method, name) = match value {
+            Some(v) => ("reg_value", v),
+            None => ("reg_key", ""),
+        };
+        let ask = || Memo::Flag(self.inner.reg_exists(key, value));
+        matches!(self.ask(method, key, name, ask), Memo::Flag(true))
+    }
+    fn is_remote(&self, p: &str) -> bool {
+        self.inner.is_remote(p)
+    }
     fn font_exists(&self, family: &str) -> bool {
         self.flag("font_exists", family, || self.inner.font_exists(family))
     }
@@ -193,6 +212,8 @@ pub struct FakeSystem {
     attributes: HashMap<String, u32>,
     packages: HashMap<String, String>,
     regs: HashMap<(String, String), Value>,
+    reg_keys: HashSet<String>,
+    remote_drives: HashSet<char>,
     fonts: HashSet<String>,
     env: HashMap<String, String>,
     folders: HashMap<String, String>,
@@ -222,8 +243,21 @@ impl FakeSystem {
     }
 
     pub fn with_reg(mut self, key: &str, value: &str, v: Value) -> Self {
+        self.reg_keys.insert(key.to_lowercase());
         self.regs
             .insert((key.to_lowercase(), value.to_lowercase()), v);
+        self
+    }
+
+    /// A key with no values.
+    pub fn with_reg_key(mut self, key: &str) -> Self {
+        self.reg_keys.insert(key.to_lowercase());
+        self
+    }
+
+    /// The drive is a mapped network share.
+    pub fn with_remote_drive(mut self, letter: char) -> Self {
+        self.remote_drives.insert(letter.to_ascii_uppercase());
         self
     }
 
@@ -286,6 +320,19 @@ impl System for FakeSystem {
         self.regs
             .get(&(key.to_lowercase(), value.to_lowercase()))
             .cloned()
+    }
+    fn reg_exists(&self, key: &str, value: Option<&str>) -> bool {
+        self.record("reg_exists", &format!("{key}|{}", value.unwrap_or("(key)")));
+        match value {
+            Some(v) => self
+                .regs
+                .contains_key(&(key.to_lowercase(), v.to_lowercase())),
+            None => self.reg_keys.contains(&key.to_lowercase()),
+        }
+    }
+    fn is_remote(&self, p: &str) -> bool {
+        let drive = p.chars().next().map(|c| c.to_ascii_uppercase());
+        is_network_path(p) || drive.is_some_and(|d| self.remote_drives.contains(&d))
     }
     fn font_exists(&self, family: &str) -> bool {
         self.record("font_exists", family);

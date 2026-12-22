@@ -91,13 +91,28 @@ impl Value {
             }
             Value::Str(s) | Value::Id(s) => s.clone(),
             Value::Color(c) => c.to_hex(),
-            Value::Array(items) => items
-                .iter()
-                .map(Value::to_text)
-                .collect::<Vec<_>>()
-                .join(", "),
+            Value::Array(_) => {
+                let mut out = String::new();
+                self.write_text(&mut out);
+                out
+            }
             Value::Glyph(c) => c.to_string(),
             Value::Icon(i) => i.name.clone(),
+        }
+    }
+
+    /// Appends [`Self::to_text`] to `out`; nested arrays are written once, not once per level.
+    fn write_text(&self, out: &mut String) {
+        match self {
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    item.write_text(out);
+                }
+            }
+            other => out.push_str(&other.to_text()),
         }
     }
 }

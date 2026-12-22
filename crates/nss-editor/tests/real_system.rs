@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use nss_editor::real_system::RealSystem;
+use nss_editor::real_system::{FoundPrograms, Place, RealSystem, find_program, place_of};
 use nss_eval::{System, Value};
 
 #[test]
@@ -118,4 +118,130 @@ fn which_refuses_paths_and_network_names() {
     ] {
         assert_eq!(sys.which(name), None, "{name}");
     }
+}
+
+#[test]
+fn mapped_drives_are_remote_without_a_query() {
+    // Z: is a mapped share, Q: is not there, everything else is a local disk.
+    let drive = |letter: u8| match letter {
+        b'Z' | b'z' => 4,
+        b'Q' => 1,
+        b'U' => 0,
+        _ => 3,
+    };
+    for (path, want) in [
+        (r"C:\x.ico", Place::Local),
+        (r"\\?\C:\x.ico", Place::Local),
+        (r"Z:\x.ico", Place::Remote),
+        (r"z:/x.ico", Place::Remote),
+        ("Z:x.ico", Place::Remote),
+        (r"\\?\Z:\x.ico", Place::Remote),
+        (r"U:\x.ico", Place::Remote),
+        (r"Q:\x.ico", Place::NoDrive),
+        (r"\\host\share\x.ico", Place::Remote),
+        (r"\\.\pipe\x", Place::Remote),
+        ("NUL", Place::Remote),
+        ("", Place::NoDrive),
+    ] {
+        assert_eq!(place_of(path, drive), want, "{path}");
+    }
+    // A relative path is on the current folder's drive.
+    assert_eq!(place_of(r"a\b.ico", |_| 4), Place::Remote);
+    assert_eq!(place_of(r"\b.ico", |_| 3), Place::Local);
+}
+
+/// Read only: keys and values every Windows has.
+#[test]
+fn registry_keys_and_values_of_any_type_exist() {
+    let sys = RealSystem;
+    let nt = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    // A key without a default value.
+    assert_eq!(sys.reg_get(nt, ""), None);
+    assert!(sys.reg_exists(nt, None));
+    assert!(sys.reg_exists(&nt.replace("HKLM", "hkey_local_machine"), None));
+    assert!(sys.reg_exists(&nt.replace("HKLM", "HKLM:"), None));
+    assert!(sys.reg_exists(nt, Some("CurrentBuildNumber")));
+    // REG_BINARY: it exists, and has no value `reg.get` can give.
+    assert!(sys.reg_exists(nt, Some("DigitalProductId")));
+    assert_eq!(sys.reg_get(nt, "DigitalProductId"), None);
+    // REG_QWORD.
+    match sys.reg_get(nt, "InstallTime") {
+        Some(Value::Number(n)) => assert!(n > 1e17, "{n}"),
+        other => panic!("unexpected {other:?}"),
+    }
+    // No hive is HKCU.
+    assert!(sys.reg_exists(r"Software\Microsoft", None));
+    for (key, value) in [
+        (r"HKLM\SOFTWARE\No Such Key", None),
+        ("HKLM", None),
+        ("", None),
+        (nt, Some("NoSuchValue")),
+    ] {
+        assert!(!sys.reg_exists(key, value), "{key} {value:?}");
+    }
+}
+
+#[test]
+fn programs_with_dots_in_the_name_get_an_extension() {
+    let td = tempfile::tempdir().unwrap();
+    let touch = |n: &str| std::fs::write(td.path().join(n), "").unwrap();
+    touch("nss-test3.11.exe");
+    touch("nss-plain");
+    let find = |n: &str| find_program(n, td.path().as_os_str(), ".COM;.EXE");
+    let hit = |n: &str| Some(td.path().join(n).to_string_lossy().to_string());
+    assert_eq!(find("nss-test3.11"), hit("nss-test3.11.EXE"));
+    assert_eq!(find("nss-test3.11.exe"), hit("nss-test3.11.exe"));
+    // Windows does not run a file without an extension.
+    assert_eq!(find("nss-plain"), None);
+}
+
+#[test]
+fn a_removed_program_is_not_remembered() {
+    let td = tempfile::tempdir().unwrap();
+    let exe = td.path().join("tool.exe");
+    std::fs::write(&exe, "").unwrap();
+    let path = exe.to_string_lossy().to_string();
+    let found = FoundPrograms::default();
+    assert_eq!(found.get("Tool", || Some(path.clone())), Some(path.clone()));
+    assert_eq!(found.get("tool", || panic!("it is known")), Some(path));
+    std::fs::remove_file(&exe).unwrap();
+    assert_eq!(found.get("tool", || None), None);
+}
+
+/// A 16 px icon with 24-bit colour: it has no alpha, so transparency is in its AND mask.
+#[test]
+fn an_icon_without_alpha_uses_its_mask() {
+    let (w, h) = (16usize, 16usize);
+    let mut image = Vec::new();
+    // BITMAPINFOHEADER; the height counts colour and mask.
+    for v in [
+        40u32,
+        w as u32,
+        2 * h as u32,
+        1 | 24 << 16,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        image.extend(v.to_le_bytes());
+    }
+    // Red (BGR), 48 bytes a row; then the mask, 4 bytes a row, left half transparent.
+    image.extend([0, 0, 255].repeat(w * h));
+    image.extend([0xFF, 0, 0, 0].repeat(h));
+    let mut ico = vec![0, 0, 1, 0, 1, 0, w as u8, h as u8, 0, 0, 1, 0, 24, 0];
+    ico.extend((image.len() as u32).to_le_bytes());
+    ico.extend(22u32.to_le_bytes());
+    ico.extend(image);
+    let td = tempfile::tempdir().unwrap();
+    let file = td.path().join("masked.ico");
+    std::fs::write(&file, ico).unwrap();
+
+    let bmp = nss_editor::winicon::extract(&file.to_string_lossy(), 0, 16).expect("an icon");
+    assert_eq!((bmp.width, bmp.height), (w, h));
+    let px = |x: usize| &bmp.rgba[(8 * w + x) * 4..][..4];
+    assert_eq!(px(2)[3], 0, "masked out");
+    assert_eq!(px(12), [255, 0, 0, 255]);
 }

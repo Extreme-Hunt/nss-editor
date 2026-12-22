@@ -168,3 +168,43 @@ fn font_family_retry_is_capped() {
     // Another family has its own tries.
     assert!(nss_editor::fonts::font_retry(&ctx, "Other"));
 }
+
+#[test]
+fn saving_a_scenario_keeps_those_added_since_the_project_opened() {
+    let (_td, ws) = open("item(title='a')");
+    let mut p = PreviewState::new(Some(ws.root()));
+    p.save_as(ws.root(), "one").unwrap();
+    let file = ws.root().join(".nss-editor/scenarios.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}\n[[scenario]]\nname = 'ByHand'\n")).unwrap();
+    p.save_as(ws.root(), "two").unwrap();
+    assert!(p.select_scenario_named("ByHand"));
+    let again = PreviewState::new(Some(ws.root()));
+    let names: Vec<&str> = again.scenarios[5..].iter().map(|s| &*s.name).collect();
+    assert_eq!(names, ["one", "ByHand", "two"]);
+}
+
+#[test]
+fn app_dir_is_the_detected_install() {
+    let (_td, ws) = open("item(title=app.dir)");
+    let mut p = PreviewState::new(Some(ws.root()));
+    let dir = std::path::Path::new(r"D:\Tools\Shell");
+    p.set_install_dir(Some(dir));
+    p.rebuild(&ws, &FakeSystem::new());
+    assert_eq!(user_titles(&p), [r"D:\Tools\Shell"]);
+    // The same install again is no reason to build; another one is.
+    p.set_install_dir(Some(dir));
+    assert!(!p.needs_rebuild(&ws));
+    p.set_install_dir(None);
+    assert!(p.needs_rebuild(&ws));
+    p.rebuild(&ws, &FakeSystem::new());
+    assert_eq!(user_titles(&p), [r"C:\Program Files\Nilesoft Shell"]);
+
+    // A folder the scenario sets itself stays.
+    let mut sc = p.scenario().clone();
+    sc.install_dir = r"E:\Own".into();
+    p.edit_scenario(sc);
+    p.set_install_dir(Some(dir));
+    p.rebuild(&ws, &FakeSystem::new());
+    assert_eq!(user_titles(&p), [r"E:\Own"]);
+}

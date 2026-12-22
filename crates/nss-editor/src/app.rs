@@ -655,6 +655,8 @@ impl App {
             return;
         }
         let Some(ws) = self.ws.as_ref() else { return };
+        self.preview
+            .set_install_dir(self.install.as_ref().map(|i| i.dir.as_path()));
         if self.real_system {
             let wake = ctx.clone();
             FontIndex::warm_in_background(move || wake.request_repaint());

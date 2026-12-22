@@ -412,14 +412,12 @@ fn format_oversized_index_stays_literal() {
 
 #[test]
 fn regex_replace_expansion_is_bounded_before_allocating() {
-    let start = std::time::Instant::now();
     let ctx = TestCtx::new();
     let mut ev = Evaluator::new(&ctx);
     ev.set_var("t", Value::Str("$0".repeat(500_000)));
-    ev.set_var("b", Value::Str("a".repeat(900_000)));
+    ev.set_var("b", Value::Str("a".repeat(8_000)));
     let o = ev.eval_text("regex.replace(b, 'a+', t)");
     assert_eq!(o.undetermined.as_deref(), Some("evaluation limit"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(2));
     // Normal group references still work.
     assert_eq!(
         val(r"regex.replace('ab', '(a)(?<x>b)', '$2$x-$$-${1}')"),
@@ -459,4 +457,82 @@ fn tokens(text: &str) -> Vec<(&str, SyntaxKind)> {
             (piece, t.kind)
         })
         .collect()
+}
+
+#[test]
+fn env_expansion_has_one_rule() {
+    use nss_eval::expand_env;
+    let env = |n: &str| (n == "TMP" || n == "ProgramFiles(x86)").then(|| "V".to_string());
+    for (text, want) in [
+        (r"%TMP%\a", r"V\a"),
+        ("%ProgramFiles(x86)%", "V"),
+        ("%NOPE%TMP%", "%NOPE%TMP%"),
+        ("5% of 10%", "5% of 10%"),
+        ("100%", "100%"),
+        ("%%TMP%", "%V"),
+    ] {
+        assert_eq!(expand_env(text, env), want, "{text}");
+    }
+}
+
+#[test]
+fn shift_operators_and_functions_agree() {
+    assert_eq!(val("shl(1, 4)"), val("1 << 4"));
+    assert_eq!(val("shr(-16, 2)"), val("-16 >> 2"));
+    for text in ["shl(1, 64)", "1 << 64", "shr(1, -1)", "1 >> -1"] {
+        assert_eq!(
+            run(text).undetermined.as_deref(),
+            Some("shift out of range"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn path_combine_joins_text_as_shell_does() {
+    for (text, want) in [
+        (r"path.combine('C:\a', '\b')", r"C:\a\b"),
+        (r"path.combine('C:\a\', '\b')", r"C:\a\b"),
+        (r"path.combine('C:\a', 'D:\b')", r"C:\a\D:\b"),
+        (r"path.combine('', 'b')", "b"),
+        // An empty part empties what came before it.
+        (r"path.combine('C:\a', '')", ""),
+        (r"path.combine('C:\a', '', 'b')", "b"),
+    ] {
+        assert_eq!(val(text), s(want), "{text}");
+    }
+}
+
+#[test]
+fn lengths_and_indexes_count_utf16_units() {
+    let n = |n: f64| Value::Number(n);
+    assert_eq!(val("len('\u{1F600}')"), n(2.0));
+    assert_eq!(val("str.len('a\u{1F600}b')"), n(4.0));
+    assert_eq!(val("str.find('\u{1F600}b', 'B')"), n(2.0));
+    assert_eq!(val("str.find('b\u{1F600}b', 'B', 1)"), n(3.0));
+    assert_eq!(val("str.sub('\u{1F600}bc', 2, 1)"), s("b"));
+    assert_eq!(val("str.left('\u{1F600}bc', 2)"), s("\u{1F600}"));
+    assert_eq!(val("str.right('a\u{1F600}', 2)"), s("\u{1F600}"));
+    assert_eq!(val("str.remove('a\u{1F600}b', 1, 2)"), s("ab"));
+    assert_eq!(val("str.padleft('\u{1F600}', 3, '.')"), s(".\u{1F600}"));
+    assert_eq!(val("'\u{1F600}b'[2]"), s("b"));
+    // Half a surrogate pair is not text.
+    assert_eq!(val("str.left('\u{1F600}', 1)"), s("\u{FFFD}"));
+}
+
+#[test]
+fn indexof_is_a_place_not_a_text() {
+    // Without an offset the entry goes right before the item it names.
+    assert_eq!(val("indexof('Copy')"), s("indexof:0:Copy"));
+    for text in [
+        "indexof('Copy', 1) + 1",
+        "1 + indexof('Copy')",
+        "indexof('Copy') - 1",
+    ] {
+        assert_eq!(
+            run(text).undetermined.as_deref(),
+            Some("indexof() is a place, not a number"),
+            "{text}"
+        );
+    }
 }

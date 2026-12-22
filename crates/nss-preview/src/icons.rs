@@ -1,7 +1,7 @@
 //! What an item's icon is. Layout carries it on each row, [`icon_source`] maps an evaluated `image`
 //! value to an [`IconSource`], and painting is the panel's job.
 
-use nss_eval::{Rgba, System, Value, is_network_path};
+use nss_eval::{Rgba, System, Value, expand_env, is_network_path};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IconSource {
@@ -159,7 +159,7 @@ pub(crate) fn icon_file(path: &str, system: &dyn System) -> Option<String> {
 /// (`"x y.exe" -a`) is unquoted, an absolute path is used as is, and a bare name is looked up with
 /// [`System::which`]. URIs, relative paths, shortcuts and anything not found give `None`.
 pub(crate) fn command_exe(cmd: &str, system: &dyn System) -> Option<String> {
-    let expanded = expand_env(cmd, system);
+    let expanded = expand_env(cmd, |name| system.env(name));
     let t = expanded.trim();
     let program = match t.strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or_default(),
@@ -178,35 +178,6 @@ pub(crate) fn command_exe(cmd: &str, system: &dyn System) -> Option<String> {
     } else {
         icon_file(&system.which(program)?, system)
     }
-}
-
-/// `text` with each `%NAME%` replaced by the variable through [`System::env`]; unknown names
-/// and a lone `%` are kept as written.
-fn expand_env(text: &str, system: &dyn System) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('%') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        match after.find('%') {
-            Some(end) if end > 0 => match system.env(&after[..end]) {
-                Some(v) => {
-                    out.push_str(&v);
-                    rest = &after[end + 1..];
-                }
-                None => {
-                    out.push('%');
-                    rest = after;
-                }
-            },
-            _ => {
-                out.push('%');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
 }
 
 fn clip(s: &str) -> String {

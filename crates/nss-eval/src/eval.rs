@@ -11,10 +11,23 @@ pub const MAX_STEPS: u32 = 100_000;
 pub const TIME_LIMIT: Duration = Duration::from_millis(50);
 pub const MAX_DEPTH: u32 = 128;
 pub(crate) const MAX_STRING_BYTES: usize = 1 << 20;
-/// Per-evaluation budget of value units created or cloned (see `cost`).
-const MAX_UNITS: u64 = 1_000_000;
+/// Bytes of values one evaluation may build, clone or search through (see `cost`). It bounds the
+/// work of a single built-in as well as the memory held while it runs.
+const MAX_BYTES: u64 = 32 << 20;
+/// Bytes of values that may live in variables, which outlast the evaluation that set them.
+const MAX_VAR_BYTES: u64 = 4 << 20;
+/// Bytes of the value an evaluation may give its caller.
+const MAX_RESULT_BYTES: u64 = 2 << 20;
+/// How deep arrays (and icon arguments) may nest: `cost`, `to_text` and dropping recurse.
+const MAX_NESTING: usize = 64;
+/// The longest text `eval()` parses: parsing cannot be interrupted.
+const MAX_EVAL_TEXT: usize = 64 << 10;
+/// The deadline is also checked after this many charged bytes.
+const DEADLINE_BYTES: u64 = 64 << 10;
 /// The deadline is checked every this many steps.
 const DEADLINE_STRIDE: u32 = 64;
+/// Starts the text `indexof` gives: `indexof:<offset>:<title>`. Only `pos` can use it.
+pub(crate) const INDEXOF_TAG: &str = "indexof:";
 const LIMIT_REASON: &str = "evaluation limit";
 const BUDGET_REASON: &str = "preview time budget";
 
@@ -46,22 +59,33 @@ pub trait Context {
 
 pub struct Evaluator<'c> {
     ctx: &'c dyn Context,
-    vars: HashMap<String, Value>,
+    vars: HashMap<String, Var>,
+    /// The bytes all of `vars` hold.
+    var_bytes: u64,
+    /// The time source; tests replace it.
+    clock: &'c dyn Fn() -> Instant,
     steps: u32,
     depth: u32,
     deadline: Instant,
     /// A deadline shared by every evaluation (see [`Evaluator::set_overall_deadline`]).
     overall: Option<Instant>,
     side_effect: bool,
-    /// Value units still available to this evaluation.
+    /// Bytes still available to this evaluation, and those charged since the last deadline check.
     budget: u64,
+    unchecked: u64,
     /// True while an outermost `eval` is running; re-entrant calls keep its caps.
     running: bool,
-    /// Assignment counter, and the counter value at each variable's latest assignment.
+    /// Assignment counter.
     generation: u64,
-    var_gen: HashMap<String, u64>,
     /// State of the deterministic `random` generator (see `builtins::random`).
     rng: u64,
+}
+
+struct Var {
+    value: Value,
+    bytes: u64,
+    /// The assignment counter at its latest assignment.
+    generation: u64,
 }
 
 const CONSTANT_WORDS: &[&str] = &[
@@ -88,6 +112,54 @@ const CONSTANT_WORDS: &[&str] = &[
     "maximized",
     "static",
     "label",
+];
+
+/// Shell's namespaces and other names a variable cannot be read by without `$`: `$path = 1` is
+/// `$path`, as a bare `path` is the namespace.
+const NAMESPACES: &[&str] = &[
+    "app",
+    "appx",
+    "clipboard",
+    "cmd",
+    "color",
+    "command",
+    "effect",
+    "font",
+    "icon",
+    "id",
+    "image",
+    "img",
+    "ini",
+    "input",
+    "io",
+    "key",
+    "keys",
+    "loc",
+    "mode",
+    "msg",
+    "package",
+    "path",
+    "pos",
+    "process",
+    "reg",
+    "regex",
+    "sel",
+    "sep",
+    "str",
+    "svg",
+    "sys",
+    "system",
+    "theme",
+    "this",
+    "tip",
+    "title",
+    "type",
+    "user",
+    "uwp",
+    "view",
+    "vis",
+    "window",
+    "wnd",
 ];
 
 fn constant(word: &str) -> Option<Value> {
@@ -151,14 +223,33 @@ fn assign_target(node: &SyntaxNode) -> Option<String> {
     (parts.len() == 1).then(|| parts.remove(0))
 }
 
-/// What cloning or building a value costs against the budget: one unit per value node (arrays
-/// recursively) plus one per KiB of string.
+/// What cloning or building a value costs against the budget, in bytes: every value node (those
+/// inside arrays too) and the text of strings.
 pub(crate) fn cost(v: &Value) -> u64 {
-    match v {
-        Value::Array(items) => 1 + items.iter().map(cost).sum::<u64>(),
-        Value::Str(s) | Value::Id(s) => 1 + s.len() as u64 / 1024,
-        _ => 1,
+    let inner = match v {
+        Value::Array(items) => items.iter().map(cost).sum(),
+        Value::Icon(i) => i.name.len() as u64 + i.args.iter().map(cost).sum::<u64>(),
+        Value::Str(s) | Value::Id(s) => s.len() as u64,
+        _ => 0,
+    };
+    size_of::<Value>() as u64 + inner
+}
+
+fn nesting(v: &Value) -> usize {
+    let items = match v {
+        Value::Array(items) => items,
+        Value::Icon(i) => &i.args,
+        _ => return 0,
+    };
+    1 + items.iter().map(nesting).max().unwrap_or(0)
+}
+
+/// `v`, unless it nests deeper than [`MAX_NESTING`].
+fn shallow(v: Value) -> Result<Value, EvalError> {
+    if nesting(&v) > MAX_NESTING {
+        return Err(EvalError::Limit);
     }
+    Ok(v)
 }
 
 fn to_int(n: f64) -> i64 {
@@ -170,15 +261,17 @@ impl<'c> Evaluator<'c> {
         Evaluator {
             ctx,
             vars: HashMap::new(),
+            var_bytes: 0,
+            clock: &Instant::now,
             steps: 0,
             depth: 0,
             deadline: Instant::now() + TIME_LIMIT,
             overall: None,
             side_effect: false,
-            budget: MAX_UNITS,
+            budget: MAX_BYTES,
+            unchecked: 0,
             running: false,
             generation: 0,
-            var_gen: HashMap::new(),
             rng: 0,
         }
     }
@@ -191,30 +284,60 @@ impl<'c> Evaluator<'c> {
         &mut self.rng
     }
 
+    /// Replaces the time source of the caps, so a test does not depend on the machine's speed.
+    pub fn set_clock(&mut self, clock: &'c dyn Fn() -> Instant) {
+        self.clock = clock;
+    }
+
+    /// Sets a variable. A value over the caps (nesting, or the bytes all variables may hold) is
+    /// not kept: the variable is then unknown.
     pub fn set_var(&mut self, name: &str, v: Value) {
-        self.store_var(name.to_lowercase(), v);
+        if self.store_var(name.to_lowercase(), v).is_err() {
+            self.unset_var(name);
+        }
     }
 
     /// Forgets a variable, so a scoped `$var` can be dropped when its menu ends.
     pub fn unset_var(&mut self, name: &str) {
-        let name = name.to_lowercase();
-        self.vars.remove(&name);
-        self.var_gen.remove(&name);
+        if let Some(old) = self.vars.remove(&name.to_lowercase()) {
+            self.var_bytes -= old.bytes;
+        }
     }
 
-    fn store_var(&mut self, name: String, v: Value) {
+    fn store_var(&mut self, name: String, v: Value) -> Result<(), EvalError> {
+        let value = shallow(v)?;
+        let bytes = name.len() as u64 + cost(&value);
+        let old = self.vars.get(&name).map_or(0, |v| v.bytes);
+        let total = self.var_bytes - old + bytes;
+        if total > MAX_VAR_BYTES {
+            return Err(EvalError::Limit);
+        }
+        self.var_bytes = total;
         self.generation += 1;
-        self.var_gen.insert(name.clone(), self.generation);
-        self.vars.insert(name, v);
-    }
-
-    pub(crate) fn charge(&mut self, units: u64) -> Result<(), EvalError> {
-        self.budget = self.budget.checked_sub(units).ok_or(EvalError::Limit)?;
+        let generation = self.generation;
+        self.vars.insert(
+            name,
+            Var {
+                value,
+                bytes,
+                generation,
+            },
+        );
         Ok(())
     }
 
-    fn check_deadline(&self) -> Result<(), EvalError> {
-        if Instant::now() >= self.deadline {
+    pub(crate) fn charge(&mut self, bytes: u64) -> Result<(), EvalError> {
+        self.budget = self.budget.checked_sub(bytes).ok_or(EvalError::Limit)?;
+        self.unchecked += bytes;
+        if self.unchecked >= DEADLINE_BYTES {
+            self.unchecked = 0;
+            self.check_deadline()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_deadline(&self) -> Result<(), EvalError> {
+        if (self.clock)() >= self.deadline {
             return Err(EvalError::Limit);
         }
         Ok(())
@@ -228,11 +351,11 @@ impl<'c> Evaluator<'c> {
     }
 
     fn budget_spent(&self) -> bool {
-        self.overall.is_some_and(|at| Instant::now() >= at)
+        self.overall.is_some_and(|at| (self.clock)() >= at)
     }
 
     pub fn var(&self, name: &str) -> Option<&Value> {
-        self.vars.get(&name.to_lowercase())
+        self.vars.get(&name.to_lowercase()).map(|v| &v.value)
     }
 
     pub fn mark_side_effect(&mut self) {
@@ -254,10 +377,11 @@ impl<'c> Evaluator<'c> {
             self.running = true;
             self.steps = 0;
             self.depth = 0;
-            let own = Instant::now() + TIME_LIMIT;
+            let own = (self.clock)() + TIME_LIMIT;
             self.deadline = self.overall.map_or(own, |at| at.min(own));
             self.side_effect = false;
-            self.budget = MAX_UNITS;
+            self.budget = MAX_BYTES;
+            self.unchecked = 0;
         }
         let target = if node.kind() == SyntaxKind::ROOT {
             node.first_child()
@@ -269,6 +393,7 @@ impl<'c> Evaluator<'c> {
             None => Ok(Value::Null),
         };
         let (value, undetermined) = match result {
+            Ok(v) if cost(&v) > MAX_RESULT_BYTES => (Value::Null, Some(LIMIT_REASON.to_string())),
             Ok(v) => (v, None),
             Err(EvalError::Undetermined(r)) => (Value::Null, Some(r)),
             Err(EvalError::Limit) if self.budget_spent() => {
@@ -302,7 +427,7 @@ impl<'c> Evaluator<'c> {
     fn tick(&mut self) -> Result<(), EvalError> {
         self.steps += 1;
         if self.steps > MAX_STEPS
-            || (self.steps.is_multiple_of(DEADLINE_STRIDE) && Instant::now() >= self.deadline)
+            || (self.steps.is_multiple_of(DEADLINE_STRIDE) && (self.clock)() >= self.deadline)
         {
             return Err(EvalError::Limit);
         }
@@ -336,7 +461,7 @@ impl<'c> Evaluator<'c> {
                     .iter()
                     .map(|c| self.value(c))
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(Value::Array(items))
+                shallow(Value::Array(items))
             }
             SyntaxKind::PREFIX_EXPR => self.prefix_expr(node),
             SyntaxKind::BIN_EXPR => self.bin_expr(node),
@@ -350,6 +475,7 @@ impl<'c> Evaluator<'c> {
     // ---- literals and names -------------------------------------------------------------
 
     fn literal(&mut self, node: &SyntaxNode) -> Result<Value, EvalError> {
+        self.charge(u32::from(node.text_range().len()).into())?;
         // A plain `'…'` or backtick string with a `%NAME%` in it still expands the variable.
         if let Some(t) = tokens(node).next()
             && matches!(t.kind(), SyntaxKind::SQ_STRING | SyntaxKind::BT_STRING)
@@ -375,9 +501,8 @@ impl<'c> Evaluator<'c> {
         let Some(v) = self.vars.get(name) else {
             return undetermined(format!("unknown: {name}"));
         };
-        let units = cost(v);
-        let v = v.clone();
-        self.charge(units)?;
+        let (bytes, v) = (v.bytes, v.value.clone());
+        self.charge(bytes)?;
         Ok(v)
     }
 
@@ -393,11 +518,15 @@ impl<'c> Evaluator<'c> {
             if let Some(c) = constant(first) {
                 return Ok(c);
             }
-            if self.vars.contains_key(first) {
-                return self.read_var(first);
-            }
             let ctx = self.ctx;
-            return ctx.member(self, &parts);
+            return match ctx.member(self, &parts) {
+                Err(EvalError::Undetermined(_))
+                    if self.vars.contains_key(first) && !NAMESPACES.contains(&first.as_str()) =>
+                {
+                    self.read_var(first)
+                }
+                other => other,
+            };
         }
         if first == "var" {
             return self.var_chain(&parts, 1, None);
@@ -460,8 +589,11 @@ impl<'c> Evaluator<'c> {
                 if parts.len() > 1 && parts[0] == "var" {
                     return self.var_chain(&parts, 1, Some(&args));
                 }
+                // Built-ins are linear in their arguments unless they charge more themselves.
+                self.charge(args.iter().map(cost).sum())?;
                 let ctx = self.ctx;
                 match ctx.call(self, &parts, &args) {
+                    Ok(v) => shallow(v),
                     Err(EvalError::Undetermined(_))
                         if parts.len() > 1 && self.vars.contains_key(&parts[0]) =>
                     {
@@ -515,14 +647,16 @@ impl<'c> Evaluator<'c> {
             .and_then(|lhs| assign_target(&lhs));
         let mut last = Value::Null;
         while self.value(cond)?.truthy() {
-            let before = counter.as_ref().and_then(|c| self.var_gen.get(c)).copied();
+            let before = counter
+                .as_ref()
+                .and_then(|c| self.vars.get(c))
+                .map(|v| v.generation);
             last = self.value(body)?;
-            if let Some(c) = &counter
-                && self.var_gen.get(c).copied() == before
-                && let Some(Value::Number(n)) = self.vars.get(c)
+            if let Some(v) = counter.as_ref().and_then(|c| self.vars.get_mut(c))
+                && Some(v.generation) == before
+                && let Value::Number(n) = &mut v.value
             {
-                let next = Value::Number(n + 1.0);
-                self.vars.insert(c.clone(), next);
+                *n += 1.0;
             }
         }
         Ok(last)
@@ -543,7 +677,7 @@ impl<'c> Evaluator<'c> {
         };
         let mut last = Value::Null;
         for item in items {
-            self.store_var(name.clone(), item);
+            self.store_var(name.clone(), item)?;
             last = self.value(body)?;
         }
         Ok(last)
@@ -570,7 +704,10 @@ impl<'c> Evaluator<'c> {
             return undetermined("syntax");
         };
         let text = self.value(arg)?.to_text();
-        self.charge(text.len() as u64 / 1024)?;
+        if text.len() > MAX_EVAL_TEXT {
+            return Err(EvalError::Limit);
+        }
+        self.charge(text.len() as u64)?;
         let (root, errors) = parse_expression(&text);
         self.check_deadline()?;
         if !errors.is_empty() {
@@ -611,9 +748,10 @@ impl<'c> Evaluator<'c> {
                 self.charge(cost(&item))?;
                 Ok(item)
             }
-            Value::Str(s) => Ok(at
-                .and_then(|i| s.chars().nth(i))
-                .map_or(Value::Null, |c| Value::Str(c.to_string()))),
+            Value::Str(s) => Ok(match at.map(|i| utf16_sub(&s, i, 1)) {
+                Some(c) if !c.is_empty() => Value::Str(c),
+                _ => Value::Null,
+            }),
             _ => undetermined("cannot index"),
         }
     }
@@ -655,7 +793,9 @@ impl<'c> Evaluator<'c> {
             }
             _ => {
                 let r = self.value(rhs)?;
-                binary(op.kind(), &l, &r)
+                let v = binary(op.kind(), &l, &r)?;
+                self.charge(cost(&v))?;
+                Ok(v)
             }
         }
     }
@@ -691,7 +831,7 @@ impl<'c> Evaluator<'c> {
             _ => return undetermined("syntax"),
         };
         self.charge(cost(&new))?;
-        self.store_var(name.clone(), new.clone());
+        self.store_var(name.clone(), new.clone())?;
         Ok(new)
     }
 
@@ -749,9 +889,21 @@ fn member_name(node: &SyntaxNode) -> Option<String> {
         .map(|t| t.text().to_lowercase())
 }
 
+/// Shell's strings are UTF-16: every length and index counts its units.
+pub(crate) fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// `len` units of `s` from `start`; half of a surrogate pair becomes U+FFFD.
+pub(crate) fn utf16_sub(s: &str, start: usize, len: usize) -> String {
+    char::decode_utf16(s.encode_utf16().skip(start).take(len))
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
 fn member_length(v: &Value) -> Result<f64, EvalError> {
     match v {
-        Value::Str(s) => Ok(s.chars().count() as f64),
+        Value::Str(s) => Ok(utf16_len(s) as f64),
         Value::Array(a) => Ok(a.len() as f64),
         Value::Null => Ok(0.0),
         _ => undetermined("length of non-string"),
@@ -828,7 +980,11 @@ pub(crate) fn values_equal(a: &Value, b: &Value) -> bool {
 /// The non-short-circuit binary operators.
 fn binary(op: SyntaxKind, l: &Value, r: &Value) -> Result<Value, EvalError> {
     use SyntaxKind as K;
+    let is_place = |v: &Value| matches!(v, Value::Str(s) if s.starts_with(INDEXOF_TAG));
     match op {
+        K::PLUS | K::MINUS if is_place(l) || is_place(r) => {
+            undetermined("indexof() is a place, not a number")
+        }
         K::PLUS if matches!(l, Value::Str(_)) || matches!(r, Value::Str(_)) => {
             let (a, b) = (l.to_text(), r.to_text());
             if a.len() + b.len() > MAX_STRING_BYTES {
@@ -847,21 +1003,24 @@ fn binary(op: SyntaxKind, l: &Value, r: &Value) -> Result<Value, EvalError> {
     }
 }
 
+/// `<<`, `>>`, `shl()` and `shr()`, on the whole parts of the operands.
+pub(crate) fn shift(a: f64, b: f64, left: bool) -> Result<Value, EvalError> {
+    let x = to_int(a);
+    let shifted = u32::try_from(to_int(b)).ok().and_then(|by| {
+        if left {
+            x.checked_shl(by)
+        } else {
+            x.checked_shr(by)
+        }
+    });
+    shifted
+        .map(|v| Value::Number(v as f64))
+        .ok_or(EvalError::Undetermined("shift out of range".into()))
+}
+
 fn numeric(op: SyntaxKind, a: f64, b: f64) -> Result<Value, EvalError> {
     use SyntaxKind as K;
     let (x, y) = (to_int(a), to_int(b));
-    let shift = |left: bool| {
-        let by = u32::try_from(y).ok();
-        let r = by.and_then(|s| {
-            if left {
-                x.checked_shl(s)
-            } else {
-                x.checked_shr(s)
-            }
-        });
-        r.map(|v| Value::Number(v as f64))
-            .ok_or(EvalError::Undetermined("shift out of range".into()))
-    };
     match op {
         K::PLUS => Ok(Value::Number(a + b)),
         K::MINUS => Ok(Value::Number(a - b)),
@@ -876,8 +1035,8 @@ fn numeric(op: SyntaxKind, a: f64, b: f64) -> Result<Value, EvalError> {
         K::AMP => Ok(Value::Number((x & y) as f64)),
         K::PIPE => Ok(Value::Number((x | y) as f64)),
         K::CARET => Ok(Value::Number((x ^ y) as f64)),
-        K::SHL => shift(true),
-        K::SHR => shift(false),
+        K::SHL => shift(a, b, true),
+        K::SHR => shift(a, b, false),
         _ => undetermined("syntax"),
     }
 }

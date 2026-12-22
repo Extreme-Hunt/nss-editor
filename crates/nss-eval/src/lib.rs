@@ -14,7 +14,10 @@ pub use builtins::{call_builtin, css_color_names};
 pub use ctx::{ScenarioCtx, ThisItem};
 pub use eval::{Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIME_LIMIT};
 pub use ids::{IdInfo, all_ids, id_info};
-pub use scenario::{BackOf, DriveKind, Keys, Scenario, Target, builtin_scenarios};
-pub use store::{load_scenarios, same_scenario_name, save_scenarios};
+pub use interp::expand_env;
+pub use scenario::{
+    BackOf, DEFAULT_INSTALL_DIR, DriveKind, Keys, Scenario, Target, builtin_scenarios,
+};
+pub use store::{load_scenarios, same_scenario_name, save_scenario};
 pub use system::{FakeSystem, MemoSystem, NoSystem, System, is_network_path};
 pub use value::{IconRef, Rgba, Value};
