@@ -110,7 +110,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         right_clicked(app, &path);
     }
     if let Some((sel, action)) = out.action {
-        app.run_row_action(sel, action, true);
+        app.run_row_action(&ctx, sel, action, true);
     }
     if let Some(dragged) = out.drag_started {
         app.start_drag(&ctx, dragged, true);
@@ -239,6 +239,7 @@ fn clicked(app: &mut App, path: &NodePath) {
         }
         None => {
             let id = node.sys_id.clone().unwrap_or_else(|| node.title.clone());
+            app.windows_item = Some(id.clone());
             app.status_note = Some(format!("system item: {id}"));
         }
     }

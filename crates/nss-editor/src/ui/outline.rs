@@ -213,7 +213,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         app.select_row_for_menu(sel, false);
     }
     if let Some((sel, action)) = action {
-        app.run_row_action(sel, action, false);
+        app.run_row_action(ui.ctx(), sel, action, false);
     }
     if let Some(kind) = add {
         app.add_entry(kind);

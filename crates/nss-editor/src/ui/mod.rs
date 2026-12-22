@@ -29,6 +29,7 @@ use eframe::egui::{self, Key, Modifiers};
 use nss_model::templates::NewEntry;
 use nss_preview::DropTarget;
 
+use crate::app::clipboard::{EntryAction, EntryBlocks};
 use crate::app::{App, Pending, Placement, Selection};
 use crate::drop::{DragPayload, FILE_CHANGED};
 
@@ -36,6 +37,7 @@ use crate::drop::{DragPayload, FILE_CHANGED};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowAction {
     Add(NewEntry, Placement),
+    Entry(EntryAction),
     Delete,
 }
 
@@ -76,8 +78,38 @@ pub(crate) fn add_button(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// The right-click menu of a row that stands for an entry: Add after, Add inside (menus only)
-/// and Delete.
+/// The entry actions as menu entries; the one chosen. One that is not possible now is disabled,
+/// with the reason as its tooltip. `noun` follows the verbs where no row says what they act on.
+pub(crate) fn entry_action_buttons(
+    ui: &mut egui::Ui,
+    blocks: &EntryBlocks,
+    noun: &str,
+) -> Option<EntryAction> {
+    let mut chosen = None;
+    for (action, name, keys) in EntryAction::ALL {
+        let moves = matches!(action, EntryAction::MoveUp | EntryAction::MoveDown);
+        if action == EntryAction::MoveUp {
+            ui.separator();
+        }
+        let name = if moves {
+            name.to_string()
+        } else {
+            format!("{name}{noun}")
+        };
+        let why = blocks.why_not(action);
+        let button = egui::Button::new(name).shortcut_text(keys);
+        let response = ui
+            .add_enabled(why.is_none(), button)
+            .on_disabled_hover_text(why.unwrap_or_default());
+        if response.clicked() {
+            chosen = Some(action);
+        }
+    }
+    chosen
+}
+
+/// The right-click menu of a row that stands for an entry: Add after, Add inside (menus only),
+/// the entry actions and Delete.
 ///
 /// A right-click opens it, and so do Shift+F10 and the Menu key on the focused row: then its
 /// first entry has the focus, and the row gets it back afterwards.
@@ -138,7 +170,13 @@ fn row_menu_entries(ui: &mut egui::Ui, is_menu: bool, focus: bool) -> Option<Row
     {
         action = Some(RowAction::Add(kind, Placement::Inside));
     }
-    if ui.button("Delete").clicked() {
+    ui.separator();
+    if let Some(entry) = entry_action_buttons(ui, &EntryBlocks::shared(ui.ctx()), "") {
+        action = Some(RowAction::Entry(entry));
+    }
+    ui.separator();
+    let delete = egui::Button::new("Delete").shortcut_text("Del");
+    if ui.add(delete).clicked() {
         action = Some(RowAction::Delete);
     }
     action
@@ -181,7 +219,13 @@ impl App {
     /// Runs a row menu's `action` on the entry `sel` stands for: selects it first when it isn't
     /// the selection. A row that no longer matches the text (edited since the last refresh)
     /// does nothing: its range could point at another entry.
-    pub(crate) fn run_row_action(&mut self, sel: Selection, action: RowAction, preview: bool) {
+    pub(crate) fn run_row_action(
+        &mut self,
+        ctx: &egui::Context,
+        sel: Selection,
+        action: RowAction,
+        preview: bool,
+    ) {
         if !self.row_is_current(&sel.file, preview) {
             self.status_note = Some(FILE_CHANGED.into());
             return;
@@ -191,6 +235,7 @@ impl App {
         }
         match action {
             RowAction::Add(kind, placement) => self.add_entry_at(kind, placement),
+            RowAction::Entry(action) => self.run_entry_action(ctx, action),
             RowAction::Delete => self.delete_selected(),
         }
     }

@@ -8,7 +8,7 @@ use crate::app::App;
 use crate::config::{IndentSetting, PreviewPos};
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
-use crate::ui::{apply, install_folder, reload, switch_back};
+use crate::ui::{apply, entry_action_buttons, install_folder, reload, switch_back};
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("menu_bar").show(ui, |ui| {
@@ -162,6 +162,11 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
+    ui.separator();
+    let blocks = app.entry_blocks();
+    if let Some(action) = entry_action_buttons(ui, &blocks, " entry") {
+        app.run_entry_action(ui.ctx(), action);
+    }
     ui.separator();
     let has_entry = app.current_entry().is_some();
     let delete = egui::Button::new("Delete entry").shortcut_text("Del");

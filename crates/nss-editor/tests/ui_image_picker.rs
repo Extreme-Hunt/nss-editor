@@ -476,3 +476,19 @@ fn focus_returns_after_the_picker() {
     assert!(harness.query_by_label("Image picker").is_none());
     assert_eq!(harness.ctx.memory(|m| m.focused()), button);
 }
+
+/// Behind the picker, the keys that duplicate, move, cut and paste entries do nothing to them.
+#[test]
+fn entry_keys_do_nothing_behind_the_picker() {
+    let (td, mut harness) = fixture();
+    file_scenario(&mut harness);
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    let before = active_text(&harness);
+    open_picker(&mut harness, "image");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    harness.event(eframe::egui::Event::Cut);
+    harness.event(eframe::egui::Event::Paste("separator".into()));
+    harness.run();
+    assert_eq!(active_text(&harness), before);
+}
