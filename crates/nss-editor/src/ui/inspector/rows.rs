@@ -11,6 +11,7 @@ use eframe::egui::{
     TextWrapMode, UiBuilder, WidgetText, vec2,
 };
 use nss_model::form::{FieldState, Literal, Widget};
+use nss_preview::FieldValue;
 
 use super::fields::{Mode, Shown, shown_text, value_id};
 use super::widgets::Numbers;
@@ -56,6 +57,26 @@ pub(super) struct Switch {
 }
 
 impl Row<'_> {
+    /// Whether `shown` says no more than the value's editor does. Text can hold expressions
+    /// (`'@sel.name'`), and then it differs. A colour's code is only in `shown`.
+    fn repeats(&self, shown: &Shown) -> bool {
+        let (Mode::Value, FieldState::Literal(literal)) = (self.mode, self.state) else {
+            return false;
+        };
+        let text = match shown {
+            Shown::Value(FieldValue::Text(t)) => t,
+            Shown::Pending => return !matches!(literal, Literal::Color(_)),
+            _ => return false,
+        };
+        match literal {
+            Literal::Text(s) => s == text,
+            Literal::Choice(s, _) | Literal::Default(s) => s.eq_ignore_ascii_case(text),
+            Literal::Number(n) => text.parse() == Ok(*n),
+            Literal::Glyph(c) => text.chars().eq([*c]),
+            _ => false,
+        }
+    }
+
     /// Draws the row; `editor` draws the value's editor (or a block, which has no controls).
     pub(super) fn show(
         &self,
@@ -64,6 +85,7 @@ impl Row<'_> {
         shown: Option<Shown>,
         editor: impl FnOnce(&mut App, &mut egui::Ui),
     ) -> Option<Switch> {
+        let shown = shown.filter(|s| !self.repeats(s));
         let has_tail = self.mode != Mode::Block;
         let gap = ui.spacing().item_spacing.x;
         let full = ui.available_width();

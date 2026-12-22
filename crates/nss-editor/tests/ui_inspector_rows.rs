@@ -6,7 +6,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::*;
-use eframe::egui::accesskit::Toggled;
+use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{Key, Modifiers, pos2, vec2};
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -469,4 +469,18 @@ fn rows_fit_the_narrowest_panel() {
     f.h.run();
     settle(&mut f.h);
     check(&f);
+}
+
+#[test]
+fn a_value_is_shown_only_when_the_editor_does_not_say_it() {
+    let shown = |text: &str, value: &str| {
+        let mut f = item(text, "item");
+        settle(&mut f.h);
+        let row = f.h.get_by_label("Inspector").get_by_label("title");
+        row.query_all_by_role(Role::Label)
+            .any(|n| n.accesskit_node().value().as_deref() == Some(value))
+    };
+    assert!(!shown("item(title='Open here')\n", "Open here"));
+    assert!(shown("item(title='Open @(1+2)')\n", "Open 3"));
+    assert!(shown("item(title='a'+'b')\n", "ab"));
 }
