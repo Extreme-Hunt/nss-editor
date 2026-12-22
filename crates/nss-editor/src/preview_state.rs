@@ -15,8 +15,8 @@ use nss_syntax::SyntaxNode;
 
 use crate::app::Selection;
 use crate::preview_cache::{
-    BuildKeys, BuildMarks, BuildView, ExplainCache, PreviewCache, SectionKeys, chain_to,
-    find_source, mark_key, node_at,
+    BuildKeys, BuildMarks, BuildView, ExplainCache, FontsPending, PreviewCache, SectionKeys,
+    chain_to, find_source, mark_key, node_at,
 };
 use crate::workspace::Workspace;
 
@@ -204,6 +204,26 @@ impl PreviewState {
         };
         let (build, cache) = self.build_and_cache();
         cache.icon(build.as_ref(), system, key, &source, decl)
+    }
+
+    /// Runs `f` in the environment the current tree was built in.
+    pub(crate) fn with_env<R>(&self, system: &dyn System, f: impl FnOnce(&PreviewEnv) -> R) -> R {
+        const NO_COLOR: nss_eval::Rgba = nss_eval::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        };
+        let pending = FontsPending(system);
+        let system: &dyn System = if self.provisional { &pending } else { system };
+        let theme = self.theme.as_ref();
+        f(&PreviewEnv {
+            scenario: self.scenario(),
+            system,
+            theme_dark: theme.is_some_and(|t| t.dark),
+            // Without a theme there is no tree either, and nothing is evaluated.
+            image_colors: theme.map_or([NO_COLOR; 3], |t| t.image_colors),
+        })
     }
 
     /// The build to evaluate against (none without a tree or theme), and the cache to fill.

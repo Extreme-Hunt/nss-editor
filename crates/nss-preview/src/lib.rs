@@ -2,6 +2,8 @@
 //! `modify`/`remove`/`item` blocks apply, and the pipeline that builds the menu tree.
 
 mod drop;
+mod drop_check;
+mod drop_edits;
 mod icons;
 mod key_values;
 mod layout;
@@ -11,7 +13,10 @@ mod system_items;
 mod theme;
 mod tree;
 
-pub use drop::{Dragged, DropPlan, DropTarget, Placement, describe, plan_drop};
+pub use drop::{
+    Dragged, DropPlan, DropTarget, Placement, RuleAt, RuleFilter, RuleItem, describe, plan_drop,
+};
+pub use drop_edits::{DropEdits, drop_edits, inserted_entry_start};
 pub use icons::{IconSource, icon_source, substitute_svg_colors};
 pub use key_values::{KeySource, KeyValue, key_values, target_file};
 pub use layout::{

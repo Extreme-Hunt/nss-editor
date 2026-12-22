@@ -165,15 +165,14 @@ fn first_child_row(harness: &H, menu: Rect) -> Rect {
         .expect("the submenu is open")
 }
 
-/// Drags the preview row `label` (in the root menu or the "More options" submenu) onto
-/// the top slot of the "More options" submenu.
-fn drag_to_top_of_show_more(harness: &mut H, label: &str) {
+/// Drags the preview row `label` (in the root menu) onto the top slot of the submenu `menu`.
+fn drag_to_top_of(harness: &mut H, menu: &str, label: &str) {
     harness
         .get_by_label("Preview")
-        .get_by_role_and_label(Role::MenuItem, "More options")
+        .get_by_role_and_label(Role::MenuItem, menu)
         .scroll_to_me();
     harness.run();
-    let smo = preview_row(harness, "More options");
+    let smo = preview_row(harness, menu);
     // Open the submenu, so its rows can be picked up too.
     pointer_to(harness, smo.center());
     let from = preview_row(harness, label);
@@ -186,17 +185,17 @@ fn drag_to_top_of_show_more(harness: &mut H, label: &str) {
 }
 
 #[test]
-fn preview_drag_into_show_more_options_sets_menu_pos() {
+fn preview_drag_into_a_windows_submenu_sets_menu_pos() {
     let (td, mut harness) = fixture_file();
     let terminal = td.path().join("imports").join("terminal.nss");
     let before = text(&harness, &terminal);
-    drag_to_top_of_show_more(&mut harness, "Terminal");
+    drag_to_top_of(&mut harness, "Open with", "Terminal");
     let after = text(&harness, &terminal);
     assert_eq!(
         after,
         before.replacen(
             "image=icon.run_with_powershell)",
-            "image=icon.run_with_powershell menu='More options' pos=top)",
+            "image=icon.run_with_powershell menu='Open with' pos=top)",
             1
         )
     );
@@ -212,9 +211,9 @@ fn preview_drag_system_item_adds_modify_rule() {
     let (td, mut harness) = fixture_file();
     let modify = td.path().join("imports").join("modify.nss");
     let before = text(&harness, &modify);
-    drag_to_top_of_show_more(&mut harness, "Send to");
+    drag_to_top_of(&mut harness, "More options", "Cut");
     let after = text(&harness, &modify);
-    let rule = "modify(find='\"send to\"' menu=\"More options\" pos=\"top\")";
+    let rule = "modify(where=this.id==id.cut menu=\"More options\" pos=0)";
     assert!(after.starts_with(&before), "only appended: {after:?}");
     assert!(after.ends_with(&format!("{rule}\n")), "{after:?}");
     assert_eq!(selected_text(&mut harness).as_deref(), Some(rule));

@@ -1561,7 +1561,9 @@ impl<'a> Builder<'a> {
             }
             b.kids = kids;
         }
-        match b.place.menu.take().filter(|m| !menu_path(m).is_empty()) {
+        // Shell doesn't move separators.
+        let dest = b.place.menu.take();
+        match dest.filter(|m| kind != NodeKind::Separator && !menu_path(m).is_empty()) {
             Some(dest) => self.moved_new.push(MovedNew {
                 ids: menu_ids(&dest),
                 dest: dest.trim().to_string(),
@@ -1767,8 +1769,8 @@ fn collapse_nodes(list: &mut Vec<MenuNode>) {
         let doubled = kept.last().is_none_or(|p| p.kind == NodeKind::Separator);
         if n.kind == NodeKind::Separator && doubled {
             // A written separator outlasts one drawn for `sep=`.
-            if let Some(p) = kept.last_mut().filter(|_| !n.generated) {
-                p.generated = false;
+            if let Some(p) = kept.last_mut().filter(|p| p.generated && !n.generated) {
+                *p = n;
             }
             continue;
         }

@@ -2,8 +2,8 @@ use nss_eval::{FakeSystem, Rgba, builtin_scenarios};
 use nss_model::project::Project;
 use nss_model::{Entry, Root};
 use nss_preview::{
-    Dragged, DropPlan, DropTarget, MenuNode, MenuTree, NodeKind, NodePath, Placement, PreviewEnv,
-    SourceRef, build_menu_with_budget, describe, plan_drop,
+    Dragged, DropPlan, DropTarget, MenuNode, MenuTree, NodePath, Placement, PreviewEnv, RuleAt,
+    RuleItem, SourceRef, build_menu_with_budget, describe,
 };
 use rowan::TextSize;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,19 @@ const GREY: Rgba = Rgba {
 
 /// `None` is no wall-clock budget, so results never depend on how fast the machine is.
 fn build(project: &Project) -> MenuTree {
+    with_env(|env| build_menu_with_budget(project, env, None))
+}
+
+fn plan_drop(
+    project: &Project,
+    tree: &MenuTree,
+    dragged: &Dragged,
+    target: &DropTarget,
+) -> DropPlan {
+    with_env(|env| nss_preview::plan_drop(project, tree, env, dragged, target))
+}
+
+fn with_env<R>(f: impl FnOnce(&PreviewEnv) -> R) -> R {
     let mut sc = builtin_scenarios()
         .into_iter()
         .find(|s| s.name == "File")
@@ -30,7 +43,7 @@ fn build(project: &Project) -> MenuTree {
         theme_dark: false,
         image_colors: [GREY; 3],
     };
-    build_menu_with_budget(project, &env, None)
+    f(&env)
 }
 
 fn user() -> (Project, MenuTree) {
@@ -73,12 +86,14 @@ fn source(tree: &MenuTree, title: &str) -> SourceRef {
 }
 
 fn system(tree: &MenuTree, title: &str) -> Dragged {
-    let n = node(tree, &path_of(tree, title));
+    let path = path_of(tree, title);
+    let n = node(tree, &path);
     assert!(n.source.is_none(), "{title:?} is not a system item");
     Dragged::System {
         title: n.title.clone(),
         sys_id: n.sys_id.clone(),
         modified_by: n.modified_by.clone(),
+        path,
     }
 }
 
@@ -128,6 +143,8 @@ fn outline_move_in_file() {
             file: terminal,
             menu_start: Some(TextSize::from(0)),
             index: 2,
+            menu: Placement::Keep,
+            pos: Placement::Keep,
             note: None,
         }
     );
@@ -201,6 +218,8 @@ fn preview_reorder_user_items_moves_source() {
             file: file(&project, "imports/terminal.nss"),
             menu_start: Some(TextSize::from(0)),
             index: 2,
+            menu: Placement::Keep,
+            pos: Placement::Keep,
             note: None,
         }
     );
@@ -223,6 +242,8 @@ fn preview_reorder_user_items_moves_source() {
             file: file(&project, "imports/goto.nss"),
             menu_start: None,
             index: 0,
+            menu: Placement::Keep,
+            pos: Placement::Keep,
             note: None,
         }
     );
@@ -242,175 +263,100 @@ fn preview_reorder_user_items_moves_source() {
             file: file(&project, "imports/file-manage.nss"),
             menu_start: Some(source(&tree, "Attributes").range.start()),
             index: 5,
+            menu: Placement::Keep,
+            pos: Placement::Keep,
             note: None,
         }
     );
 }
 
 #[test]
-fn preview_into_system_menu_sets_placement() {
+fn preview_placement_edits() {
     let (project, tree) = user();
-    let terminal = source(&tree, "Terminal");
-    let plan = plan_drop(
-        &project,
-        &tree,
-        &Dragged::Entry(terminal.clone()),
-        &preview(&tree, "More options", 2),
+    let planned = |title: &str, parent: &str, index: usize| {
+        let dragged = Dragged::Entry(source(&tree, title));
+        plan_drop(&project, &tree, &dragged, &preview(&tree, parent, index))
+    };
+    // Written at the root of its file: menu= takes the whole path.
+    let placed = |menu: &str, pos: &str, of: &str| DropPlan::SetPlacement {
+        entry: source(&tree, of),
+        menu: set(menu),
+        pos: set(pos),
+    };
+    assert_eq!(
+        planned("Go To", "Open with", 0),
+        placed("Open with", "top", "Go To")
     );
     assert_eq!(
-        plan,
-        DropPlan::SetPlacement {
-            entry: terminal.clone(),
-            menu: set("More options"),
-            pos: set("2"),
-        }
+        planned("Open with VS Code", "Send to", 0),
+        placed("More options/Send to", "top", "Open with VS Code")
     );
-
-    // Nested: the path joins the parent titles.
-    let plan = plan_drop(
-        &project,
-        &tree,
-        &Dragged::Entry(terminal.clone()),
-        &preview(&tree, "Send to", 0),
-    );
+    // Not a menu that a rule moves Windows items to: they would lose it.
+    assert!(refused(&planned("File manage", "Open with", 0)));
+    // Written in a menu's body: Shell only reads menu= there once that menu was opened, so the
+    // entry itself moves, to its file's root after the Terminal menu, and pos= says where.
     assert_eq!(
-        plan,
-        DropPlan::SetPlacement {
-            entry: terminal,
-            menu: set("More options/Send to"),
-            pos: set("top"),
-        }
-    );
-
-    // At the root, next to a system item, for an entry written in a menu body: removing menu=
-    // would leave it in that body, so it moves to its file's root, after the Terminal menu.
-    let git_bash = source(&tree, "Git Bash");
-    let plan = plan_drop(
-        &project,
-        &tree,
-        &Dragged::Entry(git_bash.clone()),
-        &preview(&tree, "", 1),
-    );
-    assert_eq!(
-        plan,
+        planned("Git Bash", "", 1),
         DropPlan::Move {
-            from: git_bash.clone(),
+            from: source(&tree, "Git Bash"),
             file: file(&project, "imports/terminal.nss"),
             menu_start: None,
             index: 1,
+            menu: Placement::Keep,
+            pos: set("1"),
             note: None,
         }
     );
-
-    // At a later slot of the menu it sits in: its old slot no longer counts. Command Prompt is
-    // child 0 of Terminal; slot 5 is before the system item there, so pos=4.
-    let prompt = source(&tree, "Command Prompt");
-    let plan = plan_drop(
-        &project,
-        &tree,
-        &Dragged::Entry(prompt.clone()),
-        &preview(&tree, "Terminal", 5),
-    );
-    assert_eq!(
-        plan,
-        DropPlan::SetPlacement {
-            entry: prompt,
-            menu: set("Terminal"),
-            pos: set("4"),
-        }
-    );
-
-    // After a system item at the end of its own menu: pos=bottom.
-    let n = node(&tree, &path_of(&tree, "Terminal")).children.len();
-    let plan = plan_drop(
-        &project,
-        &tree,
-        &Dragged::Entry(git_bash.clone()),
-        &preview(&tree, "Terminal", n),
-    );
-    assert_eq!(
-        plan,
-        DropPlan::SetPlacement {
-            entry: git_bash.clone(),
-            menu: set("Terminal"),
-            pos: set("bottom"),
-        }
-    );
-
-    // Into an empty menu (built by hand: the pipeline drops empty menus): pos=top.
-    let empty = MenuTree::with_root(vec![MenuNode::new(NodeKind::Menu, "&Empty")]);
-    let plan = plan_drop(
-        &project,
-        &empty,
-        &Dragged::Entry(git_bash.clone()),
-        &DropTarget::Preview {
-            parent: NodePath(vec![0]),
-            index: 0,
-        },
-    );
-    assert_eq!(
-        plan,
-        DropPlan::SetPlacement {
-            entry: git_bash,
-            menu: set("Empty"),
-            pos: set("top"),
-        }
-    );
-
-    // An entry with pos= is never moved in source by a preview drop.
-    let vs_code = source(&tree, "Open with VS Code");
-    let plan = plan_drop(
-        &project,
-        &tree,
-        &Dragged::Entry(vs_code.clone()),
-        &preview(&tree, "Terminal", 0),
-    );
-    assert_eq!(
-        plan,
-        DropPlan::SetPlacement {
-            entry: vs_code,
-            menu: set("Terminal"),
-            pos: set("top"),
-        }
+    // Within its own menu it needs no menu=.
+    let after_system = node(&tree, &path_of(&tree, "Terminal")).children.len();
+    let plan = planned("Command Prompt", "Terminal", after_system);
+    assert!(
+        matches!(
+            &plan,
+            DropPlan::SetPlacement {
+                menu: Placement::Keep,
+                ..
+            }
+        ),
+        "{plan:?}"
     );
 }
 
 #[test]
 fn system_item_new_modify_goes_to_modify_nss() {
     let (project, tree) = user();
+    let plan = plan_drop(
+        &project,
+        &tree,
+        &system(&tree, "Open"),
+        &preview(&tree, "", 3),
+    );
+    let DropPlan::NewModify {
+        at,
+        filter,
+        menu,
+        pos,
+    } = &plan
+    else {
+        panic!("{plan:?}")
+    };
+    assert_eq!(at, &RuleAt::End(file(&project, "imports/modify.nss")));
+    assert_eq!(filter.item, RuleItem::Id("open".into()));
+    assert_eq!((filter.taskbar, &filter.within), (false, &None));
+    assert_eq!((menu, pos), (&Placement::Keep, &set("2")));
+
     // "Send to" is moved by a rule shared with seven other items: editing it would move them
-    // all, so a new rule is planned.
+    // all, and a later rule can't reach it any more.
     let plan = plan_drop(
         &project,
         &tree,
         &system(&tree, "Send to"),
-        &preview(&tree, "More options", 0),
+        &preview(&tree, "Terminal", 0),
     );
-    assert_eq!(
-        plan,
-        DropPlan::NewModify {
-            file: file(&project, "imports/modify.nss"),
-            find: "\"send to\"".into(),
-            menu: set("More options"),
-            pos: set("top"),
-        }
-    );
-
-    // An untouched system item, with a mnemonic and an accelerator column in its title.
-    let dragged = Dragged::System {
-        title: "Open &in new window\tCtrl+N".into(),
-        sys_id: Some("open_new_window".into()),
-        modified_by: Vec::new(),
-    };
-    let plan = plan_drop(&project, &tree, &dragged, &preview(&tree, "", 0));
-    assert_eq!(
-        plan,
-        DropPlan::NewModify {
-            file: file(&project, "imports/modify.nss"),
-            find: "\"open in new window\"".into(),
-            menu: Placement::Remove,
-            pos: set("top"),
-        }
+    assert!(
+        matches!(&plan, DropPlan::NewModify { at: RuleAt::Before(r), .. }
+            if r.file.ends_with("imports/modify.nss")),
+        "{plan:?}"
     );
 
     // No modify rules anywhere: shell.nss.
@@ -424,10 +370,10 @@ fn system_item_new_modify_goes_to_modify_nss() {
         &system(&tree, "Open"),
         &preview(&tree, "", 3),
     );
-    let DropPlan::NewModify { file: f, .. } = &plan else {
+    let DropPlan::NewModify { at, .. } = &plan else {
         panic!("{plan:?}")
     };
-    assert_eq!(f, &file(&project, "shell.nss"));
+    assert_eq!(at.file(), file(&project, "shell.nss"));
 }
 
 #[test]
@@ -439,17 +385,12 @@ fn system_item_with_rule_edits_rule() {
     };
     let rule = modified_by.last().unwrap().clone();
     assert!(rule.file.ends_with("imports/modify.nss"));
-    let plan = plan_drop(
-        &project,
-        &tree,
-        &dragged,
-        &preview(&tree, "More options", 1),
-    );
+    let plan = plan_drop(&project, &tree, &dragged, &preview(&tree, "Terminal", 1));
     assert_eq!(
         plan,
         DropPlan::EditRule {
             rule: rule.clone(),
-            menu: set("More options"),
+            menu: set("Terminal"),
             pos: set("1"),
         }
     );
@@ -569,6 +510,7 @@ fn refusals() {
         title: " & ".into(),
         sys_id: None,
         modified_by: Vec::new(),
+        path: NodePath(vec![0]),
     };
     assert!(refused(&plan_drop(
         &project,
@@ -626,15 +568,10 @@ fn describe_names_the_rule() {
             plan_drop(
                 &project,
                 &tree,
-                &Dragged::Entry(source(&tree, "Terminal")),
-                &preview(&tree, "More options", 2),
+                &Dragged::Entry(source(&tree, "Go To")),
+                &preview(&tree, "Open with", 1),
             ),
-            vec![
-                "menu='More options'",
-                "pos=2",
-                "Terminal",
-                "imports/terminal.nss",
-            ],
+            vec!["menu='Open with'", "pos=1", "Go To", "imports/goto.nss"],
         ),
         (
             plan_drop(
@@ -650,11 +587,12 @@ fn describe_names_the_rule() {
                 &project,
                 &tree,
                 &system(&tree, "Send to"),
-                &preview(&tree, "More options", 0),
+                &preview(&tree, "Terminal", 0),
             ),
             vec![
-                "modify(find='\"send to\"'",
-                "menu='More options'",
+                "modify(where=this.id==id.send_to",
+                "menu=\"Terminal\"",
+                "before the rule at line 18",
                 "imports/modify.nss",
             ],
         ),
@@ -720,7 +658,7 @@ fn nested_menu_with_menu_prop() {
         assert!(refused(&plan), "{index}: {plan:?}");
     }
 
-    // B to the root: it moves out of A's body, after A; its menu= still decides where it shows.
+    // B to the root: it moves out of A's body, after A, and loses the menu= that kept it away.
     let b_src = source(&tree, "B");
     let plan = plan_drop(
         &project,
@@ -728,18 +666,16 @@ fn nested_menu_with_menu_prop() {
         &Dragged::Entry(b_src.clone()),
         &preview(&tree, "", 0),
     );
-    let DropPlan::Move {
-        from,
-        file: f,
-        menu_start,
-        index,
-        note,
-    } = &plan
-    else {
-        panic!("{plan:?}")
-    };
-    assert_eq!(from, &b_src);
-    assert_eq!(f, &file(&project, "shell.nss"));
-    assert_eq!((*menu_start, *index), (None, 1));
-    assert!(note.as_deref().is_some_and(|n| n.contains("menu=/pos=")));
+    assert_eq!(
+        plan,
+        DropPlan::Move {
+            from: b_src,
+            file: file(&project, "shell.nss"),
+            menu_start: None,
+            index: 1,
+            menu: Placement::Remove,
+            pos: set("top"),
+            note: None,
+        }
+    );
 }

@@ -647,6 +647,7 @@ fn paint_menu(
                         title: n.title.clone(),
                         sys_id: n.sys_id.clone(),
                         modified_by: n.modified_by.clone(),
+                        path: row.path.clone(),
                     }),
                 };
                 out.drag_started = dragged.or(out.drag_started.take());
