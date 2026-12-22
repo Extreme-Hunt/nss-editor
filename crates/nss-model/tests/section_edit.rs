@@ -1,4 +1,4 @@
-use nss_model::edit::apply_edits;
+use nss_model::edit::{EditError, apply_edits};
 use nss_model::keys::{KeyField, key_fields};
 use nss_model::section_edit::*;
 use nss_model::{AstNode, Root, flatten};
@@ -17,7 +17,7 @@ fn field(section: &str, key: &str) -> &'static KeyField {
 /// `set_key` applied to `src`.
 fn set(src: &str, section: &str, key: &str, raw: &str) -> String {
     let (root, _) = Root::parse(src);
-    let edits = set_key(&root, section, field(section, key), raw);
+    let edits = set_key(&root, section, field(section, key), raw).unwrap();
     assert!(!edits.is_empty(), "set_key planned nothing");
     apply_edits(src, &edits).expect("edits apply")
 }
@@ -164,7 +164,7 @@ fn spacing_falls_back_to_the_file() {
 fn value_only_replaced() {
     let s = site(MACCHIATO, "theme", "item.text.normal-disabled");
     assert_eq!(s.canonical, "item.text.normal.disabled");
-    let edits = set_key_value(&s, "#ffffff");
+    let edits = set_key_value(&s, "#ffffff").unwrap();
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].range, s.value.as_ref().unwrap().text_range());
     let want = MACCHIATO.replacen("normal-disabled = #a5adcb", "normal-disabled = #ffffff", 1);
@@ -197,7 +197,10 @@ fn set_new_section_rejects_multi_value_raw() {
         for raw in ["1 other = 2", "", "1 }", "1\nx = 2"] {
             for (section, key) in [("settings", "tip.width"), ("theme", "font.size")] {
                 assert!(
-                    set_key(&root, section, field(section, key), raw).is_empty(),
+                    matches!(
+                        set_key(&root, section, field(section, key), raw),
+                        Err(EditError::InvalidValue(_))
+                    ),
                     "{raw:?} for {section}.{key} in {src:?}"
                 );
             }
@@ -217,7 +220,7 @@ fn set_skips_a_section_without_a_block() {
         ..*field("theme", "font.size")
     };
     let (root, _) = Root::parse(&src);
-    let edits = set_key(&root, "theme", &field, "1");
+    let edits = set_key(&root, "theme", &field, "1").unwrap();
     assert_eq!(edits.len(), 1, "planned nothing");
     assert!(edits[0].insert.contains(".x = 1"), "{:?}", edits[0].insert);
 }

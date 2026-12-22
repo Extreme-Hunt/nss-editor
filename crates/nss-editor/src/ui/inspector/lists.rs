@@ -9,12 +9,12 @@ use nss_model::edit::set_decl_value;
 use nss_model::edit_entries::insert_entry;
 use nss_model::outline::{OutlineKind, OutlineNode};
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
-use nss_model::{Entry, Root};
+use nss_model::{AstNode, Entry, Root};
 use rowan::TextSize;
 
 use super::fields::{Shown, value_id, value_label};
 use super::widgets::expr_edit;
-use super::{FieldKey, draft_written, keep_draft, refreshed_entry};
+use super::{FieldKey, edit, keep_draft, refreshed_entry, settle_draft, unapplied};
 use crate::app::{App, Selection};
 use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
@@ -176,17 +176,28 @@ fn variable_row(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode) {
         return;
     };
     let name = format!("${}", decl.name());
-    let start = node.range.start();
+    // What is shown and edited is the live text's; the row's place may be a refresh behind.
+    let live = app
+        .ws
+        .as_mut()
+        .and_then(|ws| ws.doc_mut(&node.file))
+        .and_then(|doc| find_var(&doc.parsed().root, node.range.start(), &name));
+    let Some(Entry::VarDecl(decl)) = live else {
+        return;
+    };
+    let start = decl.syntax().text_range().start();
     let value = decl.value();
     let evaluated = value.as_ref().and_then(|v| evaluated(app, node, v));
     let key = FieldKey {
         file: node.file.clone(),
-        start,
+        start: Some(start),
         name: "value",
     };
-    keep_draft(app, ui, &key, value_id(&key));
+    let written = value.as_ref().map(|v| v.text().to_string());
+    keep_draft(app, ui, &key, written);
+    let evaluated = unapplied(app, &key).or(evaluated);
     let label = format!("{name} value");
-    let link = place(app, &node.file, start);
+    let link = place(app, &node.file, node.range.start());
     ui.horizontal(|ui| {
         ui.monospace(&name);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -207,10 +218,8 @@ fn variable_row(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode) {
                     .on_hover_text("Edit it in the text");
             }
             Some(v) => {
-                if let Some(text) = expr_edit(app, ui, &key, &label, v.text().to_string(), after)
-                    && !text.trim().is_empty()
-                {
-                    commit(app, node, &name, &key, &text);
+                if let Some(text) = expr_edit(app, ui, &key, &label, v.text().to_string(), after) {
+                    commit(app, ui, start, &name, &key, &text);
                 }
             }
             None => {
@@ -235,32 +244,34 @@ fn evaluated(app: &mut App, node: &OutlineNode, expr: &nss_syntax::SyntaxNode) -
         .map(Shown::Value)
 }
 
-/// Writes `text` as the value of the variable `name` at `node`'s start, as `Typing`. The
-/// declaration is found again in the live text by start and name, else (an edit above it moved
-/// it) as the file's last top-level declaration of `name`; when there is none nothing is
-/// edited.
-fn commit(app: &mut App, node: &OutlineNode, name: &str, key: &FieldKey, text: &str) {
-    app.typing_into(&node.file, value_id(key));
-    let start = node.range.start();
+/// The declaration of the variable `name` at `start` in `root`, else (an edit above it moved it)
+/// the file's last top-level one of that name.
+fn find_var(root: &Root, start: TextSize, name: &str) -> Option<Entry> {
     let is_it = |e: &Entry| matches!(e, Entry::VarDecl(_)) && label_of(e) == name;
+    nss_model::locate::entry_starting_at(root, start)
+        .filter(is_it)
+        .or_else(|| root.entries().filter(is_it).last())
+}
+
+/// Writes `text` as the value of the variable `name` at `start` (found again in the live text),
+/// as `Typing`. When it is gone nothing is edited.
+fn commit(app: &mut App, ui: &egui::Ui, start: TextSize, name: &str, key: &FieldKey, text: &str) {
+    app.typing_into(&key.file, value_id(key));
     let mut found = false;
-    let result = app.edit_file(&node.file, EditKind::Typing, |root: &Root| {
-        let decl = nss_model::locate::entry_starting_at(root, start)
-            .filter(is_it)
-            .or_else(|| root.entries().filter(is_it).last());
-        match decl {
+    let result = edit(app, &key.file, EditKind::Typing, |root| {
+        match find_var(root, start, name) {
             Some(e) => {
                 found = true;
                 set_decl_value(&e, text)
             }
-            None => Vec::new(),
+            None => Ok(Vec::new()),
         }
     });
-    match result {
-        Ok(()) if found => draft_written(app, key),
-        Ok(()) => app.status_note = Some(FILE_CHANGED.into()),
-        Err(e) => app.status_error = Some(format!("Could not change the value: {e}")),
+    if result.is_ok() && !found {
+        app.status_note = Some(FILE_CHANGED.into());
+        return;
     }
+    settle_draft(app, ui, key, result);
 }
 
 fn label_of(entry: &Entry) -> String {

@@ -5,7 +5,7 @@ use eframe::egui::{self, Align, Button, Color32, Layout, RichText, UiBuilder};
 use nss_model::ast::{AstNode, PropValue};
 use nss_model::edit::set_decl_value;
 use nss_model::form::{
-    BoolStyle, FieldSpec, FieldState, Literal, Widget, field_edits, field_state,
+    BoolStyle, ChoiceStyle, FieldSpec, FieldState, Literal, Stop, Widget, field_edits, field_state,
     preferred_choice_style,
 };
 use nss_model::image_raw::image_raw;
@@ -15,7 +15,9 @@ use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;
 
 use super::widgets::Numbers;
-use super::{FieldKey, FormCx, draft_written, keep_draft, read_only_value, widgets};
+use super::{
+    FieldKey, FormCx, edit, keep_draft, read_only_value, settle_draft, unapplied, widgets,
+};
 use crate::app::App;
 use crate::document::EditKind;
 
@@ -40,11 +42,16 @@ pub(super) enum Shown {
     /// The preview has not caught up with the text yet.
     Pending,
     Value(FieldValue),
+    /// The field holds text that is not in the file, and why.
+    NotApplied(String),
 }
 
 pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'static FieldSpec) {
     let key = cx.key(spec.name);
-    keep_draft(app, ui, &key, value_id(&key));
+    let prop = cx.entry.prop(spec.name);
+    // `name=` without a value is not the same as no `name`.
+    let written = prop.as_ref().map(|p| p.value_text().unwrap_or_default());
+    keep_draft(app, ui, &key, written);
     let state = field_state(&cx.entry, spec);
     let prefer_expr = app.inspector.expr_mode.contains(&key);
     let mode = app
@@ -52,8 +59,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         .drafts
         .get(&key)
         .map_or_else(|| mode_of(&state, prefer_expr), |d| d.mode);
-    let prop = cx.entry.prop(spec.name);
-    let written = prop
+    let alias = prop
         .as_ref()
         .map(|p| p.name_text())
         .filter(|w| w != spec.name);
@@ -61,10 +67,11 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         Some(PropValue::Expr(_)) => evaluated(app, cx, spec.name),
         _ => None,
     };
+    let shown = unapplied(app, &key).or(shown);
     ui.scope_builder(UiBuilder::new().accessibility_label(spec.name), |ui| {
         ui.horizontal(|ui| {
             ui.label(spec.label);
-            if let Some(w) = &written {
+            if let Some(w) = &alias {
                 ui.weak(w);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -72,6 +79,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
             });
         });
         let own_line = needs_own_line(mode, spec.widget);
+        let extra = spec.bare.then_some((Mode::Flag, "flag"));
         let go_on = ui
             .horizontal_wrapped(|ui| {
                 if mode == Mode::Block {
@@ -81,8 +89,8 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
                     }
                     return false;
                 }
-                if let Some(to) = mode_selector(ui, spec, mode, &state) {
-                    switch(app, cx, spec, &key, to, &state);
+                if let Some(to) = mode_selector(ui, extra, spec.widget, mode, &state) {
+                    switch(app, ui, cx, spec, &key, to, &state);
                     return false;
                 }
                 if !own_line {
@@ -133,7 +141,7 @@ fn field_value(
                 Numbers::OnRelease,
             );
             if let Some(c) = change {
-                commit(app, cx, spec, c.kind, c.new);
+                commit(app, ui, cx, spec, c.kind, c.new);
             }
         }
         Mode::Expr => {
@@ -146,7 +154,10 @@ fn field_value(
                     .unwrap_or_default(),
                 _ => String::new(),
             };
-            expr_field(app, ui, cx, spec, key, current);
+            let node = cx.entry.prop(spec.name).map(|p| p.syntax().clone());
+            if let Some(new) = expr_field(app, ui, key, spec.widget, current, node.as_ref()) {
+                commit(app, ui, cx, spec, EditKind::Typing, |_| Some(new));
+            }
         }
         Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
     }
@@ -158,7 +169,7 @@ fn field_value(
             .unwrap_or_default();
         if let Some(choice) = widgets::image_picker(app, ui, key, &current) {
             let change = widgets::picked(current, choice);
-            commit(app, cx, spec, change.kind, change.new);
+            commit(app, ui, cx, spec, change.kind, change.new);
         }
     }
     if spec.name == "image" && cx.entry.prop("image").is_some() {
@@ -171,21 +182,24 @@ pub(super) fn value_id(key: &FieldKey) -> egui::Id {
     egui::Id::unique(("inspector_value", key))
 }
 
-fn mode_of(state: &FieldState, prefer_expr: bool) -> Mode {
+/// The mode `state` is shown in; an unset or literal one in ƒx when the user chose that.
+pub(super) fn mode_of(state: &FieldState, prefer_expr: bool) -> Mode {
     match state {
         FieldState::Block(_) => Mode::Block,
         FieldState::Expr(_) => Mode::Expr,
         _ if prefer_expr => Mode::Expr,
         FieldState::Unset => Mode::Unset,
         FieldState::Bare => Mode::Flag,
+        FieldState::Literal(Literal::Default(_)) => Mode::Default,
         FieldState::Literal(_) => Mode::Value,
     }
 }
 
-/// The `unset` / `flag` / `value` / `ƒx` row; the mode clicked, if it is another one.
-fn mode_selector(
+/// The `unset` / (`extra`) / `value` / `ƒx` row; the mode clicked, if it is another one.
+pub(super) fn mode_selector(
     ui: &mut egui::Ui,
-    spec: &FieldSpec,
+    extra: Option<(Mode, &str)>,
+    widget: Widget,
     mode: Mode,
     state: &FieldState,
 ) -> Option<Mode> {
@@ -201,10 +215,10 @@ fn mode_selector(
         }
     };
     option(ui, Mode::Unset, "unset", None);
-    if spec.bare {
-        option(ui, Mode::Flag, "flag", None);
+    if let Some((mode, text)) = extra {
+        option(ui, mode, text, None);
     }
-    if spec.widget != Widget::ExprOnly {
+    if widget != Widget::ExprOnly {
         // An expression becomes a value only when it is a literal the widget shows exactly.
         let why = (mode == Mode::Expr && matches!(state, FieldState::Expr(_)))
             .then_some("this expression can't be shown as a value");
@@ -218,6 +232,7 @@ fn mode_selector(
 /// default unless the text already is a literal, `ƒx` writes nothing until edited.
 fn switch(
     app: &mut App,
+    ui: &egui::Ui,
     cx: &FormCx,
     spec: &'static FieldSpec,
     key: &FieldKey,
@@ -231,93 +246,100 @@ fn switch(
     }
     app.inspector.expr_mode.remove(key);
     match to {
-        Mode::Unset => commit(app, cx, spec, EditKind::Other, |_| Some(FieldState::Unset)),
-        Mode::Flag => commit(app, cx, spec, EditKind::Other, |_| Some(FieldState::Bare)),
+        Mode::Unset => commit(app, ui, cx, spec, EditKind::Other, |_| {
+            Some(FieldState::Unset)
+        }),
+        Mode::Flag => commit(app, ui, cx, spec, EditKind::Other, |_| {
+            Some(FieldState::Bare)
+        }),
         Mode::Value if !matches!(state, FieldState::Literal(_)) => {
-            commit(app, cx, spec, EditKind::Other, |root| {
-                default_literal(root, spec).map(FieldState::Literal)
+            commit(app, ui, cx, spec, EditKind::Other, |root| {
+                default_literal(spec.widget, || preferred_choice_style(root, spec.name))
+                    .map(FieldState::Literal)
             });
         }
         _ => {}
     }
 }
 
-/// What `unset` → `value` writes.
-fn default_literal(root: &Root, spec: &FieldSpec) -> Option<Literal> {
-    Some(match spec.widget {
+/// What switching a field to `value` writes; `style` is how a choice is written.
+pub(super) fn default_literal(
+    widget: Widget,
+    style: impl FnOnce() -> ChoiceStyle,
+) -> Option<Literal> {
+    const BLACK: &str = "#000000";
+    let stop = |offset, color: &str| Stop {
+        offset,
+        color: color.into(),
+        opacity: None,
+    };
+    Some(match widget {
         Widget::Text | Widget::Image => Literal::Text(String::new()),
-        Widget::Number { min, .. } => Literal::Number(min.unwrap_or(0.0)),
+        Widget::Number { min, .. } => Literal::Number(min.unwrap_or(0.0).max(0.0)),
         Widget::Bool => Literal::Bool(true, BoolStyle::Word),
-        Widget::Choice(members) | Widget::ChoiceOrInt(members) => Literal::Choice(
-            (*members.first()?).to_string(),
-            preferred_choice_style(root, spec.name),
-        ),
+        Widget::Choice(members) | Widget::ChoiceOrInt(members) => {
+            Literal::Choice((*members.first()?).to_string(), style())
+        }
         Widget::TypeList => Literal::TypeList(vec![("file".into(), false)]),
-        // The theme widgets come with the theme editor; until then they are ƒx-only.
-        Widget::ExprOnly
-        | Widget::Color
-        | Widget::Sides
-        | Widget::ColorList(_)
-        | Widget::Gradient => return None,
+        Widget::Color => Literal::Color(BLACK.into()),
+        Widget::Sides => Literal::Sides(vec![0.0]),
+        Widget::ColorList(n) => Literal::Colors(vec![BLACK.into(); usize::from(n)]),
+        Widget::Gradient => Literal::Stops(vec![stop(0.0, BLACK), stop(1.0, "#ffffff")]),
+        Widget::ExprOnly => return None,
     })
 }
 
 /// Makes the field hold what `new` plans on the live parse, through the edit path. The entry is
 /// found again at the selection's start in that parse.
-pub(super) fn commit(
+fn commit(
     app: &mut App,
+    ui: &egui::Ui,
     cx: &FormCx,
     spec: &'static FieldSpec,
     kind: EditKind,
     new: impl FnOnce(&Root) -> Option<FieldState>,
 ) {
+    let key = cx.key(spec.name);
     if kind == EditKind::Typing {
-        app.typing_into(&cx.file, value_id(&cx.key(spec.name)));
+        app.typing_into(&cx.file, value_id(&key));
     }
     let at = cx.at;
-    let result = app.edit_file(&cx.file, kind, |root| {
+    let result = edit(app, &cx.file, kind, |root| {
         match (entry_at(root, at), new(root)) {
             (Some(entry), Some(new)) => field_edits(root, &entry, spec, &new),
-            _ => Vec::new(),
+            _ => Ok(Vec::new()),
         }
     });
-    match result {
-        Ok(()) => draft_written(app, &cx.key(spec.name)),
-        Err(e) => app.status_error = Some(format!("Could not change {}: {e}", spec.name)),
-    }
+    settle_draft(app, ui, &key, result);
 }
 
-/// The ƒx field of a property: committed on every change, except while empty.
-fn expr_field(
+/// The ƒx field of `key` (a property or a theme or settings key), whose value is written as
+/// `current`; what was typed, to commit. A multi-line expression is edited in the text (`node`
+/// is what to select there).
+pub(super) fn expr_field(
     app: &mut App,
     ui: &mut egui::Ui,
-    cx: &FormCx,
-    spec: &'static FieldSpec,
     key: &FieldKey,
+    widget: Widget,
     current: String,
-) {
+    node: Option<&SyntaxNode>,
+) -> Option<FieldState> {
     if current.contains('\n') {
-        // A multi-line expression is edited in the text.
-        if let Some(p) = cx.entry.prop(spec.name) {
-            read_only_value(app, ui, &cx.file, &current, p.syntax().text_range());
+        if let Some(n) = node {
+            read_only_value(app, ui, &key.file, &current, n.text_range());
         }
-        return;
+        return None;
     }
-    let label = format!("{} value", spec.name);
-    let after = if spec.widget == Widget::Image {
+    let label = format!("{} value", key.name);
+    let after = if widget == Widget::Image {
         widgets::AFTER_IMAGE
     } else {
         0.0
     };
-    if let Some(text) = widgets::expr_edit(app, ui, key, &label, current, after)
-        && !text.trim().is_empty()
-    {
-        // What is typed as ƒx stays ƒx, even when it reads back as a literal.
-        app.inspector.expr_mode.insert(key.clone());
-        commit(app, cx, spec, EditKind::Typing, |_| {
-            Some(FieldState::Expr(text))
-        });
-    }
+    let text = widgets::expr_edit(app, ui, key, &label, current, after)?;
+    // What is typed as ƒx stays ƒx, even when it reads back as a literal.
+    app.inspector.expr_mode.insert(key.clone());
+    Some(FieldState::Expr(text))
 }
 
 /// Variables and image declarations: the name, the value as ƒx, what it evaluates to (and
@@ -336,18 +358,20 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
             ui.end_row();
         });
     let key = cx.key("value");
-    keep_draft(app, ui, &key, value_id(&key));
+    let written = value.as_ref().map(|v| v.text().to_string());
+    keep_draft(app, ui, &key, written);
     let shown = value
         .is_some()
         .then(|| match cx.refreshed.as_ref().and_then(decl_value) {
             Some(expr) => evaluated_expr(app, cx, "value", &expr),
             None => Some(Shown::Pending),
         });
+    let shown = unapplied(app, &key).or(shown.flatten());
     ui.scope_builder(UiBuilder::new().accessibility_label("value"), |ui| {
         ui.horizontal(|ui| {
             ui.label("Value");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                value_label(ui, shown.flatten());
+                value_label(ui, shown);
             });
         });
         ui.horizontal_wrapped(|ui| {
@@ -364,36 +388,26 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 read_only_value(app, ui, &cx.file, &current, value.text_range());
             } else if let Some(text) =
                 widgets::expr_edit(app, ui, &key, "value value", current, after)
-                && !text.trim().is_empty()
             {
                 app.typing_into(&cx.file, value_id(&key));
                 let at = cx.at;
-                let result = app.edit_file(&cx.file, EditKind::Typing, |root| {
-                    entry_at(root, at)
-                        .map(|e| set_decl_value(&e, &text))
-                        .unwrap_or_default()
+                let result = edit(app, &cx.file, EditKind::Typing, |root| {
+                    entry_at(root, at).map_or(Ok(Vec::new()), |e| set_decl_value(&e, &text))
                 });
-                match result {
-                    Ok(()) => draft_written(app, &key),
-                    Err(e) => {
-                        app.status_error = Some(format!("Could not change the value: {e}"));
-                    }
-                }
+                settle_draft(app, ui, &key, result);
             }
             if let Entry::ImageDecl(d) = &cx.entry {
                 let current = value.text().to_string();
                 if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
                     let at = cx.at;
-                    let result = app.edit_file(&cx.file, EditKind::Other, |root| {
+                    let result = edit(app, &cx.file, EditKind::Other, |root| {
                         let raw = image_raw(root, &choice);
                         match entry_at(root, at) {
                             Some(e) if raw != current.trim() => set_decl_value(&e, &raw),
-                            _ => Vec::new(),
+                            _ => Ok(Vec::new()),
                         }
                     });
-                    if let Err(e) = result {
-                        app.status_error = Some(format!("Could not change the value: {e}"));
-                    }
+                    settle_draft(app, ui, &key, result);
                 }
                 if let Some(name) = d.names().first() {
                     widgets::decl_icon(app, ui, cx, name);
@@ -441,6 +455,13 @@ pub(super) fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
         Shown::Pending => {
             ui.weak("…")
                 .on_hover_text("waiting for the preview to catch up with the text");
+        }
+        Shown::NotApplied(why) => {
+            let text = RichText::new(format!("not applied: {why}"));
+            ui.add(egui::Label::new(text.color(ui.visuals().error_fg_color)).truncate())
+                .on_hover_text(format!(
+                    "The file keeps the old value until this is complete: {why}"
+                ));
         }
         Shown::Value(FieldValue::Yes) => {
             ui.label(RichText::new("✓").color(GREEN));

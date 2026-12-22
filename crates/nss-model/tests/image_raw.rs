@@ -274,3 +274,46 @@ fn image_choice_only_exact_forms() {
         })
     );
 }
+
+#[test]
+fn multi_line_svg_is_one_string() {
+    let doubles = root(r#"item(image="a.ico")"#);
+    for (r, svg) in [
+        (
+            &doubles,
+            "<svg viewBox='0 0 1 1'>\n<path d='M0'/>\r\n</svg>",
+        ),
+        (&root(""), "<svg a='1' b=\"2\">\n<t>`</t></svg>"),
+        (&doubles, "<svg>\n\t<t>`'\"</t></svg>"),
+    ] {
+        let choice = ImageChoice::Svg(svg.into());
+        let raw = image_raw(r, &choice);
+        assert_eq!(nss_model::edit::check_value(&raw), Ok(raw.as_str()));
+        assert_eq!(image_choice(&raw), Some(choice), "{raw}");
+    }
+}
+
+#[test]
+fn an_at_sign_in_a_path_is_not_an_interpolation() {
+    for (path, want) in [
+        (r"C:\src\@scope\x.ico", r"'C:\src\@@scope\x.ico'"),
+        (r"C:\@a\x.svg", r"image.svgf('C:\@@a\x.svg')"),
+    ] {
+        let choice = ImageChoice::File {
+            path: path.into(),
+            index: 0,
+        };
+        let raw = image_raw(&root(""), &choice);
+        assert_eq!(raw, want);
+        assert_eq!(image_choice(&raw), Some(choice));
+    }
+    // `"` strings don't interpolate.
+    let file = ImageChoice::File {
+        path: "@x.ico".into(),
+        index: 0,
+    };
+    let doubles = root(r#"item(image="a.ico")"#);
+    assert_eq!(image_raw(&doubles, &file), r#""@x.ico""#);
+    // A path that does interpolate is not a file the picker can show.
+    assert_eq!(image_choice(r"'@app.dir\x.ico'"), None);
+}

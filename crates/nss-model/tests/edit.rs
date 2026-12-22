@@ -59,7 +59,11 @@ fn raw(s: &str) -> NewValue {
 #[test]
 fn replace_value_keeps_everything_else() {
     let src = "// c\nitem(title='a'  image=\\uE115 /* keep */ cmd='x') // tail\n";
-    let out = apply_edits(src, &set_property(&first_item(src), "title", raw("'b'"))).unwrap();
+    let out = apply_edits(
+        src,
+        &set_property(&first_item(src), "title", raw("'b'")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         out,
         "// c\nitem(title='b'  image=\\uE115 /* keep */ cmd='x') // tail\n"
@@ -70,7 +74,11 @@ fn replace_value_keeps_everything_else() {
 fn alias_name_preserved() {
     let src = "item(text='a')";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "title", raw("'b'"))).unwrap(),
+        apply_edits(
+            src,
+            &set_property(&first_item(src), "title", raw("'b'")).unwrap()
+        )
+        .unwrap(),
         "item(text='b')"
     );
 }
@@ -80,14 +88,14 @@ fn bare_to_valued_and_back() {
     let src = "item(title='a' admin)";
     let s1 = apply_edits(
         src,
-        &set_property(&first_item(src), "admin", raw("key.shift()")),
+        &set_property(&first_item(src), "admin", raw("key.shift()")).unwrap(),
     )
     .unwrap();
     assert_eq!(s1, "item(title='a' admin=key.shift())");
     assert_eq!(
         apply_edits(
             &s1,
-            &set_property(&first_item(&s1), "admin", NewValue::Bare)
+            &set_property(&first_item(&s1), "admin", NewValue::Bare).unwrap()
         )
         .unwrap(),
         src
@@ -101,7 +109,11 @@ fn broken_value_gets_single_assign() {
         ("item(title= )", "title", "item(title='b' )"),
         ("item(title='a' tip=)", "tip", "item(title='a' tip='b')"),
     ] {
-        let out = apply_edits(src, &set_property(&first_item(src), name, raw("'b'"))).unwrap();
+        let out = apply_edits(
+            src,
+            &set_property(&first_item(src), name, raw("'b'")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(out, want);
     }
 }
@@ -110,7 +122,11 @@ fn broken_value_gets_single_assign() {
 fn add_to_single_line() {
     let src = "item(title='a')";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "tip", raw("'t'"))).unwrap(),
+        apply_edits(
+            src,
+            &set_property(&first_item(src), "tip", raw("'t'")).unwrap()
+        )
+        .unwrap(),
         "item(title='a' tip='t')"
     );
 }
@@ -121,7 +137,7 @@ fn add_to_multiline_matches_indent() {
     assert_eq!(
         apply_edits(
             src,
-            &set_property(&first_item(src), "admin", NewValue::Bare)
+            &set_property(&first_item(src), "admin", NewValue::Bare).unwrap()
         )
         .unwrap(),
         "item(title='a'\n\t\tcmd='x'\n\t\tadmin)"
@@ -132,7 +148,11 @@ fn add_to_multiline_matches_indent() {
 fn add_to_empty_and_bare_separator() {
     let src = "item()";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "title", raw("'a'"))).unwrap(),
+        apply_edits(
+            src,
+            &set_property(&first_item(src), "title", raw("'a'")).unwrap()
+        )
+        .unwrap(),
         "item(title='a')"
     );
     let src = "separator\nitem(title='a')";
@@ -141,7 +161,7 @@ fn add_to_empty_and_bare_separator() {
         panic!()
     };
     assert_eq!(
-        apply_edits(src, &set_property(&s, "vis", raw("1"))).unwrap(),
+        apply_edits(src, &set_property(&s, "vis", raw("1")).unwrap()).unwrap(),
         "separator(vis=1)\nitem(title='a')"
     );
 }
@@ -192,7 +212,11 @@ fn remove_duplicates() {
 fn multibyte_before_edit_point() {
     let src = "item(title='héllo ✓' tip='a')";
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "tip", raw("'b'"))).unwrap(),
+        apply_edits(
+            src,
+            &set_property(&first_item(src), "tip", raw("'b'")).unwrap()
+        )
+        .unwrap(),
         "item(title='héllo ✓' tip='b')"
     );
     assert_eq!(
@@ -200,7 +224,11 @@ fn multibyte_before_edit_point() {
         "item(title='héllo ✓')"
     );
     assert_eq!(
-        apply_edits(src, &set_property(&first_item(src), "cmd", raw("'c'"))).unwrap(),
+        apply_edits(
+            src,
+            &set_property(&first_item(src), "cmd", raw("'c'")).unwrap()
+        )
+        .unwrap(),
         "item(title='héllo ✓' tip='a' cmd='c')"
     );
 }
@@ -296,7 +324,7 @@ fn crlf_append_and_remove() {
     assert_eq!(
         apply_edits(
             src,
-            &set_property(&first_item(src), "admin", NewValue::Bare)
+            &set_property(&first_item(src), "admin", NewValue::Bare).unwrap()
         )
         .unwrap(),
         "item(title='a'\r\n\tcmd='x'\r\n\tadmin)"
@@ -314,22 +342,22 @@ fn set_decl_value_replaces_only_the_value() {
     let (root, _) = Root::parse(src);
     let entries: Vec<Entry> = root.entries().collect();
     // A variable: only the value's range changes; spacing and the comment stay.
-    let edits = set_decl_value(&entries[0], "key.shift()");
+    let edits = set_decl_value(&entries[0], "key.shift()").unwrap();
     assert_eq!(
         apply_edits(src, &edits).unwrap(),
         "$x = key.shift() // keep\n@icon_y = \\uE10F\nitem(title='t')\n$z ="
     );
     // An image declaration.
-    let edits = set_decl_value(&entries[1], "'x.svg'");
+    let edits = set_decl_value(&entries[1], "'x.svg'").unwrap();
     assert!(
         apply_edits(src, &edits)
             .unwrap()
             .contains("\n@icon_y = 'x.svg'\n")
     );
     // Unchanged: no edits.
-    assert!(set_decl_value(&entries[0], "'a'").is_empty());
+    assert!(set_decl_value(&entries[0], "'a'").unwrap().is_empty());
     // Not a declaration, or a declaration without a value: nothing to replace.
-    assert!(set_decl_value(&entries[2], "1").is_empty());
+    assert!(set_decl_value(&entries[2], "1").unwrap().is_empty());
     assert!(matches!(entries[3], Entry::VarDecl(_)), "{:?}", entries[3]);
-    assert!(set_decl_value(&entries[3], "1").is_empty());
+    assert!(set_decl_value(&entries[3], "1").unwrap().is_empty());
 }

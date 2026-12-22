@@ -1,0 +1,381 @@
+//! Typing into the forms one character at a time: only the value's own bytes ever change, text
+//! that is not a complete value stays in the field (marked), and numbers are in the document as
+//! they are typed.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use eframe::egui::{Key, Modifiers, ViewportCommand};
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Selection;
+use nss_model::locate::entry_at;
+use rowan::TextSize;
+
+fn text_of(harness: &H, path: &Path) -> String {
+    let ws = harness.state().workspace().unwrap();
+    ws.doc(path).unwrap().text().to_string()
+}
+
+fn shell(td: &tempfile::TempDir) -> PathBuf {
+    td.path().join("shell.nss")
+}
+
+/// A project of one `shell.nss`, with the entry starting at `needle` selected.
+fn opened(text: &str, needle: &str) -> (tempfile::TempDir, H) {
+    let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
+    let path = shell(&td);
+    select_at(&mut harness, &path, needle);
+    (td, harness)
+}
+
+fn select_at(harness: &mut H, path: &Path, needle: &str) {
+    let app = harness.state_mut();
+    let doc = app.workspace_mut().unwrap().doc_mut(path).unwrap();
+    let at = TextSize::new(u32::try_from(doc.text().find(needle).unwrap()).unwrap());
+    let range = entry_at(&doc.parsed().root, at)
+        .unwrap()
+        .syntax()
+        .text_range();
+    app.select(Selection {
+        file: path.to_path_buf(),
+        range,
+    });
+    harness.run();
+}
+
+/// Focuses `field` in the inspector, with all its text selected.
+fn focus(harness: &mut H, field: &str) {
+    for _ in 0..2 {
+        let node = harness.get_by_label("Inspector").get_by_label(field);
+        node.scroll_to_me();
+        node.focus();
+        harness.run();
+    }
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.run();
+}
+
+fn type_char(harness: &mut H, field: &str, c: char) {
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(field)
+        .type_text(&c.to_string());
+    harness.run();
+}
+
+fn type_all(harness: &mut H, field: &str, text: &str) {
+    for c in text.chars() {
+        type_char(harness, field, c);
+    }
+}
+
+fn value_of(harness: &H, field: &str) -> String {
+    harness
+        .get_by_label("Inspector")
+        .get_by_label(field)
+        .value()
+        .unwrap_or_default()
+}
+
+/// The reason shown in the inspector for text that is not in the file.
+fn not_applied(harness: &H) -> Option<String> {
+    harness
+        .get_by_label("Inspector")
+        .children_recursive()
+        .filter_map(|n| {
+            let n = n.accesskit_node();
+            n.label().or_else(|| n.value())
+        })
+        .find(|t| t.starts_with("not applied"))
+}
+
+const TYPED: &[&str] = &[
+    "sel.count>0 and sel.type==1",
+    "str.len(sel.name)>2",
+    "sel.name=='x'",
+    "[1]",
+    "a ? b : c",
+    "a // b",
+    "color.rgb(1,2,3)",
+];
+
+/// Types each of [`TYPED`] over the value between `before` and `after`, then backspaces it all.
+fn check_typing(harness: &mut H, path: &Path, field: &str, before: &str, after: &str) {
+    for typed in TYPED {
+        focus(harness, field);
+        let mut last = text_of(harness, path);
+        let mut check = |harness: &H, raw: &str| {
+            let text = text_of(harness, path);
+            let value = text
+                .strip_prefix(before)
+                .and_then(|t| t.strip_suffix(after))
+                .unwrap_or_else(|| panic!("{raw:?} changed the text around the value: {text}"));
+            assert_eq!(value_of(harness, field), raw);
+            // Either applied, or marked and the file as it was.
+            if not_applied(harness).is_some() {
+                assert_eq!(text, last, "{raw:?}");
+            } else {
+                assert_eq!(value, raw.trim(), "{raw:?}");
+            }
+            last = text;
+        };
+        for (i, c) in typed.char_indices() {
+            type_char(harness, field, c);
+            check(harness, &typed[..i + c.len_utf8()]);
+        }
+        for (i, _) in typed.char_indices().rev() {
+            harness.key_press(Key::Backspace);
+            harness.run();
+            check(harness, &typed[..i]);
+        }
+        assert!(not_applied(harness).unwrap().contains("there is no value"));
+        // Undo gives the value in the file back.
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run();
+        assert_eq!(not_applied(harness), None);
+    }
+}
+
+#[test]
+fn typing_a_property_changes_only_its_value() {
+    let before = "item(where=";
+    let after = " image=\\uE0F3 cmd='x')\nitem(title='second' cmd='y')\n";
+    let (td, mut harness) = opened(&format!("{before}sel.count>1{after}"), "item(where");
+    check_typing(&mut harness, &shell(&td), "where value", before, after);
+}
+
+#[test]
+fn typing_a_variable_changes_only_its_value() {
+    let (before, after) = ("$a = ", "\n$b = 2\nitem(title='x' cmd='y')\n");
+    let (td, mut harness) = opened(&format!("{before}1{after}"), "$a");
+    check_typing(&mut harness, &shell(&td), "value value", before, after);
+    // The same in the variables list.
+    harness.state_mut().show_key_form("variables");
+    harness.run();
+    check_typing(&mut harness, &shell(&td), "$a value", before, after);
+}
+
+#[test]
+fn typing_an_image_declaration_changes_only_its_value() {
+    let (before, after) = ("@a = ", "\n@b = #fff\nitem(title='x' image=icon.a)\n");
+    let (td, mut harness) = opened(&format!("{before}#000{after}"), "@a");
+    check_typing(&mut harness, &shell(&td), "value value", before, after);
+}
+
+#[test]
+fn typing_a_theme_key_changes_only_its_value() {
+    let before = "theme{\n  background.color = ";
+    let after = "\n  border.size = 2\n}\nitem(title='x' cmd='y')\n";
+    let (td, mut harness) = opened(&format!("{before}sys.x{after}"), "background.color");
+    let field = "background.color value";
+    check_typing(&mut harness, &shell(&td), field, before, after);
+}
+
+const TWO: &str = "item(title='a' where=x cmd='c')\nitem(title='b' where=x cmd='c')\n";
+
+#[test]
+fn unfinished_text_stays_in_the_field_until_it_is_complete() {
+    let (td, mut harness) = opened(TWO, "item(title='a'");
+    let path = shell(&td);
+    focus(&mut harness, "where value");
+    type_all(&mut harness, "where value", "f(y");
+    let kept = TWO.replacen("where=x", "where=f", 1);
+    assert_eq!(text_of(&harness, &path), kept);
+    assert!(not_applied(&harness).unwrap().contains("expected `)`"));
+    // Through a refresh, and an edit in another field after leaving this one.
+    settle(&mut harness);
+    focus(&mut harness, "title value");
+    type_all(&mut harness, "title value", "q");
+    settle(&mut harness);
+    assert_eq!(value_of(&harness, "where value"), "f(y");
+    assert!(not_applied(&harness).is_some());
+    let kept = kept.replacen("'a'", "'q'", 1);
+    assert_eq!(text_of(&harness, &path), kept);
+    // Completed later, it is written.
+    let node = harness
+        .get_by_label("Inspector")
+        .get_by_label("where value");
+    node.focus();
+    harness.run();
+    harness.key_press(Key::End);
+    type_char(&mut harness, "where value", ')');
+    assert_eq!(not_applied(&harness), None);
+    assert_eq!(
+        text_of(&harness, &path),
+        kept.replacen("where=f", "where=f(y)", 1)
+    );
+}
+
+#[test]
+fn unfinished_text_never_reaches_another_entry() {
+    let (td, mut harness) = opened(TWO, "item(title='a'");
+    let path = shell(&td);
+    focus(&mut harness, "where value");
+    type_all(&mut harness, "where value", "'zz");
+    select_at(&mut harness, &path, "item(title='b'");
+    assert_eq!(value_of(&harness, "where value"), "x");
+    assert_eq!(not_applied(&harness), None);
+    assert!(status_text(&harness).contains("where: unfinished text dropped: 'zz"));
+    assert_eq!(text_of(&harness, &path), TWO);
+    // Deleting the entry puts the next one in its place, at the same offset.
+    select_at(&mut harness, &path, "item(title='a'");
+    focus(&mut harness, "where value");
+    type_all(&mut harness, "where value", "'zz");
+    harness.state_mut().delete_selected();
+    harness.run();
+    assert_eq!(value_of(&harness, "title value"), "b");
+    assert_eq!(value_of(&harness, "where value"), "x");
+    assert_eq!(not_applied(&harness), None);
+}
+
+#[test]
+fn undo_drops_unfinished_text_before_any_edit() {
+    let (td, mut harness) = opened(TWO, "item(title='a'");
+    let path = shell(&td);
+    focus(&mut harness, "where value");
+    type_all(&mut harness, "where value", "y+");
+    let applied = TWO.replacen("where=x", "where=y", 1);
+    let undo = |harness: &mut H| {
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        harness.run();
+    };
+    undo(&mut harness);
+    assert_eq!(value_of(&harness, "where value"), "y");
+    assert_eq!(text_of(&harness, &path), applied);
+    undo(&mut harness);
+    assert_eq!(value_of(&harness, "where value"), "x");
+    assert_eq!(text_of(&harness, &path), TWO);
+}
+
+#[test]
+fn unfinished_text_and_focus_survive_a_change_above_the_entry() {
+    let (td, mut harness) = opened(TWO, "item(title='b'");
+    let path = shell(&td);
+    focus(&mut harness, "where value");
+    type_all(&mut harness, "where value", "f(");
+    // Save, so that the change on disk reloads.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    let now = format!("// new\n{}", text_of(&harness, &path));
+    change_on_disk(&mut harness, &path, &now);
+    settle(&mut harness);
+    assert_eq!(value_of(&harness, "where value"), "f(");
+    // Still typing into the same field.
+    harness.event(eframe::egui::Event::Text("1)".into()));
+    harness.run();
+    assert_eq!(value_of(&harness, "where value"), "f(1)");
+    assert_eq!(
+        text_of(&harness, &path),
+        format!(
+            "// new\n{}",
+            TWO.replacen("title='b' where=x", "title='b' where=f(1)", 1)
+        )
+    );
+}
+
+#[test]
+fn a_change_of_the_value_itself_wins_over_unfinished_text() {
+    let (td, mut harness) = opened(TWO, "item(title='a'");
+    let path = shell(&td);
+    focus(&mut harness, "where value");
+    type_all(&mut harness, "where value", "'q");
+    let now = TWO.replacen("where=x", "where=theirs", 1);
+    change_on_disk(&mut harness, &path, &now);
+    assert_eq!(value_of(&harness, "where value"), "theirs");
+    assert!(status_text(&harness).contains("where: unfinished text dropped: 'q"));
+    assert_eq!(text_of(&harness, &path), now);
+}
+
+#[test]
+fn a_bad_glyph_code_is_marked() {
+    let text = "item(title='a' image=\\uE0F3 cmd='c')\n";
+    let (td, mut harness) = opened(text, "item(");
+    focus(&mut harness, "image value");
+    type_all(&mut harness, "image value", "E0G");
+    assert!(not_applied(&harness).unwrap().contains("hex code"));
+    assert_eq!(text_of(&harness, &shell(&td)), text.replace("E0F3", "00E0"));
+}
+
+#[test]
+fn a_broken_value_is_left_to_the_text() {
+    let text = "item(title='a' where=b && cmd='c')\n";
+    let (td, mut harness) = opened(text, "item(");
+    focus(&mut harness, "where value");
+    type_all(&mut harness, "where value", "b");
+    assert!(not_applied(&harness).unwrap().contains("syntax error"));
+    // Nor does `unset` take the text that followed.
+    let row = harness.get_by_label("Inspector").get_by_label("where");
+    row.get_by_label("unset").click();
+    harness.run();
+    assert_eq!(text_of(&harness, &shell(&td)), text);
+    assert!(status_text(&harness).contains("Could not change where"));
+}
+
+fn save(harness: &mut H) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+}
+
+#[test]
+fn a_number_being_typed_is_saved() {
+    let theme = "settings.showdelay=200\ntheme.border.padding = [1, 2]\n";
+    let (td, mut harness) = opened(theme, "settings");
+    let path = shell(&td);
+    focus(&mut harness, "showdelay value number");
+    type_all(&mut harness, "showdelay value number", "350");
+    save(&mut harness);
+    let on_disk = |path: &Path| std::fs::read_to_string(path).unwrap();
+    assert_eq!(on_disk(&path), theme.replace("200", "350"));
+    // Leaving the field changes nothing more.
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .workspace()
+            .unwrap()
+            .doc(&path)
+            .unwrap()
+            .is_dirty()
+    );
+    // Typing it is one undo step.
+    harness
+        .state_mut()
+        .workspace_mut()
+        .unwrap()
+        .doc_mut(&path)
+        .unwrap()
+        .undo();
+    assert_eq!(text_of(&harness, &path), theme);
+
+    // Box sides, and a property's number.
+    select_at(&mut harness, &path, "theme.border");
+    focus(&mut harness, "border.padding value 1");
+    type_all(&mut harness, "border.padding value 1", "12");
+    assert!(text_of(&harness, &path).contains("= [12, 2]"));
+    let (td, mut harness) = opened("item(title='a' pos=1)\n", "item");
+    focus(&mut harness, "pos value number");
+    type_all(&mut harness, "pos value number", "23");
+    save(&mut harness);
+    assert_eq!(on_disk(&shell(&td)), "item(title='a' pos=23)\n");
+}
+
+#[test]
+fn closing_while_a_number_is_typed_asks_to_save() {
+    let (_td, mut harness) = opened("settings.showdelay=200\n", "settings");
+    focus(&mut harness, "showdelay value number");
+    type_all(&mut harness, "showdelay value number", "350");
+    request_close(&mut harness);
+    assert!(sent_commands(&harness).contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn a_backslash_before_an_umlaut_is_shown() {
+    let text = "item(title=\"D:\\Über\" cmd='c')\n";
+    let (td, mut harness) = opened(text, "item(");
+    settle(&mut harness);
+    assert_eq!(value_of(&harness, "title value"), "D:\\Über");
+    assert_eq!(text_of(&harness, &shell(&td)), text);
+}

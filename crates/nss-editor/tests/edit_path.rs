@@ -22,7 +22,7 @@ fn set_menu_title(root: &Root) -> Vec<TextEdit> {
     let Entry::Menu(m) = develop_menu(root) else {
         unreachable!()
     };
-    set_property(&m, "title", NewValue::Raw("'Dev'".into()))
+    set_property(&m, "title", NewValue::Raw("'Dev'".into())).unwrap()
 }
 
 #[test]

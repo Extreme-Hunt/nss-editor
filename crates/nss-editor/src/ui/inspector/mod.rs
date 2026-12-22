@@ -13,19 +13,22 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use nss_model::Entry;
+use eframe::egui::text_edit::TextEditState;
 use nss_model::ast::AstNode;
+use nss_model::edit::{EditError, TextEdit, map_range};
 use nss_model::form::{Section, fields_for};
 use nss_model::imports::import_lines;
 use nss_model::locate::entry_starting_at;
 use nss_model::outline::entry_label;
+use nss_model::{Entry, Root};
 use nss_preview::Explain;
 use rowan::{TextRange, TextSize};
 
 use crate::app::{App, Selection};
+use crate::document::EditKind;
 use crate::ui::image_picker::ImagePicker;
 use crate::workspace::norm;
-use fields::{Mode, decl_form, field_row};
+use fields::{Mode, Shown, decl_form, field_row, value_id};
 
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
@@ -36,8 +39,10 @@ pub(crate) struct InspectorState {
     entry: (Option<(PathBuf, TextSize)>, Option<&'static str>),
     /// The canonical key whose row was last scrolled to, as the selected assignment's.
     key_revealed: Option<String>,
-    /// What is typed into a text-like field, while that field has focus.
+    /// What is typed into the text-like fields (see [`Draft`]).
     drafts: HashMap<FieldKey, Draft>,
+    /// The ids a focused field had and has, after an edit above its entry moved it.
+    refocus: Option<(egui::Id, egui::Id)>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
     expr_mode: HashSet<FieldKey>,
     /// The image picker, while open, and the field it was opened from.
@@ -47,56 +52,191 @@ pub(crate) struct InspectorState {
 }
 
 /// One field of one entry: (file, entry start, canonical name). A theme or settings key is
-/// (the file its edits go to, 0, canonical key).
+/// (the file its edits go to, no entry, canonical key).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct FieldKey {
     file: PathBuf,
-    start: TextSize,
+    start: Option<TextSize>,
     name: &'static str,
 }
 
+/// What is typed into a text-like field. Text that is one complete value is written at once, and
+/// its draft lives while the field has focus (so a value that reads back differently does not
+/// change under the caret). Text that is not is kept here only, shown with the reason, until it
+/// is complete, the field's mode is switched, it is undone, the value changes in the file or
+/// another entry is shown.
 #[derive(Debug, Clone)]
 struct Draft {
     mode: Mode,
     text: String,
-    /// The document version the draft goes with; any other change (undo, typing in the text)
-    /// drops it.
+    /// Why `text` is not in the file; `None` when it is.
+    unapplied: Option<String>,
+    /// The document version the draft was last checked against, and the value's source in it
+    /// (outer `None`: not looked at since the draft was written).
     version: Option<u64>,
+    written: Option<Option<String>>,
+    /// The field had focus when last drawn.
+    focused: bool,
+}
+
+/// What the status bar says when the unapplied `draft` of `key` goes.
+fn dropped_note(key: &FieldKey, draft: &Draft) -> Option<String> {
+    draft
+        .unapplied
+        .is_some()
+        .then(|| format!("{}: unfinished text dropped: {}", key.name, draft.text))
+}
+
+impl InspectorState {
+    /// `edits` changed `file`: what is remembered per entry moves with its entry, so that it is
+    /// never shown for (or written to) another one that took its place. What belonged to an
+    /// entry that is gone goes too; returns what to tell the user then.
+    pub(crate) fn follow(&mut self, file: &Path, edits: &[TextEdit]) -> Option<String> {
+        let moved = |f: &Path, start: TextSize| match f == file {
+            true => map_range(TextRange::empty(start), edits).map(|r| r.start()),
+            false => Some(start),
+        };
+        let moved_key = |key: FieldKey| match key.start {
+            Some(start) => moved(&key.file, start).map(|start| FieldKey {
+                start: Some(start),
+                ..key
+            }),
+            None => Some(key),
+        };
+        if let (Some((f, start)), _) = &mut self.entry {
+            match moved(f, *start) {
+                Some(new) => *start = new,
+                // The next frame starts afresh, whatever entry is there now.
+                None => self.entry = (None, None),
+            }
+        }
+        let mut note = None;
+        for (key, draft) in std::mem::take(&mut self.drafts) {
+            let old = key.clone();
+            match moved_key(key) {
+                Some(key) => {
+                    if draft.focused && key != old {
+                        self.refocus = Some((value_id(&old), value_id(&key)));
+                    }
+                    self.drafts.insert(key, draft);
+                }
+                None => note = dropped_note(&old, &draft).or(note),
+            }
+        }
+        self.expr_mode = std::mem::take(&mut self.expr_mode)
+            .into_iter()
+            .filter_map(moved_key)
+            .collect();
+        self.picker = self
+            .picker
+            .take()
+            .and_then(|(key, picker)| Some((moved_key(key)?, picker)));
+        note
+    }
+
+    /// Drops the unapplied text of the focused field, which then shows the value in the file
+    /// again: what Undo does first. False when there is none.
+    pub(crate) fn discard_unapplied(&mut self) -> bool {
+        let before = self.drafts.len();
+        self.drafts
+            .retain(|_, d| !d.focused || d.unapplied.is_none());
+        self.drafts.len() < before
+    }
 }
 
 fn doc_version(app: &App, file: &Path) -> Option<u64> {
     app.ws.as_ref()?.doc(file).map(|d| d.version())
 }
 
-/// Drops the draft of `key` unless its widget (`id`) has focus and the document is as the
-/// draft left it.
-fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, id: egui::Id) {
+/// Called before the field `key` is drawn, with its value's source in the live text (`None`:
+/// not set). Drops its draft when the value changed under it, or once it is applied and the
+/// field has lost focus.
+fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<String>) {
+    let id = value_id(key);
+    if let Some((old, _)) = app.inspector.refocus.take_if(|(_, new)| *new == id) {
+        // The entry moved while its field was typed into: focus and caret move along.
+        if let Some(state) = TextEditState::load(ui.ctx(), old) {
+            state.store(ui.ctx(), id);
+        }
+        ui.memory_mut(|m| m.request_focus(id));
+    }
     let version = doc_version(app, &key.file);
-    let focused = ui.memory(|m| m.has_focus(id));
-    app.inspector
-        .drafts
-        .retain(|k, d| k != key || (focused && d.version == version));
+    let Some(draft) = app.inspector.drafts.get_mut(key) else {
+        return;
+    };
+    let written = Some(written);
+    let changed = draft.version != version && draft.written != written;
+    draft.version = version;
+    draft.written = written;
+    draft.focused = ui.memory(|m| m.has_focus(id));
+    if (changed || (!draft.focused && draft.unapplied.is_none()))
+        && let Some(draft) = app.inspector.drafts.remove(key)
+        && let Some(note) = dropped_note(key, &draft)
+    {
+        app.status_note = Some(note);
+    }
 }
 
-/// Records `text`, just typed in `mode`, for the document as it is now.
+/// Records `text`, just typed in `mode`, for the document as it is now. It counts as applied
+/// until [`settle_draft`] says otherwise.
 fn set_draft(app: &mut App, key: &FieldKey, mode: Mode, text: String) {
     let version = doc_version(app, &key.file);
+    let written = app.inspector.drafts.remove(key).and_then(|d| d.written);
     app.inspector.drafts.insert(
         key.clone(),
         Draft {
             mode,
             text,
+            unapplied: None,
             version,
+            written,
+            focused: true,
         },
     );
 }
 
-/// After the draft of `key` was written: it goes with the new text.
-fn draft_written(app: &mut App, key: &FieldKey) {
+/// After the draft of `key` was written, or refused (`result`): it goes with the new text, or is
+/// marked with the reason. Without a draft (a button, a drag) a refusal goes to the status bar.
+fn settle_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, result: Result<(), EditError>) {
     let version = doc_version(app, &key.file);
-    if let Some(d) = app.inspector.drafts.get_mut(key) {
-        d.version = version;
+    let Some(draft) = app.inspector.drafts.get_mut(key) else {
+        if let Err(e) = result {
+            app.status_error = Some(format!("Could not change {}: {e}", key.name));
+        }
+        return;
+    };
+    match result {
+        Ok(()) => {
+            draft.version = version;
+            draft.written = None;
+        }
+        Err(e) => draft.unapplied = Some(e.to_string()),
     }
+    // The row's label, drawn before the field, shows it on the next frame.
+    ui.ctx().request_repaint();
+}
+
+/// What to show in place of the evaluated value while the field holds unapplied text.
+fn unapplied(app: &App, key: &FieldKey) -> Option<Shown> {
+    let draft = app.inspector.drafts.get(key)?;
+    draft.unapplied.clone().map(Shown::NotApplied)
+}
+
+/// [`App::edit_file`] for a plan that can be refused.
+fn edit(
+    app: &mut App,
+    file: &Path,
+    kind: EditKind,
+    plan: impl FnOnce(&Root) -> Result<Vec<TextEdit>, EditError>,
+) -> Result<(), EditError> {
+    let mut refused = None;
+    app.edit_file(file, kind, |root| {
+        plan(root).unwrap_or_else(|e| {
+            refused = Some(e);
+            Vec::new()
+        })
+    })?;
+    refused.map_or(Ok(()), Err)
 }
 
 /// The entry the form shows, as the live text has it.
@@ -118,7 +258,7 @@ impl FormCx {
     fn key(&self, name: &'static str) -> FieldKey {
         FieldKey {
             file: self.file.clone(),
-            start: self.start(),
+            start: Some(self.start()),
             name,
         }
     }
@@ -144,10 +284,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         None => (here, None),
     };
     if app.inspector.entry != state_for {
-        app.inspector = InspectorState {
-            entry: state_for,
-            ..InspectorState::default()
-        };
+        let old = std::mem::replace(
+            &mut app.inspector,
+            InspectorState {
+                entry: state_for,
+                ..InspectorState::default()
+            },
+        );
+        if let Some(note) = old.drafts.iter().find_map(|(k, d)| dropped_note(k, d)) {
+            app.status_note = Some(note);
+        }
     }
     app.key_form_shown = key_form.is_some();
     ui.scope_builder(
@@ -271,7 +417,9 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         }
     }
     for (section, specs) in sections {
-        let any_set = specs.iter().any(|s| cx.entry.prop(s.name).is_some());
+        let any_set = specs.iter().any(|s| {
+            cx.entry.prop(s.name).is_some() || app.inspector.drafts.contains_key(&cx.key(s.name))
+        });
         egui::CollapsingHeader::new(section_name(section))
             .id_salt(("inspector_section", &cx.file, cx.start(), section))
             .default_open(any_set)

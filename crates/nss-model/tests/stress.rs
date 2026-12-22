@@ -79,7 +79,7 @@ fn prop_setter(e: &Entry) -> Option<PropSetter> {
         ($x:expr) => {{
             let x = $x.clone();
             Some(Box::new(move |name: &str, v: NewValue| {
-                set_property(&x, name, v)
+                set_property(&x, name, v).unwrap()
             }))
         }};
     }
