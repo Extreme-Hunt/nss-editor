@@ -29,6 +29,7 @@ use crate::install::{Elevate, FoundBy, Install, RealElevate, active_project};
 use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
 use crate::projects::{same_folder, window_title};
+use crate::recovery::{self, Recovery};
 use crate::ui;
 use crate::ui::gutter::GutterCache;
 use crate::watcher::{WatchDirs, Watcher};
@@ -90,6 +91,8 @@ pub(crate) struct Dialogs {
     pub reload: bool,
     /// The Install folder dialog, while shown.
     pub install_folder: Option<ui::install_folder::InstallFolder>,
+    /// Unsaved changes an earlier session left behind, and the file they are in, while offered.
+    pub recover: Option<(PathBuf, crate::recovery::Kept)>,
 }
 
 /// Finds the Shell install for the given settings.
@@ -175,6 +178,8 @@ pub struct App {
     /// `%LOCALAPPDATA%\nss-editor` (`with_data_dir`): link history, relink plans, backups.
     /// `new` sets none, and Apply then refuses rather than guess.
     pub(crate) data_dir: Option<PathBuf>,
+    /// The copy of the unsaved texts for after a crash (`with_data_dir`).
+    pub(crate) recovery: Option<Recovery>,
     /// Runs relink plans as administrator (`with_elevator`; tests pass a fake).
     pub(crate) elevator: Arc<dyn Elevate>,
     /// Finds the install for the given settings (`with_detector`; `new` finds none, so it
@@ -280,6 +285,7 @@ impl App {
             config_dir,
             install: None,
             data_dir: None,
+            recovery: None,
             elevator: Arc::new(RealElevate),
             detector: Box::new(|_| None),
             owner_window: None,
@@ -333,8 +339,12 @@ impl App {
         self
     }
 
-    /// Sets the folder for the link history, relink plans and backups.
+    /// Sets the folder for the link history, relink plans, backups and the recovery copy. Unsaved
+    /// changes an earlier session left there are offered.
     pub fn with_data_dir(mut self, dir: PathBuf) -> App {
+        let recovery = Recovery::new(&dir);
+        self.dialogs.recover = recovery.left_behind().into_iter().next();
+        self.recovery = Some(recovery);
         self.data_dir = Some(dir);
         self
     }
@@ -1211,6 +1221,10 @@ impl App {
             Pending::Close => {
                 // Let the window close: the next close request is not cancelled.
                 self.dialogs.closing = true;
+                // Saved or discarded: nothing to offer at the next start.
+                if let Some(recovery) = &mut self.recovery {
+                    recovery.clear();
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             Pending::Open(root) => {
@@ -1286,6 +1300,8 @@ impl App {
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
             ui::unsaved_prompt(self, &ctx);
+        } else if self.dialogs.recover.is_some() {
+            ui::recover::show(self, &ctx);
         } else if self.dialogs.apply.is_some() {
             ui::apply::show(self, &ctx);
         } else if self.dialogs.switch_back.is_some() {
@@ -1298,6 +1314,7 @@ impl App {
             ui::conflict::show(self, &ctx);
         }
 
+        self.keep_unsaved(&ctx, now);
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
             ctx.request_repaint_after(REFRESH_DELAY);
         }
@@ -1306,6 +1323,22 @@ impl App {
         }
         if self.watch_retry.is_some() {
             ctx.request_repaint_after(WATCH_RETRY);
+        }
+    }
+
+    /// Keeps the recovery copy up to date, at the end of the frame: every edit of the frame is
+    /// complete then.
+    fn keep_unsaved(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(recovery) = self.recovery.as_mut().filter(|_| !self.dialogs.closing) else {
+            return;
+        };
+        if let Err(e) = recovery.tick(self.ws.as_ref(), now) {
+            self.status_error = Some(format!(
+                "Unsaved changes can't be kept in case of a crash: {e}"
+            ));
+        }
+        if recovery.pending() {
+            ctx.request_repaint_after(recovery::DELAY);
         }
     }
 
@@ -1346,10 +1379,11 @@ impl App {
         }
     }
 
-    /// Whether a modal dialog (unsaved changes, Apply, Switch back, Reload, Install folder or
+    /// Whether a modal dialog (unsaved changes, Restore, Apply, Switch back, Reload, Install folder or
     /// a conflict) is up.
     fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
+            || self.dialogs.recover.is_some()
             || self.dialogs.apply.is_some()
             || self.dialogs.switch_back.is_some()
             || self.dialogs.reload

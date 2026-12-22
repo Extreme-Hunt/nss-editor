@@ -43,11 +43,51 @@ fn relink(args: &[std::ffi::OsString]) -> i32 {
     )
 }
 
-fn main() -> eframe::Result {
+/// Tells the user why the app is ending: a release build has no console to say it in.
+fn show_failure(what: &str, data_dir: Option<&std::path::Path>) {
+    let mut text = what.to_string();
+    if let Some(dir) = data_dir {
+        let log = nss_editor::crash::log_path(dir);
+        text.push_str(&format!("\n\nDetails are in {}.", log.display()));
+    }
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("NSS Editor")
+        .set_description(text)
+        .show();
+}
+
+fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "--relink") {
         std::process::exit(relink(&args[1..]));
     }
+    // Not for the helper above: as administrator it must not write to a folder the user can
+    // redirect.
+    let data_dir = config::data_dir();
+    if let Some(dir) = &data_dir {
+        nss_editor::crash::install_hook(dir.clone());
+    }
+    let run = std::panic::AssertUnwindSafe(|| run(&args, data_dir.clone()));
+    match std::panic::catch_unwind(run) {
+        Ok(Ok(())) => return std::process::ExitCode::SUCCESS,
+        Ok(Err(e)) => {
+            let what = format!("NSS Editor could not start: {e}");
+            if let Some(dir) = &data_dir {
+                let _ = nss_editor::crash::write_report(dir, &what);
+            }
+            show_failure(&what, data_dir.as_deref());
+        }
+        Err(_) => show_failure(
+            "NSS Editor stopped because of an error. Unsaved changes, up to about a second before \
+             it, are offered at the next start.",
+            data_dir.as_deref(),
+        ),
+    }
+    std::process::ExitCode::FAILURE
+}
+
+fn run(args: &[std::ffi::OsString], data_dir: Option<PathBuf>) -> eframe::Result {
     // The optional first argument is a project folder to open.
     let project = args.first().map(PathBuf::from);
     let options = eframe::NativeOptions {
@@ -59,7 +99,6 @@ fn main() -> eframe::Result {
     };
     let config_dir = config::config_dir();
     let install = detect_install(config_dir.as_deref());
-    let data_dir = config::data_dir();
     eframe::run_native(
         "NSS Editor",
         options,

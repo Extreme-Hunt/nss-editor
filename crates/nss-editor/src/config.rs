@@ -15,8 +15,8 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("nss-editor"))
 }
 
-/// `%LOCALAPPDATA%\nss-editor`: the link history, relink plans and backups. None when
-/// `%LOCALAPPDATA%` is unset.
+/// `%LOCALAPPDATA%\nss-editor`: the link history, relink plans, backups, recovery copies and
+/// the crash log. None when `%LOCALAPPDATA%` is unset.
 pub fn data_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("nss-editor"))
 }
