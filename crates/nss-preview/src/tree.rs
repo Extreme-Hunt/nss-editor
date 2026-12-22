@@ -294,7 +294,7 @@ impl MenuTree {
     fn global_vars(&self, env: &PreviewEnv) -> Vec<(String, Value)> {
         self.memo_for(env)
             .vars
-            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env))
+            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env, None))
             .clone()
     }
 
@@ -311,7 +311,7 @@ impl MenuTree {
         }
         let vars = memo
             .vars
-            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env));
+            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env, None));
         let value = eval_image_decl(node, vars, &self.loc, env);
         memo.values.insert(key, value.clone());
         value

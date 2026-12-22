@@ -323,6 +323,34 @@ fn indexof_offsets_never_overflow() {
 }
 
 #[test]
+fn indexof_patterns_and_fallback() {
+    let at = |pos: &str| {
+        let t = build(&format!("item(title='x' pos={pos})"), "File");
+        let names = titles(&t.root);
+        let i = names.iter().position(|n| *n == "x").unwrap();
+        (i, names.len() - 1, names.get(i + 1).map(|n| n.to_string()))
+    };
+    // The first alternative that matches anything, not the first row.
+    assert_eq!(
+        at("indexof('nope|\"cut\"|\"open\"')").2.as_deref(),
+        Some("Cut")
+    );
+    assert_eq!(at("indexof('nope', 1, 'top')").0, 0);
+    assert_eq!(at("indexof('nope', 1, pos.top)").0, 0);
+    let (i, last, _) = at("indexof('nope', 1, 'middle')");
+    assert!(i > 1 && i < last - 1, "{i} of {last}");
+    // Shell only knows those two: a number is the end too.
+    for pos in [
+        "indexof('nope', 1, 2)",
+        "indexof('nope', 1, 'bottom')",
+        "indexof('nope')",
+    ] {
+        let (i, last, _) = at(pos);
+        assert_eq!(i, last, "{pos}");
+    }
+}
+
+#[test]
 fn rules_without_mode_run_for_any_selection() {
     let mut sc = scenario("File");
     sc.paths = vec![r"C:\a\x.txt".into(), r"C:\a\y.md".into()];

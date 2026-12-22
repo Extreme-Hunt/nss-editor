@@ -111,10 +111,18 @@ fn global_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
         "less" => yes(Value::Bool(num(a, 0)? < num(a, 1)?)),
         "shl" | "shr" => shift(num(a, 0)?, num(a, 1)?, f == "shl").map(Some),
         // The preview resolves the tag against the sibling items' titles: the entry goes that many
-        // places after the item (0, right before it, when not given), as in Shell.
+        // places after the item (0, right before it, when not given), as in Shell. A third argument
+        // is where it goes when nothing matches.
         "indexof" => {
             let offset = if a.len() > 1 { num(a, 1)? as i64 } else { 0 };
-            made(ev, format!("{INDEXOF_TAG}{offset}:{}", text(a, 0)))
+            let fallback = match a.len() {
+                0..=2 => String::new(),
+                _ => format!(",{}", text(a, 2).replace(':', "")),
+            };
+            made(
+                ev,
+                format!("{INDEXOF_TAG}{offset}{fallback}:{}", text(a, 0)),
+            )
         }
         "random" => random(ev, a),
         "print" => {

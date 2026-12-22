@@ -23,6 +23,7 @@ use nss_model::flatten_project;
 use nss_model::keys::canonical_key;
 use nss_model::project::Project;
 use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -522,6 +523,7 @@ fn collect(
     system: &dyn System,
     dark: bool,
     globals: &(Vec<GlobalDecl>, HashMap<String, String>),
+    deadline: Instant,
 ) -> Collected {
     let (decls, loc) = globals;
     let env = PreviewEnv {
@@ -539,7 +541,8 @@ fn collect(
         image_colors: env.image_colors,
     };
     let mut ev = Evaluator::new(&ctx);
-    for (name, value) in eval_global_vars(decls, loc, &env) {
+    ev.set_overall_deadline(Some(deadline));
+    for (name, value) in eval_global_vars(decls, loc, &env, Some(deadline)) {
         ev.set_var(&name, value);
     }
     let mut notes = Vec::new();
@@ -587,6 +590,9 @@ fn collect(
     }
 }
 
+/// The time one [`resolve_theme`] may spend evaluating; later values are left out with a note.
+const THEME_BUDGET: Duration = Duration::from_millis(500);
+
 pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System) -> ResolvedTheme {
     let dark_of = |m: &Values| {
         let name = text(m, "name").map(|n| n.to_ascii_lowercase());
@@ -596,12 +602,13 @@ pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System
             _ => flag(m, "dark").unwrap_or(scenario.dark),
         }
     };
+    let deadline = Instant::now() + THEME_BUDGET;
     let globals = project_globals(project);
-    let mut found = collect(project, scenario, system, scenario.dark, &globals);
+    let mut found = collect(project, scenario, system, scenario.dark, &globals, deadline);
     let mut dark = dark_of(&found.values);
     if dark != scenario.dark {
         // `theme.isdark` and the image colours must see the resolved mode: evaluate again.
-        found = collect(project, scenario, system, dark, &globals);
+        found = collect(project, scenario, system, dark, &globals, deadline);
         dark = dark_of(&found.values);
     }
     let m = found.values;

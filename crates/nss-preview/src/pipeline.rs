@@ -208,8 +208,9 @@ enum Pos {
     Middle,
     Auto,
     Index(i64),
-    /// `indexof:n:title`: `n` places after the item with that title.
-    After(i64, String),
+    /// `indexof:n:title`: `n` places after the first item matching the pattern. `indexof:n,p:title`
+    /// has the position for when there is none: Shell knows `top` and `middle`, else the end.
+    After(i64, String, Box<Pos>),
 }
 
 /// A node while the pipeline works on it; `n.children` stays empty until the end.
@@ -335,8 +336,14 @@ fn parse_pos(v: &Value) -> Option<Pos> {
                 "auto" | "" => Pos::Auto,
                 _ if lower.starts_with("indexof:") => {
                     let rest = s.trim().get("indexof:".len()..).unwrap_or_default();
-                    let (n, title) = rest.split_once(':').unwrap_or(("1", rest));
-                    Pos::After(n.trim().parse().unwrap_or(1), title.to_string())
+                    let (n, title) = rest.split_once(':').unwrap_or(("0", rest));
+                    let (n, fallback) = n.split_once(',').unwrap_or((n, ""));
+                    let fallback = parse_pos(&Value::Str(fallback.to_string()));
+                    Pos::After(
+                        n.trim().parse().unwrap_or(0),
+                        title.to_string(),
+                        Box::new(fallback.unwrap_or(Pos::Auto)),
+                    )
                 }
                 _ => v.as_number().map_or(Pos::Auto, index_pos),
             })
@@ -1963,10 +1970,15 @@ fn in_order(sys: Vec<B>, new: Vec<B>, top_level: bool) -> Vec<B> {
     for (pos, b) in new.custom.into_iter().chain(sys.custom) {
         let at = match pos {
             Pos::Index(n) => usize::try_from(n).unwrap_or(usize::MAX),
-            Pos::After(n, title) => row_matching(&list, &title).map_or(usize::MAX, |row| {
-                let row = i64::try_from(row).unwrap_or(i64::MAX);
-                usize::try_from(row.saturating_add(n)).unwrap_or(0)
-            }),
+            Pos::After(n, title, fallback) => match (row_matching(&list, &title), *fallback) {
+                (Some(row), _) => {
+                    let row = i64::try_from(row).unwrap_or(i64::MAX);
+                    usize::try_from(row.saturating_add(n)).unwrap_or(0)
+                }
+                (None, Pos::Top) => 0,
+                (None, Pos::Middle) => list.iter().map(rows).sum::<usize>() / 2,
+                (None, _) => usize::MAX,
+            },
             _ => usize::MAX,
         };
         insert_row(&mut list, at, b);
@@ -2104,11 +2116,13 @@ pub(crate) fn project_globals(project: &Project) -> (Vec<GlobalDecl>, HashMap<St
     (decls, collect_loc(project, &flat))
 }
 
-/// Evaluates the top-level variables in file order under `env`.
+/// Evaluates the top-level variables in file order under `env`; what is left at `deadline` is
+/// undetermined.
 pub(crate) fn eval_global_vars(
     decls: &[GlobalDecl],
     loc: &HashMap<String, String>,
     env: &PreviewEnv,
+    deadline: Option<Instant>,
 ) -> Vec<(String, Value)> {
     let ctx = PreviewCtx {
         env,
@@ -2116,6 +2130,7 @@ pub(crate) fn eval_global_vars(
         this: RefCell::new(None),
     };
     let mut ev = Evaluator::new(&ctx);
+    ev.set_overall_deadline(deadline);
     let mut out = Vec::with_capacity(decls.len());
     for (name, expr) in decls {
         let value = decl_value(&mut ev, expr.as_ref());
