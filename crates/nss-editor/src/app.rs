@@ -733,6 +733,10 @@ impl App {
             return;
         }
         let Some(ws) = self.ws.as_ref() else { return };
+        // Back from another program, which may have saved an icon file.
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.icons.recheck_files();
+        }
         self.preview
             .set_install_dir(self.install.as_ref().map(|i| i.dir.as_path()));
         if self.real_system {
@@ -744,7 +748,6 @@ impl App {
         if !self.preview.needs_rebuild(ws) && !fonts_arrived {
             return;
         }
-        let refreshed = self.preview.built_for != ws.generation();
         if fonts_pending {
             self.preview
                 .rebuild(ws, &FontsPending(self.system.as_ref()));
@@ -758,10 +761,7 @@ impl App {
             self.preview
                 .add_note("the font scan failed; font checks answer false".into());
         }
-        if refreshed {
-            // Edited SVGs and image files must not pile up as stale textures.
-            self.icons.clear();
-        }
+        self.icons.next_build();
         if let Some(theme) = &self.preview.theme {
             self.icons.set_image_colors(theme.image_colors);
         }

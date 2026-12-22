@@ -524,6 +524,9 @@ fn lengths_and_indexes_count_utf16_units() {
 fn indexof_is_a_place_not_a_text() {
     // Without an offset the entry goes right before the item it names.
     assert_eq!(val("indexof('Copy')"), s("indexof:0:Copy"));
+    // Where to go when there is no such item.
+    assert_eq!(val("indexof('Copy', 1, 'top')"), s("indexof:1,top:Copy"));
+    assert_eq!(val("indexof('Copy', 1, -2)"), s("indexof:1,-2:Copy"));
     for text in [
         "indexof('Copy', 1) + 1",
         "1 + indexof('Copy')",

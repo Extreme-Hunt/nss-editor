@@ -443,3 +443,55 @@ fn reads_real_fonticon() {
     let id = egui::FontId::new(16.0, family);
     assert!(ctx.fonts_mut(|f| f.has_glyph(&id, '\u{E253}')));
 }
+
+#[test]
+fn icons_outlive_a_build_until_their_file_changes_or_they_are_unused() {
+    let td = tempfile::tempdir().unwrap();
+    let file = td.path().join("i.svg");
+    let save = |w: u32| {
+        let svg = format!("<svg viewBox='0 0 16 16'><rect width='{w}' height='16'/></svg>");
+        std::fs::write(&file, svg).unwrap();
+    };
+    save(4);
+    let ctx = egui::Context::default();
+    let mut cache = IconCache::default();
+    let src = IconSource::File {
+        path: file.to_string_lossy().into_owned(),
+        index: 0,
+    };
+    let inline = IconSource::Svg("<svg viewBox='0 0 1 1'/>".into());
+    assert!(cache.get(&ctx, &src, 16).is_some());
+    cache.get(&ctx, &inline, 16);
+    let mut tries = cache.raster_attempts();
+
+    // Neither text changes nor redraws read it again.
+    for _ in 0..3 {
+        cache.next_build();
+        assert!(cache.is_cached(&src, 16));
+        cache.get(&ctx, &src, 16);
+    }
+    assert_eq!(cache.raster_attempts(), tries);
+    // Not drawn since the build before: gone.
+    assert!(!cache.is_cached(&inline, 16));
+
+    // Saved by another program, also when only the window got the focus back.
+    for (w, recheck) in [
+        (16, IconCache::next_build as fn(&mut IconCache)),
+        (8, IconCache::recheck_files),
+        (12, IconCache::next_build),
+    ] {
+        save(w);
+        recheck(&mut cache);
+        assert!(!cache.is_cached(&src, 16), "{w}");
+        assert!(cache.get(&ctx, &src, 16).is_some());
+        tries += 1;
+        assert_eq!(cache.raster_attempts(), tries);
+    }
+    // Missing, then there.
+    std::fs::remove_file(&file).unwrap();
+    cache.next_build();
+    assert!(cache.get(&ctx, &src, 16).is_none());
+    save(4);
+    cache.next_build();
+    assert!(cache.get(&ctx, &src, 16).is_some());
+}

@@ -4,6 +4,8 @@ Compiled 2026-12-07 from https://nilesoft.org/docs (all subpages) and the parser
 https://github.com/moudey/Shell (`src/dll/src/Parser/*.cpp`). Where docs and parser disagree,
 the parser wins and is marked **[src]**. Source is newer than the last tagged release
 (v1.9.15); the installed target is **1.9.18** — small differences are possible.
+Sections 5 and 5a were checked on 2026-12-22 against the source at commit 81ec1a4 (1.9.19). The
+code they describe is older than 1.9.18 in every file's history, so 1.9.18 should behave the same.
 
 ## 1. Lexical / syntax
 - **Case-insensitive** everywhere. Encoding: UTF-8 (with/without BOM) or UTF-16LE.
@@ -61,9 +63,9 @@ Legacy, **rejected** by the current parser: `shell{}`, `static{}`, `dynamic{}`, 
 | `exclude` (=`.where`), `exclude.where/.window/.process` | expr / window name(s) / process name(s) where Shell is inactive |
 | `tip` (=`.enabled`), `tip.enabled`, `tip.default/.primary/.info/.success/.warning/.danger` (`[bg, text]`) | tooltips |
 | `tip.border`, `.width` (200–2000), `.opacity` (0–100), `.radius` (0–3), `.time` (s, float), `.padding` (`[x,y]` or l/t/r/b) | tooltip look |
-| `modify` (=`.enabled`), `modify.image` (0/1/2), `.title .visibility .parent .position .separator` (bool), `.auto` | modify processing |
+| `modify` (=`.enabled`), `modify.image` (0/1/2), `.title .visibility .parent .position .separator` (bool), `.auto` | modify processing; `modify=false` turns off every rule and `remove.*`, the others one property of the rules |
 | `modify.remove.duplicate`, `.remove.disabled`, `.remove.separator` | cleanup of system items [src] |
-| `new.enabled`, `new.image` | new-item processing |
+| `new.enabled`, `new.image` | new-item processing; off: no entry of the config is shown |
 | `screenshot.enabled`, `screenshot.directory` | [src] |
 
 ## 4. `theme` keys
@@ -95,14 +97,13 @@ multi_single multiple` / `mode.*`; `type` quoted pipe list — `* file dir|direc
 usb dvd vhd removable remote back back.<x>|<x>.back desktop namespace computer recyclebin taskbar
 start edit titlebar`, `~`/`-` excludes; **literal only, no expressions**; default = all except taskbar.
 
-**Filter (modify/remove):** `find` (`|` alternatives, `*` wildcard, `!` negate, `"word"` whole word,
-`.ext`), `in` (`path`, `location`) parent submenu, `clsid`. modify/remove need `find` or `where`;
-modify needs ≥2 properties; remove ⇒ `vis=0`.
+**Filter (modify/remove):** `find` (see below), `in` (`path`, `location`: the submenu's full path),
+`clsid`. modify/remove need `find` or `where`; modify needs ≥2 properties; remove ⇒ `vis=0`.
 
-**Menuitem:** `title` (`text`; `\t` right-aligns rest), `vis` (`visibility`: normal/enable, disable,
+**Menuitem:** `title` (`text`; what follows a real tab is right-aligned: `\t` in a `"…"` string, never a backslash and a `t` in evaluated text), `vis` (`visibility`: normal/enable, disable,
 hidden, remove, static, label), `sep` (`separator`: none, before/top, after/bottom, both; bare=both),
-`pos` (`position`: auto top middle bottom | int), `image` (`icon`; bare = from cmd; inherit/parent,
-cmd, none/null, expr), `image.sel`/`image.select`, `menu` (`parent sub move`), `checked` (0/1/2;
+`pos` (`position`: auto top middle bottom | int | `indexof(…)`), `image` (`icon`; bare = from cmd; inherit/parent,
+cmd, none/null, expr), `image.sel`/`image.select`, `menu` (`parent sub move`: the full path of a submenu), `checked` (0/1/2;
 bare=1; items), `default`, `expanded` (menus; bare=true), `col` (`column`; bare=1), `keys` (items),
 `tip` (`"text"` | `[text, tip.<kind>, seconds]`), `id` [src].
 
@@ -114,6 +115,57 @@ bare=1; items), `default`, `expanded` (menus; bare=true), `col` (`column`; bare=
 groups: `item(…){ cmd='a' args='x', cmd='b' }` or `commands`/`cmds`.
 
 modify allows: `type clsid in where find vis mode title tip menu pos sep image image.sel keys checked invoke`.
+
+## 5a. How rules find, move and place items [src]
+From `FindPattern.h`, `MenuItem.h` and `ContextMenu.cpp` (`build_main_system_menuitems`,
+`prepare_new_items`, `prepare_system_items2`, `OnInitMenuPopup`).
+
+**Titles** are compared without `&` markers, up to the first tab, without trailing dots, ignoring
+case. `find='"customize this folder..."'` never matches; leave the dots out.
+
+**`find`**: alternatives separated by `|`; any match is enough.
+| Pattern | Matches |
+|---|---|
+| `"x"` | exactly the title `x` (the docs say "whole word") |
+| `x`, `*x*` | contains `x` |
+| `x*`, `*x` | starts, ends with `x` |
+| `!"x"`, `!*x`, `x*!` | not; `!` only counts next to `"` or `*`: a plain `!x` looks for the text `!x` |
+| `.x`, `:x` | the extension, the path of a selected file |
+
+On an item or menu entry `find` is about the selection: every selected file has to match (its name
+without extension, for a plain pattern), and with nothing selected the entry is not shown.
+
+**Rules** run in file order, wherever they are written, first over each submenu, then the top level.
+- They see the item's original title, not one an earlier rule gave it.
+- `in`: without it (or empty) a rule only sees the **top level**. `*` is anywhere; anything else is
+  the whole path from the root (`develop/git`), never a pattern.
+- Without `mode` a rule runs for any selection (an entry defaults to `single`). Without `type` it
+  skips the taskbar.
+- `menu=` takes the full path. `/` is the top level. In a submenu a rule with `menu=` also needs a
+  `find`; with only a `where` it is skipped.
+- A moved item is out of reach of later rules, except one moved to the top level.
+- If no menu has that path the item is not shown: no menu is created.
+- `pos` and `sep` come from the last rule that matched; if that one has none they are reset. Other
+  properties stay.
+
+**`menu=` on an entry of the config** is split at `/` first, so a slash in a title is written `//`
+(`menu='Pin//Unpin'`; a rule writes `menu='Pin/Unpin'`). An empty path does not move it. An entry
+written inside a menu's body is only known once that menu was opened, so `menu=` is only reliable on
+top-level entries.
+
+**`pos`**: Shell first joins the groups: new `top`, Windows' `top` and `auto`, then new `auto` (in a
+submenu at the end; at the top level near a separator), the `bottom`s, and the `middle`s at half.
+Then the numbers and `indexof` are inserted one at a time into the list so far, new entries before
+Windows' items. A number past the end, or below 0, is the end; -1 to -5 are bottom, top, middle,
+auto, none. The entries of an `expanded` menu count one by one. The lines `sep=` draws come last and
+don't count.
+- `indexof('title'[, offset[, fallback]])` is a place, not a number: no arithmetic. The title is a
+  `find` pattern; the first alternative that matches anything wins. The entry goes `offset` rows
+  (default 0: right before it) after the match; without a match to `fallback`, of which only `top`
+  and `middle` count, else to the end.
+
+The preview differs in one point: at the top level it puts new `auto` entries after the first
+separator, as in the user's Windows 11 screenshots; the source looks for the one nearest the middle.
 
 ## 6. Expression namespaces (selected; see docs for full)
 - `sel`: `(quote,sep)`, `.path(.name .title .quote .length .raw) .short .raw .root .name .title
@@ -137,6 +189,15 @@ modify allows: `type clsid in where find vis mode title tip menu pos sep image i
   `view`, `effect`, `cmd`; globals `if null len quote char var tohex toint equal not greater less shl
   shr indexof eval print random for foreach break continue`.
   (Full member lists: https://nilesoft.org/docs/functions.)
+
+Details that differ from the docs or are easy to get wrong [src]:
+- `reg.exists(key[, name])` checks the key, or with a name a value of any type. `reg.get` is null
+  for binary and multi-string values, and reads QWORDs. A key without a hive is under HKCU; HKCC is
+  not a hive.
+- `path.combine` does not restart at an absolute part, and an empty part clears what came before.
+- String lengths and indexes count UTF-16 units.
+- `regex.match` must match the whole text, and the third argument of `str.find` is ignore-case. The
+  editor's evaluator does not follow Shell in these two.
 
 ## 7. Built-in `id.*` / `title.*` / `icon.*`
 `id.X`, `id.X.title`, `id.X.icon` (= `icon.X`), `title.X`. ~200 ids (cut, copy, paste, rename,

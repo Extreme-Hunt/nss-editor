@@ -182,17 +182,245 @@ fn undetermined_rule_where_does_not_apply_and_flags_node() {
 }
 
 #[test]
-fn menu_move_creates_missing_destination() {
-    let t = build("modify(find='share' menu='More')", "File");
-    let more = t
-        .root
+fn an_entry_moved_to_a_missing_menu_is_not_shown() {
+    let t = build(
+        "modify(find='share' menu='More')\nitem(title='mine' menu='More')",
+        "File",
+    );
+    assert!(find(&t.root, "More").is_none());
+    for title in ["Share", "mine"] {
+        assert!(find(&t.root, title).is_none(), "{title}");
+        let h = t.hidden.iter().find(|h| h.title == title).unwrap();
+        assert!(h.reason.contains("'more'") || h.reason.contains("'More'"));
+        assert_eq!(h.system, title == "Share");
+        assert!(t.notes.iter().any(|n| n.contains(title)), "{:?}", t.notes);
+    }
+}
+
+#[test]
+fn menu_takes_the_full_path_from_the_root() {
+    let menus = "menu(title='&Develop'){ menu(title='git'){ item(title='g') } }\n";
+    let shown = |rule: &str| {
+        let t = build(&format!("{menus}{rule}"), "File");
+        let git = find(&t.root, "git").unwrap();
+        titles(&git.children)
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown("modify(find='share' menu='develop/git')"),
+        ["g", "Share"]
+    );
+    assert_eq!(
+        shown("item(title='x' menu='Develop/Git' pos=0)"),
+        ["x", "g"]
+    );
+    // The last title alone is a top-level menu, and there is none.
+    assert_eq!(shown("modify(find='share' menu='git')"), ["g"]);
+    assert_eq!(shown("item(title='x' menu='git')"), ["g"]);
+}
+
+#[test]
+fn a_slash_in_a_title() {
+    let menu = "menu(title='Pin/Unpin'){ item(title='a') }\n";
+    let t = build(
+        &format!(
+            "{menu}modify(find='share' menu='pin/unpin')\nitem(title='x' menu='Pin//Unpin')\nitem(title='y' menu='Pin/Unpin')"
+        ),
+        "File",
+    );
+    // A rule compares the joined path; an entry's menu= is split first, so it doubles the slash.
+    assert_eq!(
+        titles(&find(&t.root, "Pin/Unpin").unwrap().children),
+        ["a", "x", "Share"]
+    );
+}
+
+#[test]
+fn rules_reach_below_the_top_level_with_in_and_find() {
+    let view = |rule: &str| {
+        let t = build(rule, "Folder background");
+        let shown = find(&t.root, "Large icons").is_some();
+        (shown, t)
+    };
+    assert!(
+        view("remove(find='large icons')").0,
+        "no in: top level only"
+    );
+    assert!(!view("remove(find='large icons' in='view')").0);
+    assert!(!view("remove(find='large icons' in='*')").0);
+    // Out of its submenu: a `find` is needed, and `/` is the top level.
+    let (_, t) = view("modify(where=this.name=='Large icons' in='view' menu='/')");
+    assert!(!titles(&t.root).contains(&"Large icons"));
+    let (_, t) = view("modify(find='large icons' in='view' menu='/' pos=1)");
+    assert_eq!(titles(&t.root)[..3], ["View", "Large icons", "Sort by"]);
+    // Between Windows' own submenus.
+    let (_, t) = view("modify(find='large icons' in='view' menu='sort by' pos=0)");
+    assert_eq!(
+        find(&t.root, "Sort by").unwrap().children[0].title,
+        "Large icons"
+    );
+}
+
+#[test]
+fn a_moved_item_is_out_of_reach_of_later_rules() {
+    let t = build(
+        "menu(title='M'){}\nmenu(title='N'){}\n\
+         modify(find='\"cut\"' menu='M')\nmodify(find='\"cut\"' menu='N' title='late')",
+        "File",
+    );
+    assert_eq!(titles(&find(&t.root, "M").unwrap().children), ["Cut"]);
+    assert!(find(&t.root, "N").is_none());
+}
+
+#[test]
+fn the_last_rule_decides_pos_and_sep() {
+    let t = build(
+        "modify(find='\"cut\"' pos=top sep=both)\nmodify(find='\"cut\"' title='Snip')",
+        "File",
+    );
+    let names = titles(&t.root);
+    let at = names.iter().position(|n| *n == "Snip").unwrap();
+    assert!(at > 0, "{names:?}");
+    assert!(!t.root[at + 1].generated);
+}
+
+#[test]
+fn numbered_positions_come_after_the_groups_and_before_separators() {
+    // Shell: tops, autos, bottoms, middles; then the numbers, one at a time.
+    let t = build(
+        "menu(title='M'){\nitem(title='two' pos=2)\nitem(title='a' sep=both)\nitem(title='b')\n\
+         item(title='zero' pos=0)\nitem(title='end' pos=bottom)\nitem(title='top' pos=top)\n\
+         item(title='far' pos=99)\n}",
+        "File",
+    );
+    assert_eq!(
+        titles(&find(&t.root, "M").unwrap().children),
+        ["zero", "top", "", "a", "", "two", "b", "end", "far"]
+    );
+}
+
+#[test]
+fn an_expanded_menus_entries_count_one_by_one() {
+    let t = build(
+        "menu(title='M'){\nmenu(title='E' expanded){ item(title='e1') item(title='e2') item(title='up' pos=0) }\n\
+         item(title='m')\nitem(title='two' pos=2)\n}",
+        "File",
+    );
+    let m = find(&t.root, "M").unwrap();
+    assert_eq!(titles(&m.children), ["up", "E", "m"]);
+    assert_eq!(titles(&m.children[1].children), ["e1", "two", "e2"]);
+}
+
+#[test]
+fn indexof_offsets_never_overflow() {
+    for n in [i64::MAX, i64::MIN] {
+        let t = build(&format!("item(title='x' pos='indexof:{n}:Copy')"), "File");
+        let at = titles(&t.root).iter().position(|n| *n == "x").unwrap();
+        assert_eq!(at, if n > 0 { t.root.len() - 1 } else { 0 });
+    }
+}
+
+#[test]
+fn indexof_patterns_and_fallback() {
+    let at = |pos: &str| {
+        let t = build(&format!("item(title='x' pos={pos})"), "File");
+        let names = titles(&t.root);
+        let i = names.iter().position(|n| *n == "x").unwrap();
+        (i, names.len() - 1, names.get(i + 1).map(|n| n.to_string()))
+    };
+    // The first alternative that matches anything, not the first row.
+    assert_eq!(
+        at("indexof('nope|\"cut\"|\"open\"')").2.as_deref(),
+        Some("Cut")
+    );
+    assert_eq!(at("indexof('nope', 1, 'top')").0, 0);
+    assert_eq!(at("indexof('nope', 1, pos.top)").0, 0);
+    let (i, last, _) = at("indexof('nope', 1, 'middle')");
+    assert!(i > 1 && i < last - 1, "{i} of {last}");
+    // Shell only knows those two: a number is the end too.
+    for pos in [
+        "indexof('nope', 1, 2)",
+        "indexof('nope', 1, 'bottom')",
+        "indexof('nope')",
+    ] {
+        let (i, last, _) = at(pos);
+        assert_eq!(i, last, "{pos}");
+    }
+}
+
+#[test]
+fn rules_without_mode_run_for_any_selection() {
+    let mut sc = scenario("File");
+    sc.paths = vec![r"C:\a\x.txt".into(), r"C:\a\y.md".into()];
+    let removed = |rule: &str| {
+        let (_td, project) = tmp_project(rule, &[]);
+        find(&build_with(&project, &sc).root, "Cut").is_none()
+    };
+    assert!(removed("remove(find='cut')"));
+    assert!(!removed("remove(find='cut' mode='single')"));
+}
+
+#[test]
+fn a_backslash_t_in_a_path_is_text() {
+    let mut sc = scenario("File");
+    sc.paths = vec![r"C:\temp\a.txt".into()];
+    let (_td, project) = tmp_project(
+        "item(title=sel.path)\nitem(title='C:\\tools')\nitem(title=\"Run\\tCtrl+R\")",
+        &[],
+    );
+    let t = build_with(&project, &sc);
+    assert_eq!(user_titles(&t), [r"C:\temp\a.txt", r"C:\tools", "Run"]);
+}
+
+#[test]
+fn what_removed_an_entry_is_told_from_the_entry() {
+    let t = build(
+        "settings.modify.remove.duplicate=1\nitem(title='Dup')\nitem(title='Dup')\n\
+         remove(find='bluetooth device' in='send to')",
+        "File",
+    );
+    let dup = t.hidden.iter().find(|h| h.title == "Dup").unwrap();
+    assert!(!dup.system);
+    assert_eq!(u32::from(dup.source.range.start()), 53, "the second item");
+    let e = nss_preview::explain(&t, &dup.source).unwrap();
+    assert!(!e.shown && e.reasons[0].contains("remove.duplicate"));
+    // This Windows item has no id; the rule that removed it still is not "hidden".
+    let bt = t
+        .hidden
         .iter()
-        .find(|n| n.title == "More")
-        .expect("More created");
-    assert_eq!(more.kind, NodeKind::Menu);
-    assert_eq!(titles(&more.children), ["Share"]);
-    assert_eq!(t.root.last().unwrap().title, "More");
-    assert!(find(&t.root[..t.root.len() - 1], "Share").is_none());
+        .find(|h| h.title == "Bluetooth device")
+        .unwrap();
+    assert!(bt.system && bt.sys_id.is_none());
+    assert!(nss_preview::explain(&t, &bt.source).unwrap().rule);
+}
+
+#[test]
+fn settings_switches() {
+    let text = "remove(find='\"cut\"')\nmodify(find='\"copy\"' title='Kopie' pos=top menu='M' vis=disable sep)\n\
+                menu(title='M'){ item(title='new') }";
+    let with = |setting: &str| build(&format!("settings.{setting}\n{text}"), "File");
+    let t = with("new.enabled=false");
+    assert!(find(&t.root, "new").is_none() && find(&t.root, "Cut").is_none());
+    assert!(
+        t.hidden
+            .iter()
+            .any(|h| h.title == "M" && h.reason.contains("settings.new"))
+    );
+    let t = with("modify.enabled=false");
+    assert!(find(&t.root, "Cut").is_some() && find(&t.root, "Copy").is_some());
+    assert!(t.rules.iter().all(|r| r.skipped.is_some()));
+    let t = with("modify.title=false");
+    assert!(find(&t.root, "Kopie").is_none());
+    let t = with("modify.visibility=false");
+    assert_eq!(find(&t.root, "Kopie").unwrap().state, VisState::Normal);
+    let t = with("modify.parent=false");
+    assert_eq!(t.root[0].title, "Kopie", "stays, at its pos");
+    let m = |t: &MenuTree| titles(&find(&t.root, "M").unwrap().children).join(",");
+    assert_eq!(m(&with("tip.enabled=true")), "Kopie,,new");
+    assert_eq!(m(&with("modify.position=false")), "new,,Kopie");
+    assert_eq!(m(&with("modify.separator=false")), "Kopie,new");
 }
 
 #[test]
@@ -226,11 +454,8 @@ fn pos_integer_indexof_and_sep() {
     assert_eq!(t.root[3].kind, NodeKind::Separator);
     let cut = names.iter().position(|n| *n == "Cut").unwrap();
     assert_eq!(names[cut + 1], "after cut");
-    // indexof found nothing: the entry stays at the default position, after the first group
-    // of Windows items (Open ... Print, separator).
-    let print = names.iter().position(|n| *n == "Print").unwrap();
-    assert_eq!(t.root[print + 1].kind, NodeKind::Separator, "{names:?}");
-    assert_eq!(names[print + 2], "lost", "{names:?}");
+    // indexof found nothing: the entry goes to the end.
+    assert_eq!(names.last(), Some(&"lost"), "{names:?}");
 }
 
 #[test]
@@ -250,7 +475,7 @@ fn settings_remove_duplicate_and_separator() {
 #[test]
 fn title_keys_checked_flags_and_empty_title() {
     let t = build(
-        "item(title='Run\\tCtrl+R' checked=2 default col)\nitem(title='' image=\\uE10A)\nitem(title='')\nitem(title='tipped' tip=['hello', tip.warning, 1.0] keys='F2')",
+        "item(title=\"Run\\tCtrl+R\" checked=2 default col)\nitem(title='' image=\\uE10A)\nitem(title='')\nitem(title='tipped' tip=['hello', tip.warning, 1.0] keys='F2')",
         "File",
     );
     let run = find(&t.root, "Run").expect("tab splits");
@@ -340,9 +565,6 @@ fn user_file_scenario() {
             "Terminal",
             // file-manage.nss: type includes file, where sel.count>0.
             "File manage",
-            // develop.nss: pos=indexof('Open with VSCodium', 1); VSCodium is not a Windows item,
-            // so it stays where it was added.
-            "Open with VS Code",
             // develop.nss: menu(title='&Develop' sep=sep.bottom).
             "&Develop",
             "",
@@ -358,6 +580,9 @@ fn user_file_scenario() {
             "Rename",
             "",
             "Properties",
+            // develop.nss: pos=indexof('Open with VSCodium', 1); VSCodium is not a Windows item
+            // the preview knows, so it goes to the end.
+            "Open with VS Code",
         ]
     );
     let menu = |title: &str| t.root.iter().find(|n| n.title == title).unwrap();
@@ -377,13 +602,25 @@ fn user_file_scenario() {
             "{moved} left the top"
         );
     }
-    // Each rule match goes to index 1, so the last match in Windows' order is first.
-    assert_eq!(more.children.first().unwrap().title, "Print");
+    // Each match in Windows' order is inserted at 1: the first stays first, the rest reverse.
+    assert_eq!(
+        titles(&more.children),
+        [
+            "Print",
+            "Rotate right",
+            "Rotate left",
+            "Set as desktop background",
+            "Create shortcut",
+            "Send to",
+            "Give access to",
+            "Share"
+        ]
+    );
 
     // modify.nss: find="pin*" pos="top" menu="Pin/Unpin".
     assert_eq!(
         titles(&menu("Pin/Unpin").children),
-        ["Pin to taskbar", "Pin to Start"]
+        ["Pin to Start", "Pin to taskbar"]
     );
     // terminal.nss gates Windows Terminal on package.exists, which the empty FakeSystem answers
     // false. "Open PowerShell window here" is Shift-only, so it is not there yet ...
@@ -547,13 +784,18 @@ fn find_on_new_items_matches_the_selected_paths() {
 
 #[test]
 fn find_on_new_items_without_selection_or_value() {
-    // Any selected path may match.
+    // Every selected path must match.
     let two = Scenario {
         paths: vec![r"C:\a\x.txt".into(), r"C:\a\y.lnk".into()],
         ..scenario("File")
     };
     let (_td, project) = tmp_project("item(title='a' find='.lnk' mode='multiple')", &[]);
-    assert_eq!(user_titles(&build_with(&project, &two)), ["a"]);
+    assert!(user_titles(&build_with(&project, &two)).is_empty());
+    let links = Scenario {
+        paths: vec![r"C:\a\x.lnk".into(), r"C:\a\y.lnk".into()],
+        ..scenario("File")
+    };
+    assert_eq!(user_titles(&build_with(&project, &links)), ["a"]);
 
     // Nothing selected: hidden, with `find` as the reason.
     let t = build("item(title='a' type='taskbar' find='.lnk')", "Taskbar");

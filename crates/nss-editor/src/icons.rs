@@ -1,6 +1,6 @@
-//! Turns an [`IconSource`] into an egui texture, once per (source, size). Glyphs are text and
+//! Turns an [`IconSource`] into an egui texture, once per (source, size, state of its file). Glyphs are text and
 //! stay with the painter; everything that can fail fails to `None`, is remembered, and is never
-//! retried while the cache lives.
+//! retried until its file changes.
 
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use nss_eval::Rgba;
@@ -9,8 +9,9 @@ use resvg::usvg;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Write as _};
-use std::hash::Hasher;
+use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::SystemTime;
 
 /// Largest icon edge produced.
 const MAX_SIZE: u32 = 256;
@@ -21,9 +22,22 @@ const MAX_SVG: usize = 2 << 20;
 const MAX_IMAGE_EDGE: u32 = 4096;
 const MAX_IMAGE_ALLOC: u64 = 64 << 20;
 
+struct Cached {
+    texture: Option<TextureHandle>,
+    /// The build it was last drawn in.
+    used: u64,
+}
+
+/// Modified time and size; `None` for a file that is missing or never read.
+type Stamp = Option<(SystemTime, u64)>;
+
 #[derive(Default)]
 pub struct IconCache {
-    textures: HashMap<u64, Option<TextureHandle>>,
+    textures: HashMap<u64, Cached>,
+    /// The state of each icon file, asked once per build.
+    stamps: HashMap<String, Stamp>,
+    /// Counts the builds.
+    build: u64,
     attempts: usize,
     /// `@image.color1`..`3` in `svgf:` files; `None` leaves them as written.
     image_colors: Option<[Rgba; 3]>,
@@ -39,28 +53,63 @@ impl IconCache {
             _ => {}
         }
         let size = size_px.clamp(1, MAX_SIZE);
-        let key = cache_key(src, size);
-        if let Some(hit) = self.textures.get(&key) {
-            return hit.clone();
+        let key = self.key(src, size);
+        if let Some(hit) = self.textures.get_mut(&key) {
+            hit.used = self.build;
+            return hit.texture.clone();
         }
         self.attempts += 1;
         let tex = self
             .rasterise(src, size)
             .map(|img| ctx.load_texture("nss-icon", img, TextureOptions::LINEAR));
-        self.textures.insert(key, tex.clone());
+        let cached = Cached {
+            texture: tex.clone(),
+            used: self.build,
+        };
+        self.textures.insert(key, cached);
         tex
     }
 
     /// Whether [`Self::get`] for `src` at `size_px` would rasterise nothing: the result (or the
     /// failure) is cached, or the painter draws it as text.
-    pub fn is_cached(&self, src: &IconSource, size_px: u32) -> bool {
+    pub fn is_cached(&mut self, src: &IconSource, size_px: u32) -> bool {
         match src {
             IconSource::Glyph { .. } => true,
             IconSource::Builtin(name) if builtin_glyph(name).is_some() => true,
-            _ => self
-                .textures
-                .contains_key(&cache_key(src, size_px.clamp(1, MAX_SIZE))),
+            _ => {
+                let key = self.key(src, size_px.clamp(1, MAX_SIZE));
+                self.textures.contains_key(&key)
+            }
         }
+    }
+
+    fn key(&mut self, src: &IconSource, size: u32) -> u64 {
+        let stamp = match src {
+            IconSource::File { path, .. } => match self.stamps.get(path) {
+                Some(stamp) => *stamp,
+                None => {
+                    let stamp = file_stamp(path);
+                    self.stamps.insert(path.clone(), stamp);
+                    stamp
+                }
+            },
+            _ => None,
+        };
+        cache_key(src, size, stamp)
+    }
+
+    /// After a build of the preview: forgets what was not drawn since the previous one, so edited
+    /// SVGs don't pile up, and looks at the icon files again.
+    pub fn next_build(&mut self) {
+        let last = self.build;
+        self.textures.retain(|_, c| c.used == last);
+        self.build += 1;
+        self.recheck_files();
+    }
+
+    /// Looks at the icon files again when they are next drawn: a changed one is read again.
+    pub fn recheck_files(&mut self) {
+        self.stamps.clear();
     }
 
     /// Forgets every texture and every remembered failure.
@@ -100,8 +149,16 @@ impl IconCache {
     }
 }
 
-/// Hashes the source's `Debug` text and the size without building the string.
-fn cache_key(src: &IconSource, size: u32) -> u64 {
+fn file_stamp(path: &str) -> Stamp {
+    if path.is_empty() || path.contains('\0') || !safe_to_read(path) {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Hashes the source's `Debug` text, the size and the file's state without building the string.
+fn cache_key(src: &IconSource, size: u32, stamp: Stamp) -> u64 {
     struct Feed(DefaultHasher);
     impl fmt::Write for Feed {
         fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -112,6 +169,7 @@ fn cache_key(src: &IconSource, size: u32) -> u64 {
     let mut feed = Feed(DefaultHasher::new());
     let _ = write!(feed, "{src:?}");
     feed.0.write_u32(size);
+    stamp.hash(&mut feed.0);
     feed.0.finish()
 }
 

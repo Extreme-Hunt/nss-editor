@@ -98,118 +98,225 @@ pub fn mode_matches(mode: Option<&str>, scenario: &Scenario) -> bool {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Piece {
-    /// Substring match.
-    Contains(String),
-    /// Wildcard pattern matched against the whole title.
-    Glob(Vec<char>),
-    /// Whole consecutive words (a quoted pattern; one word for `"pin"`).
-    Phrase(Vec<String>),
+/// What an alternative is compared with. Titles stand in for the other two where there is no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Title,
+    Extension,
+    Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    Any,
+    Equals,
+    Starts,
+    Ends,
+    Contains,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Alt {
     negated: bool,
-    piece: Piece,
+    subject: Subject,
+    how: How,
+    /// Lowercase.
+    text: String,
 }
 
-/// A parsed `find` pattern.
+/// A parsed `find` pattern, read as Shell's `FindPattern` reads it: `"x"` is the whole title,
+/// `x*` starts with, `*x` ends with, `*x*` and plain `x` contain. `!` negates only together with
+/// one of the marks (`!"x"`, `!*x`, `x*!`); a plain `!x` looks for the text `!x`. A leading or
+/// trailing `.` looks at the extension and `:` at the path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindPattern {
     alts: Vec<Alt>,
 }
 
-fn clean(s: &str) -> String {
-    s.replace('&', "").to_lowercase()
-}
-
-/// The alphanumeric runs of `s`, in order.
-fn words(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-fn glob_match(pat: &[char], text: &[char]) -> bool {
-    let (mut p, mut t) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
-        match pat.get(p) {
-            Some('*') => {
-                star = Some((p, t));
-                p += 1;
-            }
-            Some(c) if *c == text[t] => {
-                p += 1;
-                t += 1;
-            }
-            _ => match star {
-                Some((sp, st)) => {
-                    p = sp + 1;
-                    t = st + 1;
-                    star = Some((sp, st + 1));
-                }
-                None => return false,
-            },
+/// A title as Shell compares it: without `&` markers (`&&` is one `&`), cut at the accelerator
+/// column, without trailing dots. Case is kept.
+pub(crate) fn plain_title(title: &str) -> String {
+    let title = title.split(['\t', '\u{8}']).next().unwrap_or_default();
+    let mut out = String::new();
+    let mut chars = title.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            out.push(c);
+        } else if chars.next_if_eq(&'&').is_some() {
+            out.push('&');
         }
     }
-    pat[p.min(pat.len())..].iter().all(|c| *c == '*')
+    out.trim_end_matches('.').trim().to_string()
+}
+
+/// A title as Shell hashes it into an id: every run of blanks and punctuation is one `_`, none
+/// at the end. `Sort by` and `sort_by` are the same.
+pub(crate) fn title_id(title: &str) -> String {
+    let mut out = String::new();
+    for c in plain_title(title).chars() {
+        if !(c.is_whitespace() || c.is_control() || c.is_ascii_punctuation()) {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    if out.len() > 1 && out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+impl Alt {
+    fn parse(raw: &str) -> Alt {
+        let mut s = raw;
+        let (mut subject, mut negated, mut how) = (Subject::Title, false, None);
+        let kind = |c: Option<char>| match c {
+            Some('.') => Some(Subject::Extension),
+            Some(':') => Some(Subject::Path),
+            _ => None,
+        };
+        if s == "*" {
+            return Alt {
+                negated,
+                subject,
+                how: How::Any,
+                text: String::new(),
+            };
+        }
+        if let Some(k) = kind(s.chars().next()) {
+            subject = k;
+            s = &s[1..];
+        }
+        if s.starts_with(['!', '*', '"']) {
+            if let Some(rest) = s.strip_prefix('!') {
+                negated = true;
+                s = rest;
+            }
+            if let Some(rest) = s.strip_prefix('*') {
+                how = Some(match rest.strip_suffix('*') {
+                    Some(mid) => {
+                        s = mid;
+                        How::Contains
+                    }
+                    None => {
+                        s = rest;
+                        How::Ends
+                    }
+                });
+            } else if s.len() > 2
+                && let Some(mid) = s.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
+            {
+                s = mid;
+                how = Some(How::Equals);
+            }
+        } else {
+            if let Some(k) = kind(s.chars().last()) {
+                subject = k;
+                s = &s[..s.len() - 1];
+            }
+            if let Some(rest) = s.strip_suffix('!') {
+                negated = true;
+                s = rest;
+            }
+            if let Some(rest) = s.strip_suffix('*') {
+                s = rest;
+                how = Some(How::Starts);
+            }
+        }
+        if s.is_empty() || (how.is_none() && subject == Subject::Title) {
+            // No mark: the text as written, a `!` included.
+            return Alt {
+                negated: false,
+                subject,
+                how: How::Contains,
+                text: raw.to_lowercase(),
+            };
+        }
+        Alt {
+            negated,
+            subject,
+            how: how.unwrap_or(How::Contains),
+            text: s.to_lowercase(),
+        }
+    }
+
+    fn matches(&self, title: &str, file: Option<(&str, &str)>) -> bool {
+        let hay = match (self.subject, file) {
+            (Subject::Extension, Some((ext, _))) => ext,
+            (Subject::Path, Some((_, path))) => path,
+            _ => title,
+        };
+        let hit = match self.how {
+            How::Any => return true,
+            How::Equals => hay == self.text,
+            How::Starts => hay.starts_with(&self.text),
+            How::Ends => hay.ends_with(&self.text),
+            How::Contains => hay.contains(&self.text),
+        };
+        hit != self.negated
+    }
 }
 
 impl FindPattern {
     pub fn parse(text: &str) -> FindPattern {
         let alts = text
             .split('|')
-            .filter_map(|raw| {
-                let raw = raw.trim();
-                let (negated, rest) = match raw.strip_prefix('!') {
-                    Some(r) => (true, r.trim()),
-                    None => (false, raw),
-                };
-                if clean(rest).is_empty() {
-                    return None;
-                }
-                let quoted = rest
-                    .strip_prefix('"')
-                    .and_then(|r| r.strip_suffix('"'))
-                    .filter(|_| rest.len() >= 2);
-                let piece = if let Some(word) = quoted {
-                    Piece::Phrase(words(&clean(word)))
-                } else if rest.contains('*') {
-                    Piece::Glob(clean(rest).chars().collect())
-                } else {
-                    Piece::Contains(clean(rest))
-                };
-                Some(Alt { negated, piece })
-            })
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+            .map(Alt::parse)
             .collect();
         FindPattern { alts }
     }
 
+    /// Whether any alternative matches the title.
     pub fn matches(&self, title: &str) -> bool {
-        let title = clean(title);
-        let chars: Vec<char> = title.chars().collect();
-        let title_words = words(&title);
-        self.alts.iter().any(|alt| {
-            let hit = match &alt.piece {
-                Piece::Contains(s) => title.contains(s.as_str()),
-                Piece::Glob(g) => glob_match(g, &chars),
-                Piece::Phrase(p) => {
-                    !p.is_empty() && title_words.windows(p.len()).any(|w| w == p.as_slice())
-                }
-            };
-            hit != alt.negated
-        })
+        let title = plain_title(title).to_lowercase();
+        self.alts.iter().any(|a| a.matches(&title, None))
+    }
+
+    /// Whether any alternative matches a selected file or folder: its name without extension, its
+    /// extension (`.x`) or its whole path (`:x`).
+    pub fn matches_path(&self, path: &str) -> bool {
+        let path = path.to_lowercase();
+        let name = path.trim_end_matches(['\\', '/']);
+        let name = name.rsplit(['\\', '/']).next().unwrap_or_default();
+        let (title, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+        self.alts
+            .iter()
+            .any(|a| a.matches(title, Some((ext, &path))))
+    }
+
+    /// The title a pattern of one plain `"title"` names, lowercase; `None` for any other.
+    pub(crate) fn exact(&self) -> Option<&str> {
+        match self.alts.as_slice() {
+            [
+                Alt {
+                    negated: false,
+                    subject: Subject::Title,
+                    how: How::Equals,
+                    text,
+                },
+            ] => Some(text),
+            _ => None,
+        }
     }
 }
 
-/// Whether an `in` pattern matches the parent submenu's title. At the top level only an empty
-/// pattern matches.
-pub fn in_matches(pattern: &str, parent_title: Option<&str>) -> bool {
-    match parent_title {
-        Some(title) => FindPattern::parse(pattern).matches(title),
-        None => pattern.trim().is_empty(),
+/// `text` without surrounding blanks and slashes, lowercase: how Shell compares menu paths.
+pub(crate) fn menu_path(text: &str) -> String {
+    text.trim().trim_matches('/').to_lowercase()
+}
+
+/// Whether an `in` value matches an item whose menus, joined by `/` from the root, are `parent`
+/// (`None` at the top level). An empty value is the top level and `*` is anywhere; anything else
+/// is a whole path.
+pub fn in_matches(location: &str, parent: Option<&str>) -> bool {
+    let location = menu_path(location);
+    if location == "*" {
+        return true;
+    }
+    match parent {
+        None => location.is_empty(),
+        Some(path) => !location.is_empty() && menu_path(path) == location,
     }
 }

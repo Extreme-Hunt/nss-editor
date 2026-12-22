@@ -31,6 +31,14 @@ pub enum VisState {
     Label,
 }
 
+/// Where Windows put one of its own items, before any rule: what a rule's `find` and `in` see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SysOrigin {
+    pub title: String,
+    /// The titles of the submenus holding it, outermost first.
+    pub menus: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuNode {
     pub kind: NodeKind,
@@ -57,6 +65,10 @@ pub struct MenuNode {
     /// The `modify` rules that changed this node.
     pub modified_by: Vec<SourceRef>,
     pub sys_id: Option<String>,
+    /// Set for a Windows item.
+    pub origin: Option<SysOrigin>,
+    /// A separator drawn for a neighbour's `sep=`; it goes where that entry goes.
+    pub generated: bool,
     /// Why an expression could not be decided. Non-empty means the preview draws a dashed outline.
     pub undetermined: Vec<String>,
     /// A property called a function with side effects, which the preview skipped.
@@ -84,6 +96,8 @@ impl MenuNode {
             source: None,
             modified_by: Vec::new(),
             sys_id: None,
+            origin: None,
+            generated: false,
             undetermined: Vec::new(),
             side_effect: false,
             evaluated: Vec::new(),
@@ -100,6 +114,8 @@ pub struct Hidden {
     pub reason: String,
     pub title: String,
     pub sys_id: Option<String>,
+    /// A Windows item: `source` is then what removed it, not the item itself.
+    pub system: bool,
     /// The filters evaluated before the entry was left out, as on [`MenuNode::evaluated`].
     pub evaluated: Vec<(String, String)>,
 }
@@ -191,7 +207,7 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     if let Some(h) = tree
         .hidden
         .iter()
-        .find(|h| h.sys_id.is_none() && is_entry(&h.source, source))
+        .find(|h| !h.system && is_entry(&h.source, source))
     {
         return Some(Explain {
             shown: false,
@@ -203,7 +219,7 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     }
     // Left out together with the menu around it.
     let menu = tree.hidden.iter().find(|h| {
-        h.sys_id.is_none()
+        !h.system
             && same_file(&h.source.file, &source.file)
             && h.source.range.contains_inclusive(source.range.start())
     })?;
@@ -278,7 +294,7 @@ impl MenuTree {
     fn global_vars(&self, env: &PreviewEnv) -> Vec<(String, Value)> {
         self.memo_for(env)
             .vars
-            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env))
+            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env, None))
             .clone()
     }
 
@@ -295,7 +311,7 @@ impl MenuTree {
         }
         let vars = memo
             .vars
-            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env));
+            .get_or_insert_with(|| eval_global_vars(&self.global_decls, &self.loc, env, None));
         let value = eval_image_decl(node, vars, &self.loc, env);
         memo.values.insert(key, value.clone());
         value
@@ -411,7 +427,7 @@ pub fn field_value(
         None => tree
             .hidden
             .iter()
-            .find(|h| h.sys_id.is_none() && is_entry(&h.source, source))
+            .find(|h| !h.system && is_entry(&h.source, source))
             .map(|h| &h.evaluated)
             .or_else(|| {
                 tree.rules

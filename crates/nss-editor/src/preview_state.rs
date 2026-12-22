@@ -15,8 +15,8 @@ use nss_syntax::SyntaxNode;
 
 use crate::app::Selection;
 use crate::preview_cache::{
-    BuildKeys, BuildMarks, BuildView, ExplainCache, PreviewCache, SectionKeys, chain_to,
-    find_source, mark_key, node_at,
+    BuildKeys, BuildMarks, BuildView, ExplainCache, FontsPending, PreviewCache, SectionKeys,
+    chain_to, find_source, mark_key, node_at,
 };
 use crate::workspace::Workspace;
 
@@ -37,6 +37,8 @@ pub struct PreviewState {
     pub notes: Vec<String>,
     /// The workspace refresh generation the tree was built from.
     pub built_for: u64,
+    /// The generation of the last build, also one that failed and left the tree as it was.
+    attempted_for: u64,
     /// How many times the tree was built.
     rebuilds: u64,
     build_time: Duration,
@@ -70,6 +72,9 @@ pub struct PreviewState {
     pub(crate) selected: Option<NodePath>,
     /// Notes the painter adds (fonts); kept across rebuilds.
     extra_notes: Vec<String>,
+    /// What is wrong with the current theme's fonts, and the fonts that would not load.
+    font_notes: Vec<String>,
+    unloadable_fonts: Vec<String>,
     /// The "Save scenario as…" name prompt, while shown.
     pub(crate) save_name: Option<String>,
     /// The scenario bar shows every setting of the scenario, not only the common ones.
@@ -120,6 +125,7 @@ impl PreviewState {
             hover: None,
             notes: Vec::new(),
             built_for: 0,
+            attempted_for: 0,
             rebuilds: 0,
             build_time: Duration::ZERO,
             load_error,
@@ -135,6 +141,8 @@ impl PreviewState {
             pinned: Vec::new(),
             selected: None,
             extra_notes: Vec::new(),
+            font_notes: Vec::new(),
+            unloadable_fonts: Vec::new(),
             save_name: None,
             scenario_open: false,
             notes_open: false,
@@ -207,6 +215,26 @@ impl PreviewState {
         };
         let (build, cache) = self.build_and_cache();
         cache.icon(build.as_ref(), system, key, &source, decl)
+    }
+
+    /// Runs `f` in the environment the current tree was built in.
+    pub(crate) fn with_env<R>(&self, system: &dyn System, f: impl FnOnce(&PreviewEnv) -> R) -> R {
+        const NO_COLOR: nss_eval::Rgba = nss_eval::Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        };
+        let pending = FontsPending(system);
+        let system: &dyn System = if self.provisional { &pending } else { system };
+        let theme = self.theme.as_ref();
+        f(&PreviewEnv {
+            scenario: &self.built_scenario,
+            system,
+            theme_dark: theme.is_some_and(|t| t.dark),
+            // Without a theme there is no tree either, and nothing is evaluated.
+            image_colors: theme.map_or([NO_COLOR; 3], |t| t.image_colors),
+        })
     }
 
     /// The build to evaluate against (none without a tree or theme), and the cache to fill.
@@ -320,9 +348,9 @@ impl PreviewState {
         self.provisional
     }
 
-    /// Whether the tree is missing or older than the workspace's text or the scenario.
+    /// Whether the text or the scenario changed since the last build.
     pub fn needs_rebuild(&self, ws: &Workspace) -> bool {
-        self.tree.is_none() || self.dirty || self.built_for != ws.generation()
+        self.dirty || self.attempted_for != ws.generation()
     }
 
     /// Builds the theme and menu tree for the current scenario from the workspace's preview
@@ -353,14 +381,15 @@ impl PreviewState {
             (theme, tree, keys)
         }));
         self.build_time = started.elapsed();
+        self.attempted_for = ws.generation();
+        self.dirty = false;
         let Ok((theme, tree, keys)) = built else {
-            // Keep the last good tree, and do not retry until the text or scenario changes.
+            // Keep the last good tree (`built_for` still says of which text), and do not retry
+            // until the text or scenario changes.
             let note = "preview build failed; showing the last good menu".to_string();
             if !self.notes.contains(&note) {
                 self.notes.push(note);
             }
-            self.built_for = ws.generation();
-            self.dirty = false;
             return;
         };
         self.show_delay = show_delay(&keys.settings);
@@ -377,8 +406,11 @@ impl PreviewState {
                 shown.display()
             ));
         }
+        notes.extend(theme.notes.iter().cloned());
         notes.extend(tree.notes.iter().cloned());
         notes.extend(self.extra_notes.iter().cloned());
+        // The fonts are looked up again when the menu is drawn.
+        self.font_notes.clear();
         self.notes = notes;
 
         // Keep the open chain where it still leads through menus.
@@ -401,7 +433,6 @@ impl PreviewState {
         self.rebuilds += 1;
         // Evaluated fields belong to one build.
         self.cache.clear();
-        self.dirty = false;
         self.provisional = false;
     }
 
@@ -425,6 +456,32 @@ impl PreviewState {
         }
         if !self.notes.contains(&note) {
             self.notes.push(note);
+        }
+    }
+
+    /// Says what is wrong with the current theme's fonts, in place of what it said before:
+    /// `missing` for its text font, and any it uses that failed to load (`failed` are new ones).
+    pub(crate) fn set_font_notes(&mut self, missing: Option<String>, failed: Vec<String>) {
+        self.unloadable_fonts.extend(failed);
+        let used = |family: &str| {
+            self.theme.as_ref().is_some_and(|t| {
+                [Some(t.font_name.as_str()), t.glyph_font.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| {
+                        family
+                            .to_lowercase()
+                            .starts_with(&name.trim().to_lowercase())
+                    })
+            })
+        };
+        let failed = self.unloadable_fonts.iter().filter(|f| used(f));
+        let failed = failed.map(|f| format!("font '{f}' did not load, using Segoe UI"));
+        let now: Vec<String> = missing.into_iter().chain(failed).collect();
+        if now != self.font_notes {
+            self.notes.retain(|n| !self.font_notes.contains(n));
+            self.notes.extend(now.iter().cloned());
+            self.font_notes = now;
         }
     }
 
@@ -492,4 +549,30 @@ fn show_delay(settings: &SectionKeys) -> Duration {
 
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || nss_model::project::key_of(a) == nss_model::project::key_of(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_notes_follow_the_theme() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("shell.nss"), "theme.font.name='Ari'").unwrap();
+        let ws = Workspace::open(td.path()).unwrap();
+        let mut p = PreviewState::new(Some(ws.root()));
+        p.add_note("kept".into());
+        let mut said = |missing: Option<&str>, failed: &[&str]| {
+            p.rebuild(&ws, &nss_eval::FakeSystem::new());
+            let failed = failed.iter().map(|f| f.to_string()).collect();
+            p.set_font_notes(missing.map(String::from), failed);
+            p.notes.clone()
+        };
+        assert_eq!(said(Some("no 'A'"), &[]), ["kept", "no 'A'"]);
+        assert_eq!(said(Some("no 'Ar'"), &[]), ["kept", "no 'Ar'"]);
+        // One that did not load is only worth a note while the theme uses it.
+        let failed = "font 'ari|400' did not load, using Segoe UI";
+        assert_eq!(said(None, &["ari|400", "other"]), ["kept", failed]);
+        assert_eq!(said(None, &[]), ["kept", failed]);
+    }
 }

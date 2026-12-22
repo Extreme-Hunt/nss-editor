@@ -6,9 +6,11 @@
 //! adds a reason to the node so the preview can draw it dashed.
 
 use crate::icons::{command_exe, icon_file};
-use crate::matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
+use crate::matchers::{
+    FindPattern, TypeFilter, in_matches, menu_path, mode_matches, plain_title, title_id,
+};
 use crate::system_items::{SysItem, lookup};
-use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState};
+use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, SysOrigin, VisState};
 use nss_eval::{
     Context, EvalError, Evaluator, Rgba, Scenario, ScenarioCtx, System, Target, ThisItem, Value,
 };
@@ -19,7 +21,7 @@ use nss_model::{
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextRange;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -189,10 +191,10 @@ fn collect_loc(project: &Project, flat: &Flat) -> HashMap<String, String> {
 
 // ---- working tree ---------------------------------------------------------------------------
 
-/// A requested move, from `pos`, `menu` and `sep`.
-#[derive(Debug, Clone)]
+/// Where an entry goes, from `menu`, `pos` and `sep`. For a Windows item the last matching rule
+/// decides: one without `pos` or `sep` puts them back to their defaults, as in Shell.
+#[derive(Debug, Clone, Default)]
 struct Place {
-    seq: u32,
     menu: Option<String>,
     pos: Option<Pos>,
     /// `(before, after)`.
@@ -206,15 +208,16 @@ enum Pos {
     Middle,
     Auto,
     Index(i64),
-    /// `indexof:n:title`: `n` places after the item with that title.
-    After(i64, String),
+    /// `indexof:n:title`: `n` places after the first item matching the pattern. `indexof:n,p:title`
+    /// has the position for when there is none: Shell knows `top` and `middle`, else the end.
+    After(i64, String, Box<Pos>),
 }
 
 /// A node while the pipeline works on it; `n.children` stays empty until the end.
 struct B {
     uid: u32,
     n: MenuNode,
-    places: Vec<Place>,
+    place: Place,
     kids: Vec<B>,
 }
 
@@ -287,19 +290,14 @@ fn target_label(t: Target) -> &'static str {
     }
 }
 
-/// Splits a title at its first tab (a real one or a written `\t`) into title and keys.
+/// Splits a title at its first tab into title and keys. A `\t` written in a "…" string is a tab
+/// by now; any other backslash is text (`C:\tools`).
 fn split_tab(text: &str) -> (String, Option<String>) {
-    let real = text.find('\t').map(|i| (i, 1));
-    let written = text.find("\\t").map(|i| (i, 2));
-    let hit = match (real, written) {
-        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-        (a, b) => a.or(b),
-    };
-    match hit {
-        Some((i, len)) => {
-            let keys = text[i + len..].trim();
+    match text.split_once(['\t', '\u{8}']) {
+        Some((title, keys)) => {
+            let keys = keys.trim();
             (
-                text[..i].trim_end().to_string(),
+                title.trim_end().to_string(),
                 (!keys.is_empty()).then(|| keys.to_string()),
             )
         }
@@ -315,9 +313,20 @@ fn set_title(n: &mut MenuNode, text: &str) {
     }
 }
 
+/// A numeric position; -1 to -5 are Shell's numbers for the named ones.
+fn index_pos(n: f64) -> Pos {
+    match n as i64 {
+        -1 => Pos::Bottom,
+        -2 => Pos::Top,
+        -3 => Pos::Middle,
+        -4 | -5 => Pos::Auto,
+        n => Pos::Index(n),
+    }
+}
+
 fn parse_pos(v: &Value) -> Option<Pos> {
     match v {
-        Value::Number(n) => Some(Pos::Index(*n as i64)),
+        Value::Number(n) => Some(index_pos(*n)),
         Value::Str(s) => {
             let lower = s.trim().to_lowercase();
             Some(match lower.as_str() {
@@ -327,10 +336,16 @@ fn parse_pos(v: &Value) -> Option<Pos> {
                 "auto" | "" => Pos::Auto,
                 _ if lower.starts_with("indexof:") => {
                     let rest = s.trim().get("indexof:".len()..).unwrap_or_default();
-                    let (n, title) = rest.split_once(':').unwrap_or(("1", rest));
-                    Pos::After(n.trim().parse().unwrap_or(1), title.to_string())
+                    let (n, title) = rest.split_once(':').unwrap_or(("0", rest));
+                    let (n, fallback) = n.split_once(',').unwrap_or((n, ""));
+                    let fallback = parse_pos(&Value::Str(fallback.to_string()));
+                    Pos::After(
+                        n.trim().parse().unwrap_or(0),
+                        title.to_string(),
+                        Box::new(fallback.unwrap_or(Pos::Auto)),
+                    )
                 }
-                _ => v.as_number().map_or(Pos::Auto, |n| Pos::Index(n as i64)),
+                _ => v.as_number().map_or(Pos::Auto, index_pos),
             })
         }
         _ => None,
@@ -393,11 +408,67 @@ struct Builder<'a> {
     rules: Vec<RuleState>,
     notes: Vec<String>,
     next_uid: u32,
-    next_seq: u32,
+    switches: Switches,
+    /// The menu-scoped `$vars` in scope while the rules are read.
+    scope: Vec<(String, Value)>,
+    /// Windows' own submenus by path.
+    sys_menus: HashMap<String, u32>,
+    /// Windows items a rule moved out of a submenu to the top level.
+    to_root: Vec<B>,
+    /// Windows items a rule moved to the menu with this path.
+    moved: Vec<(String, B)>,
+    /// New entries with a `menu=`.
+    moved_new: Vec<MovedNew>,
+    /// The new submenus being filled, outermost first.
+    popups: Vec<String>,
     /// Where the new top-level entries go, and how many items the top level holds while they
     /// are evaluated (see [`Builder::add_top_level`]).
     top_at: usize,
     top_count: usize,
+}
+
+/// `settings.new.enabled` and `settings.modify.*`: what Shell processes at all.
+struct Switches {
+    new: bool,
+    modify: bool,
+    title: bool,
+    visibility: bool,
+    parent: bool,
+    position: bool,
+    separator: bool,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Switches {
+            new: true,
+            modify: true,
+            title: true,
+            visibility: true,
+            parent: true,
+            position: true,
+            separator: true,
+        }
+    }
+}
+
+/// A new entry on its way to the menu its `menu=` names.
+struct MovedNew {
+    /// The menu's titles from the root, as ids.
+    ids: Vec<String>,
+    /// `menu=` as written.
+    dest: String,
+    /// The submenu it is written in: Shell learns of the move only once that one was opened.
+    written_in: Option<String>,
+    b: B,
+}
+
+/// The menu whose entries are being put in order.
+struct Spot {
+    /// The open submenus' ids, which a new entry's `menu=` is compared with.
+    ids: Vec<String>,
+    /// What the paths of the submenus in it start with.
+    prefix: String,
 }
 
 /// The literal `type` and `mode` a menu passes to the rules written inside it.
@@ -437,16 +508,26 @@ impl RuleState {
 }
 
 /// One `modify` or `remove` rule, with its filters read.
-struct Rule<'e> {
+struct Rule {
     /// Index into `Builder::rules`.
     log: usize,
-    entry: &'e Entry,
+    entry: Entry,
     is_remove: bool,
     find: Option<FindPattern>,
     in_pattern: String,
     where_node: Option<SyntaxNode>,
     source: SourceRef,
     label: String,
+    /// The `$vars` of the menus it is written in.
+    vars: Vec<(String, Value)>,
+}
+
+/// What a rule does with an item.
+enum Applied {
+    Stays,
+    Hide(String),
+    /// To the menu with this path; empty is the top level.
+    Move(String),
 }
 
 impl<'a> Builder<'a> {
@@ -455,16 +536,11 @@ impl<'a> Builder<'a> {
         self.next_uid
     }
 
-    fn seq(&mut self) -> u32 {
-        self.next_seq += 1;
-        self.next_seq
-    }
-
     fn node(&mut self, n: MenuNode) -> B {
         B {
             uid: self.uid(),
             n,
-            places: Vec::new(),
+            place: Place::default(),
             kids: Vec::new(),
         }
     }
@@ -534,6 +610,7 @@ impl<'a> Builder<'a> {
             reason,
             title: n.title.clone(),
             sys_id: n.sys_id.clone(),
+            system: n.source.is_none(),
             evaluated: n.evaluated.clone(),
         });
     }
@@ -616,7 +693,13 @@ impl<'a> Builder<'a> {
         with_title: bool,
         is_new: bool,
     ) -> Option<String> {
-        if with_title && let Prop::Val(n) = prop_of(entry, "title") {
+        let on = |switch: bool| is_new || switch;
+        let title = on(self.switches.title);
+        let visibility = on(self.switches.visibility);
+        if with_title
+            && title
+            && let Prop::Val(n) = prop_of(entry, "title")
+        {
             self.eval_title(&n, b);
         }
         match prop_of(entry, "image") {
@@ -695,8 +778,8 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let hide = self.apply_vis(entry, b);
-        self.record_place(entry, b);
+        let hide = visibility.then(|| self.apply_vis(entry, b)).flatten();
+        self.record_place(entry, b, is_new);
         hide
     }
 
@@ -736,7 +819,7 @@ impl<'a> Builder<'a> {
         command_exe(&out.value.to_text(), system)
     }
 
-    /// R13: a new entry's `find` filters on the selected paths (any one matching shows it).
+    /// R13: a new entry's `find` filters on the selected paths (all of them must match).
     /// Returns the reason when it hides the entry; an undetermined `find` keeps it.
     fn apply_find(&mut self, entry: &Entry, b: &mut B) -> Option<String> {
         let Prop::Val(n) = prop_of(entry, "find") else {
@@ -763,7 +846,7 @@ impl<'a> Builder<'a> {
                 .push(("find".into(), "✗ nothing is selected".into()));
             return Some(format!("find '{text}': nothing is selected"));
         }
-        if paths.iter().any(|p| pattern.matches(p)) {
+        if paths.iter().all(|p| pattern.matches_path(p)) {
             b.n.evaluated.push(("find".into(), "✓".into()));
             None
         } else {
@@ -807,31 +890,25 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn record_place(&mut self, entry: &Entry, b: &mut B) {
-        let menu = match prop_of(entry, "menu") {
-            Prop::Val(n) => self
-                .value_of(&n, b, "menu")
-                .map(|v| v.to_text())
-                .filter(|t| !t.trim().is_empty()),
-            _ => None,
-        };
-        let pos = match prop_of(entry, "pos") {
-            Prop::Val(n) => self.value_of(&n, b, "pos").and_then(|v| parse_pos(&v)),
-            _ => None,
-        };
-        let sep = match prop_of(entry, "sep") {
-            Prop::Bare => Some((true, true)),
-            Prop::Val(n) => self.value_of(&n, b, "sep").and_then(|v| parse_sep(&v)),
-            Prop::Absent => None,
-        };
-        if menu.is_some() || pos.is_some() || sep.is_some() {
-            let seq = self.seq();
-            b.places.push(Place {
-                seq,
-                menu,
-                pos,
-                sep,
-            });
+    fn record_place(&mut self, entry: &Entry, b: &mut B, is_new: bool) {
+        let on = |switch: bool| is_new || switch;
+        b.place = Place::default();
+        if on(self.switches.parent)
+            && let Prop::Val(n) = prop_of(entry, "menu")
+        {
+            b.place.menu = self.value_of(&n, b, "menu").map(|v| v.to_text());
+        }
+        if on(self.switches.position)
+            && let Prop::Val(n) = prop_of(entry, "pos")
+        {
+            b.place.pos = self.value_of(&n, b, "pos").and_then(|v| parse_pos(&v));
+        }
+        if on(self.switches.separator) {
+            b.place.sep = match prop_of(entry, "sep") {
+                Prop::Bare => Some((true, true)),
+                Prop::Val(n) => self.value_of(&n, b, "sep").and_then(|v| parse_sep(&v)),
+                Prop::Absent => None,
+            };
         }
     }
 
@@ -863,7 +940,8 @@ impl<'a> Builder<'a> {
 
     // ---- step 2: system items ----
 
-    fn system_nodes(&mut self, items: &[SysItem]) -> Vec<B> {
+    /// `menus` holds the titles of the menus around `items`.
+    fn system_nodes(&mut self, items: &[SysItem], menus: &[String]) -> Vec<B> {
         items
             .iter()
             .map(|i| {
@@ -877,33 +955,65 @@ impl<'a> Builder<'a> {
                 let mut n = MenuNode::new(kind, i.title.clone());
                 n.sys_id = i.id.clone();
                 n.image = i.glyph.map(Value::Glyph);
+                n.origin = Some(SysOrigin {
+                    title: i.title.clone(),
+                    menus: menus.to_vec(),
+                });
                 let mut b = self.node(n);
-                b.kids = self.system_nodes(&i.sub);
+                if kind == NodeKind::Menu {
+                    let inside = [menus, std::slice::from_ref(&i.title)].concat();
+                    self.sys_menus.insert(path_of(&inside), b.uid);
+                    b.kids = self.system_nodes(&i.sub, &inside);
+                }
                 b
             })
             .collect()
     }
 
-    // ---- step 3: settings.modify.remove.* ----
+    // ---- step 3: settings.modify.* and settings.new.* ----
 
-    /// Applies `settings.modify.remove.*` to the Windows items. Returns where
-    /// `remove.duplicate` is switched on, so it can run again over the finished menu.
+    /// Reads the `settings.modify` and `settings.new` switches and applies `modify.remove.*` to
+    /// the Windows items. Returns where `remove.duplicate` is switched on, so it can run again
+    /// over the finished menu.
     fn settings_cleanup(&mut self, roots: &mut Vec<B>) -> Option<SourceRef> {
         let mut flags: BTreeMap<String, (bool, SourceRef)> = BTreeMap::new();
         for pa in nss_model::flatten_project(self.project, "settings") {
-            let path = &pa.assign.path;
-            if let [m, r, key] = path.as_slice()
-                && m == "modify"
-                && r == "remove"
-                && matches!(key.as_str(), "duplicate" | "disabled" | "separator")
-            {
-                let on = self.ev.eval(&pa.assign.value).value.truthy();
+            let path = pa.assign.path.join(".").to_lowercase();
+            let s = &mut self.switches;
+            let switch = match path.as_str() {
+                "new" | "new.enabled" => Some(&mut s.new),
+                "modify" | "modify.enabled" => Some(&mut s.modify),
+                "modify.title" => Some(&mut s.title),
+                "modify.visibility" => Some(&mut s.visibility),
+                "modify.parent" => Some(&mut s.parent),
+                "modify.position" => Some(&mut s.position),
+                "modify.separator" => Some(&mut s.separator),
+                _ => None,
+            };
+            let key = path
+                .strip_prefix("modify.remove.")
+                .filter(|k| matches!(*k, "duplicate" | "disabled" | "separator"));
+            if switch.is_none() && key.is_none() {
+                continue;
+            }
+            let out = self.ev.eval(&pa.assign.value);
+            if out.undetermined.is_some() {
+                continue;
+            }
+            let on = out.value.truthy();
+            if let Some(switch) = switch {
+                *switch = on;
+            }
+            if let Some(key) = key {
                 let source = SourceRef {
                     file: pa.file.clone(),
                     range: pa.assign.range,
                 };
-                flags.insert(key.clone(), (on, source));
+                flags.insert(key.to_string(), (on, source));
             }
+        }
+        if !self.switches.modify {
+            return None;
         }
         for key in ["duplicate", "disabled"] {
             if let Some((true, source)) = flags.get(key) {
@@ -935,7 +1045,8 @@ impl<'a> Builder<'a> {
             };
             if drop {
                 let reason = format!("removed by settings.modify.remove.{key}");
-                self.hide(source.clone(), reason, &b.n);
+                let at = b.n.source.clone().unwrap_or_else(|| source.clone());
+                self.hide(at, reason, &b.n);
             } else {
                 self.drop_where(&mut b.kids, source, key);
                 kept.push(b);
@@ -946,25 +1057,37 @@ impl<'a> Builder<'a> {
 
     // ---- step 4: modify / remove ----
 
-    /// `inherit` is `Some` inside a menu body: the menu's literal `type` and `mode`.
-    fn rules_pass(&mut self, decls: &[Decl], roots: &mut Vec<B>, inherit: Option<&Inherit>) {
+    /// Reads the rules among `decls` in file order. `inherit` is `Some` inside a menu body: the
+    /// menu's literal `type` and `mode`; `count` is how many Windows items the top level has.
+    fn read_rules(
+        &mut self,
+        decls: &[Decl],
+        count: usize,
+        inherit: Option<&Inherit>,
+        out: &mut Vec<Rule>,
+    ) {
         let mut saved = Saved::new();
+        let scope = self.scope.len();
         for d in decls {
             match &d.entry {
-                Entry::VarDecl(_) if inherit.is_some() => {
+                Entry::VarDecl(v) if inherit.is_some() => {
                     self.clear_this();
                     self.declare_var(&d.entry, &mut saved);
+                    let name = v.name();
+                    let value = self.ev.var(&name).cloned().unwrap_or(Value::Null);
+                    self.scope.push((name, value));
                 }
-                Entry::Modify(_) | Entry::Remove(_) => self.apply_rule(d, roots, inherit),
-                Entry::Menu(_) => self.menu_rules(d, roots, inherit),
+                Entry::Modify(_) | Entry::Remove(_) => out.extend(self.read_rule(d, inherit)),
+                Entry::Menu(_) => self.menu_rules(d, count, inherit, out),
                 _ => {}
             }
         }
+        self.scope.truncate(scope);
         self.restore(saved);
     }
 
-    /// Runs the rules inside a menu body, unless the menu itself is filtered out (R9).
-    fn menu_rules(&mut self, d: &Decl, roots: &mut Vec<B>, outer: Option<&Inherit>) {
+    /// Reads the rules inside a menu body, unless the menu itself is filtered out (R9).
+    fn menu_rules(&mut self, d: &Decl, count: usize, outer: Option<&Inherit>, out: &mut Vec<Rule>) {
         let entry = &d.entry;
         let label = self.label(&d.file, entry.syntax().text_range());
         self.clear_this();
@@ -1016,7 +1139,7 @@ impl<'a> Builder<'a> {
             // mismatch: a nested menu sees 0 here, while step 5 gives it the siblings already
             // added. Which siblings are added depends on their own filters, which only step 5
             // evaluates, so this pass cannot know the count.
-            let count = if outer.is_none() { roots.len() } else { 0 };
+            let count = if outer.is_none() { count } else { 0 };
             let info = Info {
                 pos: 0,
                 count,
@@ -1041,7 +1164,7 @@ impl<'a> Builder<'a> {
             self.skip_rules(&d.kids, &format!("its menu is filtered out by {which}"));
             return;
         }
-        self.rules_pass(&d.kids, roots, Some(&inherit));
+        self.read_rules(&d.kids, count, Some(&inherit), out);
     }
 
     fn text_prop(&mut self, entry: &Entry, name: &str) -> Result<Option<String>, ()> {
@@ -1058,7 +1181,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn apply_rule(&mut self, d: &Decl, roots: &mut Vec<B>, inherit: Option<&Inherit>) {
+    /// One rule with its filters read; `None` (and logged as skipped) when it does not run in
+    /// this scenario.
+    fn read_rule(&mut self, d: &Decl, inherit: Option<&Inherit>) -> Option<Rule> {
         let entry = &d.entry;
         self.clear_this();
         let source = Self::source_of(&d.file, entry);
@@ -1079,7 +1204,7 @@ impl<'a> Builder<'a> {
                     ));
                     self.rules[log].log.skipped =
                         Some(format!("its {name} could not be evaluated"));
-                    return;
+                    return None;
                 }
             }
         }
@@ -1094,7 +1219,7 @@ impl<'a> Builder<'a> {
                 "`{kind}` at {label} was skipped: it has neither `find` nor `where`"
             ));
             self.rules[log].log.skipped = Some("it has neither find nor where".to_string());
-            return;
+            return None;
         }
         let own_type = match prop_of(entry, "type") {
             Prop::Val(n) => {
@@ -1115,128 +1240,186 @@ impl<'a> Builder<'a> {
         if !type_filter.matches(&self.scenario.target) {
             let why = format!("type doesn't match {}", target_label(self.scenario.target));
             self.rules[log].log.skipped = Some(why);
-            return;
+            return None;
         }
-        if !mode_matches(mode.as_deref(), self.scenario) {
+        // Unlike a new entry, a rule without `mode` runs for any selection.
+        if mode.is_some() && !mode_matches(mode.as_deref(), self.scenario) {
             let why = format!(
                 "mode '{}' doesn't match selection ({})",
                 mode.as_deref().unwrap_or_default(),
                 self.scenario.sel_mode()
             );
             self.rules[log].log.skipped = Some(why);
-            return;
+            return None;
         }
         self.rules[log].has_find = find.is_some();
         self.rules[log].has_where = where_node.is_some();
-        let rule = Rule {
+        Some(Rule {
             log,
-            entry,
+            entry: entry.clone(),
             is_remove: matches!(entry, Entry::Remove(_)),
             find: find.map(|f| FindPattern::parse(&f)),
             in_pattern: in_pattern.unwrap_or_default(),
             where_node,
             source,
             label,
-        };
-        self.rule_walk(&rule, roots, None, 0);
+            vars: self.scope.clone(),
+        })
     }
 
-    fn rule_walk(
+    /// Runs `rules` over `list` as Shell does: the submenus first, each with every rule, then
+    /// this level. An item moved to the top level is there in time for the top level's rules; one
+    /// moved anywhere else is out of reach of the later ones. `parent` is the menu's title and
+    /// path.
+    fn run_rules(
         &mut self,
-        rule: &Rule,
+        rules: &[Rule],
         list: &mut Vec<B>,
-        parent_title: Option<&str>,
+        parent: Option<(&str, &str)>,
         level: u32,
     ) {
-        let mut i = 0;
-        while i < list.len() {
-            let info = Info {
-                pos: i,
-                count: list.len(),
-                level,
-                parent_title: parent_title.map(str::to_string),
-            };
-            if let Some(reason) = self.rule_node(rule, &mut list[i], &info) {
-                let b = list.remove(i);
-                let source = b.n.source.clone().unwrap_or_else(|| rule.source.clone());
-                self.hide(source, reason, &b.n);
-                continue;
+        for b in list.iter_mut().filter(|b| !b.kids.is_empty()) {
+            let title = b.n.title.clone();
+            let path = join(parent.map_or("", |(_, path)| path), &title);
+            self.run_rules(rules, &mut b.kids, Some((&title, &path)), level + 1);
+        }
+        if level == 0 {
+            list.append(&mut self.to_root);
+        }
+        for rule in rules {
+            let mut saved = Saved::new();
+            for (name, value) in &rule.vars {
+                self.declare(&mut saved, name, value.clone());
             }
-            let title = list[i].n.title.clone();
-            self.rule_walk(rule, &mut list[i].kids, Some(&title), level + 1);
-            i += 1;
+            let mut i = 0;
+            while i < list.len() {
+                let info = Info {
+                    pos: i,
+                    count: list.len(),
+                    level,
+                    parent_title: parent.map(|(title, _)| title.to_string()),
+                };
+                match self.rule_node(rule, &mut list[i], &info, parent.map(|(_, path)| path)) {
+                    Applied::Stays => i += 1,
+                    Applied::Hide(reason) => {
+                        let b = list.remove(i);
+                        self.hide(rule.source.clone(), reason, &b.n);
+                    }
+                    Applied::Move(dest) => {
+                        let b = list.remove(i);
+                        if dest.is_empty() {
+                            self.to_root.push(b);
+                        } else {
+                            self.moved.push((dest, b));
+                        }
+                    }
+                }
+            }
+            self.restore(saved);
         }
     }
 
-    /// Applies the rule to `b` when it matches. Returns the reason when `b` is to be hidden.
-    fn rule_node(&mut self, rule: &Rule, b: &mut B, info: &Info) -> Option<String> {
+    /// Applies the rule to `b` when it matches. Its filters see the item as Windows named it, not
+    /// as an earlier rule renamed it. `parent` is the path of the menu it is in.
+    fn rule_node(&mut self, rule: &Rule, b: &mut B, info: &Info, parent: Option<&str>) -> Applied {
         if b.n.kind == NodeKind::Separator {
-            return None;
+            return Applied::Stays;
         }
+        let title = match &b.n.origin {
+            Some(o) => o.title.clone(),
+            None => b.n.title.clone(),
+        };
         if let Some(f) = &rule.find {
-            if !f.matches(&b.n.title) {
-                return None;
+            if !f.matches(&title) {
+                return Applied::Stays;
             }
             self.rules[rule.log].find_hits += 1;
         }
-        if !in_matches(&rule.in_pattern, info.parent_title.as_deref()) {
-            return None;
+        if !in_matches(&rule.in_pattern, parent) {
+            return Applied::Stays;
+        }
+        // Below the top level Shell only moves what a `find` named.
+        if parent.is_some()
+            && rule.find.is_none()
+            && !matches!(prop_of(&rule.entry, "menu"), Prop::Absent)
+        {
+            return Applied::Stays;
         }
         self.set_this(&b.n, info);
+        if let Some(this) = self.ctx.this.borrow_mut().as_mut() {
+            this.title = title.clone();
+        }
         if let Some(w) = &rule.where_node {
             match self.cond(w) {
                 Cond::Yes => self.rules[rule.log].where_counts[0] += 1,
                 Cond::No => {
                     self.rules[rule.log].where_counts[1] += 1;
-                    return None;
+                    return Applied::Stays;
                 }
                 Cond::Unknown(r) => {
                     self.rules[rule.log].where_counts[2] += 1;
                     b.n.undetermined.push(format!("where: {r}"));
-                    return None;
+                    return Applied::Stays;
                 }
                 Cond::SideEffect => {
                     self.rules[rule.log].where_counts[2] += 1;
                     b.n.side_effect = true;
-                    return None;
+                    return Applied::Stays;
                 }
             }
         }
-        let title = b.n.title.replace('&', "");
-        self.rules[rule.log].log.applied.push(title);
+        self.rules[rule.log]
+            .log
+            .applied
+            .push(title.replace('&', ""));
         if rule.is_remove {
-            return Some(format!("removed by `remove` ({})", rule.label));
+            return Applied::Hide(format!("removed by `remove` ({})", rule.label));
         }
         b.n.modified_by.push(rule.source.clone());
-        let hide = self.apply_props(rule.entry, b, true, false);
-        hide.map(|_| format!("hidden by modify ({})", rule.label))
+        if self.apply_props(&rule.entry, b, true, false).is_some() {
+            return Applied::Hide(format!("hidden by modify ({})", rule.label));
+        }
+        match b.place.menu.take().map(|m| menu_path(&m)) {
+            Some(dest) if dest != parent.unwrap_or_default() => Applied::Move(dest),
+            _ => Applied::Stays,
+        }
     }
 
     // ---- step 5: new entries ----
 
-    /// Adds the config's top-level entries to the Windows items in `roots`.
+    /// The config's top-level entries, for the menu holding the Windows items `roots`.
     ///
-    /// They are evaluated as one block and then inserted together, so a top-level entry's
-    /// `this.count` counts only the Windows items, not the config's earlier top-level entries
-    /// (the user's taskbar.nss shows its settings menu `where=this.count == 0`, which their
-    /// Windows 11 taskbar does next to Terminal and Go To). Inside a new menu, `this.count` is
-    /// the entries already added to it.
-    ///
-    /// Where the block goes (default `pos=auto`): when the menu has Windows items, after the
-    /// first group of them (the rows up to and including the first separator); otherwise at
-    /// the end. Derived from the user's Windows 11 folder-background screenshot (2026-12-09:
-    /// View, Sort by, Group by, Refresh, separator, then Shell's entries, then Paste ...);
-    /// Shell's exact rule is unverified.
-    fn add_top_level(&mut self, decls: &[Decl], roots: &mut Vec<B>) {
+    /// They are evaluated as one block, so a top-level entry's `this.count` counts only the
+    /// Windows items, not the config's earlier top-level entries (the user's taskbar.nss shows its
+    /// settings menu `where=this.count == 0`, which their Windows 11 taskbar does next to Terminal
+    /// and Go To). Inside a new menu, `this.count` is the entries already added to it. Where the
+    /// block goes is [`first_group_end`]'s business.
+    fn top_level_entries(&mut self, decls: &[Decl], roots: &[B]) -> Vec<B> {
         self.top_count = roots.len();
-        self.top_at = match roots.iter().position(|b| b.n.kind == NodeKind::Separator) {
-            Some(sep) => sep + 1,
-            None => roots.len(),
-        };
+        self.top_at = first_group_end(roots);
         let mut block = Vec::new();
         self.add_decls(decls, &mut block, None, 0);
-        let at = self.top_at;
-        roots.splice(at..at, block);
+        block
+    }
+
+    /// Logs the entries of `decls` as left out, with everything in them.
+    fn skip_new(&mut self, decls: &[Decl], why: &str) {
+        for d in decls {
+            let kind = match d.entry {
+                Entry::Item(_) => NodeKind::Item,
+                Entry::Menu(_) => NodeKind::Menu,
+                Entry::Separator(_) => NodeKind::Separator,
+                _ => continue,
+            };
+            let title = match prop_of(&d.entry, "title") {
+                Prop::Val(n) => literal_text(&n).unwrap_or_else(|| raw(&n)),
+                _ => String::new(),
+            };
+            let source = Self::source_of(&d.file, &d.entry);
+            let mut n = MenuNode::new(kind, title);
+            n.source = Some(source.clone());
+            self.hide(source, why.to_string(), &n);
+        }
     }
 
     fn add_decls(
@@ -1376,86 +1559,160 @@ impl<'a> Builder<'a> {
             self.set_this(&b.n, &info);
             let title = b.n.title.clone();
             let mut kids = Vec::new();
+            if !b.n.expanded {
+                self.popups.push(title.clone());
+            }
             self.add_decls(&d.kids, &mut kids, Some(&title), level + 1);
+            if !b.n.expanded {
+                self.popups.pop();
+            }
             b.kids = kids;
         }
-        out.push(b);
+        // Shell doesn't move separators.
+        let dest = b.place.menu.take();
+        match dest.filter(|m| kind != NodeKind::Separator && !menu_path(m).is_empty()) {
+            Some(dest) => self.moved_new.push(MovedNew {
+                ids: menu_ids(&dest),
+                dest: dest.trim().to_string(),
+                written_in: self.popups.last().cloned(),
+                b,
+            }),
+            None => out.push(b),
+        }
     }
 
     // ---- step 6: placement ----
 
-    fn place_all(&mut self, roots: &mut Vec<B>) {
-        let mut queue = Vec::new();
-        collect_places(roots, &mut queue);
-        queue.sort_by_key(|(_, p)| p.seq);
-        for (uid, place) in queue {
-            self.place_node(roots, uid, &place);
+    /// Puts the items rules moved into Windows' own submenus where they go; the rest of
+    /// `self.moved` is for the config's menus.
+    fn settle_moved(&mut self, roots: &mut [B]) {
+        let mut pending = std::mem::take(&mut self.moved);
+        let mut i = 0;
+        while i < pending.len() {
+            let Some(&uid) = self.sys_menus.get(&pending[i].0) else {
+                i += 1;
+                continue;
+            };
+            let (dest, b) = pending.remove(i);
+            // The submenu may itself be on its way to another menu.
+            let home = menu_mut(roots, uid).or_else(|| {
+                pending
+                    .iter_mut()
+                    .find_map(|(_, m)| menu_mut(std::slice::from_mut(m), uid))
+            });
+            match home {
+                Some(m) => m.kids.push(b),
+                None => self.lost(&b, &dest),
+            }
         }
+        self.moved = pending;
     }
 
-    fn place_node(&mut self, roots: &mut Vec<B>, uid: u32, place: &Place) {
-        let Some(path) = path_to(roots, uid) else {
-            return;
-        };
-        let Some((&index, parent_path)) = path.split_last() else {
-            return;
-        };
-        let parent_path = parent_path.to_vec();
-        let node = list_at(roots, &parent_path).remove(index);
+    /// An entry whose `menu=` names no menu on show: Shell leaves it out.
+    fn lost(&mut self, b: &B, dest: &str) {
+        let reason = format!("its menu= names '{dest}', which isn't in this menu");
+        let title = b.n.title.replace('&', "");
+        self.notes.push(format!("'{title}' is not shown: {reason}"));
+        let source =
+            b.n.source
+                .clone()
+                .or_else(|| b.n.modified_by.last().cloned())
+                .unwrap_or_else(no_source);
+        self.hide(source, reason, &b.n);
+    }
 
-        let dest = match &place.menu {
-            None => parent_path.clone(),
-            Some(name) => match find_menu(roots, &clean(name)) {
-                Some(p) => p,
-                None => {
-                    let title = name.trim().to_string();
-                    self.notes.push(format!(
-                        "created submenu '{title}' for a missing `menu` destination"
-                    ));
-                    let created = self.node(MenuNode::new(NodeKind::Menu, title));
-                    roots.push(created);
-                    vec![roots.len() - 1]
-                }
-            },
-        };
-        let same_list = dest == parent_path;
-        let list = list_at(roots, &dest);
-        let current = if same_list {
-            index.min(list.len())
-        } else {
-            list.len()
-        };
-        let at = match &place.pos {
-            None | Some(Pos::Auto) => current,
-            Some(Pos::Top) => 0,
-            Some(Pos::Bottom) => list.len(),
-            Some(Pos::Middle) => list.len() / 2,
-            Some(Pos::Index(n)) => (*n).clamp(0, list.len() as i64) as usize,
-            Some(Pos::After(n, title)) => {
-                let want = clean(title);
-                match list
-                    .iter()
-                    .position(|b| b.n.kind != NodeKind::Separator && clean(&b.n.title) == want)
-                {
-                    Some(i) => (i as i64 + n).clamp(0, list.len() as i64) as usize,
-                    None => current,
-                }
+    /// One menu's entries in order, submenus filled: `sys` are the Windows items it has, `new` the
+    /// config's and `arrived` the Windows items rules moved to it, which Shell places with the
+    /// config's.
+    fn assemble(&mut self, mut sys: Vec<B>, new: Vec<B>, arrived: Vec<B>, spot: &Spot) -> Vec<B> {
+        let mut new = hoist(new);
+        let (here, rest) = std::mem::take(&mut self.moved_new)
+            .into_iter()
+            .partition(|m| !spot.ids.is_empty() && m.ids == spot.ids);
+        self.moved_new = rest;
+        for m in here {
+            if let Some(menu) = &m.written_in {
+                self.notes.push(format!(
+                    "'{}' shows in '{}' only once '{menu}', where it is written, was opened",
+                    m.b.n.title.replace('&', ""),
+                    m.dest,
+                ));
             }
-        };
-        list.insert(at, node);
-        if let Some((before, after)) = place.sep {
-            let is_sep = |list: &Vec<B>, i: usize| {
-                list.get(i).is_some_and(|b| b.n.kind == NodeKind::Separator)
+            new.push(m.b);
+        }
+        new.extend(arrived);
+        for b in sys.iter_mut().chain(&mut new) {
+            self.fill(b, spot);
+        }
+        let list = in_order(sys, new, spot.ids.is_empty());
+        self.with_separators(list)
+    }
+
+    /// Fills the submenu `b`, which is in the menu `spot`.
+    fn fill(&mut self, b: &mut B, spot: &Spot) {
+        if b.n.kind != NodeKind::Menu {
+            return;
+        }
+        let kids = std::mem::take(&mut b.kids);
+        let title = path_of(std::slice::from_ref(&b.n.title));
+        if b.n.expanded {
+            // Its entries belong to the menu around it. Shell starts the paths of the submenus
+            // among them with this menu's title alone.
+            let inner = Spot {
+                ids: spot.ids.clone(),
+                prefix: title,
             };
-            if after && at + 1 < list.len() && !is_sep(list, at + 1) {
-                let sep = self.node(MenuNode::new(NodeKind::Separator, ""));
-                list.insert(at + 1, sep);
+            let mut kids = kids;
+            for k in &mut kids {
+                self.fill(k, &inner);
             }
-            if before && at > 0 && !is_sep(list, at - 1) {
-                let sep = self.node(MenuNode::new(NodeKind::Separator, ""));
-                list.insert(at, sep);
+            b.kids = self.with_separators(kids);
+            return;
+        }
+        let system = b.n.source.is_none();
+        let id = b.n.sys_id.clone().unwrap_or_else(|| title_id(&b.n.title));
+        let path = if system {
+            title
+        } else {
+            join(&spot.prefix, &b.n.title)
+        };
+        let (here, rest) = std::mem::take(&mut self.moved)
+            .into_iter()
+            .partition(|(dest, _)| *dest == path);
+        self.moved = rest;
+        let inner = Spot {
+            ids: [spot.ids.as_slice(), &[id]].concat(),
+            prefix: path,
+        };
+        let arrived = here.into_iter().map(|(_, b)| b).collect();
+        let (sys, new) = if system {
+            (kids, Vec::new())
+        } else {
+            (Vec::new(), kids)
+        };
+        b.kids = self.assemble(sys, new, arrived, &inner);
+    }
+
+    /// `list` with the separators its entries' `sep=` ask for; doubled ones go in `finish`.
+    fn with_separators(&mut self, list: Vec<B>) -> Vec<B> {
+        let mut out = Vec::with_capacity(list.len());
+        for b in list {
+            let (before, after) = b.place.sep.unwrap_or_default();
+            if before {
+                out.push(self.drawn_separator());
+            }
+            out.push(b);
+            if after {
+                out.push(self.drawn_separator());
             }
         }
+        out
+    }
+
+    fn drawn_separator(&mut self) -> B {
+        let mut n = MenuNode::new(NodeKind::Separator, "");
+        n.generated = true;
+        self.node(n)
     }
 
     // ---- step 7: final tree ----
@@ -1468,23 +1725,20 @@ impl<'a> Builder<'a> {
                 && b.n.image.is_none()
                 && !b.n.image_from_cmd;
             if blank {
-                let source =
+                self.hide(
                     b.n.source
                         .clone()
                         .or_else(|| b.n.modified_by.first().cloned())
-                        .unwrap_or_else(|| SourceRef {
-                            file: PathBuf::new(),
-                            range: TextRange::default(),
-                        });
-                self.hide(source, "no title or image".to_string(), &b.n);
+                        .unwrap_or_else(no_source),
+                    "no title or image".to_string(),
+                    &b.n,
+                );
                 continue;
             }
             b.n.children = self.finish(std::mem::take(&mut b.kids));
-            // A user submenu with nothing visible left in it is not shown (R10).
-            if b.n.kind == NodeKind::Menu
-                && b.n.children.is_empty()
-                && let Some(source) = b.n.source.clone()
-            {
+            // A submenu with nothing visible left in it is not shown (R10).
+            if b.n.kind == NodeKind::Menu && b.n.children.is_empty() {
+                let source = b.n.source.clone().unwrap_or_else(no_source);
                 self.hide(source, "empty menu".to_string(), &b.n);
                 continue;
             }
@@ -1521,6 +1775,10 @@ fn collapse_nodes(list: &mut Vec<MenuNode>) {
     for n in std::mem::take(list) {
         let doubled = kept.last().is_none_or(|p| p.kind == NodeKind::Separator);
         if n.kind == NodeKind::Separator && doubled {
+            // A written separator outlasts one drawn for `sep=`.
+            if let Some(p) = kept.last_mut().filter(|p| p.generated && !n.generated) {
+                *p = n;
+            }
             continue;
         }
         kept.push(n);
@@ -1550,60 +1808,182 @@ fn collapse_separators(list: &mut Vec<B>) {
     *list = kept;
 }
 
-fn collect_places(list: &[B], out: &mut Vec<(u32, Place)>) {
-    for b in list {
-        out.extend(b.places.iter().map(|p| (b.uid, p.clone())));
-        collect_places(&b.kids, out);
+/// No place in the user's files.
+fn no_source() -> SourceRef {
+    SourceRef {
+        file: PathBuf::new(),
+        range: TextRange::default(),
     }
 }
 
-/// Indices from the root down to the node with `uid`.
-fn path_to(list: &[B], uid: u32) -> Option<Vec<usize>> {
-    for (i, b) in list.iter().enumerate() {
+/// `title` under `path` in a menu path, as Shell compares it.
+fn join(path: &str, title: &str) -> String {
+    format!("{path}/{}", plain_title(title).to_lowercase())
+        .trim_matches('/')
+        .to_string()
+}
+
+/// The path of the menu these titles lead to.
+fn path_of(titles: &[String]) -> String {
+    titles.iter().fold(String::new(), |path, t| join(&path, t))
+}
+
+/// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
+fn menu_ids(dest: &str) -> Vec<String> {
+    dest.trim()
+        .trim_matches('/')
+        .replace("//", "\0")
+        .split('/')
+        .map(|t| title_id(&t.replace('\0', "/")))
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+fn menu_mut(list: &mut [B], uid: u32) -> Option<&mut B> {
+    list.iter_mut().find_map(|b| {
         if b.uid == uid {
-            return Some(vec![i]);
+            Some(b)
+        } else {
+            menu_mut(&mut b.kids, uid)
         }
-        if let Some(mut rest) = path_to(&b.kids, uid) {
-            rest.insert(0, i);
-            return Some(rest);
-        }
-    }
-    None
+    })
 }
 
-/// The list reached by following `path` through `kids`; an empty path is the root list.
-fn list_at<'t>(root: &'t mut Vec<B>, path: &[usize]) -> &'t mut Vec<B> {
-    let mut cur = root;
-    for &i in path {
-        cur = &mut cur[i].kids;
-    }
-    cur
+/// Where the config's entries without a position go in the top level (`pos=auto`): when the menu
+/// has Windows items, after the first group of them (the rows up to and including the first
+/// separator); otherwise at the end. Derived from the user's Windows 11 folder-background
+/// screenshot (2026-12-09: View, Sort by, Group by, Refresh, separator, then Shell's entries,
+/// then Paste ...). Shell's source looks for the separator nearest the middle instead, and
+/// starts at the top on the taskbar; the screenshot wins.
+fn first_group_end(list: &[B]) -> usize {
+    list.iter()
+        .position(|b| b.n.kind == NodeKind::Separator)
+        .map_or(list.len(), |sep| sep + 1)
 }
 
-fn node_at<'t>(root: &'t [B], path: &[usize]) -> Option<&'t B> {
-    let (first, rest) = path.split_first()?;
-    let mut cur = root.get(*first)?;
-    for &i in rest {
-        cur = cur.kids.get(i)?;
+/// Entries of an `expanded` menu are entries of the menu around it, so one with a position of its
+/// own is placed there.
+fn hoist(list: Vec<B>) -> Vec<B> {
+    let mut out = Vec::with_capacity(list.len());
+    for mut b in list {
+        let mut placed = Vec::new();
+        if b.n.expanded {
+            let (own, stay) = hoist(std::mem::take(&mut b.kids))
+                .into_iter()
+                .partition(|k| !matches!(k.place.pos, None | Some(Pos::Auto)));
+            (placed, b.kids) = (own, stay);
+        }
+        out.push(b);
+        out.extend(placed);
     }
-    Some(cur)
+    out
 }
 
-/// The path of the first submenu titled `name` (already cleaned), breadth first.
-fn find_menu(root: &[B], name: &str) -> Option<Vec<usize>> {
-    let mut queue: VecDeque<Vec<usize>> = (0..root.len()).map(|i| vec![i]).collect();
-    while let Some(path) = queue.pop_front() {
-        let b = node_at(root, &path)?;
-        if b.n.kind == NodeKind::Menu && clean(&b.n.title) == name {
-            return Some(path);
+/// How many rows `b` is: an `expanded` menu is its entries.
+fn rows(b: &B) -> usize {
+    if b.n.expanded {
+        b.kids.iter().map(rows).sum()
+    } else {
+        1
+    }
+}
+
+/// Inserts `b` before row `at`, or at the end when there are not that many.
+fn insert_row(list: &mut Vec<B>, mut at: usize, b: B) {
+    for i in 0..list.len() {
+        if at == 0 {
+            list.insert(i, b);
+            return;
         }
-        for i in 0..b.kids.len() {
-            let mut p = path.clone();
-            p.push(i);
-            queue.push_back(p);
+        let n = rows(&list[i]);
+        if at < n {
+            insert_row(&mut list[i].kids, at, b);
+            return;
+        }
+        at -= n;
+    }
+    list.push(b);
+}
+
+/// The row of the first entry whose title matches `pattern`, its first alternative first.
+fn row_matching(list: &[B], pattern: &str) -> Option<usize> {
+    fn walk(list: &[B], p: &FindPattern, row: &mut usize) -> bool {
+        list.iter().any(|b| {
+            if b.n.expanded {
+                return walk(&b.kids, p, row);
+            }
+            let hit = b.n.kind != NodeKind::Separator && p.matches(&b.n.title);
+            *row += usize::from(!hit);
+            hit
+        })
+    }
+    pattern.split('|').find_map(|alt| {
+        let mut row = 0;
+        walk(list, &FindPattern::parse(alt), &mut row).then_some(row)
+    })
+}
+
+/// Shell's order for one menu (`OnInitMenuPopup`): the groups are joined first (new top, Windows
+/// top and auto, new auto, bottoms, middles), then the entries with a number or an `indexof`
+/// are inserted one at a time into the list so far, new ones before Windows' own. Separators
+/// from `sep=` come later and don't count.
+fn in_order(sys: Vec<B>, new: Vec<B>, top_level: bool) -> Vec<B> {
+    #[derive(Default)]
+    struct Groups {
+        top: Vec<B>,
+        auto: Vec<B>,
+        middle: Vec<B>,
+        bottom: Vec<B>,
+        custom: Vec<(Pos, B)>,
+    }
+    let groups = |list: Vec<B>| {
+        let mut g = Groups::default();
+        for b in list {
+            match b.place.pos.clone() {
+                None | Some(Pos::Auto) => g.auto.push(b),
+                Some(Pos::Top) => g.top.push(b),
+                Some(Pos::Middle) => g.middle.push(b),
+                Some(Pos::Bottom) => g.bottom.push(b),
+                Some(pos) => g.custom.push((pos, b)),
+            }
+        }
+        g
+    };
+    let (sys, new) = (groups(sys), groups(new));
+    let mut list = new.top;
+    list.extend(sys.top);
+    list.extend(sys.auto);
+    let at = if top_level {
+        first_group_end(&list)
+    } else {
+        list.len()
+    };
+    list.splice(at..at, new.auto);
+    list.extend(sys.bottom);
+    list.extend(new.bottom);
+    for middle in [sys.middle, new.middle] {
+        let half = list.iter().map(rows).sum::<usize>() / 2;
+        for (i, b) in middle.into_iter().enumerate() {
+            insert_row(&mut list, half + i, b);
         }
     }
-    None
+    for (pos, b) in new.custom.into_iter().chain(sys.custom) {
+        let at = match pos {
+            Pos::Index(n) => usize::try_from(n).unwrap_or(usize::MAX),
+            Pos::After(n, title, fallback) => match (row_matching(&list, &title), *fallback) {
+                (Some(row), _) => {
+                    let row = i64::try_from(row).unwrap_or(i64::MAX);
+                    usize::try_from(row.saturating_add(n)).unwrap_or(0)
+                }
+                (None, Pos::Top) => 0,
+                (None, Pos::Middle) => list.iter().map(rows).sum::<usize>() / 2,
+                (None, _) => usize::MAX,
+            },
+            _ => usize::MAX,
+        };
+        insert_row(&mut list, at, b);
+    }
+    list
 }
 
 // ---- entry point ----------------------------------------------------------------------------
@@ -1644,7 +2024,13 @@ pub fn build_menu_with_budget(
         rules: Vec::new(),
         notes: Vec::new(),
         next_uid: 0,
-        next_seq: 0,
+        switches: Switches::default(),
+        scope: Vec::new(),
+        sys_menus: HashMap::new(),
+        to_root: Vec::new(),
+        moved: Vec::new(),
+        moved_new: Vec::new(),
+        popups: Vec::new(),
         top_at: 0,
         top_count: 0,
     };
@@ -1665,13 +2051,33 @@ pub fn build_menu_with_budget(
         ));
         Vec::new()
     });
-    let mut roots = b.system_nodes(&items);
+    let mut roots = b.system_nodes(&items, &[]);
     let remove_duplicate = b.settings_cleanup(&mut roots);
-    b.rules_pass(&decls, &mut roots, None);
-
-    b.add_top_level(&decls, &mut roots);
-
-    b.place_all(&mut roots);
+    if b.switches.modify {
+        let mut rules = Vec::new();
+        b.read_rules(&decls, roots.len(), None, &mut rules);
+        b.run_rules(&rules, &mut roots, None, 0);
+    } else {
+        b.skip_rules(&decls, "settings.modify.enabled is off");
+    }
+    b.settle_moved(&mut roots);
+    let new = if b.switches.new {
+        b.top_level_entries(&decls, &roots)
+    } else {
+        b.skip_new(&decls, "settings.new.enabled is off");
+        Vec::new()
+    };
+    let top = Spot {
+        ids: Vec::new(),
+        prefix: String::new(),
+    };
+    let mut roots = b.assemble(roots, new, Vec::new(), &top);
+    for (dest, lost) in std::mem::take(&mut b.moved) {
+        b.lost(&lost, &dest);
+    }
+    for m in std::mem::take(&mut b.moved_new) {
+        b.lost(&m.b, &m.dest);
+    }
     // settings.modify.remove.duplicate also covers what the config added.
     if let Some(source) = remove_duplicate {
         b.drop_where(&mut roots, &source, "duplicate");
@@ -1692,11 +2098,31 @@ pub fn build_menu_with_budget(
     }
 }
 
-/// Evaluates the top-level variables in file order under `env`.
+/// The project's top-level variable declarations in file order, and its `loc` texts.
+pub(crate) fn project_globals(project: &Project) -> (Vec<GlobalDecl>, HashMap<String, String>) {
+    let mut flat: Flat = Vec::new();
+    walk_entries(project, &mut |file, entry, depth| {
+        if depth == 0 {
+            flat.push((file.to_path_buf(), entry.clone(), depth));
+        }
+    });
+    let decls = flat
+        .iter()
+        .filter_map(|(_, entry, _)| match entry {
+            Entry::VarDecl(v) => Some((v.name(), v.value())),
+            _ => None,
+        })
+        .collect();
+    (decls, collect_loc(project, &flat))
+}
+
+/// Evaluates the top-level variables in file order under `env`; what is left at `deadline` is
+/// undetermined.
 pub(crate) fn eval_global_vars(
     decls: &[GlobalDecl],
     loc: &HashMap<String, String>,
     env: &PreviewEnv,
+    deadline: Option<Instant>,
 ) -> Vec<(String, Value)> {
     let ctx = PreviewCtx {
         env,
@@ -1704,6 +2130,7 @@ pub(crate) fn eval_global_vars(
         this: RefCell::new(None),
     };
     let mut ev = Evaluator::new(&ctx);
+    ev.set_overall_deadline(deadline);
     let mut out = Vec::with_capacity(decls.len());
     for (name, expr) in decls {
         let value = decl_value(&mut ev, expr.as_ref());

@@ -114,20 +114,38 @@ fn find() {
     assert!(!m("pin*", "Unpin from Start"));
     assert!(m("Open with Code", "Open w&ith Code"));
     assert!(m(".dll|.ocx", "x.ocx"));
-    assert!(!m("!copy", "Copy"));
-    assert!(m("!copy", "Paste"));
+    // `!` needs a mark next to it; alone it is part of the text (Shell's FindPattern.h).
+    assert!(!m("!\"copy\"", "Copy"));
+    assert!(m("!\"copy\"", "Copy as path"));
+    assert!(!m("!*copy*", "Copy as path"));
+    assert!(!m("copy*!", "Copy as path") && m("copy*!", "Paste"));
+    assert!(!m("!copy", "Paste") && m("!copy", "do !copy"));
     assert!(m("*taskbar", "Pin to taskbar"));
     assert!(m("pin", "Unpin"));
-    assert!(m("\"pin\"", "Pin to Start"));
+    assert!(m("\"pin\"", "&Pin") && !m("\"pin\"", "Pin to Start"));
     assert!(!m("\"pin\"", "Unpin"));
 }
 
 #[test]
 fn in_pattern() {
-    assert!(in_matches("", None));
-    assert!(!in_matches("send*", None));
-    assert!(in_matches("send*", Some("Send to")));
-    assert!(!in_matches("send*", Some("New")));
+    assert!(in_matches("", None) && in_matches("/", None));
+    assert!(!in_matches("send to", None));
+    // The whole path of the item's menus, never a pattern.
+    assert!(in_matches("Send To", Some("send to")));
+    assert!(in_matches("/develop/git/", Some("develop/git")));
+    assert!(!in_matches("git", Some("develop/git")));
+    assert!(!in_matches("develop", Some("develop/git")));
+    assert!(!in_matches("send*", Some("send to")));
+    assert!(in_matches("*", None) && in_matches("*", Some("new")));
+    assert!(!in_matches("", Some("new")));
+}
+
+#[test]
+fn find_on_paths() {
+    let m = |p: &str, f: &str| FindPattern::parse(p).matches_path(f);
+    assert!(m(".lnk", r"C:\a\App.LNK") && !m(".lnk", r"C:\lnk\a.txt"));
+    assert!(m("\"app\"", r"C:\a\App.lnk"), "the name without extension");
+    assert!(m(":\\work\\", r"C:\work\a.txt") && !m("work", r"C:\work\a.txt"));
 }
 
 #[test]
@@ -221,12 +239,13 @@ fn very_long_back_chain_does_not_overflow() {
 }
 
 #[test]
-fn quoted_phrase_find_matches() {
+fn quoted_find_is_the_whole_title() {
     let p = FindPattern::parse("\"task manager\"");
     assert!(p.matches("Task Manager"));
-    assert!(p.matches("Open task manager"));
-    assert!(p.matches("&Task &Manager"));
+    assert!(p.matches("&Task &Manager\tCtrl+Shift+Esc"));
+    assert!(!p.matches("Open task manager"));
     assert!(!p.matches("Task"));
-    assert!(!p.matches("manager tasks"));
-    assert!(!p.matches("Manager Task"));
+    // Trailing dots are not part of the title.
+    let p = |t: &str| FindPattern::parse(&format!("\"{t}\"")).matches("Customize this folder...");
+    assert!(p("customize this folder") && !p("customize this folder..."));
 }
