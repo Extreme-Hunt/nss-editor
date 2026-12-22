@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
-use eframe::egui;
 use eframe::egui::accesskit::Toggled;
+use eframe::egui::{self, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_model::keys::key_fields;
@@ -833,4 +833,35 @@ fn gradient_last_handle_can_be_dragged() {
     assert!(doc.undo());
     assert_eq!(doc.text(), GRADIENT);
     assert!(!doc.can_undo());
+}
+
+#[test]
+fn gradient_stop_moves_with_the_arrow_keys() {
+    let (td, mut harness) = gradient_project(GRADIENT);
+    let path = td.path().join("shell.nss");
+    let stop = |h: &H| {
+        h.get_by_label("Inspector")
+            .get_by_label("gradient stop 1")
+            .accesskit_node()
+            .numeric_value()
+    };
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("gradient stop 1")
+        .focus();
+    harness.run();
+    assert_eq!(stop(&harness), Some(0.0));
+    assert_eq!(text_of(&harness, &path), GRADIENT);
+    for key in [
+        Key::ArrowRight,
+        Key::ArrowRight,
+        Key::ArrowRight,
+        Key::ArrowLeft,
+    ] {
+        harness.key_press(key);
+        harness.run();
+    }
+    let after = text_of(&harness, &path);
+    assert!(after.contains("[0.02, #ff0000]"), "{after}");
+    assert_eq!(stop(&harness), Some(2.0));
 }

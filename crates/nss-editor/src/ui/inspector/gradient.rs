@@ -1,5 +1,5 @@
 //! The gradient-stop editor of `background.gradient.stop`: a bar painted with the stops, a
-//! handle per stop (drag to move its offset, click to select it), and for the selected stop its
+//! handle per stop (drag it or use Left and Right to move its offset, click to select it), and for the selected stop its
 //! colour, its opacity and Remove; Add inserts a stop at 50 %.
 //!
 //! Drawing never edits: a change is asked for only by a gesture. A handle drag commits as typing
@@ -7,7 +7,8 @@
 //! in egui's memory, not in the document.
 
 use eframe::egui::{
-    self, Button, Checkbox, Color32, Pos2, Rect, Sense, Shape, Slider, SliderClamping, Vec2,
+    self, Button, Checkbox, Color32, EventFilter, Key, Modifiers, Pos2, Rect, Sense, Shape, Slider,
+    SliderClamping, Vec2, WidgetInfo,
 };
 use nss_eval::Rgba;
 use nss_model::form::{Literal, Stop};
@@ -19,6 +20,7 @@ use super::fields::value_id;
 use super::widgets::{Change, color_button};
 use crate::app::App;
 use crate::document::EditKind;
+use crate::ui::focus_ring;
 use crate::ui::preview::gradient_mesh;
 
 const BAR_HEIGHT: f32 = 22.0;
@@ -180,11 +182,39 @@ fn handles(
         let id = value_id(key).with(("gradient handle", i));
         let response = ui.interact(rect, id, Sense::click_and_drag());
         let name = format!("gradient stop {}", i + 1);
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_label(name));
-        if response.drag_started() || response.clicked() {
+        let percent = position(stop.offset) * 100.0;
+        response.widget_info(|| WidgetInfo::slider(true, percent, &name));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_selected(i == *select);
+        });
+        if response.drag_started() || response.clicked() || response.gained_focus() {
             app.end_typing();
             *select = i;
+        }
+        // Left and Right move the focused stop by 1 %.
+        if response.has_focus() {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    EventFilter {
+                        horizontal_arrows: true,
+                        ..EventFilter::default()
+                    },
+                );
+            });
+            let (left, right) = ui.input_mut(|i| {
+                (
+                    i.count_and_consume_key(Modifiers::NONE, Key::ArrowLeft),
+                    i.count_and_consume_key(Modifiers::NONE, Key::ArrowRight),
+                )
+            });
+            let steps = right as f64 - left as f64;
+            let offset = offset_at(stop, ((percent + steps) / 100.0).clamp(0.0, 1.0));
+            if steps != 0.0 && offset != stop.offset {
+                let mut new = stops.to_vec();
+                new[i].offset = offset;
+                change = Some(stops_change(EditKind::Typing, new));
+            }
         }
         if response.dragged()
             && let Some(p) = response.interact_pointer_pos()
@@ -207,6 +237,7 @@ fn handles(
         let painter = ui.painter();
         painter.rect_filled(rect, 2.0, fill);
         painter.rect_stroke(rect, 2.0, ring, egui::StrokeKind::Inside);
+        focus_ring(ui, &response);
     }
     change
 }

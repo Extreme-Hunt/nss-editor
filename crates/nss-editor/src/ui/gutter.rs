@@ -21,6 +21,7 @@ use rowan::{TextRange, TextSize};
 
 use crate::document::Document;
 use crate::highlight::{HighlightTheme, byte_to_char};
+use crate::ui::focus_ring;
 use crate::ui::problems::describe;
 
 /// The marker column, left of the numbers.
@@ -308,6 +309,7 @@ fn gutter(
                 .interact(hit, ui.scope_id().with(("marker", m.line)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+            focus_ring(ui, &response);
             if response.on_hover_text(m.messages.join("\n")).clicked() {
                 clicked = Some(m.range);
             }

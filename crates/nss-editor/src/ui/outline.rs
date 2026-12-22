@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Pos2, Sense, collapsing_header::CollapsingState};
+use eframe::egui::{self, Pos2, Sense, accesskit::Role, collapsing_header::CollapsingState};
 use nss_model::Entry;
 use nss_model::imports::{ImportLine, import_lines};
 use nss_model::locate::{container_holding, entry_starting_at};
@@ -17,7 +17,7 @@ use nss_preview::{Dragged, DropTarget, SourceRef};
 
 use crate::app::{App, OutlineMode, Selection};
 use crate::preview_state::PreviewState;
-use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, row_menu};
+use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu};
 
 struct Rows<'a> {
     preview: &'a PreviewState,
@@ -156,13 +156,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                                     state.set_open(true);
                                 }
                                 let selected = rows.sel.is_none() && key_form == Some(section);
-                                state
+                                let (arrow, ..) = state
                                     .show_header(ui, |ui| {
                                         if ui.selectable_label(selected, &title).clicked() {
                                             group_clicked = Some(section);
                                         }
                                     })
                                     .body(|ui| node_rows(ui, nodes, &mut rows));
+                                expander(ui, &arrow, &title);
                                 continue;
                             }
                             egui::CollapsingHeader::new(title)
@@ -338,9 +339,10 @@ fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
         if rows.reveal && contains(&n.children, rows.sel) {
             state.set_open(true);
         }
-        state
+        let (arrow, ..) = state
             .show_header(ui, |ui| row(ui, n, rows))
             .body(|ui| node_rows(ui, &n.children, rows));
+        expander(ui, &arrow, &n.label);
     }
 }
 
@@ -393,14 +395,24 @@ Can't tell: {}",
     if response.clicked() {
         rows.clicked = Some(sel.clone());
     }
-    if response.secondary_clicked() {
+    let menu = row_menu(ui, &response, n.kind == OutlineKind::Menu);
+    if menu.opened {
         rows.right_clicked = Some(sel.clone());
     }
-    response.context_menu(|ui| {
-        if let Some(action) = row_menu(ui, n.kind == OutlineKind::Menu) {
-            rows.action = Some((sel.clone(), action));
-        }
-    });
+    if let Some(action) = menu.action {
+        rows.action = Some((sel, action));
+    }
+}
+
+/// The expand arrow of the row or group `name`: egui gives it neither a name nor a visible focus.
+fn expander(ui: &egui::Ui, arrow: &egui::Response, name: &str) {
+    let id = arrow.id;
+    let open = CollapsingState::load(ui.ctx(), id).is_some_and(|s| s.is_open());
+    let label = format!("{} {name}", if open { "Collapse" } else { "Expand" });
+    arrow.widget_info(|| egui::WidgetInfo::labeled(Role::Button, true, &label));
+    ui.ctx()
+        .accesskit_node_builder(id, |n| n.set_expanded(open));
+    focus_ring(ui, arrow);
 }
 
 /// The slot of the row at `rect` under `p`: its band reaches halfway into the gaps around it.

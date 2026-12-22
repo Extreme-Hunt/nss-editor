@@ -3,7 +3,7 @@
 use eframe::egui;
 
 use crate::app::App;
-use crate::ui::file_label;
+use crate::ui::{file_label, file_name, shown_path};
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut activate = None;
@@ -14,11 +14,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 let selected = app.active.as_ref() == Some(tab);
                 let label = ui
                     .selectable_label(selected, file_label(app, tab))
-                    .on_hover_text(tab.display().to_string());
+                    .on_hover_text(shown_path(tab));
                 if label.clicked() {
                     activate = Some(tab.clone());
                 }
-                if ui.small_button("×").on_hover_text("Close tab").clicked() {
+                let x = ui.button("×").on_hover_text("Close tab");
+                let name = format!("Close {}", file_name(tab));
+                ui.ctx().accesskit_node_builder(x.id, |n| n.set_label(name));
+                if x.clicked() {
                     close = Some(tab.clone());
                 }
                 ui.separator();

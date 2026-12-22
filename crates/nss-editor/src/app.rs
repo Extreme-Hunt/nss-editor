@@ -1438,9 +1438,10 @@ impl App {
         if self.modal_open() {
             return;
         }
-        // Del deletes the entry only when no widget is taking keyboard input (the text editor and
-        // the form's text fields keep it as a text delete).
-        let delete = !ctx.egui_wants_keyboard_input()
+        // Del deletes the entry unless a text field has the focus (the text editor and the form's
+        // text fields keep it as a text delete). A focused row or button does not count: a row
+        // selected with the keyboard keeps the focus.
+        let delete = !ctx.text_edit_focused()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
         if delete {
             self.delete_selected();

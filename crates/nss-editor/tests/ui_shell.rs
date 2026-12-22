@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 #[test]
 fn file_tree_opens_tab() {
@@ -382,6 +382,69 @@ fn right_arrow_crosses_a_crlf_line_end() {
     harness.run();
     type_char(&mut harness, "y");
     assert_eq!(active_text(&harness), "a\r\nyb\r\n");
+}
+
+/// Whether the ring that marks the keyboard focus is drawn around `rect`.
+fn has_focus_ring(harness: &H, rect: egui::Rect) -> bool {
+    let color = harness.ctx.global_style().visuals.selection.stroke.color;
+    harness.output().shapes.iter().any(|s| {
+        matches!(&s.shape, egui::Shape::Rect(r)
+            if r.rect == rect && r.stroke.width >= 2.0 && r.stroke.color == color)
+    })
+}
+
+#[test]
+fn widgets_that_draw_themselves_show_the_focus() {
+    let (_td, mut harness) = project(&[(
+        "shell.nss",
+        b"theme { background { gradient.stop = [[0, #ff0000], [1, #0000ff]] } }\n@pic = icon.copy\nmenu(title='m') { item(title='a') }\n",
+    )]);
+    let check = |harness: &mut H, region: &str, label: &str| {
+        let rect = |h: &H| h.get_by_label(region).get_by_label(label).rect();
+        assert!(!has_focus_ring(harness, rect(harness)), "{label}");
+        harness.get_by_label(region).get_by_label(label).focus();
+        harness.run();
+        assert!(has_focus_ring(harness, rect(harness)), "{label}");
+    };
+    check(&mut harness, "Preview", "m");
+    check(&mut harness, "Outline", "Expand m");
+    harness.state_mut().show_key_form("images");
+    harness.run();
+    check(&mut harness, "Inspector", "@pic");
+}
+
+#[test]
+fn rows_and_tabs_tell_their_state_and_name() {
+    let (_td, mut harness) = project(&[(
+        "shell.nss",
+        b"menu(title='m') { item(title='a') }\nitem(title='b')\n",
+    )]);
+    let row = |h: &H, name: &str| {
+        let node = h.get_by_label("Preview").get_by_label(name);
+        let node = node.accesskit_node();
+        (node.toggled(), node.data().is_expanded())
+    };
+    use egui::accesskit::Toggled::{False, True};
+    assert_eq!(row(&harness, "m"), (Some(False), Some(false)));
+    assert_eq!(row(&harness, "b"), (Some(False), None));
+    harness.get_by_label("Preview").get_by_label("m").click();
+    harness.run();
+    assert_eq!(row(&harness, "m"), (Some(True), Some(true)));
+    // The arrow in the outline.
+    harness
+        .get_by_label("Outline")
+        .get_by_label("Expand m")
+        .click();
+    harness.run();
+    harness.get_by_label("Outline").get_by_label("Collapse m");
+    // Each tab's close button says which file, and is as high as the tab.
+    let tabs = harness.get_by_label("Tabs");
+    let close = tabs.get_by_label("Close shell.nss").rect();
+    let tab = tabs.get_by_label("shell.nss").rect();
+    assert!(close.height() >= tab.height(), "{close:?} {tab:?}");
+    harness.get_by_label("Close shell.nss").click();
+    harness.run();
+    assert!(!has_tab(&harness, "shell.nss"));
 }
 
 /// A project in a folder with a long path, with `names` changed and read-only.
