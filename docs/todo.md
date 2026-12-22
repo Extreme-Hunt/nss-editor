@@ -81,7 +81,11 @@ document is written when the previous plan is done, so it can build on the real 
 
 Plans 1–8 are **done** (2026-12-09). The findings of the 2026-12-22 code review are fixed, except
 those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
-- **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
+- **Run it:** `cargo run --release -p nss-editor -- <project folder>`. Without a folder it starts with
+  the recent projects, Open folder, Open active project and New project.
+- **Find:** Ctrl+F in the file, Ctrl+Shift+F in the project (unsaved text included), F3 and Shift+F3
+  for the next and previous match, Esc to close.
+- **Panels:** the sizes you drag are kept in `settings.json`; a small window does not overwrite them.
 - **Editor (Plan 8):** the editor always shows line numbers, highlights the current line and the
   bracket matching the one at the caret, and marks lines with an error or warning in the gutter
   (click a marker to select the problem). View → "Preview position" docks the preview above,
@@ -134,13 +138,20 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
   with `?`. The inspector's "In the preview" section says why the selected entry is shown or hidden.
   Toggle the panel under the View menu ("Preview").
 - **Editing:** select an entry and the inspector shows its form.
-  - **Forms:** every field is unset, a flag, a value or ƒx (an expression), with what it evaluates
-    to in the scenario beside it. Nothing is rewritten until you change that field, and
+  - **Forms:** an unset field is one line: "Set" opens its editor, "▾" has the other ways to write it
+    (a bare word, an expression). A set field has ƒx (value or expression) and × (clear), with what
+    it evaluates to when the editor does not say it. A closed group says how many are set. Nothing is rewritten until you change that field, and
     undo covers every edit.
   - **Add and delete:** "Add ▾" in the outline and inspector headers, or right-click a row for
     Add after / Add inside / Delete. The Del key deletes the selected entry unless a text field
     has keyboard focus. Clicking an outline, preview or problems row moves the text caret to the
     entry without focusing the editor, so Del right after a row click deletes that entry.
+  - **Copy, paste and move:** Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D (duplicate) act on the selected entry,
+    Alt+Up and Alt+Down move it; all are in the row menus and the Edit menu too. In the code,
+    C, X and V are for text. Only whole, valid entries can be pasted; a variable or image whose
+    name is taken gets a new one.
+  - **Outline names:** the title as the menu shows it in the scenario; the tooltip has the expression.
+    An entry without a title shows its image or command as written.
   - **Drag and drop:** drag a row in the outline or the preview. The tooltip says what will
     change. A drop into a menu you don't control edits `menu=`/`pos=`, or adds a `modify` rule in
     the file that holds your modify rules. A preview drop is first tried on a copy of the project
@@ -148,7 +159,8 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
     otherwise the tooltip says why not.
   - **Values that can't be written** (an unfinished ƒx, say) stay in the field with "not applied:
     <reason>", and the file keeps its last good value. Such a draft does not count as unsaved.
-  - **Imports:** the outline's "imports" group and the inspector have a checkbox per import.
+  - **Imports:** an imported file has its checkbox in the file tree; so does the inspector. Imports
+    that match no single file are under "other imports" there. Right-click a file for its import line.
     Toggling comments or uncomments the `import` line (adds or removes `// `).
   - **Theme and settings:** click "theme" or "settings" in the outline (or View > Theme /
     Settings) for the section's form, a row per key, grouped.
@@ -223,8 +235,7 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
   same taskbar menu on Windows 11, with separators on both sides of Go To. That is what the preview
   draws (`golden_taskbar`). The earlier screenshot without them is not explained. Terminal's
   `sep=sep.top` in the folder background was not re-checked.
-- **UI review (2026-12-21):** 12 findings; 1, 2, 3, 10 and 11 are fixed, the
-  rest are open:
+- **UI review (2026-12-21):** all 12 findings are fixed:
   [docs/reviews/2026-12-21-ui-review.md](reviews/2026-12-21-ui-review.md).
 
 ## Review: Plan 1

@@ -10,7 +10,7 @@ everything the forms don't touch stay exactly as written.
 cargo run --release -p nss-editor -- <project folder>
 ```
 
-A project is a folder with a `shell.nss` at its root. Without a folder, use Project → Open active project.
+A project is a folder with a `shell.nss` at its root. Without a folder, the start screen offers your recent projects and the active one.
 The toolchain is pinned in `rust-toolchain.toml` (GNU, not MSVC); `.cargo/config.toml` explains the linker setup.
 
 ## Check
