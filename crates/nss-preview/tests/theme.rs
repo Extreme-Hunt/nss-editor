@@ -366,3 +366,26 @@ fn effect_tint_comes_from_the_effect_array() {
     let t = theme_of("theme{ background.effect = 3 }", &sc);
     assert_eq!(t.effect_tint, None);
 }
+
+#[test]
+fn theme_values_see_global_variables_and_loc() {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(
+        td.path().join("shell.nss"),
+        "$bg = #112233\nlang{ face='Arial' }\ntheme{ background.color=$bg font.name=loc.face \
+         border.color=nope.fn() }\n$bg2 = $bg\ntheme.item.text.normal = bg2\n",
+    )
+    .unwrap();
+    let t = resolve(&Project::open(td.path()).unwrap(), &Scenario::default());
+    let c = Rgba {
+        r: 0x11,
+        g: 0x22,
+        b: 0x33,
+        a: 255,
+    };
+    assert_eq!(t.background, c);
+    assert_eq!(t.item_text.normal, c);
+    assert_eq!(t.font_name, "Arial");
+    assert_eq!(t.notes.len(), 1, "{:?}", t.notes);
+    assert!(t.notes[0].contains("`border.color` in shell.nss"));
+}

@@ -361,6 +361,7 @@ impl PreviewState {
                 shown.display()
             ));
         }
+        notes.extend(theme.notes.iter().cloned());
         notes.extend(tree.notes.iter().cloned());
         notes.extend(self.extra_notes.iter().cloned());
         self.notes = notes;

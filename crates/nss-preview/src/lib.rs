@@ -26,6 +26,6 @@ pub use theme::{
     StateColors, TipColors, TipStyle, View, metrics, resolve_theme,
 };
 pub use tree::{
-    Explain, FieldValue, Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, VisState,
-    explain, field_value,
+    Explain, FieldValue, Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, SysOrigin,
+    VisState, explain, field_value,
 };

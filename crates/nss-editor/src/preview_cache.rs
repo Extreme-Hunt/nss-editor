@@ -258,7 +258,7 @@ impl BuildMarks {
         let mut marks = HashMap::new();
         walk(&tree.root, &mut marks);
         // A system item hidden by a rule is counted under the rule; the rule itself is not hidden.
-        for h in tree.hidden.iter().filter(|h| h.sys_id.is_none()) {
+        for h in tree.hidden.iter().filter(|h| !h.system) {
             marks
                 .entry(mark_key(&h.source.file, h.source.range.start()))
                 .or_insert_with(|| Mark {
@@ -269,7 +269,7 @@ impl BuildMarks {
         let hidden_menus = tree
             .hidden
             .iter()
-            .filter(|h| h.sys_id.is_none())
+            .filter(|h| !h.system)
             .map(|h| {
                 let why = format!("inside hidden menu '{}'", h.title);
                 (norm(&h.source.file), h.source.range, why)

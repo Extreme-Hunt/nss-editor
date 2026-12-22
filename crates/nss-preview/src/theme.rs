@@ -3,7 +3,8 @@
 //!
 //! Every assignment is evaluated against the scenario in import order. A later value wins; an
 //! explicit `default`/`auto` resets the key to the base default (even if an earlier file set it),
-//! and an undetermined value leaves the previously resolved value alone.
+//! and an undetermined value leaves the previously resolved value alone and leaves a note.
+//! The values see the top-level `$variables` and the `loc` texts, as the rest of the preview does.
 //!
 //! Deliberately ignored (the preview does not draw them): `background.tintcolor`,
 //! `background.image`, `item.text.align`, `border.padding`, `image.scale`, `layout.width`,
@@ -15,6 +16,7 @@
 //! Limitation: the evaluator gives the bare word `default` and the string literal `"default"` the
 //! same value, so a quoted `"default"` or `"auto"` also resets the key.
 
+use crate::pipeline::{GlobalDecl, PreviewEnv, eval_global_vars, project_globals};
 use crate::tree::SourceRef;
 use nss_eval::{Evaluator, Rgba, Scenario, ScenarioCtx, System, Value};
 use nss_model::flatten_project;
@@ -188,6 +190,8 @@ pub struct ResolvedTheme {
     pub tip: TipStyle,
     /// Dotted key to where it was last set (`default` resets count).
     pub sources: HashMap<String, SourceRef>,
+    /// Theme keys that could not be evaluated, for the user.
+    pub notes: Vec<String>,
 }
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
@@ -314,6 +318,7 @@ fn defaults(dark: bool) -> ResolvedTheme {
             danger: tip(rgba(0xC4, 0x2B, 0x1C, 255)),
         },
         sources: HashMap::new(),
+        notes: Vec::new(),
     }
 }
 
@@ -503,23 +508,41 @@ fn parse_view(name: &str) -> Option<View> {
     )
 }
 
-/// Evaluates the override chain into the winning value per key, plus where each was set.
+/// The winning value per key, where each was set, and what could not be evaluated.
+struct Collected {
+    values: Values,
+    sources: HashMap<String, SourceRef>,
+    notes: Vec<String>,
+}
+
+/// Evaluates the override chain.
 fn collect(
     project: &Project,
     scenario: &Scenario,
     system: &dyn System,
     dark: bool,
-) -> (Values, HashMap<String, SourceRef>) {
-    let loc = HashMap::new();
+    globals: &(Vec<GlobalDecl>, HashMap<String, String>),
+) -> Collected {
+    let (decls, loc) = globals;
+    let env = PreviewEnv {
+        scenario,
+        system,
+        theme_dark: dark,
+        image_colors: defaults(dark).image_colors,
+    };
     let ctx = ScenarioCtx {
         scenario,
         system,
         this: None,
-        loc: &loc,
+        loc,
         theme_dark: dark,
-        image_colors: defaults(dark).image_colors,
+        image_colors: env.image_colors,
     };
     let mut ev = Evaluator::new(&ctx);
+    for (name, value) in eval_global_vars(decls, loc, &env) {
+        ev.set_var(&name, value);
+    }
+    let mut notes = Vec::new();
     let mut values = Values::new();
     let mut sources = HashMap::new();
 
@@ -529,10 +552,14 @@ fn collect(
         .filter(|a| a.assign.path.first().is_some_and(|p| p == "tip"));
     for pa in settings.chain(flatten_project(project, "theme")) {
         let out = ev.eval(&pa.assign.value);
-        if out.undetermined.is_some() {
+        let key = canonical_key(&pa.assign.path);
+        if let Some(why) = out.undetermined {
+            let file = pa.file.file_name().unwrap_or_default().to_string_lossy();
+            notes.push(format!(
+                "the theme's `{key}` in {file} is left out of the preview: {why}"
+            ));
             continue;
         }
-        let key = canonical_key(&pa.assign.path);
         let keys: Vec<String> = if DIRECT_STATES.contains(&key.as_str()) {
             STATES.iter().map(|s| format!("{key}.{s}")).collect()
         } else {
@@ -553,7 +580,11 @@ fn collect(
             );
         }
     }
-    (values, sources)
+    Collected {
+        values,
+        sources,
+        notes,
+    }
 }
 
 pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System) -> ResolvedTheme {
@@ -565,15 +596,18 @@ pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System
             _ => flag(m, "dark").unwrap_or(scenario.dark),
         }
     };
-    let (mut m, mut sources) = collect(project, scenario, system, scenario.dark);
-    let mut dark = dark_of(&m);
+    let globals = project_globals(project);
+    let mut found = collect(project, scenario, system, scenario.dark, &globals);
+    let mut dark = dark_of(&found.values);
     if dark != scenario.dark {
         // `theme.isdark` and the image colours must see the resolved mode: evaluate again.
-        (m, sources) = collect(project, scenario, system, dark);
-        dark = dark_of(&m);
+        found = collect(project, scenario, system, dark, &globals);
+        dark = dark_of(&found.values);
     }
+    let m = found.values;
     let mut t = defaults(dark);
-    t.sources = sources;
+    t.sources = found.sources;
+    t.notes = found.notes;
 
     t.view = text(&m, "view")
         .and_then(|v| parse_view(&v))

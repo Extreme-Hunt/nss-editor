@@ -523,7 +523,7 @@ fn entry_name(project: &Project, tree: &MenuTree, src: &SourceRef) -> String {
         .or_else(|| {
             tree.hidden
                 .iter()
-                .find(|h| h.sys_id.is_none() && is_entry(&h.source, src))
+                .find(|h| !h.system && is_entry(&h.source, src))
                 .map(|h| h.title.clone())
         })
         .map(|t| clean_title(&t))
