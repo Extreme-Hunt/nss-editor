@@ -5,22 +5,23 @@
 //! Rows are drag sources. While an entry is dragged, the upper half of a row means "before it",
 //! the lower half "after it", or for a menu "into it, at the end".
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Pos2, Sense, accesskit::Role, collapsing_header::CollapsingState};
-use nss_model::Entry;
-use nss_model::imports::{ImportLine, import_lines};
+use nss_eval::System;
 use nss_model::locate::{container_holding, entry_starting_at};
 use nss_model::outline::{OutlineKind, OutlineNode};
 use nss_model::templates::NewEntry;
+use nss_model::{Entry, Root};
 use nss_preview::{Dragged, DropTarget, SourceRef};
 
 use crate::app::{App, OutlineMode, Selection};
-use crate::preview_state::PreviewState;
+use crate::preview_state::{PreviewState, ShownTitle};
 use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu};
 
 struct Rows<'a> {
-    preview: &'a PreviewState,
+    preview: &'a mut PreviewState,
+    system: &'a dyn System,
     sel: Option<&'a Selection>,
     /// The selection changed since the last frame: open its parents and
     /// scroll to it.
@@ -35,11 +36,49 @@ struct Rows<'a> {
     slot: Option<Slot>,
     /// A row whose drag started this frame.
     drag_started: Option<Selection>,
-    /// An import's text was clicked.
-    import_clicked: Option<Selection>,
-    /// An import's checkbox was clicked: its file, its place among the file's imports, its path
-    /// and the state asked for.
-    toggle: Option<(PathBuf, usize, String, bool)>,
+    /// See [`PreviewState::outdated_files`]: rows of these files keep their written label.
+    outdated: Option<Vec<PathBuf>>,
+    /// Every file's parse the outline was made from.
+    roots: Vec<(PathBuf, Root)>,
+}
+
+impl Rows<'_> {
+    /// The title of `n`'s entry in the menu.
+    fn title(&mut self, n: &OutlineNode) -> Option<ShownTitle> {
+        if !has_title(n.kind) || self.outdated.as_ref()?.contains(&n.file) {
+            return None;
+        }
+        let roots = &self.roots;
+        self.preview.title(self.system, &n.file, n.range, || {
+            let (_, root) = roots.iter().find(|(f, _)| *f == n.file)?;
+            entry_starting_at(root, n.range.start())
+        })
+    }
+}
+
+fn has_title(kind: OutlineKind) -> bool {
+    use OutlineKind::{Item, Menu, Modify};
+    matches!(kind, Item | Menu | Modify)
+}
+
+/// `title` as the name of a row or heading: a rule's says what it is.
+fn named(title: &ShownTitle, rule: bool) -> String {
+    if rule {
+        format!("modify: {}", title.text)
+    } else {
+        title.text.clone()
+    }
+}
+
+/// The name the outline has for `entry` of `file`, when the menu gives it one. `entry` is from
+/// the text the preview was built from (`None` while that is not the current text).
+pub(crate) fn shown_name(app: &mut App, file: &Path, entry: Option<&Entry>) -> Option<String> {
+    let entry = entry?;
+    let range = entry.syntax().text_range();
+    let title = app
+        .preview
+        .title(app.system.as_ref(), file, range, || Some(entry.clone()))?;
+    Some(named(&title, matches!(entry, Entry::Modify(_))))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +110,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let sel = app.selection.clone();
     let payload = drag_payload(ui.ctx());
     let mut rows = Rows {
-        preview: &app.preview,
+        preview: &mut app.preview,
+        system: app.system.as_ref(),
         sel: sel.as_ref(),
         reveal: sel.is_some() && sel != app.revealed,
         clicked: None,
@@ -80,8 +120,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         drag_pointer: payload.as_ref().and_then(|_| ui.ctx().pointer_latest_pos()),
         slot: None,
         drag_started: None,
-        import_clicked: None,
-        toggle: None,
+        outdated: None,
+        roots: Vec::new(),
     };
     let mut add: Option<NewEntry> = None;
     let mut group_clicked: Option<&'static str> = None;
@@ -100,34 +140,18 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 add = add_menu(ui, ws.is_some());
             });
             let Some(ws) = ws else { return };
-            let imports: Vec<(PathBuf, Vec<ImportLine>)> = match *mode {
-                OutlineMode::Project => {
-                    let files: Vec<PathBuf> = ws
-                        .files()
-                        .filter(|f| ws.is_reachable(f))
-                        .map(PathBuf::from)
-                        .collect();
-                    files
-                        .into_iter()
-                        .filter_map(|f| {
-                            let lines = import_lines(&ws.parsed(&f)?);
-                            (!lines.is_empty()).then_some((f, lines))
-                        })
-                        .collect()
-                }
-                OutlineMode::File => active
-                    .as_deref()
-                    .and_then(|p| Some((p.to_path_buf(), import_lines(&ws.parsed(p)?))))
-                    .filter(|(_, lines)| !lines.is_empty())
-                    .into_iter()
-                    .collect(),
-            };
+            // For the titles not looked up since the build: finding their entries.
+            rows.outdated = rows.preview.outdated_files(ws);
+            if rows.outdated.is_some() {
+                let files: Vec<PathBuf> = ws.files().map(PathBuf::from).collect();
+                let parsed = files.into_iter().filter_map(|f| Some((ws.parsed(&f)?, f)));
+                rows.roots = parsed.map(|(root, f)| (f, root)).collect();
+            }
             egui::ScrollArea::vertical()
                 .id_salt("outline")
                 .auto_shrink(false)
                 .show(ui, |ui| match *mode {
                     OutlineMode::Project => {
-                        import_group(ui, &imports, true, &mut rows);
                         let o = ws.outline();
                         let groups = [
                             ("menus", "menus".to_string(), &o.menus),
@@ -173,15 +197,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                                 .show(ui, |ui| node_rows(ui, nodes, &mut rows));
                         }
                     }
-                    OutlineMode::File => {
-                        import_group(ui, &imports, false, &mut rows);
-                        match active.as_deref().and_then(|p| ws.file_outline(p)) {
-                            Some(nodes) => node_rows(ui, nodes, &mut rows),
-                            None => {
-                                ui.weak("No file open.");
-                            }
+                    OutlineMode::File => match active.as_deref().and_then(|p| ws.file_outline(p)) {
+                        Some(nodes) => node_rows(ui, nodes, &mut rows),
+                        None => {
+                            ui.weak("No file open.");
                         }
-                    }
+                    },
                 });
         },
     );
@@ -192,13 +213,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         rows.slot,
         rows.drag_started,
     );
-    let (import_clicked, toggle) = (rows.import_clicked, rows.toggle);
-    if let Some(sel) = import_clicked {
-        app.click_row(sel, false);
-    }
-    if let Some((file, index, path, enabled)) = toggle {
-        app.toggle_import(&file, index, &path, enabled);
-    }
     if let Some(row) = drag_started {
         let dragged = Dragged::Entry(SourceRef {
             file: row.file,
@@ -263,64 +277,6 @@ fn drop_target(app: &mut App, row: &Selection, place: SlotPlace) -> Option<DropT
     })
 }
 
-/// The "imports" group: each import with a checkbox that switches it on and off. Clicking the
-/// path selects the import's entry; a disabled import is only a comment and has none.
-fn import_group(
-    ui: &mut egui::Ui,
-    files: &[(PathBuf, Vec<ImportLine>)],
-    per_file: bool,
-    rows: &mut Rows,
-) {
-    let count: usize = files.iter().map(|(_, lines)| lines.len()).sum();
-    if count == 0 {
-        return;
-    }
-    egui::CollapsingHeader::new(format!("imports ({count})"))
-        .id_salt("outline_group_imports")
-        .default_open(true)
-        .show(ui, |ui| {
-            for (file, lines) in files {
-                if per_file {
-                    ui.weak(file.file_name().unwrap_or_default().to_string_lossy());
-                }
-                for (index, line) in lines.iter().enumerate() {
-                    import_row(ui, file, index, line, rows);
-                }
-            }
-        });
-}
-
-fn import_row(ui: &mut egui::Ui, file: &PathBuf, index: usize, line: &ImportLine, rows: &mut Rows) {
-    ui.horizontal(|ui| {
-        let mut on = line.enabled;
-        let checkbox = ui.checkbox(&mut on, "");
-        let label = line.path.clone();
-        ui.ctx()
-            .accesskit_node_builder(checkbox.id, |node| node.set_label(label));
-        if checkbox.changed() {
-            rows.toggle = Some((file.clone(), index, line.path.clone(), on));
-        }
-        let selected = line.enabled
-            && rows
-                .sel
-                .is_some_and(|s| s.file == *file && s.range == line.range);
-        let mut text = egui::RichText::new(&line.path);
-        if !line.enabled {
-            text = text.weak();
-        }
-        // Truncated: a long path must not widen the panel.
-        let response = ui
-            .add(egui::Button::selectable(selected, text).truncate())
-            .on_hover_text(&line.path);
-        if response.clicked() && line.enabled {
-            rows.import_clicked = Some(Selection {
-                file: file.clone(),
-                range: line.range,
-            });
-        }
-    });
-}
-
 fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
     for (i, n) in nodes.iter().enumerate() {
         if n.children.is_empty() {
@@ -339,18 +295,31 @@ fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
         if rows.reveal && contains(&n.children, rows.sel) {
             state.set_open(true);
         }
-        let (arrow, ..) = state
+        let (arrow, header, _) = state
             .show_header(ui, |ui| row(ui, n, rows))
             .body(|ui| node_rows(ui, &n.children, rows));
-        expander(ui, &arrow, &n.label);
+        expander(ui, &arrow, &header.inner);
     }
 }
 
-fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) {
+/// The row of one entry; returns the name it shows.
+fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) -> String {
+    let title = rows.title(n);
+    let name = title.as_ref().map_or_else(
+        || n.label.clone(),
+        |t| named(t, n.kind == OutlineKind::Modify),
+    );
     let selected = is_selected(n, rows.sel);
     let file = n.file.file_name().unwrap_or_default().to_string_lossy();
     let mut tip = format!("{:?} in {file}", n.kind);
-    let mut label = egui::RichText::new(&n.label);
+    if let Some(t) = title.filter(|_| name != n.label) {
+        // What the row doesn't say: the title as written, and what a rule is for.
+        if n.kind == OutlineKind::Modify {
+            tip = format!("{tip}\n{}", n.label);
+        }
+        tip = format!("{tip}\nTitle: {}", t.written);
+    }
+    let mut label = egui::RichText::new(&name);
     if let Some(reason) = rows.preview.hidden_reason(&n.file, n.range) {
         // Left out of the preview in this scenario.
         if !selected {
@@ -361,7 +330,7 @@ fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) {
 Hidden: {reason}"
         );
     } else if let reasons @ [_, ..] = rows.preview.undetermined_reasons(&n.file, n.range) {
-        label = egui::RichText::new(format!("{} ?", n.label));
+        label = egui::RichText::new(format!("{name} ?"));
         tip = format!(
             "{tip}
 Can't tell: {}",
@@ -402,6 +371,7 @@ Can't tell: {}",
     if let Some(action) = menu.action {
         rows.action = Some((sel, action));
     }
+    name
 }
 
 /// The expand arrow of the row or group `name`: egui gives it neither a name nor a visible focus.

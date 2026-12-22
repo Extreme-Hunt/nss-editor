@@ -2,14 +2,18 @@
 //! and which submenus are open. Building is gated on the workspace's refresh generation, so it
 //! happens after a refresh or a scenario change, never per frame.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenario};
+use nss_model::Entry;
+use nss_model::ast::PropValue;
+use nss_model::outline::as_label;
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
-    PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme,
+    PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme, shown_title,
 };
 use nss_syntax::SyntaxNode;
 
@@ -87,8 +91,18 @@ pub struct PreviewState {
     explained: ExplainCache,
     /// The inspector's evaluated fields and icons, for the current build only.
     cache: PreviewCache,
+    /// The titles looked up since the last build, by entry.
+    titles: HashMap<(String, u32), Option<ShownTitle>>,
     /// The theme and settings keys of the last build; `None` before the first.
     keys: Option<BuildKeys>,
+}
+
+/// An entry's title as the menu shows it in the current scenario.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShownTitle {
+    pub text: String,
+    /// The expression it comes from, as written.
+    pub written: String,
 }
 
 /// What a laid-out [`DrawList`] depends on besides the tree.
@@ -149,6 +163,7 @@ impl PreviewState {
             marks: BuildMarks::default(),
             explained: ExplainCache::default(),
             cache: PreviewCache::default(),
+            titles: HashMap::new(),
             keys: None,
         }
     }
@@ -194,6 +209,56 @@ impl PreviewState {
         };
         let (build, cache) = self.build_and_cache();
         cache.field_value(build.as_ref(), system, key, &source, expr)
+    }
+
+    /// The files whose refreshed text is not what the current tree was built from: `None` when
+    /// that is all of them (a build is owed, or the preview is hidden).
+    pub(crate) fn outdated_files(&self, ws: &Workspace) -> Option<Vec<PathBuf>> {
+        (self.tree.is_some() && self.built_for == ws.generation()).then(|| ws.stale_files())
+    }
+
+    /// The title of the entry at `file`/`range` as the menu shows it in the current scenario;
+    /// `entry` finds it in the text the tree was built from, and is asked once per build. An
+    /// entry the menu leaves out has its title evaluated on its own. `None` without a title, or
+    /// when it is empty or can't be decided.
+    pub(crate) fn title(
+        &mut self,
+        system: &dyn System,
+        file: &Path,
+        range: rowan::TextRange,
+        entry: impl FnOnce() -> Option<Entry>,
+    ) -> Option<ShownTitle> {
+        let key = mark_key(file, range.start());
+        if let Some(hit) = self.titles.get(&key) {
+            return hit.clone();
+        }
+        let title = entry().and_then(|e| self.find_title(system, file, range, &e));
+        self.titles.insert(key, title.clone());
+        title
+    }
+
+    fn find_title(
+        &mut self,
+        system: &dyn System,
+        file: &Path,
+        range: rowan::TextRange,
+        entry: &Entry,
+    ) -> Option<ShownTitle> {
+        let PropValue::Expr(expr) = entry.prop("title")?.value() else {
+            return None;
+        };
+        let title = match self.marks.title(file, range) {
+            Some(title) => title.to_string(),
+            None => match self.field_value(system, file, range, "title", &expr)? {
+                FieldValue::Text(title) => title,
+                _ => return None,
+            },
+        };
+        let text = as_label(&shown_title(&title));
+        (!text.is_empty()).then(|| ShownTitle {
+            text,
+            written: as_label(&expr.text().to_string()),
+        })
     }
 
     /// The icon the entry at `file`/`range` shows: for an image declaration (`decl` is its
@@ -433,6 +498,7 @@ impl PreviewState {
         self.rebuilds += 1;
         // Evaluated fields belong to one build.
         self.cache.clear();
+        self.titles.clear();
         self.provisional = false;
     }
 

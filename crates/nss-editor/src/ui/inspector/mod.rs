@@ -372,12 +372,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.weak("Nothing selected.");
                 return;
             };
-            ui.heading(format!(
-                "{}  \"{}\"",
-                entry.kind_name(),
-                entry_label(&entry)
-            ));
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());
+            let name = crate::ui::outline::shown_name(app, &file, refreshed.as_ref())
+                .unwrap_or_else(|| entry_label(&entry));
+            ui.heading(format!("{}  \"{name}\"", entry.kind_name()));
             // What the preview's current scenario does with the entry (cached; not recomputed
             // per frame). Only once the preview was built from the live text: before that the
             // range would name what used to be there.

@@ -59,7 +59,7 @@ fn at(byte: usize) -> TextSize {
 fn outline_click_selects_and_moves_cursor() {
     let (td, mut harness) = fixture();
     let menu = outline_node(&harness, "&Develop");
-    click_row(&mut harness, "Outline", "&Develop");
+    click_row(&mut harness, "Outline", "Develop");
 
     let app = harness.state();
     assert!(app.active().unwrap().ends_with("develop.nss"));
@@ -95,7 +95,7 @@ fn cursor_selects_outline_entry() {
     assert_eq!(harness.state().selection().unwrap().range, git.range);
     // The row is shown (its parent opened) and highlighted.
     assert!(is_selected_row(&harness, "Outline", "git"));
-    assert!(!is_selected_row(&harness, "Outline", "&Develop"));
+    assert!(!is_selected_row(&harness, "Outline", "Develop"));
     harness
         .get_by_label("Inspector")
         .get_by_label("menu  \"git\"");
@@ -141,7 +141,7 @@ fn file_outline_shows_active_file() {
     let outline = harness.get_by_label("Outline");
     assert!(outline.query_by_label_contains("modify rules (").is_none());
     outline.get_by_label("Open with VS Code");
-    outline.get_by_label("&Develop");
+    outline.get_by_label("Develop");
     // Pin/Unpin lives in shell.nss, not the active file.
     assert!(outline.query_by_label("Pin/Unpin").is_none());
 }

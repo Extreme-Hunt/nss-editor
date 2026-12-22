@@ -218,6 +218,11 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// `text` as a label: on one line and shortened as the outline's own labels are.
+pub fn as_label(text: &str) -> String {
+    truncate(collapse(text))
+}
+
 fn truncate(label: String) -> String {
     if label.chars().count() <= MAX_LABEL_CHARS {
         return label;

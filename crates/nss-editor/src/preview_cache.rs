@@ -229,6 +229,8 @@ struct Mark {
     hidden: Option<String>,
     /// Why the entry's expressions could not be decided (it is shown).
     undetermined: Vec<String>,
+    /// The title in the menu, of a shown entry whose title could be decided.
+    title: Option<String>,
 }
 
 /// (normalised file, range start): the entry a mark or an explanation belongs to.
@@ -256,6 +258,8 @@ impl BuildMarks {
                         .or_insert_with(|| Mark {
                             hidden: None,
                             undetermined: n.undetermined.clone(),
+                            title: (!n.undetermined.iter().any(|r| r.starts_with("title: ")))
+                                .then(|| n.title.clone()),
                         });
                 }
                 walk(&n.children, marks);
@@ -270,6 +274,7 @@ impl BuildMarks {
                 .or_insert_with(|| Mark {
                     hidden: Some(h.reason.clone()),
                     undetermined: Vec::new(),
+                    title: None,
                 });
         }
         let hidden_menus = tree
@@ -305,6 +310,15 @@ impl BuildMarks {
         self.marks
             .get(&mark_key(file, range.start()))
             .map_or(&[], |m| &m.undetermined)
+    }
+
+    /// The title a shown entry has in the menu, as evaluated; `None` when it is not shown or its
+    /// title could not be decided.
+    pub fn title(&self, file: &Path, range: rowan::TextRange) -> Option<&str> {
+        self.marks
+            .get(&mark_key(file, range.start()))?
+            .title
+            .as_deref()
     }
 }
 

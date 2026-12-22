@@ -5,8 +5,10 @@
 
 use crate::ast::{AstNode, Entry, Import, Root, full_text};
 use crate::edit::TextEdit;
+use crate::project::resolve_import;
 use nss_syntax::SyntaxKind;
 use rowan::{TextRange, TextSize};
+use std::path::{Path, PathBuf};
 
 /// One import of the file, enabled or commented out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,9 +17,22 @@ pub struct ImportLine {
     pub range: TextRange,
     /// The path without quotes (decoded when it is a plain string, else the expression as written).
     pub path: String,
+    /// The path is a plain string, so it says which file is meant.
+    pub literal: bool,
     pub enabled: bool,
     /// The import sits inside a menu body or block.
     pub partial: bool,
+}
+
+impl ImportLine {
+    /// The file the import of `importing` means, on or off, as [`Project`](crate::project::Project)
+    /// resolves it (it need not exist). `None` when the path is not a plain string.
+    pub fn target(&self, importing: &Path) -> Option<PathBuf> {
+        if !self.literal {
+            return None;
+        }
+        resolve_import(importing.parent()?, &self.path)
+    }
 }
 
 fn path_of(import: &Import) -> String {
@@ -55,6 +70,7 @@ pub fn import_lines(root: &Root) -> Vec<ImportLine> {
                 out.push(ImportLine {
                     range: node.text_range(),
                     path: path_of(&imp),
+                    literal: imp.path_literal().is_some(),
                     enabled: true,
                     partial: imp.is_partial(),
                 });
@@ -67,6 +83,7 @@ pub fn import_lines(root: &Root) -> Vec<ImportLine> {
             out.push(ImportLine {
                 range: tok.text_range(),
                 path: path_of(&imp),
+                literal: imp.path_literal().is_some(),
                 enabled: false,
                 partial: tok
                     .parent()

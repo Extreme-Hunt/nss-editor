@@ -133,6 +133,12 @@ fn parse_title(raw: &str) -> (String, Option<usize>) {
     (out, mnemonic)
 }
 
+/// A title's text as its row shows it: without `&` markers and without the shortcut after a tab.
+pub fn shown_title(title: &str) -> String {
+    let text = title.split(['\t', '\u{8}']).next().unwrap_or_default();
+    parse_title(text).0
+}
+
 /// A node that will become a row, with its path.
 struct Entry<'a> {
     path: Vec<usize>,
