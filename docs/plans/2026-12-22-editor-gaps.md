@@ -13,7 +13,7 @@ and merge them one at a time, with the full suite after each round.
 
 ## Tasks
 
-- [ ] **1. Split** `app.rs` and `pipeline.rs` into submodules. Code only moves; same tests, same results.
+- [x] **1. Split** `app.rs` and `pipeline.rs` into submodules. Code only moves; same tests, same results.
 - [ ] **2. Inspector** (`ui/inspector/*`): one line per unset field; Set / × / ƒx; counts on closed groups;
   the same rows in theme and settings forms.
   Tests: an unset field has no editor; Set opens it with the focus in it; × clears in one undo step; ƒx and
