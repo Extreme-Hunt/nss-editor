@@ -1,4 +1,7 @@
 //! File, Edit, View and Project menus.
+//!
+//! What does something calls `ui.close()`: egui closes a menu on a mouse click only, not when Enter
+//! or assistive technology presses the button.
 
 use std::time::Instant;
 
@@ -124,6 +127,7 @@ pub(crate) fn open_active(app: &mut App) {
 
 fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     if ui.button("Open folder…").clicked() {
+        ui.close();
         open_folder(app);
     }
     let mut pick = None;
@@ -131,6 +135,7 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
         ui.menu_button("Recent", |ui| {
             for p in &app.recent {
                 if ui.button(p.display().to_string()).clicked() {
+                    ui.close();
                     pick = Some(p.clone());
                 }
             }
@@ -142,10 +147,12 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     ui.separator();
     let save = egui::Button::new("Save").shortcut_text("Ctrl+S");
     if ui.add_enabled(app.active.is_some(), save).clicked() {
+        ui.close();
         app.user_save(false);
     }
     let save_all = egui::Button::new("Save all").shortcut_text("Ctrl+Shift+S");
     if ui.add_enabled(app.ws.is_some(), save_all).clicked() {
+        ui.close();
         app.user_save(true);
     }
     ui.separator();
@@ -160,6 +167,7 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
     let has_doc = app.active.is_some();
     let undo = egui::Button::new("Undo").shortcut_text("Ctrl+Z");
     if ui.add_enabled(has_doc, undo).clicked() {
+        ui.close();
         app.undo(now);
     }
     let redo = egui::Button::new("Redo").shortcut_text("Ctrl+Y");
@@ -168,20 +176,24 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
         .on_hover_text("Also Ctrl+Shift+Z")
         .clicked()
     {
+        ui.close();
         app.redo(now);
     }
     ui.separator();
     let find = egui::Button::new("Find…").shortcut_text("Ctrl+F");
     if ui.add_enabled(has_doc, find).clicked() {
+        ui.close();
         app.open_find(ui.ctx());
     }
     let search = egui::Button::new("Find in project…").shortcut_text("Ctrl+Shift+F");
     if ui.add_enabled(app.ws.is_some(), search).clicked() {
+        ui.close();
         app.open_project_search(ui.ctx());
     }
     ui.separator();
     let format = egui::Button::new("Format document").shortcut_text("Shift+Alt+F");
     if ui.add_enabled(has_doc, format).clicked() {
+        ui.close();
         app.format_document();
     }
     let format_all = egui::Button::new("Format all project files");
@@ -190,6 +202,7 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
         .on_hover_text("Files with unsaved changes are formatted in the editor; others are saved")
         .clicked()
     {
+        ui.close();
         app.format_all();
     }
     let mut on_save = app.format_on_save();
@@ -213,6 +226,7 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
     let has_entry = app.windows_item_note().is_none() && app.current_entry().is_some();
     let delete = egui::Button::new("Delete entry").shortcut_text("Del");
     if ui.add_enabled(has_entry, delete).clicked() {
+        ui.close();
         app.delete_selected();
     }
 }

@@ -392,6 +392,7 @@ fn ways_menu(
                 r.request_focus();
             }
             if r.clicked() {
+                ui.close();
                 picked = Some(*mode);
             }
         }

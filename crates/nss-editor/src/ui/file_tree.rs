@@ -187,6 +187,7 @@ fn import_menu(ui: &egui::Ui, row: &egui::Response, at: &ImportAt, asked: &mut A
                 button.request_focus();
             }
             if button.clicked() {
+                ui.close();
                 asked.go_to = Some(at.clone());
             }
         });

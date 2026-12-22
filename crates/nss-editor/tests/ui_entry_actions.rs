@@ -398,3 +398,48 @@ fn the_edit_menu_pastes_through_the_window() {
         "item(title='a')\nseparator\nitem(title='b')\n"
     );
 }
+
+/// egui closes a menu on a mouse click only; Enter and assistive technology must do it too, or
+/// the next Enter does it all again.
+#[test]
+fn menus_close_when_used_without_the_mouse() {
+    let (_td, mut harness, f) = open("item(title='a')\n");
+    click_row(&mut harness, "a");
+    let is_open = |h: &H| eframe::egui::Popup::is_any_open(&h.ctx);
+    let choose = |h: &mut H, label: &str| {
+        h.get_by_label(label).focus();
+        h.run();
+        press(h, Modifiers::NONE, Key::Enter);
+    };
+    for (menu, entry) in [
+        ("Edit", "Duplicate entry Ctrl+D"),
+        ("Edit", "Undo Ctrl+Z"),
+        ("Edit", "Redo Ctrl+Y"),
+        ("Edit", "Undo Ctrl+Z"),
+        ("File", "Save all Ctrl+Shift+S"),
+    ] {
+        harness
+            .get_all_by_role_and_label(Role::Button, menu)
+            .next()
+            .unwrap()
+            .focus();
+        harness.run();
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        assert!(is_open(&harness), "{menu}");
+        choose(&mut harness, entry);
+        assert!(!is_open(&harness), "{entry}");
+    }
+    assert_eq!(text(&harness, &f), "item(title='a')\n");
+    settle(&mut harness);
+    // A row's menu.
+    let row_menu = |h: &mut H| {
+        h.get_by_label("Outline").get_by_label("a").focus();
+        h.run();
+        press(h, Modifiers::SHIFT, Key::F10);
+        assert!(is_open(h));
+    };
+    row_menu(&mut harness);
+    choose(&mut harness, "Delete Del");
+    assert!(!is_open(&harness));
+    assert_eq!(text(&harness, &f), "");
+}

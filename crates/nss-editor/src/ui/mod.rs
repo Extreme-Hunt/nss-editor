@@ -60,6 +60,7 @@ fn add_kind_buttons(ui: &mut egui::Ui) -> Option<NewEntry> {
     let mut chosen = None;
     for (kind, label) in ADD_KINDS {
         if ui.button(label).clicked() {
+            ui.close();
             chosen = Some(kind);
         }
     }
@@ -105,6 +106,7 @@ pub(crate) fn entry_action_buttons(
             .add_enabled(why.is_none(), button)
             .on_disabled_hover_text(why.unwrap_or_default());
         if response.clicked() {
+            ui.close();
             chosen = Some(action);
         }
     }
@@ -180,6 +182,7 @@ fn row_menu_entries(ui: &mut egui::Ui, is_menu: bool, focus: bool) -> Option<Row
     ui.separator();
     let delete = egui::Button::new("Delete").shortcut_text("Del");
     if ui.add(delete).clicked() {
+        ui.close();
         action = Some(RowAction::Delete);
     }
     action
