@@ -1,6 +1,6 @@
 use nss_eval::{
     DriveKind, Evaluator, FakeSystem, Outcome, Rgba, Scenario, ScenarioCtx, Target, Value,
-    builtin_scenarios, load_scenarios, save_scenarios,
+    builtin_scenarios, load_scenarios, save_scenario,
 };
 use std::collections::HashMap;
 
@@ -262,7 +262,10 @@ fn scenarios_round_trip() {
         ..Scenario::default()
     });
     custom[0].windows_build = 19045; // overrides the built-in "File"
-    save_scenarios(dir.path(), &custom).unwrap();
+    save_scenario(dir.path(), &custom[0]).unwrap();
+    save_scenario(dir.path(), custom.last().unwrap()).unwrap();
+    // An unchanged built-in is not written.
+    save_scenario(dir.path(), &custom[4]).unwrap();
     let file = dir.path().join(".nss-editor/scenarios.toml");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("Taskbar"), "{text}");
@@ -457,7 +460,7 @@ fn scenario_names_are_case_insensitive() {
     let mut custom = builtin_scenarios();
     custom[0].name = "file".into();
     custom[0].windows_build = 19045;
-    save_scenarios(dir.path(), &custom).unwrap();
+    save_scenario(dir.path(), &custom[0]).unwrap();
     let (list, warn) = load_scenarios(dir.path());
     assert_eq!(warn, None);
     assert_eq!(list.len(), builtin_scenarios().len(), "no duplicate");
@@ -529,4 +532,108 @@ fn sel_with_several_paths() {
         assert_eq!(val(&sys, &sc, text), Value::Str(want.into()), "{text}");
     }
     assert_eq!(val(&sys, &sc, "len(sel.paths)"), Value::Number(2.0));
+}
+
+fn scenarios_file(dir: &std::path::Path, text: &str) -> std::path::PathBuf {
+    let file = dir.join(".nss-editor/scenarios.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+#[test]
+fn one_bad_scenario_does_not_hide_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    scenarios_file(
+        dir.path(),
+        "[[scenario]]\nname = 'A'\n\
+         [[scenario]]\nname = 'B'\ntarget = 'future'\n\
+         [[scenario]]\npaths = ['x']\n\
+         [[scenario]]\nname = 'C'\n",
+    );
+    let (list, warn) = load_scenarios(dir.path());
+    let names: Vec<&str> = list[5..].iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["A", "C"]);
+    let warn = warn.unwrap();
+    assert!(warn.contains("'B'") && warn.contains("future"), "{warn}");
+    assert!(warn.contains("scenario 3 has no name"), "{warn}");
+}
+
+#[test]
+fn saving_keeps_what_others_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "# mine\nversion = 3\n\n\
+                [[scenario]]\nname = 'ByHand' # keep\nnote = 'n'\n\n\
+                [[scenario]]\nname = 'Odd'\ntarget = 'future'\n";
+    let file = scenarios_file(dir.path(), text);
+    let mine = Scenario {
+        target: Target::Drive(DriveKind::Usb),
+        name: "Mine".into(),
+        ..scenario(false)
+    };
+    assert_eq!(save_scenario(dir.path(), &mine).unwrap(), None);
+    // A new one is added after the text, which stays as it is.
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.starts_with(text), "{saved}");
+
+    // Replacing one keeps its unknown keys, the other scenarios and the broken one.
+    let by_hand = Scenario {
+        name: "byhand".into(),
+        target: Target::Dir,
+        dark: true,
+        ..scenario(false)
+    };
+    save_scenario(dir.path(), &by_hand).unwrap();
+    let saved: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(saved["version"].as_integer(), Some(3));
+    let entries = saved["scenario"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["name"].as_str(), Some("ByHand"));
+    assert_eq!(entries[0]["note"].as_str(), Some("n"));
+    assert_eq!(entries[0]["dark"].as_bool(), Some(true));
+    assert_eq!(entries[1]["target"].as_str(), Some("future"));
+    let (list, _) = load_scenarios(dir.path());
+    assert!(list.contains(&mine));
+
+    // A table target replaces a table target.
+    let mine = Scenario {
+        target: Target::Back(nss_eval::BackOf::Dir),
+        ..mine
+    };
+    save_scenario(dir.path(), &mine).unwrap();
+    assert!(load_scenarios(dir.path()).0.contains(&mine));
+}
+
+#[test]
+fn a_file_that_is_not_toml_is_moved_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    for (bytes, backup) in [
+        (&b"[[scenario\n"[..], "scenarios.toml.bad"),
+        (&b"# \xFF\xFE"[..], "scenarios.toml.bad.1"),
+        (&b"scenario = 1\n"[..], "scenarios.toml.bad.2"),
+    ] {
+        let file = scenarios_file(dir.path(), "");
+        std::fs::write(&file, bytes).unwrap();
+        assert!(load_scenarios(dir.path()).1.is_some());
+        let moved = save_scenario(dir.path(), &scenario(false)).unwrap();
+        assert_eq!(moved.as_deref(), Some(backup));
+        assert_eq!(std::fs::read(file.with_file_name(backup)).unwrap(), bytes);
+        let (list, warn) = load_scenarios(dir.path());
+        assert_eq!((list.last(), warn), (Some(&scenario(false)), None));
+    }
+}
+
+#[test]
+fn the_default_install_folder_is_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    save_scenario(dir.path(), &scenario(false)).unwrap();
+    let file = dir.path().join(".nss-editor/scenarios.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("install_dir"), "{text}");
+    let set = Scenario {
+        install_dir: r"D:\Shell".into(),
+        ..scenario(false)
+    };
+    save_scenario(dir.path(), &set).unwrap();
+    assert!(load_scenarios(dir.path()).0.contains(&set));
 }
