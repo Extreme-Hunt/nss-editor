@@ -9,6 +9,8 @@ use crate::edit::{EditError, TextEdit};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::{TextRange, TextSize};
 
+pub mod actions;
+
 /// Where entries live: the file root, a menu body or a section block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Container {
