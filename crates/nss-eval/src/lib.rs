@@ -5,6 +5,7 @@ mod ctx;
 mod eval;
 pub mod ids;
 mod interp;
+mod names;
 mod scenario;
 mod store;
 mod system;
@@ -15,6 +16,7 @@ pub use ctx::{ScenarioCtx, ThisItem};
 pub use eval::{Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIME_LIMIT};
 pub use ids::{IdInfo, all_ids, id_info};
 pub use interp::expand_env;
+pub use names::builtin_names;
 pub use scenario::{
     BackOf, DEFAULT_INSTALL_DIR, DriveKind, Keys, Scenario, Target, builtin_scenarios,
 };
