@@ -21,7 +21,13 @@ cargo clippy --workspace --all-targets
 cargo fmt --all --check
 ```
 
-Some install tests create symlinks, which needs Windows Developer Mode; without it they skip themselves.
+Some install tests create symlinks, which needs Windows Developer Mode, so they are ignored by default. Run them with:
+
+```
+cargo test -p nss-editor --test relink --test install_state --test ui_apply -- --ignored
+```
+
+After a crash, look in `%LOCALAPPDATA%\nss-editor`: `crash.log` has the report, `recovery\` the unsaved text.
 
 ## Layout
 

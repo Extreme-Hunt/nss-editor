@@ -79,7 +79,8 @@ document is written when the previous plan is done, so it can build on the real 
 
 ## Current
 
-Plans 1–8 are **done** (2026-12-09).
+Plans 1–8 are **done** (2026-12-09). The findings of the 2026-12-22 code review are fixed, except
+those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
 - **Run it:** `cargo run --release -p nss-editor -- <project folder>`.
 - **Editor (Plan 8):** the editor always shows line numbers, highlights the current line and the
   bracket matching the one at the caret, and marks lines with an error or warning in the gutter
@@ -142,7 +143,11 @@ Plans 1–8 are **done** (2026-12-09).
     entry without focusing the editor, so Del right after a row click deletes that entry.
   - **Drag and drop:** drag a row in the outline or the preview. The tooltip says what will
     change. A drop into a menu you don't control edits `menu=`/`pos=`, or adds a `modify` rule in
-    the file that holds your modify rules.
+    the file that holds your modify rules. A preview drop is first tried on a copy of the project
+    and only offered when the rebuilt menu shows exactly that move in the current scenario;
+    otherwise the tooltip says why not.
+  - **Values that can't be written** (an unfinished ƒx, say) stay in the field with "not applied:
+    <reason>", and the file keeps its last good value. Such a draft does not count as unsaved.
   - **Imports:** the outline's "imports" group and the inspector have a checkbox per import.
     Toggling comments or uncomments the `import` line (adds or removes `// `).
   - **Theme and settings:** click "theme" or "settings" in the outline (or View > Theme /
@@ -193,8 +198,7 @@ Plans 1–8 are **done** (2026-12-09).
     each set pointed at and the entries that differ from now. "Restore" shows the same table
     and runs the same way as Apply, and records the current links first, so it can be undone
     too. A set whose link target no longer exists is refused, naming the entry and the path.
-    Restoring brings back links only: real files an Apply moved to a backup stay there; open
-    the backup as a project to get at them.
+    Real files that Apply moved to a backup are moved back too.
   - **Reload Shell** opens after a successful Apply or Restore, after saving the active
     project (tick "Don't ask again after saving" to stop that for the session), and from the
     Project menu. "I'll Ctrl+right-click myself" only closes it; "Restart Explorer" runs
@@ -208,8 +212,11 @@ Plans 1–8 are **done** (2026-12-09).
     the install found in the registry (HKLM) or the default folder, so a hand-picked folder
     that isn't that install can't be applied: Apply and Switch back are off for it. Picking
     the detected folder by hand works like detection.
-  - **Symlink privilege:** the tests that need real symlinks print "skipped: no symlink
-    privilege" without Developer Mode; turn it on to run them. Apply itself runs elevated.
+  - **Symlink privilege:** the tests that need real symlinks are ignored by default. With Developer
+    Mode on, run them with `cargo test -p nss-editor --test relink --test install_state --test
+    ui_apply -- --ignored`. Apply itself runs elevated.
+- **Crashes:** unsaved text is copied to `%LOCALAPPDATA%\nss-editor\recovery\` while you work and
+  offered when the project is next opened. A crash writes `crash.log` in the folder above it.
 - **Toolchain:** linking now uses the bundled `rust-lld`. The bundled GNU `ld` made every eframe
   binary crash at load; see `.cargo/config.toml`.
 - **Separators, answered 2026-12-21 (Plan 7, Task 4):** `sep=sep.both` and `sep='both'` draw the
@@ -573,3 +580,32 @@ Editor polish, 4 tasks, reviewed per task plus a final whole-branch review (2026
   5. Tests: `ui_add_delete::stale_row_left_click_changes_nothing` depends on timing (failed once
      under full-suite load); `settle()` copies remain in three test files.
 - **Lessons:** no corrections from the user.
+
+## Review: fixes of 2026-12-22
+
+[Plan](plans/2026-12-22-review-fixes.md), with what Shell's own source says about rules and places.
+
+**What changed**
+- Saving, undo and file watching: moves between files are undone and saved together, changes on disk
+  are not missed, and a crash keeps unsaved text.
+- Forms and edits: a value that would break the file is not written; comments and odd characters
+  no longer derail an edit.
+- Preview: finding, moving and placing follow Shell's source (reference, section 5a).
+- Apply: the elevated helper runs only what the dialog showed; Switch back restores real files.
+- Interface: usable at 760x560, by keyboard, and with names and states for assistive technology.
+
+**Known gaps**
+- Never tried in the real Shell, the running app or a screen reader; the first real Apply is still
+  yours. Run the ignored symlink tests before it.
+- For new top-level entries without `pos`, the preview follows the Windows 11 screenshots (after the
+  first separator); Shell's source takes the separator nearest the middle.
+- A preview drop is only checked in the current scenario.
+- Entries can't be dropped into "More options" when a rule there uses `pos=1`: it would shift others.
+- Saving does not keep a file's own permissions (ACLs), alternate streams or hard links.
+- Signing out of Windows with unsaved changes shows no prompt; the recovery copy covers it.
+- Imports that are outside the project or are not `.nss` files are reported but not loaded.
+- `app.ver` is always 1.9.18.
+- At 200 % zoom in a 1280x800 window the outline has no room until the inspector is made smaller.
+
+**Left alone:** splitting `App` (its own refactor), scaling limits far above real configs, a hostile
+process of the same user during Apply, replacing `ttf-parser` (unmaintained, no known hole).
