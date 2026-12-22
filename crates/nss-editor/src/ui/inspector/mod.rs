@@ -40,10 +40,46 @@ pub(crate) struct InspectorState {
     drafts: HashMap<FieldKey, Draft>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
     expr_mode: HashSet<FieldKey>,
-    /// The image picker, while open, and the field it was opened from.
-    picker: Option<(FieldKey, ImagePicker)>,
+    /// The image picker, while open.
+    picker: Option<OpenPicker>,
     /// The filter box of the variables and images lists.
     list_filter: String,
+}
+
+/// The open image picker, and what it was opened for.
+struct OpenPicker {
+    field: FieldKey,
+    /// The document's version then: any other means the text changed behind the picker, and the
+    /// field may be another entry's now.
+    version: Option<u64>,
+    picker: ImagePicker,
+    /// Its field was drawn (and so the picker) since `close_lost_picker` last looked.
+    drawn: bool,
+}
+
+impl InspectorState {
+    pub(crate) fn picker_open(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// Closes a picker whose field was not drawn this frame (its entry is gone, or no longer
+    /// selected): it would stay open unseen and keep swallowing the shortcuts. Call once a frame,
+    /// after the panels.
+    pub(crate) fn close_lost_picker(&mut self) {
+        self.picker.take_if(|p| !std::mem::take(&mut p.drawn));
+    }
+}
+
+/// Closes the image picker when the document changed behind it (another program wrote the file):
+/// its field may be another entry's now, and OK would write there. Call before the panels.
+pub(crate) fn close_stale_picker(app: &mut App) {
+    if let Some(p) = &app.inspector.picker
+        && p.version != doc_version(app, &p.field.file)
+    {
+        app.inspector.picker = None;
+        app.status_note =
+            Some("The file changed, so the image picker closed; nothing was written".into());
+    }
 }
 
 /// One field of one entry: (file, entry start, canonical name). A theme or settings key is

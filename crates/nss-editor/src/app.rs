@@ -1253,6 +1253,7 @@ impl App {
         self.handle_shortcuts(&ctx, now);
         self.sync_external(&ctx, now);
         self.follow_reloads();
+        ui::inspector::close_stale_picker(self);
         self.handle_close_request(&ctx);
         ui::reload::tick(self, &ctx);
         self.sync_selection();
@@ -1304,6 +1305,7 @@ impl App {
             ui::tabs::show(self, ui);
             ui::editor::show(self, ui, now);
         });
+        self.inspector.close_lost_picker();
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
             ui::unsaved_prompt(self, &ctx);
@@ -1402,7 +1404,8 @@ impl App {
     }
 
     /// Whether a modal dialog (unsaved changes, Apply, Switch back, Reload, Install folder or
-    /// a conflict) is up.
+    /// a conflict) is up. The image picker is modal too, but has text fields (see
+    /// `handle_shortcuts`).
     fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
             || self.dialogs.apply.is_some()
@@ -1416,6 +1419,11 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context, now: Instant) {
+        // Behind the image picker nothing may act on the document either, but undo and redo stay
+        // for the picker's own text fields.
+        if self.inspector.picker_open() && !self.modal_open() {
+            return;
+        }
         // Most specific first: `consume_shortcut` ignores extra Shift.
         let (redo, undo, save_all, save, format) = ctx.input_mut(|i| {
             let redo = i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y);

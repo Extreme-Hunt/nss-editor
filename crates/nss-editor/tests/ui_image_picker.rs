@@ -6,7 +6,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use eframe::egui::accesskit::Toggled;
+use eframe::egui::accesskit::{Role, Toggled};
+use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_model::locate::entry_at;
@@ -347,4 +348,76 @@ fn picker_icons_are_bounded() {
     assert!(quiet > 3, "the icons never finished");
     // The fixture's SVG declarations were drawn.
     assert!(last > 16, "{last}");
+}
+
+/// The document behind the picker, with an unsaved edit, and the picker open on `COMMIT`'s image.
+fn edited_behind_the_picker() -> (tempfile::TempDir, H, PathBuf, String) {
+    let (td, mut harness) = fixture_with_commit_image("icon.copy");
+    let path = file(&td, "develop.nss");
+    harness.state_mut().open_file(&path);
+    harness.run();
+    type_in_editor(&mut harness, " ");
+    select_at(&mut harness, &path, COMMIT);
+    settle(&mut harness);
+    let text = text_of(&harness, &path);
+    open_picker(&mut harness, "image");
+    (td, harness, path, text)
+}
+
+#[test]
+fn shortcuts_do_nothing_behind_the_picker() {
+    let (_td, mut harness, path, text) = edited_behind_the_picker();
+    let saved = std::fs::read(&path).unwrap();
+    for (modifiers, key) in [
+        (Modifiers::NONE, Key::Delete),
+        (Modifiers::COMMAND, Key::Z),
+        (Modifiers::COMMAND, Key::S),
+        (Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S),
+        (Modifiers::SHIFT.plus(Modifiers::ALT), Key::F),
+    ] {
+        harness.key_press_modifiers(modifiers, key);
+        harness.run();
+        assert_eq!(text_of(&harness, &path), text, "{key:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), saved, "{key:?}");
+        assert!(harness.query_by_label("Image picker").is_some(), "{key:?}");
+    }
+    // Once it is closed they act again.
+    click_in_picker(&mut harness, "Cancel");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert_ne!(std::fs::read(&path).unwrap(), saved);
+}
+
+/// Another program removes the entry the picker was opened for: the next entry now starts where
+/// it did, and must not get the image.
+#[test]
+fn picker_closes_when_its_file_changes() {
+    let (td, mut harness) = fixture_with_commit_image("icon.copy");
+    let path = file(&td, "develop.nss");
+    select_at(&mut harness, &path, COMMIT);
+    open_picker(&mut harness, "image");
+    let text = text_of(&harness, &path);
+    let at = text.find(COMMIT).unwrap();
+    let next = at + text[at..].find("item(title='amend'").unwrap();
+    let without = format!("{}{}", &text[..at], &text[next..]);
+    change_on_disk(&mut harness, &path, &without);
+    settle(&mut harness);
+    assert!(harness.query_by_label("Image picker").is_none());
+    assert!(status_text(&harness).contains("the image picker closed"));
+    assert_eq!(text_of(&harness, &path), without);
+    // The shortcuts are not stuck behind a picker nobody sees.
+    harness.state_mut().open_file(&path);
+    harness.run();
+    type_in_editor(&mut harness, "x");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .workspace()
+            .unwrap()
+            .doc(&path)
+            .unwrap()
+            .is_dirty()
+    );
 }
