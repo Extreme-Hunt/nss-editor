@@ -1,5 +1,6 @@
 pub mod app;
 pub mod config;
+pub mod crash;
 pub mod document;
 mod drop;
 pub mod fonts;
@@ -12,6 +13,7 @@ pub mod preview_state;
 pub mod projects;
 #[cfg(windows)]
 pub mod real_system;
+pub mod recovery;
 pub mod shell_font;
 mod ui;
 pub mod watcher;

@@ -263,7 +263,8 @@ fn successful_save_clears_save_error() {
     harness.run();
     let status = status_text(&harness);
     assert!(!status.contains("Could not save"), "{status}");
-    assert_eq!(disk(&td), mine);
+    // In the encoding the other program gave it (no BOM).
+    assert_eq!(std::fs::read_to_string(develop(&td)).unwrap(), mine);
 }
 
 /// No `"\n"` without a `"\r"` before it, and no `"\r"` without a `"\n"` after it.

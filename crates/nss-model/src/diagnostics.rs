@@ -4,7 +4,7 @@ use crate::aliases::alias_names;
 use crate::ast::{AstNode, Entry, PropValue, Property, Root};
 use crate::flatten::{FlatAssign, flatten, flatten_project};
 use crate::literal::{LiteralValue, literal_value};
-use crate::project::{Project, key_of};
+use crate::project::{Project, is_unchecked_target, key_of};
 use crate::schema::{
     KeyLookup, TYPE_NAMES, ValueKind, prop_spec, prop_specs, section_key, suggest,
 };
@@ -305,12 +305,20 @@ pub fn check_project(project: &Project) -> Vec<Diagnostic> {
         out.extend(check_file(path, &root, &errors));
     }
     for e in project.imports.iter().filter(|e| !e.exists) {
+        let to = e.to.display();
+        let (severity, message) = if is_unchecked_target(&project.root, &e.to) {
+            let why = format!("import target '{to}' is on the network, so it is not checked");
+            (Severity::Info, why)
+        } else {
+            let why = format!("import target '{to}' does not exist");
+            (Severity::Warning, why)
+        };
         out.push(Diagnostic {
             file: e.from.clone(),
             range: e.range,
-            severity: Severity::Warning,
+            severity,
             code: DiagCode::MissingImport,
-            message: format!("import target '{}' does not exist", e.to.display()),
+            message,
             suggestion: None,
         });
     }

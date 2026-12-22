@@ -303,3 +303,37 @@ fn titles_over(h: &mut common::H, n: usize) -> Vec<String> {
     }
     out
 }
+
+#[cfg(windows)]
+#[test]
+fn failed_export_keeps_the_earlier_zip() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let src = source();
+    let out = tempfile::tempdir().unwrap();
+    let zip_path = out.path().join("project.zip");
+    export_zip(src.path(), &zip_path).unwrap();
+    let good = std::fs::read(&zip_path).unwrap();
+    let _lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(src.path().join("shell.nss"))
+        .unwrap();
+    assert!(export_zip(src.path(), &zip_path).is_err());
+    assert!(std::fs::read(&zip_path).unwrap() == good, "the zip changed");
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn copies_leave_save_temps_out() {
+    let src = source();
+    std::fs::write(src.path().join(".shell.nss.12.0.nss-tmp"), "x").unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let report = copy_project(src.path(), dest.path()).unwrap();
+    assert!(
+        !report
+            .files
+            .iter()
+            .any(|f| f.to_string_lossy().contains("nss-tmp"))
+    );
+    assert!(!dest.path().join(".shell.nss.12.0.nss-tmp").exists());
+}

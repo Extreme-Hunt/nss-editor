@@ -10,26 +10,26 @@ use std::time::{Duration, Instant};
 use nss_model::Root;
 use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
 use nss_model::outline::{OutlineNode, ProjectOutline, file_outline, project_outline};
-use nss_model::project::{Project, SourceFile};
+use nss_model::project::{Encoding, Project, SourceFile, read_files, remove_stale_temps};
 
-use crate::document::{DiskChange, Document};
+use crate::document::{DiskChange, Document, EditKind, History, MoveHalf, next_version};
 
 /// Quiet time after the last edit before diagnostics and outline are recomputed.
 pub const REFRESH_DELAY: Duration = Duration::from_millis(150);
+
+/// How long after a file could not be read it is tried again, and how often.
+pub const RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_RETRIES: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsChange {
     Modified(PathBuf),
     Created(PathBuf),
     Removed(PathBuf),
-}
-
-impl FsChange {
-    pub fn path(&self) -> &Path {
-        match self {
-            FsChange::Modified(p) | FsChange::Created(p) | FsChange::Removed(p) => p,
-        }
-    }
+    /// Something that may be a folder appeared, left or was renamed.
+    Folder(PathBuf),
+    /// Changes were lost: every file must be looked at.
+    Rescan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +55,37 @@ struct Parsed {
     outline: Vec<OutlineNode>,
 }
 
+/// A file or folder that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    pub error: String,
+    /// Tries left: another program may only be holding it for a moment.
+    retries: u8,
+}
+
+impl Unreadable {
+    fn new(e: &io::Error) -> Unreadable {
+        Unreadable {
+            error: e.to_string(),
+            // Waiting does not change what a file contains.
+            retries: match e.kind() {
+                io::ErrorKind::InvalidData => 0,
+                _ => MAX_RETRIES,
+            },
+        }
+    }
+}
+
+/// A move between two files that is not on disk yet: the file it takes the entry out of must
+/// not be saved before the one it puts it into.
+struct UnsavedMove {
+    into: PathBuf,
+    out_of: PathBuf,
+}
+
+/// A document whose text changed, with the text before and after.
+pub(crate) type TextChange = (PathBuf, String, String);
+
 pub struct Workspace {
     project: Project,
     docs: BTreeMap<PathBuf, Document>,
@@ -76,12 +107,35 @@ pub struct Workspace {
     generation: u64,
     /// Documents whose text a reload from disk replaced, with the text before and after, in
     /// order, until the app takes them (see [`Self::take_reloads`]).
-    reloads: Vec<(PathBuf, String, String)>,
+    reloads: Vec<TextChange>,
+    /// Files and folders that could not be read, as of the last look at each.
+    unreadable: BTreeMap<PathBuf, Unreadable>,
+    /// When the unreadable ones are tried again.
+    retry_at: Option<Instant>,
+    /// Bytes on disk that are not text the editor can show and that the user decided to
+    /// overwrite.
+    overwritable: BTreeMap<PathBuf, Vec<u8>>,
+    unsaved_moves: BTreeMap<u64, UnsavedMove>,
+    /// Counts files joining and leaving.
+    file_set: u64,
 }
 
 impl Workspace {
+    /// Opens the project folder `root` and removes what a crash during a save left in it.
     pub fn open(root: &Path) -> io::Result<Workspace> {
         let project = Project::open(root)?;
+        let dirs: BTreeSet<PathBuf> = project
+            .files
+            .keys()
+            // A save writes next to a link's target.
+            .filter_map(|f| {
+                std::fs::canonicalize(f)
+                    .ok()?
+                    .parent()
+                    .map(Path::to_path_buf)
+            })
+            .collect();
+        dirs.iter().for_each(|d| remove_stale_temps(d));
         let docs: BTreeMap<PathBuf, Document> = project
             .files
             .iter()
@@ -103,7 +157,15 @@ impl Workspace {
             stale: Vec::new(),
             generation: 0,
             reloads: Vec::new(),
+            unreadable: BTreeMap::new(),
+            retry_at: None,
+            overwritable: BTreeMap::new(),
+            unsaved_moves: BTreeMap::new(),
+            file_set: 0,
         };
+        for (path, e) in std::mem::take(&mut ws.project.errors) {
+            ws.note_unreadable(&path, &e);
+        }
         ws.refresh();
         Ok(ws)
     }
@@ -148,6 +210,17 @@ impl Workspace {
         self.docs.keys().map(PathBuf::as_path)
     }
 
+    /// Files and folders that could not be read. A file listed here either has no document or
+    /// one with the text it had before.
+    pub fn unreadable(&self) -> &BTreeMap<PathBuf, Unreadable> {
+        &self.unreadable
+    }
+
+    /// Changes whenever a file joins or leaves the project.
+    pub fn file_set(&self) -> u64 {
+        self.file_set
+    }
+
     pub fn is_reachable(&self, path: &Path) -> bool {
         self.reachable.contains(&norm(path))
     }
@@ -174,8 +247,12 @@ impl Workspace {
         self.pending = Some(now);
     }
 
-    /// Refreshes if an edit is pending and has been quiet for `REFRESH_DELAY`.
+    /// Refreshes if an edit is pending and has been quiet for `REFRESH_DELAY`. Also tries
+    /// unreadable files again.
     pub fn tick(&mut self, now: Instant) -> bool {
+        if self.retry_at.is_some_and(|t| now >= t) {
+            self.retry_unreadable();
+        }
         match self.pending {
             Some(t) if now.saturating_duration_since(t) >= REFRESH_DELAY => {
                 self.refresh();
@@ -188,6 +265,27 @@ impl Workspace {
     /// Whether a refresh is owed (the UI keeps repainting until `tick` runs it).
     pub fn refresh_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Whether an unreadable file will be tried again (the UI keeps repainting until then).
+    pub fn retry_pending(&self) -> bool {
+        self.retry_at.is_some()
+    }
+
+    fn retry_unreadable(&mut self) {
+        self.retry_at = None;
+        for (path, was) in self.unreadable.clone() {
+            if was.retries == 0 || path.is_dir() {
+                continue;
+            }
+            self.handle_fs_change(FsChange::Modified(path.clone()));
+            if let Some(still) = self.unreadable.get_mut(&path) {
+                still.retries = still.retries.min(was.retries - 1);
+            }
+        }
+        if self.unreadable.values().all(|u| u.retries == 0) {
+            self.retry_at = None;
+        }
     }
 
     /// Copies changed document texts into the project, then recomputes
@@ -267,23 +365,222 @@ impl Workspace {
         self.parsed.get(&key)
     }
 
+    /// The files saving `path` writes, in order: first the ones an unsaved move put an entry
+    /// from it into, so the entry is always in at least one file on disk; `path` itself last.
+    pub fn save_order(&self, path: &Path) -> Vec<PathBuf> {
+        fn visit(
+            ws: &Workspace,
+            key: PathBuf,
+            seen: &mut BTreeSet<PathBuf>,
+            out: &mut Vec<PathBuf>,
+        ) {
+            if !seen.insert(key.clone()) {
+                return;
+            }
+            for m in ws.unsaved_moves.values().filter(|m| m.out_of == key) {
+                if ws.docs.get(&m.into).is_some_and(Document::is_dirty) {
+                    visit(ws, m.into.clone(), seen, out);
+                }
+            }
+            out.push(key);
+        }
+        let mut out = Vec::new();
+        if let Some(key) = self.key(path) {
+            visit(self, key, &mut BTreeSet::new(), &mut out);
+        }
+        out
+    }
+
+    /// Saves `path` (after the files [`Self::save_order`] puts before it). The disk is read
+    /// first: when it no longer holds what the editor last saw there, nothing is written, the
+    /// conflict prompt is queued and the save fails. A file without changes is not written.
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
-        let key = self
-            .key(path)
+        let mut order = self.save_order(path);
+        let key = order
+            .pop()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "file is not open"))?;
+        for first in order {
+            self.save_one(&first).map_err(|e| {
+                let name = first.file_name().unwrap_or_default().to_string_lossy();
+                io::Error::other(format!(
+                    "an entry was moved from it to {name}, which could not be saved first: {e}"
+                ))
+            })?;
+        }
+        self.save_one(&key)
+    }
+
+    fn save_one(&mut self, key: &Path) -> io::Result<()> {
+        let conflict = self.conflict(key);
         // Saving now would overwrite an external edit the user hasn't decided on.
-        if self
-            .conflicts
-            .iter()
-            .any(|(p, k)| norm(p) == norm(&key) && *k == ConflictKind::Modified)
-        {
+        if conflict == Some(ConflictKind::Modified) {
             return Err(io::Error::other("unresolved external change"));
         }
-        if let Some(doc) = self.docs.get_mut(&key) {
-            doc.save()?;
+        let refused = |why: &str| Err(io::Error::other(why.to_string()));
+        match SourceFile::load(key) {
+            Ok(disk) => {
+                if self.take_disk(key, disk) == DiskChange::Conflict {
+                    return refused("another program changed it");
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let knows = conflict.is_some()
+                    || self.docs.get(key).is_some_and(|d| d.saved_text().is_none());
+                if knows {
+                    // Its folder may be gone too.
+                    if let Some(dir) = key.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                } else {
+                    self.file_gone(key);
+                    if self.docs.contains_key(key) {
+                        return refused("another program deleted it");
+                    }
+                }
+            }
+            Err(e) if self.may_overwrite(key, &e) => {}
+            Err(e) => {
+                self.note_unreadable(key, &e);
+                if self.docs.get(key).is_some_and(Document::is_dirty) {
+                    return refused(&format!("could not check what is on disk: {e}"));
+                }
+            }
         }
-        self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
+        let Some(doc) = self.docs.get_mut(key).filter(|d| d.is_dirty()) else {
+            return Ok(());
+        };
+        doc.save()?;
+        self.conflicts.retain(|(p, _)| norm(p) != norm(key));
+        self.unreadable.remove(key);
+        self.overwritable.remove(key);
+        self.unsaved_moves.retain(|_, m| m.into != key);
         Ok(())
+    }
+
+    /// Whether the unreadable content at `key` (`e` says why) is what the user decided to
+    /// overwrite.
+    fn may_overwrite(&self, key: &Path, e: &io::Error) -> bool {
+        e.kind() == io::ErrorKind::InvalidData
+            && self
+                .overwritable
+                .get(key)
+                .is_some_and(|kept| std::fs::read(key).is_ok_and(|now| now == *kept))
+    }
+
+    /// Links the last steps of `from` and `into`, which moved an entry between them: they are
+    /// undone, redone and saved with each other in mind.
+    pub(crate) fn link_move(&mut self, from: &Path, into: &Path) {
+        let (Some(from), Some(into)) = (self.key(from), self.key(into)) else {
+            return;
+        };
+        let id = next_version();
+        for (key, adds) in [(&from, false), (&into, true)] {
+            if let Some(doc) = self.docs.get_mut(key) {
+                doc.mark_move(MoveHalf { id, adds });
+            }
+        }
+        self.unsaved_moves
+            .insert(id, UnsavedMove { into, out_of: from });
+    }
+
+    /// Undoes or redoes one step of `path`. A move between two files is undone and redone in
+    /// both; when the other file has been edited since, nothing happens and the error says what
+    /// to do. Returns every text that changed.
+    pub(crate) fn step_history(
+        &mut self,
+        path: &Path,
+        way: History,
+    ) -> Result<Vec<TextChange>, String> {
+        let Some(key) = self.key(path) else {
+            return Ok(Vec::new());
+        };
+        let mut files = vec![key.clone()];
+        if let Some(half) = self.docs.get(&key).and_then(|d| d.next_half(way)) {
+            // The step puts the entry into `key` or takes it out.
+            let gains = half.adds == (way == History::Redo);
+            let verb = if way == History::Undo { "undo" } else { "redo" };
+            let mut others = self.docs.iter().filter(|(k, _)| **k != key);
+            match others.find(|(_, d)| d.has_move(half.id)) {
+                Some((other, doc)) if doc.next_half(way).is_some_and(|h| h.id == half.id) => {
+                    let (into, out_of) = match gains {
+                        true => (key.clone(), other.clone()),
+                        false => (other.clone(), key.clone()),
+                    };
+                    files.push(other.clone());
+                    self.unsaved_moves
+                        .insert(half.id, UnsavedMove { into, out_of });
+                }
+                Some((other, _)) => {
+                    let name = other.file_name().unwrap_or_default().to_string_lossy();
+                    return Err(format!(
+                        "An entry was moved between this file and {name}; {verb} the later changes in {name} first"
+                    ));
+                }
+                None if gains => {
+                    self.unsaved_moves.remove(&half.id);
+                }
+                None => {
+                    return Err(format!(
+                        "Can't {verb}: the entry was moved between two files and the other one has changed, so it would be lost"
+                    ));
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        for file in files {
+            let Some(doc) = self.docs.get_mut(&file) else {
+                continue;
+            };
+            let old = doc.text().to_string();
+            let stepped = match way {
+                History::Undo => doc.undo(),
+                History::Redo => doc.redo(),
+            };
+            if stepped {
+                changes.push((file, old, doc.text().to_string()));
+            }
+        }
+        Ok(changes)
+    }
+
+    /// Puts back `text`, an unsaved text of `path` kept from an earlier session, as an unsaved
+    /// edit; nothing is written. `base` is what the disk held then: when it holds something
+    /// else now, the conflict prompt is queued. A file that is gone comes back unsaved. False
+    /// when the file can't take it (not in the project, or not readable).
+    pub(crate) fn restore(
+        &mut self,
+        path: &Path,
+        text: &str,
+        base: Option<&str>,
+        now: Instant,
+    ) -> bool {
+        if let Some(key) = self.key(path) {
+            let Some(doc) = self.docs.get_mut(&key) else {
+                return false;
+            };
+            let moved_on = doc.saved_text() != base;
+            doc.set_text(text.to_string(), EditKind::Other, now);
+            if moved_on && doc.is_dirty() {
+                self.queue_conflict(&key, ConflictKind::Modified);
+            }
+        } else {
+            let is_nss = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("nss"));
+            if !is_nss || !path.starts_with(self.root()) || path.exists() {
+                return false;
+            }
+            self.insert(SourceFile {
+                path: path.to_path_buf(),
+                text: text.to_string(),
+                encoding: Encoding::Utf8,
+            });
+            if let Some(doc) = self.docs.get_mut(path) {
+                doc.acknowledge_disk(None);
+            }
+        }
+        self.edited(now);
+        true
     }
 
     /// Saves every dirty file; returns the ones that failed or were refused.
@@ -306,6 +603,11 @@ impl Workspace {
         &self.conflicts
     }
 
+    fn conflict(&self, key: &Path) -> Option<ConflictKind> {
+        let mut found = self.conflicts.iter().filter(|(p, _)| norm(p) == norm(key));
+        found.next().map(|&(_, kind)| kind)
+    }
+
     fn queue_conflict(&mut self, path: &Path, kind: ConflictKind) {
         self.conflicts.retain(|(p, _)| norm(p) != norm(path));
         self.conflicts.push((path.to_path_buf(), kind));
@@ -317,97 +619,219 @@ impl Workspace {
         self.parsed.remove(key);
         self.project.remove_file(key);
         self.conflicts.retain(|(p, _)| norm(p) != norm(key));
+        self.unreadable.remove(key);
+        self.overwritable.remove(key);
+        self.unsaved_moves
+            .retain(|_, m| m.into != key && m.out_of != key);
+        self.file_set += 1;
         self.pending = Some(Instant::now());
     }
 
-    /// Reads the file from disk and applies the external-change rules. An
-    /// unreadable file is ignored; the next event retries.
-    pub fn handle_fs_change(&mut self, change: FsChange) {
-        let path = change.path().to_path_buf();
-        // A rename-over (our own atomic save) can look like a removal.
-        let gone = matches!(change, FsChange::Removed(_)) && !path.exists();
-        let Some(key) = self.key(&path) else {
-            if !gone && let Ok(sf) = SourceFile::load(&path) {
-                let doc = Document::from_source(&sf);
-                self.synced.insert(path.clone(), doc.version());
-                self.docs.insert(path.clone(), doc);
-                self.project.insert_file(sf);
-                self.pending = Some(Instant::now());
-            }
-            return;
-        };
-        if gone {
-            if self.docs[&key].is_dirty() {
-                self.queue_conflict(&key, ConflictKind::Deleted);
-            } else {
-                self.close(&key);
-            }
-            return;
+    fn insert(&mut self, sf: SourceFile) {
+        let doc = Document::from_source(&sf);
+        self.synced.insert(sf.path.clone(), doc.version());
+        self.docs.insert(sf.path.clone(), doc);
+        self.unreadable.remove(&sf.path);
+        self.project.insert_file(sf);
+        self.file_set += 1;
+        self.pending = Some(Instant::now());
+    }
+
+    /// Records that `path` could not be read. For a document with unsaved changes, content that
+    /// is no text the editor can show is still an external change to decide on.
+    fn note_unreadable(&mut self, path: &Path, e: &io::Error) {
+        let dirty = self.docs.get(path).is_some_and(Document::is_dirty);
+        if dirty && e.kind() == io::ErrorKind::InvalidData && !self.may_overwrite(path, e) {
+            self.queue_conflict(path, ConflictKind::Modified);
         }
-        let Ok(sf) = SourceFile::load(&key) else {
-            return;
-        };
+        let entry = Unreadable::new(e);
+        if entry.retries > 0 && !path.is_dir() {
+            self.retry_at.get_or_insert(Instant::now() + RETRY_DELAY);
+        }
+        self.unreadable.insert(path.to_path_buf(), entry);
+    }
+
+    /// Applies the external-change rules for a document whose file is gone.
+    fn file_gone(&mut self, key: &Path) {
+        self.unreadable.remove(key);
+        match self.docs.get(key) {
+            // The user knows, and kept their text.
+            Some(doc) if doc.saved_text().is_none() => {}
+            Some(doc) if doc.is_dirty() => self.queue_conflict(key, ConflictKind::Deleted),
+            _ => self.close(key),
+        }
+    }
+
+    /// Applies the external-change rules for a document whose file now holds `disk`.
+    fn take_disk(&mut self, key: &Path, disk: SourceFile) -> DiskChange {
+        self.unreadable.remove(key);
+        self.overwritable.remove(key);
         self.conflicts
-            .retain(|(p, k)| !(norm(p) == norm(&key) && *k == ConflictKind::Deleted));
-        let Some(doc) = self.docs.get_mut(&key) else {
-            return;
+            .retain(|(p, k)| !(norm(p) == norm(key) && *k == ConflictKind::Deleted));
+        let Some(doc) = self.docs.get_mut(key) else {
+            return DiskChange::Unchanged;
         };
         let old = doc.text().to_string();
-        match doc.on_disk_change(sf.text) {
+        let change = doc.on_disk_change(disk);
+        match change {
             DiskChange::Unchanged => {}
             DiskChange::Reloaded => {
                 self.reloads
-                    .push((key.clone(), old, doc.text().to_string()));
+                    .push((key.to_path_buf(), old, doc.text().to_string()));
                 self.pending = Some(Instant::now());
             }
-            DiskChange::Conflict => self.queue_conflict(&key, ConflictKind::Modified),
+            DiskChange::Conflict => self.queue_conflict(key, ConflictKind::Modified),
         }
+        change
+    }
+
+    /// Reads a document's file from disk and applies the external-change rules.
+    fn sync(&mut self, key: &Path) {
+        match SourceFile::load(key) {
+            Ok(disk) => {
+                self.take_disk(key, disk);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.file_gone(key),
+            Err(e) => self.note_unreadable(key, &e),
+        }
+    }
+
+    /// The path the project lists `path` under: a folder reached both directly and through a
+    /// link is listed once, but changes in it are reported under either path.
+    fn listed(&self, path: &Path) -> PathBuf {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return path.to_path_buf();
+        };
+        let dirs: BTreeSet<&Path> = self.docs.keys().filter_map(|k| k.parent()).collect();
+        if dirs.contains(dir) {
+            return path.to_path_buf();
+        }
+        let same = std::fs::canonicalize(dir).ok().and_then(|real| {
+            dirs.into_iter()
+                .find(|d| std::fs::canonicalize(d).is_ok_and(|r| r == real))
+        });
+        same.unwrap_or(dir).join(name)
+    }
+
+    /// Looks at every file of the project folder again: the ones that changed, joined or left.
+    /// When the folder itself can't be read, the documents stay as they are.
+    pub fn rescan(&mut self) {
+        let root = self.root().to_path_buf();
+        let (files, errors) = match read_files(&root) {
+            Ok(found) => found,
+            Err(e) => return self.note_unreadable(&root, &e),
+        };
+        self.unreadable.clear();
+        for (path, e) in &errors {
+            self.note_unreadable(path, e);
+        }
+        let mut missing: BTreeSet<PathBuf> = self.docs.keys().cloned().collect();
+        for (path, sf) in files {
+            let listed = self.listed(&path);
+            match self.key(&listed) {
+                Some(key) => {
+                    missing.remove(&key);
+                    self.take_disk(&key, sf);
+                }
+                None => self.insert(sf),
+            }
+        }
+        for key in missing {
+            self.sync(&key);
+        }
+    }
+
+    /// Takes in a change the watcher reported. The disk is read again for each, so duplicate,
+    /// late or reordered changes are harmless. True when folders may have changed, so the
+    /// watches must be set up again.
+    pub fn handle_fs_change(&mut self, change: FsChange) -> bool {
+        let path = match change {
+            FsChange::Rescan => {
+                self.rescan();
+                return true;
+            }
+            FsChange::Folder(p)
+            | FsChange::Modified(p)
+            | FsChange::Created(p)
+            | FsChange::Removed(p)
+                if p.is_dir() || self.lists_under(&p) =>
+            {
+                self.rescan();
+                return true;
+            }
+            FsChange::Folder(_) => return false,
+            FsChange::Modified(p) | FsChange::Created(p) | FsChange::Removed(p) => p,
+        };
+        let key = self.key(&path).or_else(|| self.key(&self.listed(&path)));
+        if let Some(key) = key {
+            self.sync(&key);
+            return false;
+        }
+        match SourceFile::load(&path) {
+            Ok(sf) => self.insert(sf),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.unreadable.remove(&path);
+            }
+            Err(e) => self.note_unreadable(&path, &e),
+        }
+        false
+    }
+
+    /// Whether something the project lists is inside the folder `dir`.
+    fn lists_under(&self, dir: &Path) -> bool {
+        let mut listed = self.docs.keys().chain(self.unreadable.keys());
+        listed.any(|f| f != dir && f.starts_with(dir))
     }
 
     /// The reloads from disk since the last call: (file, text before, text after), in order.
     /// The app moves what points into the old text (selection, caret) with them.
-    pub(crate) fn take_reloads(&mut self) -> Vec<(PathBuf, String, String)> {
+    pub(crate) fn take_reloads(&mut self) -> Vec<TextChange> {
         std::mem::take(&mut self.reloads)
     }
 
     /// Settles a queued conflict. `Reload` takes the disk's state (a deleted
     /// file is closed); `KeepMine` keeps the text, which stays dirty against
     /// the disk's state (so a later event for the same disk text is an echo).
-    pub fn resolve(&mut self, path: &Path, r: Resolution) {
+    /// When the disk can't be read the conflict stays, except that `KeepMine`
+    /// may give up content that is no text the editor can show.
+    pub fn resolve(&mut self, path: &Path, r: Resolution) -> io::Result<()> {
         let Some(key) = self.key(path) else {
-            return;
+            return Ok(());
         };
-        let Some(&(_, kind)) = self.conflicts.iter().find(|(p, _)| norm(p) == norm(&key)) else {
-            return;
+        let Some(kind) = self.conflict(&key) else {
+            return Ok(());
         };
-        match (r, kind) {
-            (Resolution::KeepMine, kind) => {
-                // Unreadable counts as gone: the text then stays dirty.
-                let disk = match kind {
-                    ConflictKind::Modified => SourceFile::load(&key).ok().map(|sf| sf.text),
-                    ConflictKind::Deleted => None,
-                };
-                if let Some(doc) = self.docs.get_mut(&key) {
-                    doc.acknowledge_disk(disk);
-                }
-                self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
+        if (r, kind) == (Resolution::Reload, ConflictKind::Deleted) {
+            self.close(&key);
+            return Ok(());
+        }
+        let disk = match SourceFile::load(&key) {
+            // A file that came back since is a new change to decide on.
+            Ok(_) if kind == ConflictKind::Deleted => None,
+            Ok(sf) => Some(sf),
+            Err(e) if r == Resolution::KeepMine && e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) if r == Resolution::KeepMine && e.kind() == io::ErrorKind::InvalidData => {
+                self.overwritable.insert(key.clone(), std::fs::read(&key)?);
+                None
             }
-            (Resolution::Reload, ConflictKind::Deleted) => self.close(&key),
-            (Resolution::Reload, ConflictKind::Modified) => {
-                let Ok(sf) = SourceFile::load(&key) else {
-                    return;
-                };
-                if let Some(doc) = self.docs.get_mut(&key) {
-                    let old = doc.text().to_string();
-                    doc.reload(sf.text);
-                    if doc.text() != old {
-                        self.reloads
-                            .push((key.clone(), old, doc.text().to_string()));
-                    }
+            Err(e) => return Err(e),
+        };
+        let Some(doc) = self.docs.get_mut(&key) else {
+            return Ok(());
+        };
+        match (r, disk) {
+            (Resolution::Reload, Some(sf)) => {
+                let old = doc.text().to_string();
+                doc.reload(sf);
+                if doc.text() != old {
+                    self.reloads
+                        .push((key.clone(), old, doc.text().to_string()));
                 }
-                self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
                 self.pending = Some(Instant::now());
             }
+            (_, disk) => doc.acknowledge_disk(disk),
         }
+        self.conflicts.retain(|(p, _)| norm(p) != norm(&key));
+        Ok(())
     }
 }
