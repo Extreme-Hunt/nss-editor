@@ -1,7 +1,7 @@
 //! The eframe app: owns the workspace, the open tabs and the UI state, and
 //! runs one frame of input handling, external-change syncing and drawing.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,10 +18,10 @@ use nss_model::{Entry, Root};
 use rowan::{Direction, TextRange, TextSize};
 
 use crate::config::{
-    Backdrop, IndentSetting, PreviewPos, Settings, load_recent, load_settings, push_recent,
+    Backdrop, IndentSetting, PreviewPos, Settings, load_recent, push_recent, read_settings,
     save_settings,
 };
-use crate::document::EditKind;
+use crate::document::{EditKind, History};
 use crate::fonts::{FontIndex, ShellFont, set_shell_font};
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
@@ -31,8 +31,8 @@ use crate::preview_state::PreviewState;
 use crate::projects::{same_folder, window_title};
 use crate::ui;
 use crate::ui::gutter::GutterCache;
-use crate::watcher::{Watcher, watch_dirs};
-use crate::workspace::{REFRESH_DELAY, Workspace};
+use crate::watcher::{WatchDirs, Watcher};
+use crate::workspace::{REFRESH_DELAY, RETRY_DELAY, Workspace};
 
 /// The entry selected in the outline, problems list or text: the outline,
 /// inspector and cursor all follow it.
@@ -52,6 +52,9 @@ const MAX_RIGHT_SHARE: f32 = 0.4;
 const MIN_PREVIEW_WIDTH: f32 = 240.0;
 const MIN_PREVIEW_HEIGHT: f32 = 120.0;
 const MIN_EDITOR: f32 = 240.0;
+
+/// How long after a folder could not be watched it is tried again.
+const WATCH_RETRY: Duration = Duration::from_secs(3);
 
 /// Which docked panels are shown (View menu).
 pub(crate) struct Panels {
@@ -120,8 +123,11 @@ const FORMAT: KeyboardShortcut =
 pub struct App {
     pub(crate) ws: Option<Workspace>,
     watcher: Option<Watcher>,
-    /// The folders the current watcher watches (empty: none built yet).
-    watched: BTreeSet<PathBuf>,
+    /// The folders the current watcher watches, and the workspace's `file_set` they are for;
+    /// `None`: none built yet.
+    watched: Option<(WatchDirs, u64)>,
+    /// When to try again after a folder could not be watched, and what the status bar says.
+    watch_retry: Option<(Instant, String)>,
     pub(crate) tabs: Vec<PathBuf>,
     pub(crate) active: Option<PathBuf>,
     pub(crate) selection: Option<Selection>,
@@ -237,12 +243,21 @@ impl App {
     /// `config_dir` holds the recent list; `None` keeps no list.
     pub fn new(project: Option<PathBuf>, config_dir: Option<PathBuf>) -> App {
         let recent = config_dir.as_deref().map(load_recent).unwrap_or_default();
-        let settings = config_dir.as_deref().map(load_settings).unwrap_or_default();
+        let settings = config_dir
+            .as_deref()
+            .map(read_settings)
+            .unwrap_or(Ok(Settings::default()));
+        let settings_error = settings
+            .as_ref()
+            .err()
+            .map(|e| format!("Could not read the settings, using the defaults: {e}"));
+        let settings = settings.unwrap_or_default();
         let (system, real_system) = default_system();
         let mut app = App {
             ws: None,
             watcher: None,
-            watched: BTreeSet::new(),
+            watched: None,
+            watch_retry: None,
             tabs: Vec::new(),
             active: None,
             selection: None,
@@ -302,6 +317,9 @@ impl App {
         if let Some(root) = project {
             // A failure is already shown in the status bar.
             let _ = app.open_project(&root);
+        }
+        if app.status_error.is_none() {
+            app.status_error = settings_error;
         }
         app
     }
@@ -464,7 +482,8 @@ impl App {
         self.ws = Some(ws);
         self.refresh_active();
         self.watcher = None;
-        self.watched.clear();
+        self.watched = None;
+        self.watch_retry = None;
         self.tabs.clear();
         self.active = None;
         self.selection = None;
@@ -592,7 +611,8 @@ impl App {
     }
 
     /// Loads `settings.json`, applies `change` and saves it; returns the saved settings.
-    /// `Ok(None)` without a config folder (nothing is saved).
+    /// `Ok(None)` without a config folder (nothing is saved). A `settings.json` that can't be read
+    /// is never saved over.
     pub(crate) fn update_settings(
         &self,
         change: impl FnOnce(&mut Settings),
@@ -600,7 +620,10 @@ impl App {
         let Some(dir) = &self.config_dir else {
             return Ok(None);
         };
-        let mut settings = load_settings(dir);
+        let mut settings = read_settings(dir).map_err(|e| {
+            let file = dir.join("settings.json");
+            format!("Settings not saved: could not read {}: {e}", file.display())
+        })?;
         change(&mut settings);
         save_settings(dir, &settings).map_err(|e| format!("Could not save the settings: {e}"))?;
         Ok(Some(settings))
@@ -913,9 +936,9 @@ impl App {
         }
     }
 
-    /// Applies a move between two files as one undo step in each, the source first. Both halves
-    /// are checked against their documents before either is applied, so a failure changes
-    /// nothing (no half-applied move, no stray redo step).
+    /// Applies a move between two files as one undo step in each, the source first; undo and redo
+    /// then take both together. Both halves are checked against their documents before either is
+    /// applied, so a failure changes nothing (no half-applied move, no stray redo step).
     pub fn edit_two_files(
         &mut self,
         mv: FileMove,
@@ -931,9 +954,21 @@ impl App {
             apply_edits(doc.text(), edits)?;
         }
         let now = Instant::now();
+        let versions =
+            |app: &App| [source, target].map(|f| app.ws.as_ref()?.doc(f).map(|d| d.version()));
+        let before = versions(self);
         self.apply_planned(source, &mv.source, EditKind::Other, now)?;
         self.apply_planned(target, &mv.target, EditKind::Other, now)?;
-        self.status_note = Some("moved between files: undo in each file".into());
+        // Only when each made its own step.
+        let after = versions(self);
+        if before[0] != after[0]
+            && before[1] != after[1]
+            && after[0] != after[1]
+            && let Some(ws) = self.ws.as_mut()
+        {
+            ws.link_move(source, target);
+        }
+        self.status_note = Some("moved between files: undo takes it back in both".into());
         Ok(())
     }
 
@@ -1044,6 +1079,20 @@ impl App {
         let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
             return;
         };
+        let first = ws.save_order(path);
+        if let Some((_, first)) = first.split_last()
+            && !first.is_empty()
+        {
+            let names: Vec<_> = first
+                .iter()
+                .filter_map(|f| f.file_name())
+                .map(|n| n.to_string_lossy())
+                .collect();
+            self.status_note = Some(format!(
+                "Saving {} too: an entry was moved there",
+                names.join(", ")
+            ));
+        }
         self.save_error = ws
             .save(path)
             .err()
@@ -1056,7 +1105,12 @@ impl App {
         // Formatted first, so a file only formatting changed counts as saved changes.
         let files = match &self.ws {
             Some(ws) if all => ws.dirty_files(),
-            _ => self.active.iter().cloned().collect(),
+            Some(ws) => self
+                .active
+                .as_ref()
+                .map(|f| ws.save_order(f))
+                .unwrap_or_default(),
+            None => Vec::new(),
         };
         self.format_for_save(&files);
         let dirty = match (&self.ws, &self.active) {
@@ -1109,32 +1163,42 @@ impl App {
     }
 
     pub(crate) fn undo(&mut self, now: Instant) {
-        self.history_step(now, |doc| doc.undo());
+        self.history_step(now, History::Undo);
     }
 
     pub(crate) fn redo(&mut self, now: Instant) {
-        self.history_step(now, |doc| doc.redo());
+        self.history_step(now, History::Redo);
     }
 
-    fn history_step(
-        &mut self,
-        now: Instant,
-        step: impl FnOnce(&mut crate::document::Document) -> bool,
-    ) {
+    /// Undoes or redoes the active file's next step, in both files when it is a move between two.
+    fn history_step(&mut self, now: Instant, way: History) {
         let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
             return;
         };
-        let Some(doc) = ws.doc_mut(path) else {
-            return;
+        let changes = match ws.step_history(path, way) {
+            Ok(changes) => changes,
+            Err(why) => {
+                self.status_note = Some(why);
+                return;
+            }
         };
-        let old = doc.text().to_string();
-        if !step(doc) {
+        if changes.is_empty() {
             return;
         }
-        let edits: Vec<TextEdit> = diff_edit(&old, doc.text()).into_iter().collect();
-        let path = doc.path().to_path_buf();
         ws.edited(now);
-        self.follow_edits(&path, &edits, true);
+        if let [_, (other, ..)] = changes.as_slice() {
+            let verb = if way == History::Undo {
+                "Undid"
+            } else {
+                "Redid"
+            };
+            let name = other.file_name().unwrap_or_default().to_string_lossy();
+            self.status_note = Some(format!("{verb} the move in {name} too"));
+        }
+        for (file, old, new) in changes {
+            let edits: Vec<TextEdit> = diff_edit(&old, &new).into_iter().collect();
+            self.follow_edits(&file, &edits, true);
+        }
     }
 
     pub(crate) fn dirty_count(&self) -> usize {
@@ -1237,6 +1301,12 @@ impl App {
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
             ctx.request_repaint_after(REFRESH_DELAY);
         }
+        if self.ws.as_ref().is_some_and(Workspace::retry_pending) {
+            ctx.request_repaint_after(RETRY_DELAY);
+        }
+        if self.watch_retry.is_some() {
+            ctx.request_repaint_after(WATCH_RETRY);
+        }
     }
 
     /// The preview, docked to the chosen side of the central area. Each side has its own panel
@@ -1334,38 +1404,64 @@ impl App {
         let Some(ws) = self.ws.as_mut() else {
             return;
         };
-        let mut changed = self.watched.is_empty();
+        let mut changed = false;
+        let mut again =
+            self.watched.is_none() || self.watch_retry.as_ref().is_some_and(|(at, _)| now >= *at);
         if let Some(w) = &self.watcher {
             for c in w.poll() {
-                ws.handle_fs_change(c);
+                again |= ws.handle_fs_change(c);
                 changed = true;
             }
         }
         if ws.tick(now) {
-            changed = true;
             // The text may have changed under a cursor that didn't move
             // (undo, reload, forward delete): derive the selection again.
             self.synced_cursor = None;
         }
-        if changed {
-            let dirs = watch_dirs(ws);
-            if dirs != self.watched {
-                let wake = ctx.clone();
-                match Watcher::new(&dirs, move || wake.request_repaint()) {
-                    Ok(w) => self.watcher = Some(w),
-                    Err(e) => {
-                        self.watcher = None;
-                        self.status_error = Some(format!("Could not watch for changes: {e}"));
-                    }
-                }
-                self.watched = dirs;
+        let files = ws.file_set();
+        if again || changed || self.watched.as_ref().is_none_or(|(_, f)| *f != files) {
+            let (before, _) = self.watched.take().unwrap_or_default();
+            let dirs = WatchDirs::of(ws, &before);
+            if again || dirs != before {
+                self.watch(&dirs, ctx, now);
             }
+            self.watched = Some((dirs, files));
         }
+        let Some(ws) = &self.ws else { return };
         self.tabs.retain(|t| ws.doc(t).is_some());
         if let Some(active) = &self.active
             && !self.tabs.contains(active)
         {
             self.active = self.tabs.last().cloned();
+        }
+    }
+
+    /// Watches `dirs` from now on. A folder that can't be watched is reported and tried again
+    /// every few seconds.
+    fn watch(&mut self, dirs: &WatchDirs, ctx: &egui::Context, now: Instant) {
+        let wake = ctx.clone();
+        let result = Watcher::new(dirs, move || wake.request_repaint());
+        let failure = match &result {
+            Err(e) => Some(e.to_string()),
+            Ok(w) => w
+                .failed()
+                .first()
+                .map(|(dir, e)| format!("{}: {e}", dir.display())),
+        };
+        self.watcher = result.ok();
+        // What happened before the new watches were up.
+        if let Some(ws) = self.ws.as_mut() {
+            ws.rescan();
+        }
+        if let Some((_, said)) = self.watch_retry.take()
+            && self.status_error.as_ref() == Some(&said)
+        {
+            self.status_error = None;
+        }
+        if let Some(why) = failure {
+            let message = format!("Changes by other programs may go unnoticed: {why}");
+            self.status_error.get_or_insert_with(|| message.clone());
+            self.watch_retry = Some((now + WATCH_RETRY, message));
         }
     }
 

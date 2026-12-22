@@ -1,5 +1,5 @@
 //! The project file tree, grouped by folder. Files `shell.nss` doesn't reach
-//! are greyed; dirty files carry `●`.
+//! are greyed; dirty files carry `●`. Files that can't be read are listed but can't be opened.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     // Relative folder → files; the root's own files are under "".
     let mut groups: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for f in ws.files() {
+    let unreadable = ws.unreadable().keys().map(PathBuf::as_path);
+    let unopened = unreadable.filter(|f| {
+        ws.doc(f).is_none() && f.extension().is_some_and(|e| e.eq_ignore_ascii_case("nss"))
+    });
+    for f in ws.files().chain(unopened) {
         let rel = f.strip_prefix(ws.root()).unwrap_or(f);
         let dir = rel.parent().map(Path::to_path_buf).unwrap_or_default();
         groups.entry(dir).or_default().push(f.to_path_buf());
@@ -48,6 +52,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 fn file_rows(app: &App, ui: &mut egui::Ui, files: &[PathBuf], open: &mut Option<PathBuf>) {
     let Some(ws) = &app.ws else { return };
     for f in files {
+        if let Some(why) = ws.unreadable().get(f)
+            && ws.doc(f).is_none()
+        {
+            ui.weak(file_label(app, f)).on_hover_text(format!(
+                "{}\nCan't be read: {}",
+                f.display(),
+                why.error
+            ));
+            continue;
+        }
         let reachable = ws.is_reachable(f);
         let mut text = egui::RichText::new(file_label(app, f));
         let mut hover = f.display().to_string();

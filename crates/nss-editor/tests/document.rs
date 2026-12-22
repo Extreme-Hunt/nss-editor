@@ -7,11 +7,16 @@ use nss_model::project::{Encoding, SourceFile};
 use rowan::TextRange;
 
 fn doc(text: &str) -> Document {
-    Document::from_source(&SourceFile {
+    Document::from_source(&disk(text))
+}
+
+/// `text` as read from a UTF-8 file.
+fn disk(text: &str) -> SourceFile {
+    SourceFile {
         path: "x.nss".into(),
         text: text.to_string(),
         encoding: Encoding::Utf8,
-    })
+    }
 }
 
 fn ms(t0: Instant, n: u64) -> Instant {
@@ -104,7 +109,7 @@ fn own_save_echo_is_unchanged() {
     d.save().unwrap();
     let saved = d.text().to_string();
     let v = d.version();
-    assert_eq!(d.on_disk_change(saved), DiskChange::Unchanged);
+    assert_eq!(d.on_disk_change(disk(&saved)), DiskChange::Unchanged);
     assert_eq!(d.version(), v);
     assert!(d.undo());
     assert!(!d.undo(), "no extra undo step from the echo");
@@ -113,7 +118,7 @@ fn own_save_echo_is_unchanged() {
 #[test]
 fn clean_file_reloads_silently_and_undo_restores() {
     let mut d = doc("old");
-    assert_eq!(d.on_disk_change("new".into()), DiskChange::Reloaded);
+    assert_eq!(d.on_disk_change(disk("new")), DiskChange::Reloaded);
     assert_eq!(d.text(), "new");
     assert!(!d.is_dirty());
     assert!(d.undo());
@@ -125,7 +130,7 @@ fn clean_file_reloads_silently_and_undo_restores() {
 fn dirty_file_conflicts() {
     let mut d = doc("old");
     d.set_text("mine".into(), EditKind::Other, Instant::now());
-    assert_eq!(d.on_disk_change("other".into()), DiskChange::Conflict);
+    assert_eq!(d.on_disk_change(disk("other")), DiskChange::Conflict);
     assert_eq!(d.text(), "mine");
 }
 
@@ -175,14 +180,14 @@ fn acknowledged_disk_text_is_the_new_baseline() {
     let t0 = Instant::now();
     let mut d = doc("base");
     d.set_text("mine".into(), EditKind::Other, t0);
-    d.acknowledge_disk(Some("theirs".into()));
+    d.acknowledge_disk(Some(disk("theirs")));
     assert!(d.is_dirty());
     assert!(d.undo());
     assert_eq!(d.text(), "base");
     assert!(d.is_dirty(), "the disk holds theirs, not the old baseline");
     // The trailing watcher event for the acknowledged text is an echo.
-    assert_eq!(d.on_disk_change("theirs".into()), DiskChange::Unchanged);
-    assert_eq!(d.on_disk_change("v2".into()), DiskChange::Conflict);
+    assert_eq!(d.on_disk_change(disk("theirs")), DiskChange::Unchanged);
+    assert_eq!(d.on_disk_change(disk("v2")), DiskChange::Conflict);
 }
 
 #[test]

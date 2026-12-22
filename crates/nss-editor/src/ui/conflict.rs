@@ -131,7 +131,11 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     if let Some(r) = choice
         && let Some(ws) = app.ws.as_mut()
     {
-        ws.resolve(&path, r);
-        app.dialogs.diff = None;
+        match ws.resolve(&path, r) {
+            Ok(()) => app.dialogs.diff = None,
+            Err(e) => {
+                app.status_error = Some(format!("Could not read {}: {e}", path.display()));
+            }
+        }
     }
 }

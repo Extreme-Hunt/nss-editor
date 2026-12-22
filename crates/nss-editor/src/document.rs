@@ -18,7 +18,7 @@ use nss_syntax::SyntaxError;
 /// keyed by (path, version) cannot mistake one for the other.
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(0);
 
-fn next_version() -> u64 {
+pub(crate) fn next_version() -> u64 {
     NEXT_VERSION.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -47,6 +47,28 @@ pub struct Parsed {
     pub version: u64,
 }
 
+/// One half of moving an entry between two files, on the undo step it made in one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveHalf {
+    /// The same in both files.
+    pub id: u64,
+    /// The step put the entry into this file (the other half took it out of the other).
+    pub adds: bool,
+}
+
+/// Which way to go in the history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum History {
+    Undo,
+    Redo,
+}
+
+/// The text on the other side of a step, and the move the step belongs to.
+struct Step {
+    text: String,
+    half: Option<MoveHalf>,
+}
+
 pub struct Document {
     path: PathBuf,
     encoding: Encoding,
@@ -54,8 +76,8 @@ pub struct Document {
     /// The text on disk as far as the editor knows; `None` when the file was
     /// deleted and the user kept their text.
     saved: Option<String>,
-    undo: VecDeque<String>,
-    redo: Vec<String>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     /// Time of the last `Typing` edit, while it can still absorb the next one.
     last_typing: Option<Instant>,
     version: u64,
@@ -143,13 +165,18 @@ impl Document {
         !self.undo.is_empty()
     }
 
+    /// Undoes this file's last step, whatever it belongs to (`Workspace::step_history` keeps the
+    /// two halves of a move together).
     pub fn undo(&mut self) -> bool {
         let Some(prev) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(std::mem::take(&mut self.text));
+        self.redo.push(Step {
+            text: std::mem::take(&mut self.text),
+            half: prev.half,
+        });
         self.last_typing = None;
-        self.replace_text(prev);
+        self.replace_text(prev.text);
         true
     }
 
@@ -158,10 +185,35 @@ impl Document {
             return false;
         };
         let current = std::mem::take(&mut self.text);
-        self.push_undo(current);
+        self.push_step(Step {
+            text: current,
+            half: next.half,
+        });
         self.last_typing = None;
-        self.replace_text(next);
+        self.replace_text(next.text);
         true
+    }
+
+    /// Marks the last undo step as one half of a move between files.
+    pub fn mark_move(&mut self, half: MoveHalf) {
+        if let Some(step) = self.undo.back_mut() {
+            step.half = Some(half);
+        }
+    }
+
+    /// The move the next undo or redo step belongs to.
+    pub fn next_half(&self, way: History) -> Option<MoveHalf> {
+        match way {
+            History::Undo => self.undo.back(),
+            History::Redo => self.redo.last(),
+        }
+        .and_then(|s| s.half)
+    }
+
+    /// Whether the history still has a step of the move `id`.
+    pub fn has_move(&self, id: u64) -> bool {
+        let mut steps = self.undo.iter().chain(&self.redo);
+        steps.any(|s| s.half.is_some_and(|h| h.id == id))
     }
 
     pub fn save(&mut self) -> io::Result<()> {
@@ -178,19 +230,20 @@ impl Document {
     }
 
     /// Take `disk` as what the file holds without adopting it as the text
-    /// (the user kept theirs over an external change). `None`: the file is
-    /// gone, so every text is unsaved.
-    pub fn acknowledge_disk(&mut self, disk: Option<String>) {
-        self.saved = disk;
+    /// (the user kept theirs over an external change), except its encoding:
+    /// saving keeps that. `None`: the file is gone, so every text is unsaved.
+    pub fn acknowledge_disk(&mut self, disk: Option<SourceFile>) {
+        if let Some(sf) = &disk {
+            self.encoding = sf.encoding;
+        }
+        self.saved = disk.map(|sf| sf.text);
     }
 
-    /// Classify new on-disk content. Our own save echoes back as `Unchanged`.
-    pub fn on_disk_change(&mut self, disk: String) -> DiskChange {
-        if self.saved.as_ref() == Some(&disk) {
-            return DiskChange::Unchanged;
-        }
-        if disk == self.text {
-            self.saved = Some(disk);
+    /// Classify new on-disk content. Our own save echoes back as `Unchanged`, and so does a
+    /// changed encoding of the same text: it is adopted.
+    pub fn on_disk_change(&mut self, disk: SourceFile) -> DiskChange {
+        if self.saved.as_ref() == Some(&disk.text) || disk.text == self.text {
+            self.acknowledge_disk(Some(disk));
             return DiskChange::Unchanged;
         }
         if !self.is_dirty() {
@@ -201,14 +254,14 @@ impl Document {
     }
 
     /// Adopt `disk` as the text and the saved baseline, as one undoable step.
-    pub fn reload(&mut self, disk: String) {
-        if disk != self.text {
+    pub fn reload(&mut self, disk: SourceFile) {
+        if disk.text != self.text {
             self.push_undo(self.text.clone());
             self.redo.clear();
             self.last_typing = None;
-            self.replace_text(disk.clone());
+            self.replace_text(disk.text.clone());
         }
-        self.saved = Some(disk);
+        self.acknowledge_disk(Some(disk));
     }
 
     /// The parse of the current text, recomputed only when the version changed.
@@ -225,8 +278,12 @@ impl Document {
         })
     }
 
-    fn push_undo(&mut self, snapshot: String) {
-        self.undo.push_back(snapshot);
+    fn push_undo(&mut self, text: String) {
+        self.push_step(Step { text, half: None });
+    }
+
+    fn push_step(&mut self, step: Step) {
+        self.undo.push_back(step);
         if self.undo.len() > MAX_HISTORY {
             self.undo.pop_front();
         }
