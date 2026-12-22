@@ -380,6 +380,9 @@ fn clearing_a_key_shows_the_one_it_overrode() {
 fn settings_text_keys_wait_for_what_is_typed() {
     let text = "settings{\n\texclude.where = 1\n}\n";
     let mut f = keys(text, "settings");
+    // Undo acts on the active file.
+    let path = f.path.clone();
+    f.h.state_mut().open_file(&path);
     settle(&mut f.h);
     f.click("Set Windows");
     assert_eq!(f.focused(), "exclude.window value");

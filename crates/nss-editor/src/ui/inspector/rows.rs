@@ -71,9 +71,14 @@ impl Row<'_> {
         let room = (full - if has_tail { TAIL + gap } else { 0.0 }).max(0.0);
         let label_width = text_width(ui, self.label);
         let alias_width = self.alias.map_or(0.0, |a| text_width(ui, a) + gap);
+        // A colour button does not say its code, so that needs room as well.
+        let code_width = match self.state {
+            FieldState::Literal(Literal::Color(c)) => text_width(ui, &c.to_uppercase()) + gap,
+            _ => 0.0,
+        };
         let small = self
             .small_editor(ui)
-            .filter(|w| label_width + alias_width + gap + w <= room);
+            .filter(|w| label_width + alias_width + gap + w + code_width <= room);
 
         let label = Label::new(match self.mode {
             Mode::Unset => RichText::new(self.label).weak(),
