@@ -132,7 +132,13 @@ impl App {
         self.forget_settled_saves();
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);
-        if self.panels.bottom {
+        if self.search.open && self.ws.is_some() {
+            egui::Panel::bottom("search_panel")
+                .resizable(true)
+                .default_size(220.0)
+                .max_size((ui.available_height() - MIN_MAIN_HEIGHT).max(60.0))
+                .show(ui, |ui| ui::find::search_panel(self, ui));
+        } else if self.panels.bottom {
             egui::Panel::bottom("problems_panel")
                 .resizable(true)
                 .max_size((ui.available_height() - MIN_MAIN_HEIGHT).max(60.0))

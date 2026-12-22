@@ -5,6 +5,7 @@ use std::time::Instant;
 use eframe::egui::{self, Event, InputState, Key, KeyboardShortcut, Modifiers};
 
 use super::App;
+use crate::ui;
 
 pub(super) const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 
@@ -63,10 +64,13 @@ impl App {
         if self.inspector.picker_open() && !self.modal_open() {
             return;
         }
+        // The find fields keep undo and redo for what is typed into them.
+        let in_find = !self.modal_open() && ui::find::field_focused(ctx);
         // Most specific first: `consume_shortcut` ignores extra Shift.
         let (redo, undo, save_all, save, format) = ctx.input_mut(|i| {
-            let redo = i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y);
-            let undo = i.consume_shortcut(&UNDO);
+            let redo =
+                !in_find && (i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y));
+            let undo = !in_find && i.consume_shortcut(&UNDO);
             let save_all = i.consume_shortcut(&SAVE_ALL);
             let save = i.consume_shortcut(&SAVE);
             let format = consume_shortcut_and_text(i, &FORMAT);
@@ -85,6 +89,7 @@ impl App {
         if delete {
             self.delete_selected();
         }
+        self.find_shortcuts(ctx);
         if undo {
             self.undo(now);
         }

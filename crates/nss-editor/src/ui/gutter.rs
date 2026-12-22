@@ -1,5 +1,5 @@
 //! The editor's gutter (line numbers and problem markers) and what is painted behind the text
-//! (the current line band and the matching bracket pair).
+//! (the current line band, the find matches and the matching bracket pair).
 //!
 //! Everything is drawn from the `TextEdit`'s own galley, for its visible rows only. What needs a
 //! pass over the whole text (line starts, the galley's logical lines, the bracket pair) is
@@ -113,6 +113,7 @@ pub(crate) struct Behind {
     /// The visible part of the text area.
     pub viewport: Rect,
     band: egui::layers::ShapeIdx,
+    matches: egui::layers::ShapeIdx,
     brackets: [egui::layers::ShapeIdx; 2],
 }
 
@@ -121,10 +122,16 @@ impl Behind {
         let painter = ui.painter().clone();
         Self {
             band: painter.add(Shape::Noop),
+            matches: painter.add(Shape::Noop),
             brackets: [painter.add(Shape::Noop), painter.add(Shape::Noop)],
             viewport: ui.clip_rect(),
             painter,
         }
+    }
+
+    /// Puts the marks of the find matches behind the text.
+    pub(crate) fn set_matches(&self, marks: Vec<Shape>) {
+        self.painter.set(self.matches, Shape::Vec(marks));
     }
 }
 

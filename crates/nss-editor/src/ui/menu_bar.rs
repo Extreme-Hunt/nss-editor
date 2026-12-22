@@ -138,6 +138,15 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
         app.redo(now);
     }
     ui.separator();
+    let find = egui::Button::new("Find…").shortcut_text("Ctrl+F");
+    if ui.add_enabled(has_doc, find).clicked() {
+        app.open_find(ui.ctx());
+    }
+    let search = egui::Button::new("Find in project…").shortcut_text("Ctrl+Shift+F");
+    if ui.add_enabled(app.ws.is_some(), search).clicked() {
+        app.open_project_search(ui.ctx());
+    }
+    ui.separator();
     let format = egui::Button::new("Format document").shortcut_text("Shift+Alt+F");
     if ui.add_enabled(has_doc, format).clicked() {
         app.format_document();

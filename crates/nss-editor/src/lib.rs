@@ -14,6 +14,7 @@ pub mod projects;
 #[cfg(windows)]
 pub mod real_system;
 pub mod recovery;
+mod search;
 pub mod shell_font;
 mod ui;
 pub mod watcher;
