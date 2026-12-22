@@ -17,6 +17,8 @@ pub const MAX_PLAN_BYTES: u64 = 1 << 20;
 pub enum Elevation {
     /// The helper ran; its report says what it did.
     Done(ExecReport),
+    /// The helper exited as having applied the whole plan, but left no readable report.
+    Applied,
     /// The UAC prompt was declined: the helper never ran.
     Cancelled,
     /// The helper could not be started, or left no usable result.
@@ -175,8 +177,9 @@ fn no_reparse_points(path: &Path) -> Result<(), String> {
 /// The plan at `plan_path`, if every check passes: its folder is not reached through a link,
 /// it is a plain file within the size cap, it parses, it passes the full [`validate`], its
 /// install is the one `detect` finds (compared after resolving both), and neither the install
-/// nor the backup folder is reached through a link, and the backup folder is in the data
-/// folder that holds the plan (see `backup_in_data_folder`). `detect` runs only once the plan
+/// nor the backup folder (nor an entry to move back from an earlier one) is or is reached
+/// through a link, and the backup folder is in the data folder that holds the plan (see
+/// `backup_in_data_folder`). `detect` runs only once the plan
 /// itself is valid.
 fn checked_plan(
     plan_path: &Path,
@@ -209,6 +212,10 @@ fn checked_plan(
     no_reparse_points(&plan.backup_dir).map_err(|e| format!("backup folder: {e}"))?;
     backup_in_data_folder(plan_path, &plan.backup_dir)
         .map_err(|e| format!("backup folder: {e}"))?;
+    // These are in the same `backups` folder, by the shape of the plan.
+    for from in plan.steps.iter().filter_map(|s| plan.put_back_from(s)) {
+        no_reparse_points(&from).map_err(|e| format!("backup folder: {e}"))?;
+    }
     Ok(plan)
 }
 
@@ -419,9 +426,9 @@ fn outcome(code: u32, report: Option<ExecReport>) -> Elevation {
         (code, Some(_)) => Elevation::Failed(format!(
             "the helper's report does not match its exit code {code}; {CHECK}"
         )),
-        (0, None) => Elevation::Failed("the helper applied the plan but left no report".into()),
+        (0, None) => Elevation::Applied,
         (2, None) => Elevation::Failed(
-            "the helper refused the plan and left no report; nothing was changed".into(),
+            "the helper refused the plan and left no report; the install was not changed".into(),
         ),
         (code, None) => Elevation::Failed(format!(
             "the helper exited with code {code} and left no report; {CHECK}"
@@ -464,8 +471,8 @@ mod tests {
             outcome(2, Some(report(false))),
             Elevation::Done(report(false))
         );
-        assert!(failed(outcome(2, None)).contains("nothing was changed"));
-        assert!(failed(outcome(0, None)).contains("no report"));
+        assert!(failed(outcome(2, None)).contains("the install was not changed"));
+        assert_eq!(outcome(0, None), Elevation::Applied);
         assert!(failed(outcome(1, None)).contains("partly changed"));
         let unknown = failed(outcome(3221225477, None));
         assert!(unknown.contains("3221225477") && unknown.contains("partly changed"));

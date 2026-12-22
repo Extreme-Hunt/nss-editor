@@ -2,6 +2,7 @@
 
 use super::Install;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +11,27 @@ pub enum EntryState {
     RealFile,
     RealDir,
     Missing,
+}
+
+/// As the user reads it: a link by its target, without the `\\?\` prefix `read_link` gives.
+impl fmt::Display for EntryState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Link { target, .. } => write!(f, "→ {}", shown(target).display()),
+            Self::RealFile => f.write_str("real file"),
+            Self::RealDir => f.write_str("real folder"),
+            Self::Missing => f.write_str("missing"),
+        }
+    }
+}
+
+/// `path` without the `\\?\` prefix `read_link` gives, for showing (`\\?\UNC\` stays).
+pub(crate) fn shown(path: &Path) -> &Path {
+    let s = path.as_os_str().to_str().unwrap_or("");
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => Path::new(rest),
+        _ => path,
+    }
 }
 
 /// The state of `path`, without following it: a dangling link is still a link.
@@ -96,6 +118,24 @@ pub fn managed_names(project_root: &Path, install: &Path) -> Vec<String> {
     names.into_values().collect()
 }
 
+/// The project's top-level entries Apply never links (see [`is_linkable`]), sorted: a config
+/// that uses one through `@app.dir` works in the project but not from the install. Dot-names
+/// (tooling) are left out.
+pub fn unlinkable_entries(project_root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(project_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
+            (!name.starts_with('.') && !is_linkable(&name, dir)).then_some(name)
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
 /// The project Shell currently loads: the folder of the `config` override, else of the
 /// target of the install's `shell.nss` link. None when neither says.
 pub fn active_project(install: &Install) -> Option<PathBuf> {
@@ -121,6 +161,16 @@ fn project_of(link_dir: &Path, target: &Path) -> Option<PathBuf> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_prefixes_are_not_shown() {
+        assert_eq!(shown(Path::new(r"\\?\C:\p")), Path::new(r"C:\p"));
+        assert_eq!(shown(Path::new(r"C:\p")), Path::new(r"C:\p"));
+        assert_eq!(
+            shown(Path::new(r"\\?\UNC\srv\share")),
+            Path::new(r"\\?\UNC\srv\share")
+        );
+    }
 
     #[test]
     fn relative_link_targets_resolve_against_the_install() {

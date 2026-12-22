@@ -1,27 +1,32 @@
 //! Switch back: the link history of this install, newest first, each with the project it
-//! pointed at and how it differs from the links now. "Restore" opens the Apply dialog for it.
+//! pointed at and what restoring it would change. "Restore" opens the Apply dialog for it.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use eframe::egui;
 
 use crate::app::App;
 use crate::install::history::{self, LinkSet};
-use crate::install::{EntryState, entry_state, is_protected};
+use crate::install::plan::is_timestamp;
+use crate::install::state::shown;
+use crate::install::{Action, build_restore_plan};
 use crate::projects::same_folder;
-use crate::ui::apply;
+use crate::ui::{apply, dialog};
 
 /// The history as the dialog lists it.
 pub(crate) struct SwitchBack {
-    /// This install's sets, newest first, with each one's description.
-    rows: Vec<(LinkSet, Summary)>,
+    /// This install's sets, newest first, with each one's description; or why the history can't
+    /// be read.
+    rows: Result<Vec<(LinkSet, Summary)>, String>,
 }
 
 struct Summary {
     time: String,
     project: String,
     diff: String,
+    /// Restoring it would change nothing.
+    same: bool,
 }
 
 /// Whether Switch back can open: the install the helper applies to (see
@@ -30,7 +35,7 @@ pub(crate) fn can_open(app: &App) -> bool {
     app.install_is_detected() && app.data_dir.is_some() && app.dialogs.apply.is_none()
 }
 
-/// Opens the list, reading the history and the install's links now.
+/// Opens the list, reading the history and the install's entries now.
 pub(crate) fn open(app: &mut App) {
     if !can_open(app) {
         return;
@@ -38,23 +43,46 @@ pub(crate) fn open(app: &mut App) {
     let (Some(install), Some(data_dir)) = (app.install.as_ref(), app.data_dir.as_ref()) else {
         return;
     };
-    let now = links_now(&install.dir);
-    let rows = history::load(data_dir)
-        .into_iter()
-        .rev()
-        .filter(|set| same_folder(&set.install_dir, &install.dir))
-        .map(|set| {
-            let summary = Summary {
-                time: time_text(&set.time),
-                project: match project_of(&install.dir, &set) {
-                    Some(dir) => format!("Links into {}", shown(&dir).display()),
-                    None => "No links".into(),
-                },
-                diff: diff_text(&install.dir, &set, &now),
-            };
-            (set, summary)
-        })
-        .collect();
+    let summary = |set: &LinkSet| {
+        let plan = build_restore_plan(install, set, SystemTime::now(), data_dir);
+        let diff = match &plan {
+            Ok(plan) if !plan.changes_anything() => "Same as now".into(),
+            Ok(plan) => {
+                let differ: Vec<&str> = plan
+                    .steps
+                    .iter()
+                    .filter(|s| s.action != Action::Keep)
+                    .map(|s| s.name.as_str())
+                    .collect();
+                format!("Differs from now: {}", differ.join(", "))
+            }
+            Err(e) => format!("Can't be restored: {e}"),
+        };
+        Summary {
+            time: time_text(&set.time),
+            project: match project_of(&install.dir, set) {
+                Some(dir) => format!("Links into {}", shown(&dir).display()),
+                None => "No links".into(),
+            },
+            diff,
+            same: plan.is_ok_and(|p| !p.changes_anything()),
+        }
+    };
+    let rows = match history::load(data_dir) {
+        Ok(sets) => Ok(sets
+            .into_iter()
+            .rev()
+            .filter(|set| same_folder(&set.install_dir, &install.dir))
+            .map(|set| {
+                let summary = summary(&set);
+                (set, summary)
+            })
+            .collect()),
+        Err(e) => Err(format!(
+            "The link history {} can't be read: {e}",
+            history::path(data_dir).display()
+        )),
+    };
     app.dialogs.switch_back = Some(SwitchBack { rows });
 }
 
@@ -65,19 +93,24 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let mut restore = None;
     let mut close = false;
     let modal = egui::Modal::new(egui::Id::unique("switch_back")).show(ctx, |ui| {
-        ui.set_max_width(760.0);
+        dialog::fit(ui, 760.0);
         ui.heading("Switch back");
-        if d.rows.is_empty() {
-            ui.label("No earlier links are recorded for this install.");
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("switch_back_list")
-            .max_height(420.0)
-            .show(ui, |ui| {
-                for (i, (_, s)) in d.rows.iter().enumerate() {
+        dialog::scroll(ui, |ui| match &d.rows {
+            Err(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                ui.label("The file is left as it is.");
+            }
+            Ok(rows) if rows.is_empty() => {
+                ui.label("No earlier links are recorded for this install.");
+            }
+            Ok(rows) => {
+                for (set, s) in rows {
                     ui.horizontal(|ui| {
-                        if ui.button("Restore").clicked() {
-                            restore = Some(i);
+                        if ui
+                            .add_enabled(!s.same, egui::Button::new("Restore"))
+                            .clicked()
+                        {
+                            restore = Some(set.clone());
                         }
                         ui.vertical(|ui| {
                             ui.strong(&s.time);
@@ -87,13 +120,15 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     });
                     ui.separator();
                 }
-            });
-        if ui.button("Close").clicked() {
-            close = true;
-        }
+            }
+        });
+        dialog::footer(ui, |ui| {
+            let button = ui.button("Close");
+            dialog::focus_safe(ui, &button);
+            close = button.clicked();
+        });
     });
-    if let Some(i) = restore {
-        let set = d.rows[i].0.clone();
+    if let Some(set) = restore {
         apply::open_restore(app, set);
         return;
     }
@@ -103,54 +138,56 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     app.dialogs.switch_back = Some(d);
 }
 
-/// `20261209-143005` as `2026-12-09 14:30:05 UTC`; anything else as it is.
+/// A history time, `20261209-143005` in UTC, as local time: `2026-12-09 15:30:05`; anything
+/// else as it is.
 pub(crate) fn time_text(stamp: &str) -> String {
-    let b = stamp.as_bytes();
-    if b.len() != 15
-        || b[8] != b'-'
-        || !stamp
-            .chars()
-            .enumerate()
-            .all(|(i, c)| i == 8 || c.is_ascii_digit())
-    {
+    if !is_timestamp(stamp) {
         return stamp.to_string();
     }
-    format!(
-        "{}-{}-{} {}:{}:{} UTC",
-        &stamp[0..4],
-        &stamp[4..6],
-        &stamp[6..8],
-        &stamp[9..11],
-        &stamp[11..13],
-        &stamp[13..15]
-    )
-}
-
-/// `path` without the `\\?\` prefix `read_link` gives, for showing (`\\?\UNC\` stays).
-pub(crate) fn shown(path: &Path) -> &Path {
-    let s = path.as_os_str().to_str().unwrap_or("");
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC") => Path::new(rest),
-        _ => path,
+    let n = |r: std::ops::Range<usize>| stamp[r].parse::<u16>().unwrap_or(0);
+    let utc = [n(0..4), n(4..6), n(6..8), n(9..11), n(11..13), n(13..15)];
+    match to_local(utc) {
+        Some([y, mo, d, h, mi, s]) => format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"),
+        None => {
+            let [y, mo, d, h, mi, s] = utc;
+            format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} UTC")
+        }
     }
 }
 
-/// The install's links now, by lower-cased name: (name, target).
-fn links_now(inst: &Path) -> BTreeMap<String, PathBuf> {
-    std::fs::read_dir(inst)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            match entry_state(&e.path()) {
-                EntryState::Link { target, .. } if !is_protected(&name) => {
-                    Some((name.to_lowercase(), inst.join(target)))
-                }
-                _ => None,
-            }
-        })
-        .collect()
+/// Year, month, day, hour, minute and second in UTC, in the machine's time zone, with the
+/// daylight saving time of that date.
+#[cfg(windows)]
+fn to_local([y, mo, d, h, mi, s]: [u16; 6]) -> Option<[u16; 6]> {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    // Declared here: windows-sys has it behind a feature nothing else needs.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SystemTimeToTzSpecificLocalTime(
+            zone: *const std::ffi::c_void,
+            utc: *const SYSTEMTIME,
+            local: *mut SYSTEMTIME,
+        ) -> i32;
+    }
+    // SAFETY: SYSTEMTIME is plain data.
+    let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = unsafe { std::mem::zeroed() };
+    (utc.wYear, utc.wMonth, utc.wDay) = (y, mo, d);
+    (utc.wHour, utc.wMinute, utc.wSecond) = (h, mi, s);
+    // SAFETY: both outlive the call; a null zone means the machine's.
+    let ok = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } != 0;
+    ok.then_some([
+        local.wYear,
+        local.wMonth,
+        local.wDay,
+        local.wHour,
+        local.wMinute,
+        local.wSecond,
+    ])
+}
+
+#[cfg(not(windows))]
+fn to_local(_: [u16; 6]) -> Option<[u16; 6]> {
+    None
 }
 
 /// The project a set pointed at: the folder of its `shell.nss` target, else of its first link.
@@ -164,50 +201,22 @@ fn project_of(inst: &Path, set: &LinkSet) -> Option<PathBuf> {
     inst.join(target).parent().map(Path::to_path_buf)
 }
 
-/// "Same links as now", or the entries whose link differs.
-fn diff_text(inst: &Path, set: &LinkSet, now: &BTreeMap<String, PathBuf>) -> String {
-    let then: BTreeMap<String, Option<PathBuf>> = set
-        .links
-        .iter()
-        .map(|(n, t)| (n.to_lowercase(), t.as_ref().map(|t| inst.join(t))))
-        .collect();
-    let key = |p: &Path| shown(p).to_string_lossy().to_lowercase();
-    let mut names: Vec<&str> = then.keys().chain(now.keys()).map(String::as_str).collect();
-    names.sort_unstable();
-    names.dedup();
-    let differ: Vec<&str> = names
-        .into_iter()
-        .filter(|n| {
-            let a = then.get(*n).cloned().flatten();
-            let b = now.get(*n).cloned();
-            a.as_deref().map(key) != b.as_deref().map(key)
-        })
-        .collect();
-    if differ.is_empty() {
-        "Same links as now".into()
-    } else {
-        format!("Differs from now: {}", differ.join(", "))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn times_read_as_utc() {
-        assert_eq!(time_text("20261209-143005"), "2026-12-09 14:30:05 UTC");
+    fn times_read_as_local() {
         assert_eq!(time_text("garbage"), "garbage");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn verbatim_prefixes_are_not_shown() {
-        assert_eq!(shown(Path::new(r"\\?\C:\p")), Path::new(r"C:\p"));
-        assert_eq!(shown(Path::new(r"C:\p")), Path::new(r"C:\p"));
-        assert_eq!(
-            shown(Path::new(r"\\?\UNC\srv\share")),
-            Path::new(r"\\?\UNC\srv\share")
+        // No date is out of range for a stamp nobody made.
+        assert_eq!(time_text("20269999-999999"), "2026-99-99 99:99:99 UTC");
+        let shown = time_text("20261209-143005");
+        // The zone is the machine's: whole minutes from UTC, so the seconds stay.
+        assert!(
+            shown.starts_with("2026-12-") && shown.ends_with(":05"),
+            "{shown}"
         );
+        #[cfg(windows)]
+        assert!(!shown.ends_with("UTC"));
     }
 }

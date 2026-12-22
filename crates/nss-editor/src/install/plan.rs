@@ -21,6 +21,23 @@ pub struct RelinkPlan {
 }
 
 impl RelinkPlan {
+    /// Whether running it would change anything.
+    pub fn changes_anything(&self) -> bool {
+        self.steps.iter().any(|s| s.action != Action::Keep)
+    }
+
+    /// Where `step` moves a real entry back from, when it does: `<backups>\<backup>\<name>`,
+    /// `<backups>` being the folder that holds `backup_dir`. The plan names only the folder in
+    /// it, so it can't point the helper anywhere else.
+    pub fn put_back_from(&self, step: &Step) -> Option<PathBuf> {
+        match &step.action {
+            Action::PutBack { backup, .. } => {
+                Some(self.backup_dir.parent()?.join(backup).join(&step.name))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether any real install entry moves to the backup folder.
     pub fn moves_real_entries(&self) -> bool {
         self.steps.iter().any(|s| {
@@ -59,6 +76,12 @@ pub enum Action {
     },
     /// Remove the entry, which must be a link.
     Unlink,
+    /// Move the real entry (a folder when `dir`) an earlier run moved to the backup folder
+    /// named `backup` back into the install, replacing a link or nothing: never a real entry.
+    PutBack {
+        backup: String,
+        dir: bool,
+    },
     Keep,
 }
 
@@ -76,6 +99,8 @@ pub enum PlanError {
     NotALink(String),
     /// A link Apply never makes: a file that is no `.nss`, or a `.local` folder.
     NotLinkable(String),
+    /// A real entry that can't be moved back from its backup: (name, why).
+    PutBack(String, String),
 }
 
 impl fmt::Display for PlanError {
@@ -90,11 +115,28 @@ impl fmt::Display for PlanError {
             Self::BackupDir(why) => write!(f, "backup folder: {why}"),
             Self::NotALink(n) => write!(f, "{n} can only be removed when it is a link"),
             Self::NotLinkable(n) => write!(f, "{n} is never made a link"),
+            Self::PutBack(n, why) => write!(f, "{n} can't be moved back: {why}"),
         }
     }
 }
 
 impl std::error::Error for PlanError {}
+
+/// As the user reads it (see [`EntryState`]'s).
+impl fmt::Display for Expect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = match self {
+            Self::Link(target) => EntryState::Link {
+                target: target.clone(),
+                dir: false,
+            },
+            Self::RealFile => EntryState::RealFile,
+            Self::RealDir => EntryState::RealDir,
+            Self::Missing => EntryState::Missing,
+        };
+        state.fmt(f)
+    }
+}
 
 impl Expect {
     pub fn of(state: &EntryState) -> Self {
@@ -112,7 +154,8 @@ impl Expect {
 }
 
 /// The plan that makes `project_root` the live config: each managed name the project has
-/// becomes a link into it, each name in `remove` (links only) is removed, the rest is kept.
+/// becomes a link into it (one that already is, is kept), each name in `remove` (links only)
+/// is removed, the rest is kept.
 /// Real entries go to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC).
 pub fn build_plan(
     install: &Install,
@@ -142,6 +185,9 @@ pub fn build_plan(
         // A project entry Apply may not link (a folder or other file of that name) is kept.
         let action = match action {
             Action::Link { dir, .. } if !is_linkable(name, dir) => Action::Keep,
+            Action::Link { target, dir } if links_to(&install.dir, &state, &target, dir) => {
+                Action::Keep
+            }
             action => action,
         };
         steps.push(Step {
@@ -167,11 +213,35 @@ pub fn build_plan(
     Ok(plan)
 }
 
-/// The plan that puts back the links of `set`, a history entry of this install: each recorded
-/// target becomes a link to it again (an entry already linking there is kept), and each entry that was no link then (or that the set
-/// doesn't name) loses its link now; other entries are kept. Real entries a link replaces go
-/// to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as with [`build_plan`]. Real files an earlier
-/// Apply moved to a backup are not brought back.
+/// Whether an install entry in `state` is a link (of the kind `dir`) to `target`, the folders
+/// compared after resolving both: a relative target or another spelling still counts. The last
+/// name is not resolved, so a link to what `target` itself links to doesn't.
+fn links_to(install_dir: &Path, state: &EntryState, target: &Path, dir: bool) -> bool {
+    let EntryState::Link { target: t, dir: d } = state else {
+        return false;
+    };
+    let now = install_dir.join(t);
+    let same_name = match (now.file_name(), target.file_name()) {
+        (Some(a), Some(b)) => {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    };
+    *d == dir
+        && same_name
+        && now
+            .parent()
+            .zip(target.parent())
+            .is_some_and(|(a, b)| same_dir(a, b))
+}
+
+/// The plan that puts back what `set`, a history entry of this install, recorded: each recorded
+/// target becomes a link to it again (an entry already linking there is kept); each entry that
+/// was real then, and isn't now, is moved back from the backup that holds it (see
+/// [`LinkSet::backup_of`]); and each other entry that was no link then (or that the set doesn't
+/// name) loses its link now. Other entries are kept, so a real entry is never replaced by an
+/// older one. Real entries a link replaces go to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as
+/// with [`build_plan`].
 pub fn build_restore_plan(
     install: &Install,
     set: &LinkSet,
@@ -218,8 +288,10 @@ pub fn build_restore_plan(
                 Action::Keep
             }
             Some(recorded) => {
-                // A relative target was stored relative to the install folder.
+                // A relative target was stored relative to the install folder. Made absolute
+                // without its `..`, so one that leads out of the install isn't taken for inside.
                 let target = install.dir.join(recorded);
+                let target = std::path::absolute(&target).unwrap_or(target);
                 let dir = match entry_state(&target) {
                     EntryState::Missing => {
                         return Err(PlanError::Target(
@@ -231,10 +303,18 @@ pub fn build_restore_plan(
                     EntryState::RealFile => false,
                     EntryState::Link { dir, .. } => dir,
                 };
-                Action::Link { target, dir }
+                if links_to(&install.dir, &state, &target, dir) {
+                    Action::Keep
+                } else {
+                    Action::Link { target, dir }
+                }
             }
-            None if matches!(state, EntryState::Link { .. }) => Action::Unlink,
-            None => Action::Keep,
+            None if matches!(state, EntryState::RealFile | EntryState::RealDir) => Action::Keep,
+            None => match set.backup_of(name, data_dir) {
+                Some((backup, dir)) if is_linkable(name, dir) => Action::PutBack { backup, dir },
+                _ if matches!(state, EntryState::Link { .. }) => Action::Unlink,
+                _ => Action::Keep,
+            },
         };
         steps.push(Step {
             name: name.to_string(),
@@ -271,6 +351,18 @@ pub fn timestamp(now: SystemTime) -> String {
         rest / 60 % 60,
         rest % 60
     )
+}
+
+/// Whether `s` has the shape [`timestamp`] gives.
+pub(crate) fn is_timestamp(s: &str) -> bool {
+    s.len() == 15
+        && s.bytes().enumerate().all(|(i, b)| {
+            if i == 8 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
 }
 
 /// Days since 1970-01-01 to a (year, month, day), after Howard Hinnant's `civil_from_days`.
@@ -317,6 +409,17 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
         if !opens_itself(inst, &on_disk, name) {
             return Err(PlanError::BadName(name.clone()));
         }
+        if let Some(from) = plan.put_back_from(step) {
+            check_put_back(step, &entry_state(&from), &from)
+                .map_err(|why| PlanError::PutBack(name.clone(), why))?;
+            let real = resolve(parent_or_self(&from));
+            if is_within(&real, &real_inst) || volume(&real) != volume(&real_inst) {
+                return Err(PlanError::PutBack(
+                    name.clone(),
+                    "its backup must be outside the install, on the same drive".into(),
+                ));
+            }
+        }
         let Action::Link { target, dir } = &step.action else {
             continue;
         };
@@ -351,6 +454,20 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
         ));
     }
     Ok(())
+}
+
+/// Whether `state`, what is at `from`, is the real entry `step` moves back: of the kind the plan
+/// says, and never a link.
+pub(super) fn check_put_back(step: &Step, state: &EntryState, from: &Path) -> Result<(), String> {
+    match (&step.action, state) {
+        (Action::PutBack { dir: true, .. }, EntryState::RealDir)
+        | (Action::PutBack { dir: false, .. }, EntryState::RealFile) => Ok(()),
+        _ => Err(format!("the backup {} is {state}", from.display())),
+    }
+}
+
+fn parent_or_self(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
 }
 
 /// The volume a path is on, as a comparable key: the drive letter, or the UNC server and
@@ -413,6 +530,20 @@ pub(crate) fn validate_shape(plan: &RelinkPlan) -> Result<(), PlanError> {
             }
             Action::Unlink if !matches!(step.expect, Expect::Link(_)) => {
                 return Err(PlanError::NotALink(name.clone()));
+            }
+            Action::PutBack { backup, dir } => {
+                let why = if !is_linkable(name, *dir) {
+                    "Apply never moves an entry of that name"
+                } else if !is_plain_name(backup) {
+                    "its backup is not a plain folder name"
+                } else if !matches!(step.expect, Expect::Link(_) | Expect::Missing) {
+                    "a real entry is in its place"
+                } else if plan.backup_dir.parent().is_none() {
+                    "there is no backups folder"
+                } else {
+                    continue;
+                };
+                return Err(PlanError::PutBack(name.clone(), why.into()));
             }
             _ => {}
         }

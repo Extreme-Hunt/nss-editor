@@ -8,6 +8,7 @@ use eframe::egui;
 
 use crate::app::App;
 use crate::install::FoundBy;
+use crate::ui::dialog;
 
 #[derive(Default)]
 pub(crate) struct InstallFolder {
@@ -31,33 +32,34 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     };
     let mut act = None;
     let modal = egui::Modal::new(egui::Id::unique("install_folder")).show(ctx, |ui| {
-        ui.set_max_width(620.0);
+        dialog::fit(ui, 620.0);
         ui.heading("Install folder");
-        match &app.install {
-            Some(install) => {
-                ui.label(install.dir.display().to_string());
-                ui.label(match install.found_by {
-                    FoundBy::Registry => "Found in the registry",
-                    FoundBy::Default => "Found in the default folder",
-                    FoundBy::Manual => "Set by you",
-                });
-                if !app.install_is_detected() {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        "Apply and Switch back work only with the install found in the registry \
-                         or the default folder",
-                    );
+        dialog::scroll(ui, |ui| {
+            match &app.install {
+                Some(install) => {
+                    ui.label(install.dir.display().to_string());
+                    ui.label(match install.found_by {
+                        FoundBy::Registry => "Found in the registry",
+                        FoundBy::Default => "Found in the default folder",
+                        FoundBy::Manual => "Set by you",
+                    });
+                    if !app.install_is_detected() {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "Apply and Switch back work only with the install registered for all \
+                         users, or in the default folder",
+                        );
+                    }
+                }
+                None => {
+                    ui.label("No Shell install was found");
                 }
             }
-            None => {
-                ui.label("No Shell install was found");
+            if let Some(e) = &d.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
-        }
-        if let Some(e) = &d.error {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
+        });
+        dialog::footer(ui, |ui| {
             if ui.button("Choose folder…").clicked() {
                 act = Some(Act::Choose);
             }
@@ -68,7 +70,9 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
             {
                 act = Some(Act::Reset);
             }
-            if ui.button("Close").clicked() {
+            let close = ui.button("Close");
+            dialog::focus_safe(ui, &close);
+            if close.clicked() {
                 act = Some(Act::Close);
             }
         });

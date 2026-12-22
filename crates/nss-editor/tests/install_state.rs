@@ -1,10 +1,10 @@
 mod common;
 
-use common::{can_symlink, make_link};
+use common::{make_link, require_symlinks};
 use nss_editor::config::Settings;
 use nss_editor::install::{
     EntryState, FakeReg, FoundBy, Install, RegRoot, active_project, detect, detect_for_helper_in,
-    detect_in, entry_state, managed_names,
+    detect_in, entry_state, managed_names, unlinkable_entries,
 };
 use std::path::{Path, PathBuf};
 
@@ -203,11 +203,15 @@ fn entry_states() {
     assert_eq!(entry_state(&td.path().join("f.nss")), EntryState::RealFile);
     assert_eq!(entry_state(&td.path().join("d")), EntryState::RealDir);
     assert_eq!(entry_state(&td.path().join("nope")), EntryState::Missing);
+}
 
-    if !can_symlink(td.path()) {
-        println!("skipped: no symlink privilege");
-        return;
-    }
+#[test]
+#[ignore = "needs the symlink privilege (Developer Mode)"]
+fn entry_states_of_symlinks() {
+    let td = tempfile::tempdir().unwrap();
+    require_symlinks(td.path());
+    std::fs::write(td.path().join("f.nss"), "x").unwrap();
+    std::fs::create_dir(td.path().join("d")).unwrap();
     let target = td.path().join("d");
     make_link(&target, &td.path().join("dl"), true);
     make_link(&td.path().join("f.nss"), &td.path().join("fl"), false);
@@ -260,11 +264,29 @@ fn managed_names_union() {
         names,
         ["extra.nss", "imports", "scripts", "shell.nss", "themes"]
     );
+    // What Apply leaves out, without the dot-names.
+    assert_eq!(
+        unlinkable_entries(&project),
+        [
+            "LICENSE",
+            "README.md",
+            "shell.dll",
+            "shell.exe.local",
+            "shell.exe.manifest",
+            "tool.exe"
+        ]
+    );
+}
 
-    if !can_symlink(td.path()) {
-        println!("skipped: no symlink privilege");
-        return;
-    }
+#[test]
+#[ignore = "needs the symlink privilege (Developer Mode)"]
+fn managed_names_lists_install_symlinks() {
+    let td = tempfile::tempdir().unwrap();
+    require_symlinks(td.path());
+    let project = td.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("extra.nss"), "x").unwrap();
+    let inst = install_dir(td.path(), "inst", true);
     make_link(&td.path().join("gone"), &inst.join("old"), false);
     let names = managed_names(&project, &inst);
     assert_eq!(
@@ -281,24 +303,33 @@ fn managed_names_union() {
 }
 
 #[test]
-fn active_project_follows_shell_nss_link() {
+fn no_active_project_without_a_shell_nss_link() {
     let td = tempfile::tempdir().unwrap();
     let inst = install_dir(td.path(), "inst", true);
-    let make = |config_override| Install {
+    let install = Install {
+        dir: inst,
+        found_by: FoundBy::Manual,
+        config_override: None,
+    };
+    assert_eq!(active_project(&install), None);
+}
+
+#[test]
+#[ignore = "needs the symlink privilege (Developer Mode)"]
+fn active_project_follows_a_shell_nss_symlink() {
+    let td = tempfile::tempdir().unwrap();
+    require_symlinks(td.path());
+    let inst = install_dir(td.path(), "inst", true);
+    let install = Install {
         dir: inst.clone(),
         found_by: FoundBy::Manual,
-        config_override,
+        config_override: None,
     };
-    assert_eq!(active_project(&make(None)), None);
-    if !can_symlink(td.path()) {
-        println!("skipped: no symlink privilege");
-        return;
-    }
     let project = td.path().join("project");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("shell.nss"), "x").unwrap();
     make_link(&project.join("shell.nss"), &inst.join("shell.nss"), false);
-    assert_eq!(active_project(&make(None)), Some(project));
+    assert_eq!(active_project(&install), Some(project));
 }
 
 /// Directory junctions need no privilege, so these run everywhere on Windows.

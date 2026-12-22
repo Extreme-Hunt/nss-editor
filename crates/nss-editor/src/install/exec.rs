@@ -2,11 +2,12 @@
 //! change is recorded, and a failure undoes the recorded changes in reverse.
 //!
 //! Only links are ever removed. Real entries are moved to the backup by a rename on the same
-//! volume (never copied, never deleted), and moved back by a rename on rollback; a link is
-//! never moved, followed or removed through. Nothing in the backup folder is ever deleted.
+//! volume (never copied, never deleted), and moved back by a rename on rollback or by a step
+//! that puts them back; a link is never moved, followed or removed through, and nothing is
+//! ever moved onto an existing entry. Nothing in the backup folder is ever deleted.
 
 use super::EntryState;
-use super::plan::{Action, RelinkPlan, Step, validate_shape};
+use super::plan::{Action, RelinkPlan, Step, check_put_back, validate_shape};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -52,14 +53,18 @@ impl ExecReport {
     /// One line for the user.
     pub fn summary(&self) -> String {
         let Some((name, why)) = &self.failed else {
-            return format!("applied: {} entries changed", self.done.len());
+            let n = self.done.len();
+            return format!(
+                "applied: {n} {} changed",
+                if n == 1 { "entry" } else { "entries" }
+            );
         };
         let after = if self.rolled_back {
             "rolled back, the install is as it was".to_string()
         } else if !self.rollback_errors.is_empty() {
             format!("rollback incomplete: {}", self.rollback_errors.join("; "))
         } else {
-            "nothing was changed".to_string()
+            "the install was not changed".to_string()
         };
         format!("{name} failed: {why}; {after}")
     }
@@ -69,7 +74,7 @@ impl ExecReport {
 enum Undo {
     /// A link was made at `link`: remove it (as a link).
     Created { link: PathBuf, dir: bool },
-    /// A real entry was moved from `from` to the backup `to`: move it back.
+    /// A real entry was moved from `from` to `to` (into the backup, or out of it): move it back.
     Moved { from: PathBuf, to: PathBuf },
     /// The old link at `link` was removed: make it again.
     Unlinked {
@@ -80,13 +85,15 @@ enum Undo {
 }
 
 /// Runs `plan`. Refuses it, changing nothing, when its shape is bad or any entry is no
-/// longer what the plan expects. On a failure, undoes every change already made, in reverse.
+/// longer what the plan expects (or a backup to move back is not there). On a failure, undoes every change already made, in reverse.
 pub fn execute(plan: &RelinkPlan, ops: &dyn LinkOps) -> ExecReport {
     if let Err(e) = validate_shape(plan) {
         return ExecReport::refused("plan", e.to_string());
     }
     for step in &plan.steps {
-        if let Err(why) = check_expect(plan, step, ops) {
+        if let Err(why) =
+            check_expect(plan, step, ops).and_then(|_| put_back_source(plan, step, ops))
+        {
             return ExecReport::refused(&step.name, why);
         }
     }
@@ -114,10 +121,29 @@ fn check_expect(plan: &RelinkPlan, step: &Step, ops: &dyn LinkOps) -> Result<Ent
         Ok(state)
     } else {
         Err(format!(
-            "changed since the plan was made: expected {:?}, found {:?}",
-            step.expect, state
+            "it changed since the plan was made: expected \"{}\", found \"{state}\"",
+            step.expect
         ))
     }
+}
+
+/// The real entry `step` moves back, checked: it is there, of the planned kind, and neither it
+/// nor the (user-writable) backup folder holding it is a link. None for the other actions.
+fn put_back_source(
+    plan: &RelinkPlan,
+    step: &Step,
+    ops: &dyn LinkOps,
+) -> Result<Option<PathBuf>, String> {
+    let Some(from) = plan.put_back_from(step) else {
+        return Ok(None);
+    };
+    if let Some(folder) = from.parent()
+        && matches!(ops.state(folder), EntryState::Link { .. })
+    {
+        return Err(format!("the backup folder {} is a link", folder.display()));
+    }
+    check_put_back(step, &ops.state(&from), &from)?;
+    Ok(Some(from))
 }
 
 fn run_step(
@@ -165,6 +191,21 @@ fn run_step(
                 link: path,
                 dir: *dir,
             });
+        }
+        Action::PutBack { .. } => {
+            let from = put_back_source(plan, step, ops)?.ok_or("there is no backups folder")?;
+            if let EntryState::Link { target, dir } = state {
+                ops.unlink(&path, dir)
+                    .map_err(|e| fail("could not remove the link", e))?;
+                undo.push(Undo::Unlinked {
+                    link: path.clone(),
+                    target,
+                    dir,
+                });
+            }
+            ops.move_to(&from, &path)
+                .map_err(|e| fail("could not move it back from the backup", e))?;
+            undo.push(Undo::Moved { from, to: path });
         }
         Action::Unlink => {
             let EntryState::Link { target, dir } = state else {
