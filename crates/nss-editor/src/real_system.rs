@@ -1,10 +1,11 @@
 //! The real machine behind the evaluator's `System` trait. Every call is read-only, and every
-//! buffer the OS hands back is freed. Network and device paths ([`is_network_path`]) are never
-//! queried, and path checks use `GetFileAttributesW`, which opens no handle (opening
+//! buffer the OS hands back is freed. Network and device paths, mapped drives included, are never
+//! queried ([`safe_to_read`]), and path checks use `GetFileAttributesW`, which opens no handle (opening
 //! `\\.\pipe\x` would connect to the pipe).
 
 use nss_eval::{System, Value, is_network_path};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
@@ -17,15 +18,17 @@ use windows_sys::Win32::Storage::Packaging::Appx::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    HKEY_USERS, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ,
+    REG_DWORD, REG_QWORD, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
 };
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
     FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData,
     FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_RoamingAppData, FOLDERID_SendTo,
     FOLDERID_StartMenu, FOLDERID_System, FOLDERID_SystemX86, FOLDERID_Templates,
-    FOLDERID_UserProfiles, FOLDERID_Videos, FOLDERID_Windows, SHGetKnownFolderPath,
+    FOLDERID_UserProfiles, FOLDERID_Videos, FOLDERID_Windows, KF_FLAG_DONT_VERIFY,
+    SHGetKnownFolderPath,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
 use windows_sys::core::GUID;
@@ -78,15 +81,34 @@ fn known_folder_id(name: &str) -> Option<&'static GUID> {
     })
 }
 
-fn hive(name: &str) -> Option<HKEY> {
-    Some(match name.to_ascii_uppercase().as_str() {
-        "HKLM" | "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
-        "HKCU" | "HKEY_CURRENT_USER" => HKEY_CURRENT_USER,
-        "HKCR" | "HKEY_CLASSES_ROOT" => HKEY_CLASSES_ROOT,
-        "HKU" | "HKEY_USERS" => HKEY_USERS,
-        "HKCC" | "HKEY_CURRENT_CONFIG" => HKEY_CURRENT_CONFIG,
-        _ => return None,
-    })
+/// The hive and subkey `key` names, read as Shell does: `HKCU\X`, `HKCU:\X`, long hive names, and
+/// HKCU when no hive is given. `None` without a subkey.
+fn reg_key(key: &str) -> Option<(HKEY, Vec<u16>)> {
+    const HIVES: [(&str, HKEY); 8] = [
+        ("HKCR", HKEY_CLASSES_ROOT),
+        ("HKEY_CLASSES_ROOT", HKEY_CLASSES_ROOT),
+        ("HKCU", HKEY_CURRENT_USER),
+        ("HKEY_CURRENT_USER", HKEY_CURRENT_USER),
+        ("HKLM", HKEY_LOCAL_MACHINE),
+        ("HKEY_LOCAL_MACHINE", HKEY_LOCAL_MACHINE),
+        ("HKU", HKEY_USERS),
+        ("HKEY_USERS", HKEY_USERS),
+    ];
+    let key = key.trim().trim_matches('\\');
+    let (hive, sub) = HIVES
+        .iter()
+        .find(|(name, _)| {
+            key.get(..name.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(name))
+        })
+        .map_or((HKEY_CURRENT_USER, key), |(name, hive)| {
+            (*hive, key[name.len()..].trim())
+        });
+    let sub = sub.strip_prefix(':').unwrap_or(sub).trim_matches('\\');
+    if sub.is_empty() {
+        return None;
+    }
+    Some((hive, wide(sub)?))
 }
 
 /// A folder under `root` named after the package `name`, case-insensitively; unreadable is fine.
@@ -195,7 +217,7 @@ impl System for RealSystem {
     }
 
     fn attributes(&self, p: &str) -> Option<u32> {
-        if p.is_empty() || is_network_path(p) {
+        if !safe_to_read(p) {
             return None;
         }
         let w = wide(p)?;
@@ -234,17 +256,55 @@ impl System for RealSystem {
         find_package_dir(&format!(r"{local}\Packages"), name).map(|p| p.display().to_string())
     }
 
+    fn is_remote(&self, p: &str) -> bool {
+        place_of(p, drive_type) == Place::Remote
+    }
+
+    fn reg_exists(&self, key: &str, value: Option<&str>) -> bool {
+        let Some((hive, sub)) = reg_key(key) else {
+            return false;
+        };
+        let name = match value.map(wide) {
+            Some(None) => return false,
+            Some(name) => name,
+            None => None,
+        };
+        let mut handle: HKEY = null_mut();
+        // SAFETY: `sub` is NUL-terminated and outlives the call; `handle` is a valid out pointer.
+        if unsafe { RegOpenKeyExW(hive, sub.as_ptr(), 0, KEY_READ, &mut handle) } != ERROR_SUCCESS {
+            return false;
+        }
+        let found = name.is_none_or(|n| {
+            // SAFETY: `handle` is open and `n` NUL-terminated; null out pointers only ask whether
+            // the value exists.
+            let status = unsafe {
+                RegQueryValueExW(
+                    handle,
+                    n.as_ptr(),
+                    null(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            status == ERROR_SUCCESS
+        });
+        // SAFETY: `handle` was opened above and is closed exactly once.
+        unsafe { RegCloseKey(handle) };
+        found
+    }
+
+    /// Texts and 32- and 64-bit numbers. Other types (binary, multi-string) give nothing, as
+    /// Shell's `reg.get` does.
     fn reg_get(&self, key: &str, value: &str) -> Option<Value> {
-        let (root, sub) = key.split_once('\\').unwrap_or((key, ""));
-        let hkey = hive(root)?;
-        let sub = wide(sub)?;
+        let (hkey, sub) = reg_key(key)?;
         let name = if value.is_empty() {
             None
         } else {
             Some(wide(value)?)
         };
         let name_ptr = name.as_ref().map_or(null(), |n| n.as_ptr());
-        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_DWORD;
+        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_RT_REG_DWORD | RRF_RT_REG_QWORD;
         let mut size: u32 = 0;
         // SAFETY: all pointers are valid for the call; a null data pointer only asks for the size.
         let mut status = unsafe {
@@ -263,7 +323,8 @@ impl System for RealSystem {
             if status != ERROR_SUCCESS && status != ERROR_MORE_DATA {
                 return None;
             }
-            let mut buf = vec![0u16; (size as usize).div_ceil(2) + 1];
+            // Room for a number at least, and a NUL.
+            let mut buf = vec![0u16; (size as usize).div_ceil(2).max(4) + 1];
             let mut cap = (buf.len() * 2) as u32;
             let mut kind: u32 = 0;
             // SAFETY: `buf` has `cap` writable bytes; the other pointers are valid for the call.
@@ -279,9 +340,14 @@ impl System for RealSystem {
                 )
             };
             if status == ERROR_SUCCESS {
-                return Some(if kind == 4 {
-                    // REG_DWORD
-                    Value::Number(f64::from(u32::from(buf[0]) | u32::from(buf[1]) << 16))
+                let number = |units: usize| {
+                    let bits = (0..units).fold(0u64, |n, i| n | u64::from(buf[i]) << (16 * i));
+                    Value::Number(bits as f64)
+                };
+                return Some(if kind == REG_DWORD {
+                    number(2)
+                } else if kind == REG_QWORD {
+                    number(4)
                 } else {
                     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
                     Value::Str(String::from_utf16_lossy(&buf[..end]))
@@ -308,6 +374,7 @@ impl System for RealSystem {
         std::env::var(name).ok()
     }
 
+    /// Only the path is asked for: checking that the folder is there could wait for a share.
     fn known_folder(&self, name: &str) -> Option<String> {
         if name == "temp" {
             return std::env::var("TEMP").ok();
@@ -316,7 +383,8 @@ impl System for RealSystem {
         let mut out: *mut u16 = null_mut();
         // SAFETY: `id` is a static GUID and `out` a valid out pointer; a null token means the
         // current user.
-        let hr = unsafe { SHGetKnownFolderPath(id, 0, null_mut(), &mut out) };
+        let hr =
+            unsafe { SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, null_mut(), &mut out) };
         let path = (hr >= 0 && !out.is_null()).then(|| {
             // SAFETY: on success the shell returned a NUL-terminated string.
             unsafe { from_wide_ptr(out) }
@@ -326,20 +394,14 @@ impl System for RealSystem {
         path
     }
 
-    /// Programs found are kept for the session; a miss is asked again next time, so a program
-    /// installed while the editor runs is found on the next build.
+    /// Programs found are kept for the session ([`FoundPrograms`]).
     fn which(&self, name: &str) -> Option<String> {
-        static FOUND: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-        let cache = FOUND.get_or_init(Default::default);
-        let key = name.to_lowercase();
-        if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
-            return Some(hit);
-        }
-        let found = self.find_program(name)?;
-        if let Ok(mut c) = cache.lock() {
-            c.insert(key, found.clone());
-        }
-        Some(found)
+        static FOUND: OnceLock<FoundPrograms> = OnceLock::new();
+        FOUND.get_or_init(Default::default).get(name, || {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            find_program(name, &path, &exts)
+        })
     }
 
     /// `SPI_GETDESKWALLPAPER` (a get: nothing is changed). An empty answer (a solid-colour
@@ -370,74 +432,119 @@ const DRIVE_UNKNOWN: u32 = 0;
 const DRIVE_NO_ROOT_DIR: u32 = 1;
 const DRIVE_REMOTE: u32 = 4;
 
-/// True when `path` starts with a drive letter whose drive is not a network share and exists:
-/// a disconnected mapped drive would stall every query for the SMB timeout.
-fn on_local_drive(path: &str) -> bool {
-    let b = path.as_bytes();
-    if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
-        return false;
-    }
-    let root = [u16::from(b[0]), u16::from(b':'), u16::from(b'\\'), 0];
-    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call; the call only
-    // reads it and looks up the drive's type.
-    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
-    !matches!(kind, DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR | DRIVE_REMOTE)
+/// Where a path leads, by its form and its drive's type alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Local,
+    /// There is no such drive, so nothing exists there.
+    NoDrive,
+    /// A share, a mapped drive or a device: a disconnected one would stall for the SMB timeout.
+    Remote,
 }
 
-impl RealSystem {
-    /// `path` when it names an existing file (not a folder) on a local drive.
-    fn local_file(&self, path: &str) -> Option<String> {
-        if !on_local_drive(path) {
-            return None;
-        }
-        self.attributes(path)
-            .is_some_and(|a| a & FILE_ATTRIBUTE_DIRECTORY == 0)
-            .then(|| path.to_string())
+/// The place of `path` (a relative one is taken from the current folder). `drive_type` gives the
+/// `GetDriveTypeW` answer for a drive letter; the disk and the network are not touched.
+pub fn place_of(path: &str, drive_type: impl Fn(u8) -> u32) -> Place {
+    if is_network_path(path) {
+        return Place::Remote;
     }
+    let Ok(full) = std::path::absolute(path) else {
+        return Place::NoDrive;
+    };
+    let full = full.to_string_lossy();
+    let local = full.strip_prefix(r"\\?\").unwrap_or(&full);
+    match local.as_bytes() {
+        [letter, b':', ..] if letter.is_ascii_alphabetic() => match drive_type(*letter) {
+            DRIVE_NO_ROOT_DIR => Place::NoDrive,
+            DRIVE_UNKNOWN | DRIVE_REMOTE => Place::Remote,
+            _ => Place::Local,
+        },
+        _ => Place::Remote,
+    }
+}
 
-    /// [`System::which`] without the cache: the `PATH` folders with the `PATHEXT` extensions
-    /// (or the name as given when it has an extension), then the `App Paths` keys (HKCU, HKLM).
-    /// Only a plain file name is looked up; network folders on `PATH` are skipped.
-    fn find_program(&self, name: &str) -> Option<String> {
-        if name.trim().is_empty() || name.contains(['\\', '/', ':', '\0']) {
-            return None;
+fn drive_type(letter: u8) -> u32 {
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call; the call only
+    // reads it and looks up the drive's type.
+    unsafe { GetDriveTypeW(root.as_ptr()) }
+}
+
+/// Whether the UI thread may open or query `path`: it is on a local drive that exists.
+pub fn safe_to_read(path: &str) -> bool {
+    place_of(path, drive_type) == Place::Local
+}
+
+/// `path` when it is absolute and names an existing file (not a folder) on a local drive.
+fn local_file(path: &str) -> Option<String> {
+    let absolute = path.as_bytes().get(1) == Some(&b':');
+    (absolute
+        && RealSystem
+            .attributes(path)
+            .is_some_and(|a| a & FILE_ATTRIBUTE_DIRECTORY == 0))
+    .then(|| path.to_string())
+}
+
+/// The programs found so far, by lowercase name. A hit is used while its file is still there; a
+/// miss is asked again next time, so a program installed or removed while the editor runs is
+/// noticed on the next build.
+#[derive(Default)]
+pub struct FoundPrograms(Mutex<HashMap<String, String>>);
+
+impl FoundPrograms {
+    pub fn get(&self, name: &str, find: impl FnOnce() -> Option<String>) -> Option<String> {
+        let key = name.to_lowercase();
+        let known = self.0.lock().ok().and_then(|c| c.get(&key).cloned());
+        if let Some(hit) = known.and_then(|p| local_file(&p)) {
+            return Some(hit);
         }
-        let names: Vec<String> = if Path::new(name).extension().is_some() {
-            vec![name.to_string()]
-        } else {
-            let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-            exts.split(';')
-                .filter(|e| e.starts_with('.'))
-                .map(|e| format!("{name}{e}"))
-                .collect()
-        };
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        for dir in std::env::split_paths(&path) {
-            let dir = dir.to_string_lossy();
-            // Each folder's drive is checked before its files are (`local_file`).
-            if dir.is_empty() || is_network_path(&dir) || !on_local_drive(&dir) {
-                continue;
-            }
-            let dir = dir.trim_end_matches(['\\', '/']);
-            if let Some(hit) = names
-                .iter()
-                .find_map(|n| self.local_file(&format!(r"{dir}\{n}")))
-            {
-                return Some(hit);
-            }
+        let found = find()?;
+        if let Ok(mut c) = self.0.lock() {
+            c.insert(key, found.clone());
         }
-        let key_name = if Path::new(name).extension().is_some() {
-            name.to_string()
-        } else {
-            format!("{name}.exe")
-        };
-        ["HKCU", "HKLM"].iter().find_map(|hive| {
-            let key =
-                format!(r"{hive}\Software\Microsoft\Windows\CurrentVersion\App Paths\{key_name}");
-            let Some(Value::Str(target)) = self.reg_get(&key, "") else {
-                return None;
-            };
-            self.local_file(target.trim().trim_matches('"'))
-        })
+        Some(found)
     }
+}
+
+/// [`System::which`] without the cache: the folders of `path`, then the `App Paths` keys (HKCU,
+/// HKLM). A name is tried as given when it has an extension, then with each of `exts`
+/// (`python3.11` is `python3.11.exe`). Only a plain file name is looked up; network folders are
+/// skipped.
+pub fn find_program(name: &str, path: &OsStr, exts: &str) -> Option<String> {
+    if name.trim().is_empty() || name.contains(['\\', '/', ':', '\0']) {
+        return None;
+    }
+    let as_given = Path::new(name).extension().map(|_| name.to_string());
+    let with_ext = exts
+        .split(';')
+        .filter(|e| e.starts_with('.'))
+        .map(|e| format!("{name}{e}"));
+    let names: Vec<String> = as_given.clone().into_iter().chain(with_ext).collect();
+    for dir in std::env::split_paths(path) {
+        let dir = dir.to_string_lossy();
+        if !safe_to_read(&dir) {
+            continue;
+        }
+        let dir = dir.trim_end_matches(['\\', '/']);
+        if let Some(hit) = names
+            .iter()
+            .find_map(|n| local_file(&format!(r"{dir}\{n}")))
+        {
+            return Some(hit);
+        }
+    }
+    let keys: Vec<String> = as_given
+        .into_iter()
+        .chain([format!("{name}.exe")])
+        .collect();
+    ["HKCU", "HKLM"]
+        .iter()
+        .flat_map(|hive| keys.iter().map(move |k| (hive, k)))
+        .find_map(|(hive, k)| {
+            let key = format!(r"{hive}\Software\Microsoft\Windows\CurrentVersion\App Paths\{k}");
+            match RealSystem.reg_get(&key, "") {
+                Some(Value::Str(target)) => local_file(target.trim().trim_matches('"')),
+                _ => None,
+            }
+        })
 }

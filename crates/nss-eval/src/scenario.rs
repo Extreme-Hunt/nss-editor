@@ -93,6 +93,13 @@ impl Default for Keys {
     }
 }
 
+/// Where Shell installs unless told otherwise.
+pub const DEFAULT_INSTALL_DIR: &str = r"C:\Program Files\Nilesoft Shell";
+
+fn is_default_install(dir: &str) -> bool {
+    dir == DEFAULT_INSTALL_DIR
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Scenario {
@@ -106,7 +113,9 @@ pub struct Scenario {
     /// 22631 is Windows 11 23H2; `is11` means build >= 22000.
     pub windows_build: u32,
     pub process: String,
-    /// `app.dir`.
+    /// `app.dir`. [`DEFAULT_INSTALL_DIR`] means the scenario does not set one: the editor then
+    /// uses the detected install, and it is not saved.
+    #[serde(skip_serializing_if = "is_default_install")]
     pub install_dir: String,
 }
 
@@ -121,7 +130,7 @@ impl Default for Scenario {
             dark: false,
             windows_build: 22631,
             process: "explorer".into(),
-            install_dir: r"C:\Program Files\Nilesoft Shell".into(),
+            install_dir: DEFAULT_INSTALL_DIR.into(),
         }
     }
 }

@@ -17,7 +17,7 @@ pub(crate) fn interpolate(ev: &mut Evaluator, token_text: &str) -> Result<Value,
         match segment {
             InterpSegment::Text(r) => {
                 let text = token_text.get(r).unwrap_or_default();
-                expand_env(ev, &strip_comments(text), &mut out)?;
+                out.push_str(&expand_vars(ev, &strip_comments(text))?);
             }
             InterpSegment::At => out.push('@'),
             InterpSegment::Expr(r) => {
@@ -69,8 +69,11 @@ fn is_env_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '(' | ')' | '.' | '-')
 }
 
-/// Copies `text` to `out`, replacing each `%NAME%` the context can answer.
-fn expand_env(ev: &mut Evaluator, text: &str, out: &mut String) -> Result<(), EvalError> {
+/// `text` with each `%NAME%` replaced by what `lookup` gives for it; an unknown name and a lone
+/// `%` stay as written. A name is letters, digits and `_().-` (Shell's own rule), so `5% of 10%`
+/// holds none.
+pub fn expand_env(text: &str, mut lookup: impl FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('%') {
         out.push_str(&rest[..start]);
@@ -81,20 +84,40 @@ fn expand_env(ev: &mut Evaluator, text: &str, out: &mut String) -> Result<(), Ev
             rest = after;
             continue;
         }
-        let name = &after[..name_len];
-        let ctx = ev.context();
-        let path = ["sys".to_string(), "var".to_string(), name.to_lowercase()];
-        match ctx.member(ev, &path) {
-            Ok(Value::Null) | Err(EvalError::Undetermined(_)) => {
-                out.push('%');
-                out.push_str(name);
-                out.push('%');
-            }
-            Ok(v) => out.push_str(&v.to_text()),
-            Err(e) => return Err(e),
+        let end = start + name_len + 2;
+        match lookup(&after[..name_len]) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[start..end]),
         }
-        rest = &after[name_len + 1..];
+        rest = &rest[end..];
     }
     out.push_str(rest);
-    Ok(())
+    out
+}
+
+/// [`expand_env`] through the context's `sys.var.NAME`. Stops growing at the evaluation caps.
+fn expand_vars(ev: &mut Evaluator, text: &str) -> Result<String, EvalError> {
+    let ctx = ev.context();
+    let mut failed = None;
+    let out = expand_env(text, |name| {
+        if failed.is_some() {
+            return None;
+        }
+        let path = ["sys".to_string(), "var".to_string(), name.to_lowercase()];
+        match ctx.member(ev, &path) {
+            Ok(Value::Null) | Err(EvalError::Undetermined(_)) => None,
+            Ok(v) => match ev.charge(cost(&v)) {
+                Ok(()) => Some(v.to_text()),
+                Err(e) => {
+                    failed = Some(e);
+                    None
+                }
+            },
+            Err(e) => {
+                failed = Some(e);
+                None
+            }
+        }
+    });
+    failed.map_or(Ok(out), Err)
 }

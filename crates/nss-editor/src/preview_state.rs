@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenarios};
+use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenario};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
     PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme,
@@ -40,9 +40,11 @@ pub struct PreviewState {
     /// How many times the tree was built.
     rebuilds: u64,
     build_time: Duration,
-    /// The scenarios as loaded or last saved, without unsaved edits.
-    pristine: Vec<Scenario>,
-    /// Why `scenarios.toml` could not be loaded; while set, saving moves it aside first.
+    /// The folder of the detected Shell install, for scenarios that set none.
+    install_dir: Option<String>,
+    /// The scenario the tree was built for, with its install folder filled in.
+    built_scenario: Scenario,
+    /// Why `scenarios.toml`, or part of it, could not be loaded.
     load_error: Option<String>,
     /// The scenario changed since the last build.
     dirty: bool,
@@ -108,7 +110,8 @@ impl PreviewState {
             });
         }
         PreviewState {
-            pristine: scenarios.clone(),
+            install_dir: None,
+            built_scenario: Scenario::default(),
             scenarios,
             current: 0,
             tree: None,
@@ -211,8 +214,7 @@ impl PreviewState {
         let Self {
             tree,
             theme,
-            scenarios,
-            current,
+            built_scenario,
             provisional,
             cache,
             ..
@@ -221,7 +223,7 @@ impl PreviewState {
             (Some(tree), Some(theme)) => Some(BuildView {
                 tree,
                 theme,
-                scenario: &scenarios[(*current).min(scenarios.len().saturating_sub(1))],
+                scenario: built_scenario,
                 provisional: *provisional,
             }),
             _ => None,
@@ -291,6 +293,15 @@ impl PreviewState {
         }
     }
 
+    /// The detected install's folder, `app.dir` for scenarios that set none of their own.
+    pub fn set_install_dir(&mut self, dir: Option<&Path>) {
+        let dir = dir.map(|d| d.to_string_lossy().into_owned());
+        if self.install_dir != dir {
+            self.install_dir = dir;
+            self.dirty = true;
+        }
+    }
+
     /// Forces the next frame to build again (e.g. the system changed).
     pub fn invalidate(&mut self) {
         self.dirty = true;
@@ -319,7 +330,12 @@ impl PreviewState {
     pub fn rebuild(&mut self, ws: &Workspace, system: &dyn System) {
         let started = Instant::now();
         let project = ws.preview_project();
-        let scenario = self.scenario().clone();
+        let mut scenario = self.scenario().clone();
+        if let Some(dir) = &self.install_dir
+            && scenario.install_dir == nss_eval::DEFAULT_INSTALL_DIR
+        {
+            scenario.install_dir = dir.clone();
+        }
         let budget = self.budget;
         // One build asks the real system each distinct question once.
         let memo = MemoSystem::new(system);
@@ -380,6 +396,7 @@ impl PreviewState {
         self.marks = BuildMarks::of(&tree);
         self.tree = Some(tree);
         self.theme = Some(theme);
+        self.built_scenario = scenario;
         self.built_for = ws.generation();
         self.rebuilds += 1;
         // Evaluated fields belong to one build.
@@ -436,56 +453,24 @@ impl PreviewState {
         self.pinned_for = Some(key);
     }
 
-    /// Saves the current scenario under `name` (replacing a saved one of that name) and makes
-    /// it current. When the scenarios file could not be loaded, it is first moved to
-    /// `scenarios.toml.bad`, so the broken file is never overwritten; if that fails, nothing is
-    /// saved.
+    /// Saves the current scenario under `name` (replacing a saved one of that name) into the file
+    /// as it is now, reads the file again and makes the scenario current. A file that is not
+    /// valid TOML is moved aside, never overwritten; if that fails, nothing is saved.
     pub fn save_as(&mut self, root: &Path, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("a scenario needs a name".into());
         }
-        if self.load_error.is_some() {
-            let dir = root.join(".nss-editor");
-            let file = dir.join("scenarios.toml");
-            if file.exists() {
-                // Never onto an earlier backup (a rename would replace it): the first free name.
-                let backup = (0..1000)
-                    .map(|n| match n {
-                        0 => "scenarios.toml.bad".to_string(),
-                        n => format!("scenarios.toml.bad.{n}"),
-                    })
-                    .find(|name| !dir.join(name).exists())
-                    .ok_or("scenario not saved: too many scenarios.toml backups")?;
-                std::fs::rename(&file, dir.join(&backup)).map_err(|e| {
-                    format!("scenario not saved: could not move the unreadable scenarios.toml aside: {e}")
-                })?;
-                self.add_note(format!("moved the unreadable scenarios.toml to {backup}"));
-            }
-            self.load_error = None;
-        }
         let mut scenario = self.scenario().clone();
         scenario.name = name.to_string();
-        let mut list = self.pristine.clone();
-        let index = match list
-            .iter()
-            .position(|s| nss_eval::same_scenario_name(&s.name, &scenario.name))
-        {
-            Some(i) => {
-                // Replaced in place, keeping the name it already had.
-                scenario.name = list[i].name.clone();
-                list[i] = scenario;
-                i
-            }
-            None => {
-                list.push(scenario);
-                list.len() - 1
-            }
-        };
-        save_scenarios(root, &list).map_err(|e| format!("could not save scenarios: {e}"))?;
-        self.pristine = list.clone();
-        self.scenarios = list;
-        self.current = index;
+        let moved =
+            save_scenario(root, &scenario).map_err(|e| format!("scenario not saved: {e}"))?;
+        if let Some(backup) = moved {
+            self.add_note(format!("moved the unreadable scenarios.toml to {backup}"));
+        }
+        (self.scenarios, self.load_error) = load_scenarios(root);
+        self.current = 0;
+        self.select_scenario_named(name);
         self.dirty = true;
         Ok(())
     }

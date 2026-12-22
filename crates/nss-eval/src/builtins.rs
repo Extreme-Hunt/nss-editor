@@ -4,7 +4,10 @@
 //! evaluator's deterministic `random` state). Namespace contexts call [`call_builtin`] first, for
 //! calls and, with no arguments, for dotted members such as `color.red` or `str.empty`.
 
-use crate::eval::{EvalError, Evaluator, MAX_STRING_BYTES, apply_member, cost, values_equal};
+use crate::eval::{
+    EvalError, Evaluator, INDEXOF_TAG, MAX_STRING_BYTES, apply_member, cost, shift, utf16_len,
+    utf16_sub, values_equal,
+};
 use crate::value::{Rgba, Value};
 use regex::{Regex, RegexBuilder};
 
@@ -79,8 +82,16 @@ fn made(ev: &mut Evaluator, s: String) -> R {
     done(ev, Value::Str(s))
 }
 
+/// An array of the texts `items` finds. Each one is charged and the deadline checked, so a
+/// search that finds many stops in time.
 fn str_array(ev: &mut Evaluator, items: impl Iterator<Item = String>) -> R {
-    done(ev, Value::Array(items.map(Value::Str).collect()))
+    let mut out = Vec::new();
+    for item in items.map(Value::Str) {
+        ev.charge(cost(&item))?;
+        ev.check_deadline()?;
+        out.push(item);
+    }
+    yes(Value::Array(out))
 }
 
 // ---- globals ----------------------------------------------------------------------------------
@@ -98,25 +109,13 @@ fn global_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
         "not" => yes(Value::Bool(!arg(a, 0).truthy())),
         "greater" => yes(Value::Bool(num(a, 0)? > num(a, 1)?)),
         "less" => yes(Value::Bool(num(a, 0)? < num(a, 1)?)),
-        "shl" | "shr" => {
-            let (x, y) = (num(a, 0)? as i64, num(a, 1)? as i64);
-            let by = u32::try_from(y).ok();
-            let r = by.and_then(|s| {
-                if f == "shl" {
-                    x.checked_shl(s)
-                } else {
-                    x.checked_shr(s)
-                }
-            });
-            match r {
-                Some(v) => yes(Value::Number(v as f64)),
-                None => undetermined("shift out of range"),
-            }
+        "shl" | "shr" => shift(num(a, 0)?, num(a, 1)?, f == "shl").map(Some),
+        // The preview resolves the tag against the sibling items' titles: the entry goes that many
+        // places after the item (0, right before it, when not given), as in Shell.
+        "indexof" => {
+            let offset = if a.len() > 1 { num(a, 1)? as i64 } else { 0 };
+            made(ev, format!("{INDEXOF_TAG}{offset}:{}", text(a, 0)))
         }
-        // The preview resolves the tag against the sibling items' titles to find the 1-based
-        // `pos` Shell would compute. Used by the user's develop.nss:9:
-        // `pos=indexof('Open with VSCodium', 1)`.
-        "indexof" => made(ev, format!("indexof:{}:{}", num(a, 1)? as i64, text(a, 0))),
         "random" => random(ev, a),
         "print" => {
             ev.mark_side_effect();
@@ -165,67 +164,78 @@ fn random(ev: &mut Evaluator, a: &[Value]) -> R {
 
 // ---- str --------------------------------------------------------------------------------------
 
-/// Lowercases per char so that char indexes of the folded text match the original.
-fn fold(s: &str) -> Vec<char> {
+/// Lowercases per char so that the indexes of the folded text match the original.
+fn fold(s: &str) -> String {
     s.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
         .collect()
 }
 
-/// True when `pred` holds for the needle, or for any element when the needle is an array.
-fn any_needle(needle: &Value, pred: impl Fn(&str) -> bool) -> bool {
-    match needle {
-        Value::Array(items) => items.iter().any(|i| pred(&i.to_text())),
-        other => pred(&other.to_text()),
+/// True when `pred` holds for the lowercased needle, or for any element when the needle is an
+/// array. Each try is charged as `work` bytes plus the needle's.
+fn any_needle(ev: &mut Evaluator, needle: &Value, work: usize, pred: impl Fn(&str) -> bool) -> R {
+    let needles = match needle {
+        Value::Array(items) => items.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    for n in needles {
+        ev.charge(work as u64 + cost(n))?;
+        if pred(&n.to_text().to_lowercase()) {
+            return yes(Value::Bool(true));
+        }
     }
+    yes(Value::Bool(false))
 }
 
-fn chars_between(s: &str, start: usize, len: usize) -> String {
-    s.chars().skip(start).take(len).collect()
-}
-
-fn find_in(hay: &[char], needle: &[char], from: usize, last: bool) -> Option<usize> {
-    if needle.len() > hay.len() {
+/// The index of `needle` in `hay`, ignoring case: the first at or after `from`, or the last.
+fn find_in(hay: &str, needle: &str, from: usize, last: bool) -> Option<usize> {
+    let (hay, needle) = (fold(hay), fold(needle));
+    if from > utf16_len(&hay) {
         return None;
     }
-    let positions = from..=hay.len() - needle.len();
-    let hit = |i: &usize| hay[*i..*i + needle.len()] == *needle;
-    if last {
-        positions.rev().find(hit)
+    let mut units = 0;
+    let start = hay
+        .char_indices()
+        .find(|(_, c)| {
+            let here = units >= from;
+            units += c.len_utf16();
+            here
+        })
+        .map_or(hay.len(), |(at, _)| at);
+    let at = if last {
+        hay.rfind(&needle)
     } else {
-        positions.into_iter().find(hit)
-    }
+        hay[start..].find(&needle).map(|i| start + i)
+    };
+    at.map(|i| utf16_len(&hay[..i]))
 }
 
 fn str_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
     let s = text(a, 0);
     match f {
-        "len" | "length" => yes(Value::Number(s.chars().count() as f64)),
+        "len" | "length" => yes(Value::Number(utf16_len(&s) as f64)),
         "lower" => made(ev, s.to_lowercase()),
         "upper" => made(ev, s.to_uppercase()),
         "trim" => made(ev, s.trim().to_string()),
         "trimstart" => made(ev, s.trim_start().to_string()),
         "trimend" => made(ev, s.trim_end().to_string()),
-        "start" => yes(Value::Bool(any_needle(arg(a, 1), |n| {
-            s.to_lowercase().starts_with(&n.to_lowercase())
-        }))),
-        "end" => yes(Value::Bool(any_needle(arg(a, 1), |n| {
-            s.to_lowercase().ends_with(&n.to_lowercase())
-        }))),
-        "contains" => yes(Value::Bool(any_needle(arg(a, 1), |n| {
-            s.to_lowercase().contains(&n.to_lowercase())
-        }))),
-        "equals" => yes(Value::Bool(any_needle(arg(a, 1), |n| {
-            s.to_lowercase() == n.to_lowercase()
-        }))),
+        "start" | "end" | "contains" | "equals" => {
+            let hay = s.to_lowercase();
+            let work = if f == "contains" { hay.len() } else { 0 };
+            any_needle(ev, arg(a, 1), work, |n| match f {
+                "start" => hay.starts_with(n),
+                "end" => hay.ends_with(n),
+                "contains" => hay.contains(n),
+                _ => hay == n,
+            })
+        }
         "find" | "findlast" => {
-            let (hay, needle) = (fold(&s), fold(&text(a, 1)));
             let from = if f == "find" {
                 count(a, 2).unwrap_or(0)
             } else {
                 0
             };
-            let at = find_in(&hay, &needle, from, f == "findlast");
+            let at = find_in(&s, &text(a, 1), from, f == "findlast");
             yes(Value::Number(at.map_or(-1.0, |i| i as f64)))
         }
         "replace" => {
@@ -242,29 +252,24 @@ fn str_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
         "remove" => {
             let start = count(a, 1).unwrap_or(0);
             let len = count(a, 2).unwrap_or(usize::MAX);
-            let kept = s
-                .chars()
-                .take(start)
-                .chain(s.chars().skip(start.saturating_add(len)));
-            made(ev, kept.collect())
+            let head = utf16_sub(&s, 0, start);
+            let tail = utf16_sub(&s, start.saturating_add(len), usize::MAX);
+            made(ev, head + &tail)
         }
         "sub" => {
             let start = count(a, 1).unwrap_or(0);
-            made(
-                ev,
-                chars_between(&s, start, count(a, 2).unwrap_or(usize::MAX)),
-            )
+            made(ev, utf16_sub(&s, start, count(a, 2).unwrap_or(usize::MAX)))
         }
-        "left" => made(ev, chars_between(&s, 0, count(a, 1).unwrap_or(0))),
+        "left" => made(ev, utf16_sub(&s, 0, count(a, 1).unwrap_or(0))),
         "right" => {
             let n = count(a, 1).unwrap_or(0);
-            let skip = s.chars().count().saturating_sub(n);
-            made(ev, chars_between(&s, skip, n))
+            let skip = utf16_len(&s).saturating_sub(n);
+            made(ev, utf16_sub(&s, skip, n))
         }
         "padleft" | "padright" => {
             let width = count(a, 1).unwrap_or(0);
             let pad = text(a, 2).chars().next().unwrap_or(' ');
-            let missing = width.saturating_sub(s.chars().count());
+            let missing = width.saturating_sub(utf16_len(&s));
             if s.len()
                 .saturating_add(missing.saturating_mul(pad.len_utf8()))
                 > MAX_STRING_BYTES
@@ -314,15 +319,17 @@ fn join(ev: &mut Evaluator, a: &[Value]) -> R {
             a.iter().skip(1).collect(),
         ),
     };
-    let total: usize = items
-        .iter()
-        .map(|v| v.to_text().len().saturating_add(sep.len()))
-        .fold(0, usize::saturating_add);
-    if total > MAX_STRING_BYTES + sep.len() {
-        return Err(EvalError::Limit);
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(&sep);
+        }
+        out.push_str(&item.to_text());
+        if out.len() > MAX_STRING_BYTES {
+            return Err(EvalError::Limit);
+        }
     }
-    let parts: Vec<String> = items.iter().map(|v| v.to_text()).collect();
-    made(ev, parts.join(&sep))
+    made(ev, out)
 }
 
 /// `{0}`, `{1}` ... and sequential `{}`; `{{` and `}}` are literal braces.
@@ -431,17 +438,21 @@ fn parent(p: &str) -> String {
     }
 }
 
+/// The parts joined with one `\` as Shell does it, on the text alone: an absolute part does not
+/// start over, and an empty part gives what follows it.
 fn join_paths(parts: &[Value]) -> String {
     let mut acc = String::new();
-    for part in parts.iter().map(Value::to_text).filter(|t| !t.is_empty()) {
-        if acc.is_empty() || root_len(&part) > 0 {
+    for part in parts.iter().map(Value::to_text) {
+        if acc.is_empty() || part.is_empty() {
             acc = part;
-        } else {
-            if !acc.ends_with(is_sep) {
-                acc.push('\\');
-            }
-            acc.push_str(&part);
+            continue;
         }
+        match (acc.ends_with('\\'), part.starts_with('\\')) {
+            (true, true) => acc.truncate(acc.trim_end_matches('\\').len()),
+            (false, false) => acc.push('\\'),
+            _ => {}
+        }
+        acc.push_str(&part);
     }
     acc
 }
@@ -497,12 +508,30 @@ fn path_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
 
 // ---- regex ------------------------------------------------------------------------------------
 
-fn build_regex(pattern: &str) -> Result<Regex, EvalError> {
-    RegexBuilder::new(pattern)
+/// The longest pattern and text the `regex` functions take. A search is linear in the text times
+/// the size of the compiled pattern and cannot be interrupted, so both are bounded beforehand.
+const MAX_PATTERN: usize = 1 << 10;
+const MAX_REGEX_TEXT: usize = 8 << 10;
+/// The compiled size allowed is this over the text's length, within the two bounds: a path or a
+/// title gets the full size, and `\w` still fits for the longest text.
+const REGEX_WORK: usize = 1 << 28;
+const REGEX_SIZE: (usize, usize) = (64 << 10, 1 << 20);
+
+fn build_regex(ev: &Evaluator, pattern: &str, text: &str) -> Result<Regex, EvalError> {
+    if pattern.len() > MAX_PATTERN || text.len() > MAX_REGEX_TEXT {
+        return Err(EvalError::Limit);
+    }
+    let size = REGEX_WORK / text.len().max(1);
+    let built = RegexBuilder::new(pattern)
         .case_insensitive(true)
-        .size_limit(1 << 20)
-        .build()
-        .or_else(|_| undetermined("invalid regex"))
+        .size_limit(size.clamp(REGEX_SIZE.0, REGEX_SIZE.1))
+        .build();
+    ev.check_deadline()?;
+    match built {
+        Ok(re) => Ok(re),
+        Err(regex::Error::CompiledTooBig(_)) => Err(EvalError::Limit),
+        Err(_) => undetermined("invalid regex"),
+    }
 }
 
 enum TemplateRef {
@@ -554,7 +583,8 @@ fn regex_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
     if !matches!(f, "match" | "matches" | "replace" | "split") {
         return Ok(None);
     }
-    let (s, re) = (text(a, 0), build_regex(&text(a, 1))?);
+    let s = text(a, 0);
+    let re = build_regex(ev, &text(a, 1), &s)?;
     match f {
         "match" => yes(Value::Bool(re.is_match(&s))),
         "matches" => str_array(ev, re.find_iter(&s).map(|m| m.as_str().to_string())),
@@ -568,9 +598,10 @@ fn regex_fn(ev: &mut Evaluator, f: &str, a: &[Value]) -> R {
                 let Some(whole) = caps.get(0) else { continue };
                 out.push_str(&s[last..whole.start()]);
                 // Bound the expansion before allocating it: the template's literal bytes plus
-                // the length of every group it references. Each reference also costs one budget
-                // unit, so many references over many (even empty) matches stay bounded.
-                ev.charge(refs.len() as u64)?;
+                // the length of every group it references. Reading the template is charged per match,
+                // so a long one over many (even empty) matches stays bounded.
+                ev.charge(template.len() as u64)?;
+                ev.check_deadline()?;
                 let group_len = |g: &TemplateRef| {
                     match g {
                         TemplateRef::Index(i) => caps.get(*i),
