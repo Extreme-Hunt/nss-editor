@@ -502,6 +502,27 @@ fn edit_in_text_selects_the_block() {
 }
 
 #[test]
+fn enter_on_edit_in_text_keeps_the_text() {
+    let (td, mut harness) = project(&[("shell.nss", b"item(title='x') { cmd='y' }\n")]);
+    let path = td.path().join("shell.nss");
+    select_at(&mut harness, &path, "item(");
+    let before = text_of(&harness, &path);
+    harness
+        .get_all_by_label("Edit in text")
+        .next()
+        .unwrap()
+        .focus();
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(
+        harness.state().cursor_byte().is_some(),
+        "the code has the focus"
+    );
+    assert_eq!(text_of(&harness, &path), before);
+}
+
+#[test]
 fn typing_in_two_fields_is_two_undo_steps() {
     let (td, mut harness) = file_scenario();
     let path = develop(&td);

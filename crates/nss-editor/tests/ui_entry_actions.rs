@@ -307,6 +307,8 @@ fn a_windows_item_is_refused() {
     assert!(status_text(&harness).contains("is an item of Windows"));
     assert_eq!(clipboard(&mut harness, Event::Cut), None);
     press(&mut harness, Modifiers::ALT, Key::ArrowUp);
+    // Not the entry clicked before it.
+    press(&mut harness, Modifiers::NONE, Key::Delete);
     assert_eq!(text(&harness, &f), "item(title='a')\n");
     // An entry selected again: the keys act on it.
     click_row(&mut harness, "a");

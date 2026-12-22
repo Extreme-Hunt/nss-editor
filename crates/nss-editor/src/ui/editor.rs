@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use eframe::egui::text::{CCursor, CCursorRange};
-use eframe::egui::{self, TextBuffer};
+use eframe::egui::{self, Event, TextBuffer};
 use nss_model::diagnostics::{Diagnostic, Severity};
 use nss_model::edit::diff_edit;
 use nss_model::edit_entries::newline_style;
@@ -76,6 +76,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         // the selected entry, not a character.
         if std::mem::take(&mut app.pending_focus) {
             ui.memory_mut(|m| m.request_focus(id));
+            // This frame's keys were for what had the focus: the Enter that pressed "Edit in
+            // text" must not replace the text it selects.
+            ui.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, Event::Key { .. } | Event::Text(_)));
+            });
         }
     }
     // An edit made elsewhere (a form) moved the text under the caret: the caret follows it,

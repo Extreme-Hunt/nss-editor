@@ -99,6 +99,10 @@ impl App {
     /// Deletes the selected entry. The selection moves to its next sibling, else the previous
     /// one, else its parent, else nothing.
     pub fn delete_selected(&mut self) {
+        if let Some(why) = self.windows_item_note() {
+            self.status_note = Some(why);
+            return;
+        }
         let Some(sel) = self.selection.clone() else {
             return;
         };

@@ -185,15 +185,20 @@ impl App {
         self.synced_cursor = Some((file, byte));
     }
 
+    /// Why nothing can be done to the item last clicked, when it is one of Windows: the
+    /// selection is still the entry clicked before it.
+    pub(crate) fn windows_item_note(&self) -> Option<String> {
+        // With the focus in the code the caret says what is meant, not the last click.
+        let name = self.windows_item.as_ref()?;
+        self.cursor_byte()
+            .is_none()
+            .then(|| format!("{name} is an item of Windows, not an entry in these files"))
+    }
+
     /// Why no entry of the project's files is selected, if none is.
     fn no_entry(&mut self) -> Option<String> {
-        // With the focus in the code the caret says what is meant, not the last click.
-        if let Some(name) = &self.windows_item
-            && self.cursor_byte().is_none()
-        {
-            return Some(format!(
-                "{name} is an item of Windows, not an entry in these files"
-            ));
+        if let Some(why) = self.windows_item_note() {
+            return Some(why);
         }
         self.current_entry().is_none().then(|| NO_ENTRY.to_string())
     }
