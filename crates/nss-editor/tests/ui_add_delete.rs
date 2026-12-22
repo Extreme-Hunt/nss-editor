@@ -302,7 +302,7 @@ fn outline_context_menu_adds_after_and_deletes() {
         .click_secondary();
     harness.run();
     harness
-        .get_by_role_and_label(Role::Button, "Delete")
+        .get_by_role_and_label(Role::Button, "Delete Del")
         .click();
     harness.run();
     assert_eq!(text(&harness, &f), "item(title='a')\nseparator\n");
@@ -328,7 +328,7 @@ fn preview_context_menu_acts_on_its_own_row() {
         Some("item(title='b')")
     );
     harness
-        .get_by_role_and_label(Role::Button, "Delete")
+        .get_by_role_and_label(Role::Button, "Delete Del")
         .click();
     harness.run();
     assert_eq!(
@@ -363,7 +363,7 @@ fn stale_row_never_deletes_another_entry() {
     harness.step();
     assert!(harness.state().workspace().unwrap().refresh_pending());
     harness
-        .get_by_role_and_label(Role::Button, "Delete")
+        .get_by_role_and_label(Role::Button, "Delete Del")
         .click();
     harness.step();
     harness.step();

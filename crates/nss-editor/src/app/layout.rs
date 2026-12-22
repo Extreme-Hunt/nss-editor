@@ -134,6 +134,7 @@ impl App {
             self.sent_title = title;
         }
 
+        self.share_entry_blocks(&ctx);
         self.forget_settled_saves();
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);

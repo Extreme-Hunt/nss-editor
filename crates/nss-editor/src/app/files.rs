@@ -61,6 +61,7 @@ impl App {
         self.tabs.clear();
         self.active = None;
         self.selection = None;
+        self.windows_item = None;
         self.pending_cursor = None;
         self.pending_anchor = None;
         self.pending_focus = false;

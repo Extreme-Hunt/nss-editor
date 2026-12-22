@@ -21,6 +21,13 @@ pub(super) const SAVE_ALL: KeyboardShortcut =
 pub(super) const FORMAT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::SHIFT.plus(Modifiers::ALT), Key::F);
 
+pub(super) const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+
+pub(super) const MOVE_UP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
+
+pub(super) const MOVE_DOWN: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::ALT, Key::ArrowDown);
+
 /// `consume_shortcut` for a shortcut without Ctrl. For those the window also sends the text the
 /// key types (`F` for Shift+Alt+F), right after the key: it goes too, or the focused text field
 /// would type it.
@@ -85,6 +92,7 @@ impl App {
         if delete {
             self.delete_selected();
         }
+        self.entry_shortcuts(ctx);
         if undo {
             self.undo(now);
         }

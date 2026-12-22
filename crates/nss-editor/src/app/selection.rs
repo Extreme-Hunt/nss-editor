@@ -45,6 +45,7 @@ impl App {
         // The cursor arriving there must not re-derive the selection.
         self.synced_cursor = Some((file.clone(), byte));
         self.selection = Some(Selection { file, ..sel });
+        self.windows_item = None;
         self.key_form = None;
     }
 
@@ -52,6 +53,7 @@ impl App {
     /// outline group is chosen: the selection is cleared.
     pub fn show_key_form(&mut self, section: &'static str) {
         self.selection = None;
+        self.windows_item = None;
         self.key_form = Some(section);
     }
 
@@ -83,6 +85,7 @@ impl App {
             file: file.clone(),
             range: e.syntax().text_range(),
         });
+        self.windows_item = None;
         self.key_form = None;
         self.synced_cursor = Some((file, byte));
     }

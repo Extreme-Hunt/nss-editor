@@ -1,6 +1,7 @@
 //! The eframe app: owns the workspace, the open tabs and the UI state, and
 //! runs one frame of input handling, external-change syncing and drawing.
 
+pub(crate) mod clipboard;
 mod edits;
 mod entries;
 mod files;
@@ -119,6 +120,9 @@ pub struct App {
     pub(crate) tabs: Vec<PathBuf>,
     pub(crate) active: Option<PathBuf>,
     pub(crate) selection: Option<Selection>,
+    /// The Windows item that was clicked last in the preview, while no entry was selected since:
+    /// it has no entry to act on (`selection` stays what it was).
+    pub(crate) windows_item: Option<String>,
     /// A cursor move for a file's editor, applied when that editor is drawn.
     pub(crate) pending_cursor: Option<(PathBuf, usize)>,
     /// With `pending_cursor`: the other end of a text range to select (the caret stays at
@@ -268,6 +272,7 @@ impl App {
             tabs: Vec::new(),
             active: None,
             selection: None,
+            windows_item: None,
             pending_cursor: None,
             pending_anchor: None,
             pending_focus: false,
