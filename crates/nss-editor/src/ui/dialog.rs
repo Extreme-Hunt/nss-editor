@@ -60,15 +60,16 @@ fn sizes_id(ui: &egui::Ui) -> egui::Id {
     ui.layer_id().id.with("dialog_sizes")
 }
 
-/// Gives `button`, the choice that changes nothing, the keyboard focus when the dialog opens and
-/// whenever nothing else has it (the focused button went away with the dialog's last phase).
+/// Gives `button`, the choice that changes nothing, the keyboard focus when the dialog opens,
+/// when it is another button than before (the dialog's next phase), and whenever nothing else
+/// has the focus.
 pub(crate) fn focus_safe(ui: &egui::Ui, button: &egui::Response) {
     let id = ui.layer_id().id.with("last_pass");
     let pass = ui.ctx().cumulative_pass_nr();
-    let last: Option<u64> = ui.data(|d| d.get_temp(id));
-    ui.data_mut(|d| d.insert_temp(id, pass));
-    let opened = last.is_none_or(|last| last + 1 < pass);
-    if opened || ui.memory(|m| m.focused().is_none()) {
+    let last: Option<(u64, egui::Id)> = ui.data(|d| d.get_temp(id));
+    ui.data_mut(|d| d.insert_temp(id, (pass, button.id)));
+    let new = last.is_none_or(|(last, before)| last + 1 < pass || before != button.id);
+    if new || ui.memory(|m| m.focused().is_none()) {
         button.request_focus();
     }
 }

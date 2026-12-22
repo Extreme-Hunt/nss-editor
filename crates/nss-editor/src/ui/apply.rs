@@ -485,7 +485,11 @@ fn warnings(app: &App, d: &mut ApplyDialog, install: &Install, ui: &mut egui::Ui
                 format!("This project has {errors} and {warnings}; Shell may fail to load it"),
             );
         } else {
-            ui.label(format!("This project has no errors and {warnings}"));
+            ui.label(if count(Severity::Warning) > 0 {
+                format!("This project has no errors and {warnings}")
+            } else {
+                "This project has no errors or warnings".into()
+            });
         }
     }
     if let Some(file) = &install.config_override {
@@ -566,7 +570,12 @@ fn entries(ui: &mut egui::Ui, d: &ApplyDialog, plan: &RelinkPlan) -> Option<Stri
             ui.strong(&step.name);
             let line = |ui: &mut egui::Ui, what: &str, text: String| {
                 ui.horizontal_top(|ui| {
-                    ui.add_sized([40.0, 0.0], egui::Label::new(what).halign(egui::Align::Min));
+                    ui.vertical(|ui| {
+                        ui.set_min_width(40.0);
+                        ui.label(what);
+                    });
+                    // The arrow stays with its path.
+                    let text = text.replacen("→ ", "→\u{a0}", 1);
                     ui.add(egui::Label::new(text).wrap());
                 });
             };

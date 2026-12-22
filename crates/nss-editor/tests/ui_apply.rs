@@ -288,12 +288,12 @@ fn apply_dialog_lists_entries() {
 
     // Current states: a link, a real file, missing.
     let old = link_target(&s.inst.join("imports"));
-    h.get_by_label(&format!("→ {}", old.display()));
+    h.get_by_label(&format!("→\u{a0}{}", old.display()));
     h.get_by_label("real file");
     assert!(h.query_all_by_label("missing").count() >= 2); // themes, scripts
     // New states.
-    h.get_by_label(&format!("→ {}", s.project.join("imports").display()));
-    h.get_by_label(&format!("→ {}", s.project.join("shell.nss").display()));
+    h.get_by_label(&format!("→\u{a0}{}", s.project.join("imports").display()));
+    h.get_by_label(&format!("→\u{a0}{}", s.project.join("shell.nss").display()));
     assert!(h.query_all_by_label("unchanged").count() >= 2); // extras, scripts
     // The real file goes to the backup first.
     h.get_by_label("moves to the backup folder first");
@@ -874,7 +874,10 @@ fn the_active_project_can_link_a_new_folder() {
     assert!(s.h.state().window_title().contains("(active)"));
     open_apply(&mut s.h);
     s.h.get_by_label("2 entries will change"); // shell.nss, themes
-    s.h.get_by_label(&format!("→ {}", project.path().join("themes").display()));
+    s.h.get_by_label(&format!(
+        "→\u{a0}{}",
+        project.path().join("themes").display()
+    ));
     s.h.get_by_label("Cancel").click();
     s.h.run();
 }
@@ -961,6 +964,7 @@ fn a_dead_helper_leaves_a_named_backup() {
         backup.display()
     ));
     s.h.get_by_label("Copy the backup to a new project…");
+    assert!(s.h.get_by_label("Close").accesskit_node().is_focused());
     s.h.get_by_label("Close").click();
     s.h.run();
 
@@ -1006,7 +1010,7 @@ fn the_dialog_fits_small_windows() {
         for label in ["Apply project", "Apply (administrator)", "Cancel"] {
             assert!(inside(&s.h, label, size), "{label} at {size:?}");
         }
-        let text = format!("→ {}", project.join("imports").display());
+        let text = format!("→\u{a0}{}", project.join("imports").display());
         let path = s.h.get_by_label(&text);
         assert!(path.rect().left() >= 0.0 && path.rect().right() <= size.x);
         s.h.get_by_label("Apply (administrator)").click();

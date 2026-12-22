@@ -104,7 +104,10 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                 ui.label("No earlier links are recorded for this install.");
             }
             Ok(rows) => {
-                for (set, s) in rows {
+                for (i, (set, s)) in rows.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(!s.same, egui::Button::new("Restore"))
@@ -118,7 +121,6 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                             ui.weak(&s.diff);
                         });
                     });
-                    ui.separator();
                 }
             }
         });
