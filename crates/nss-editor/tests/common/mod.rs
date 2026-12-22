@@ -167,9 +167,18 @@ pub fn change_on_disk(harness: &mut H, path: &Path, text: &str) {
     harness.run();
 }
 
+/// Fails with the reason when this process may not create symlinks. Tests that need a real
+/// symlink are `#[ignore]`d, so a run says it left them out; with Developer Mode on, run them
+/// with `cargo test -p nss-editor --test relink --test install_state --test ui_apply -- --ignored`.
+pub fn require_symlinks(dir: &Path) {
+    assert!(
+        can_symlink(dir),
+        "this process can't make symlinks: turn on Developer Mode"
+    );
+}
+
 /// Whether this process may create symlinks inside `dir` (Windows needs developer mode or
-/// elevation). Tests that need a real link print "skipped: no symlink privilege" and return
-/// when this is false. Creates and removes a probe link inside `dir`.
+/// elevation). Creates and removes a probe link inside `dir`.
 pub fn can_symlink(dir: &Path) -> bool {
     let target = dir.join("symlink-probe-target");
     let link = dir.join("symlink-probe-link");

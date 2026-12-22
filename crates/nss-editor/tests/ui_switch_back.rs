@@ -18,7 +18,7 @@ use nss_editor::config::{Settings, load_settings, save_settings};
 use nss_editor::install::history::{self, LinkSet};
 use nss_editor::install::{
     Elevate, Elevation, EntryState, FoundBy, Install, LinkOps, PlanError, RealLinks, RelinkPlan,
-    build_plan, build_restore_plan, entry_state, execute, write_plan,
+    build_plan, build_restore_plan, entry_state, execute, relink_helper, result_path, write_plan,
 };
 
 // The fake elevator ------------------------------------------------------------------------
@@ -52,7 +52,7 @@ impl Elevate for FakeElevate {
     }
 }
 
-/// [`RealLinks`], but folder links are junctions. The test plans link folders only.
+/// [`RealLinks`], but folder links are junctions, and file links fail.
 struct JunctionLinks;
 
 impl LinkOps for JunctionLinks {
@@ -61,7 +61,10 @@ impl LinkOps for JunctionLinks {
     }
 
     fn symlink(&self, target: &Path, link: &Path, dir: bool) -> std::io::Result<()> {
-        assert!(dir, "the test plans link folders only");
+        // A file link needs a privilege: the plan fails there, and is undone.
+        if !dir {
+            return Err(std::io::Error::other("no privilege for a file link"));
+        }
         // `read_link` gives a junction's target as `\\?\C:\...`; mklink wants `C:\...`.
         let t = target.to_string_lossy();
         let plain = Path::new(t.strip_prefix(r"\\?\").unwrap_or(&t));
@@ -133,7 +136,9 @@ fn setup_app(build: impl FnOnce(&Path, &Path) -> App) -> Setup {
     let data = root.join("data");
     let seen = Arc::new(Mutex::new(Seen::default()));
     let elevator = FakeElevate(seen.clone());
+    let helper_finds = install_at(&inst);
     let app = build(&root, &inst)
+        .with_helper_detector(move || Some(helper_finds.clone()))
         .with_install(Some(install_at(&inst)))
         .with_data_dir(data.clone())
         .with_elevator(Box::new(elevator.clone()));
@@ -204,6 +209,8 @@ fn wait_for(h: &mut H, text: &str) {
     for _ in 0..500 {
         h.step();
         if h.query_by_label_contains(text).is_some() {
+            // The dialog is centred for its new size (a spinner never settles).
+            let _ = h.run_ok();
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -239,7 +246,7 @@ fn restore_builds_inverse_plan() {
     apply(&s, &s.a);
     apply(&s, &s.b);
     assert!(links_into(&s.inst, "imports", &s.b) && links_into(&s.inst, "themes", &s.b));
-    let sets = history::load(&s.data);
+    let sets = history::load(&s.data).unwrap();
     assert_eq!(sets.len(), 2);
 
     // The plan for the newest set (recorded before B: A's links) links back to A.
@@ -277,7 +284,7 @@ fn restore_builds_inverse_plan() {
     assert_eq!(s.seen.lock().unwrap().relinks, 3);
 
     // The links before the restore (B's) were recorded first: Switch back can undo it.
-    let sets = history::load(&s.data);
+    let sets = history::load(&s.data).unwrap();
     assert_eq!(sets.len(), 3);
     let b_imports = sets[2].links["imports"].clone().unwrap();
     assert_eq!(
@@ -299,7 +306,7 @@ fn restore_unlinks_links_made_since() {
     let s = setup();
     apply(&s, &s.a);
     // The oldest set: before any Apply, `themes` was no link.
-    let oldest = history::load(&s.data).remove(0);
+    let oldest = history::load(&s.data).unwrap().remove(0);
     let plan =
         build_restore_plan(&install_at(&s.inst), &oldest, SystemTime::now(), &s.data).unwrap();
     let themes = plan.steps.iter().find(|st| st.name == "themes").unwrap();
@@ -359,7 +366,7 @@ fn restore_refuses_missing_target() {
     apply(&s, &s.a);
     apply(&s, &s.b);
     std::fs::remove_dir_all(s.a.join("themes")).unwrap();
-    let sets = history::load(&s.data);
+    let sets = history::load(&s.data).unwrap();
     let missing = sets[1].links["themes"].clone().unwrap();
 
     let err =
@@ -373,7 +380,7 @@ fn restore_refuses_missing_target() {
     menu_item(&mut s.h, "Switch back…");
     s.h.get_all_by_label("Restore").next().unwrap().click();
     s.h.run();
-    let refusal = format!("Restore refused: {err}; nothing was changed");
+    let refusal = format!("Restore refused: {err}; the install was not changed");
     assert!(texts(&s.h).contains(&refusal), "{:?}", texts(&s.h));
     assert!(
         s.h.get_by_label("Restore (administrator)")
@@ -425,7 +432,10 @@ fn shell_log_in_problems() {
 #[test]
 fn no_restart_for_a_hand_picked_install() {
     let mut s = setup();
-    let mut install = install_at(&s.inst);
+    let picked = s.root.join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    std::fs::write(picked.join("shell.dll"), "dll").unwrap();
+    let mut install = install_at(&picked);
     install.found_by = FoundBy::Manual;
     s.h.state_mut().set_install(Some(install));
     s.h.run();
@@ -550,9 +560,9 @@ fn no_reload_prompt_after_saving_an_inactive_project() {
     assert!(s.h.query_by_label("Reload Shell").is_none());
 }
 
-/// A hand-picked folder that is the detected install (the detector with default settings finds
-/// it) is trusted like it: Apply, Switch back and Restart Explorer work, and no warning shows.
-/// Any other hand-picked folder disables all three before any UAC prompt.
+/// A hand-picked folder that is the install the helper finds is trusted like it: Apply, Switch back and Restart Explorer work, and no warning shows.
+/// Any other folder disables all three before any UAC prompt, also one the registry names: a
+/// user-level program can register it under HKCU.
 #[test]
 fn hand_picked_install_is_trusted_only_when_it_is_the_detected_one() {
     let mut s = setup_app(|root, _| {
@@ -581,8 +591,13 @@ fn hand_picked_install_is_trusted_only_when_it_is_the_detected_one() {
         found_by: FoundBy::Manual,
         config_override: None,
     };
-    for (dir, trusted) in [(s.inst.clone(), true), (other, false)] {
-        s.h.state_mut().set_install(Some(manual(&dir)));
+    for (install, trusted) in [
+        (manual(&s.inst), true),
+        (manual(&other), false),
+        (install_at(&other), false),
+    ] {
+        let dir = install.dir.clone();
+        s.h.state_mut().set_install(Some(install));
         s.h.run();
         open_project_menu(&mut s.h);
         for item in ["Apply…", "Switch back…"] {
@@ -645,7 +660,6 @@ fn project_menu_refreshes_the_active_marker() {
     assert!(!active(&s), "read only as the menu opens");
     open_project_menu(&mut s.h);
     assert!(active(&s));
-    assert!(s.h.get_by_label("Apply…").accesskit_node().is_disabled());
     s.h.key_press(eframe::egui::Key::Escape);
     s.h.run();
 
@@ -708,4 +722,217 @@ fn install_folder_reset_redetects() {
         Some(detected.clone())
     );
     s.h.get_by_label(&detected.display().to_string());
+}
+
+// On disk: real entries out and back ---------------------------------------------------------
+
+/// Every file under `dir` with its bytes, without following links.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        match entry_state(&e.path()) {
+            EntryState::RealDir => out.extend(files(&e.path())),
+            EntryState::RealFile => out.push((e.path(), std::fs::read(e.path()).unwrap())),
+            _ => {}
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A plain install: `imports` and `themes` are real folders with files in them.
+fn plain_install(s: &Setup) {
+    std::fs::remove_dir(s.inst.join("imports")).unwrap();
+    for sub in ["imports", "themes"] {
+        std::fs::create_dir_all(s.inst.join(sub).join("deep")).unwrap();
+        std::fs::write(s.inst.join(sub).join("deep").join("own.nss"), sub).unwrap();
+    }
+}
+
+/// Runs `plan` through the elevated helper's own code, as the app does: history first.
+fn run_helper(s: &Setup, plan: &RelinkPlan, now: SystemTime) -> (i32, String) {
+    history::record(&s.data, LinkSet::before(plan, now)).unwrap();
+    let path = write_plan(&s.data, plan, now).unwrap();
+    let code = relink_helper(&path, || Some(install_at(&s.inst)), &JunctionLinks);
+    (code, std::fs::read_to_string(result_path(&path)).unwrap())
+}
+
+/// Apply moves the real folders to the backup and links the project; restoring the entry
+/// recorded before it leaves the install exactly as it was.
+#[test]
+fn apply_then_restore_on_disk() {
+    let s = setup();
+    plain_install(&s);
+    let before = files(&s.inst);
+    let project_before = files(&s.a);
+    let install = install_at(&s.inst);
+
+    let now = SystemTime::now();
+    let plan = build_plan(&install, &s.a, &BTreeSet::new(), now, &s.data).unwrap();
+    let (code, report) = run_helper(&s, &plan, now);
+    assert_eq!(code, 0, "{report}");
+    assert!(links_into(&s.inst, "imports", &s.a) && links_into(&s.inst, "themes", &s.a));
+    assert_eq!(
+        std::fs::read(plan.backup_dir.join("imports").join("deep").join("own.nss")).unwrap(),
+        b"imports"
+    );
+
+    let set = history::load(&s.data).unwrap().remove(0);
+    let later = now + Duration::from_secs(60);
+    let restore = build_restore_plan(&install, &set, later, &s.data).unwrap();
+    let (code, report) = run_helper(&s, &restore, later);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(files(&s.inst), before);
+    assert_eq!(entry_state(&s.inst.join("themes")), EntryState::RealDir);
+    assert_eq!(files(&s.a), project_before, "the project was touched");
+
+    // Out and back once more: the first set now finds the folders in the second backup.
+    let again = later + Duration::from_secs(60);
+    let plan = build_plan(&install, &s.b, &BTreeSet::new(), again, &s.data).unwrap();
+    assert_eq!(run_helper(&s, &plan, again).0, 0);
+    let last = again + Duration::from_secs(60);
+    let restore = build_restore_plan(&install, &set, last, &s.data).unwrap();
+    assert_eq!(run_helper(&s, &restore, last).0, 0);
+    assert_eq!(files(&s.inst), before);
+}
+
+/// A step that fails after real folders were moved and links made: everything goes back.
+#[test]
+fn a_failed_apply_rolls_back_on_disk() {
+    let s = setup();
+    plain_install(&s);
+    // A file link: `JunctionLinks` fails there, after `imports` and before `themes`.
+    std::fs::write(s.a.join("shell.nss"), "// a\n").unwrap();
+    let before = files(&s.inst);
+    let now = SystemTime::now();
+    let plan = build_plan(&install_at(&s.inst), &s.a, &BTreeSet::new(), now, &s.data).unwrap();
+    let (code, report) = run_helper(&s, &plan, now);
+    assert_eq!(code, 1, "{report}");
+    assert!(report.contains("no privilege for a file link"), "{report}");
+    assert!(report.contains(r#""rolled_back": true"#), "{report}");
+    assert_eq!(files(&s.inst), before);
+    assert_eq!(entry_state(&s.inst.join("imports")), EntryState::RealDir);
+    assert_eq!(files(&plan.backup_dir), []);
+}
+
+/// The helper moves nothing back through a link in the user-writable data folder.
+#[test]
+fn helper_refuses_a_linked_backup() {
+    let s = setup();
+    plain_install(&s);
+    let install = install_at(&s.inst);
+    let now = SystemTime::now();
+    let plan = build_plan(&install, &s.a, &BTreeSet::new(), now, &s.data).unwrap();
+    assert_eq!(run_helper(&s, &plan, now).0, 0);
+    let set = history::load(&s.data).unwrap().remove(0);
+    let later = now + Duration::from_secs(60);
+    let restore = build_restore_plan(&install, &set, later, &s.data).unwrap();
+    // The backup folder is swapped for a junction to a copy of it.
+    let elsewhere = s.root.join("elsewhere");
+    std::fs::rename(&plan.backup_dir, &elsewhere).unwrap();
+    assert!(make_junction(&elsewhere, &plan.backup_dir));
+    let held = files(&elsewhere);
+    let (code, report) = run_helper(&s, &restore, later);
+    assert_eq!(code, 2, "{report}");
+    assert!(report.contains("is a link or junction"), "{report}");
+    assert!(links_into(&s.inst, "imports", &s.a));
+    assert_eq!(files(&elsewhere), held);
+}
+
+/// The Restore dialog says what it moves back, and from where; the list then has nothing to
+/// restore for that entry, and Cancel leads back to the list.
+#[test]
+fn restore_brings_real_folders_back() {
+    let mut s = setup();
+    plain_install(&s);
+    let before = files(&s.inst);
+    apply(&s, &s.a);
+    let set = history::load(&s.data).unwrap().remove(0);
+    menu_item(&mut s.h, "Switch back…");
+    s.h.get_by_label("Differs from now: imports, themes");
+    s.h.get_by_label("Restore").click();
+    s.h.run();
+    let from = s.data.join("backups").join(&set.time).join("imports");
+    s.h.get_by_label(&format!("real folder, moved back from {}", from.display()));
+    s.h.key_press(eframe::egui::Key::Escape);
+    s.h.run();
+    s.h.get_by_label("Switch back");
+    s.h.get_by_label("Restore").click();
+    s.h.run();
+    s.h.get_by_label("Restore (administrator)").click();
+    wait_for(&mut s.h, "applied: 2 entries changed");
+    assert_eq!(files(&s.inst), before);
+    s.h.get_by_label("Close").click();
+    s.h.run();
+    s.h.get_by_label("I'll Ctrl+right-click myself").click();
+    s.h.run();
+
+    menu_item(&mut s.h, "Switch back…");
+    s.h.get_by_label("Same as now");
+    let oldest = s.h.get_all_by_label("Restore").last().unwrap();
+    assert!(oldest.accesskit_node().is_disabled());
+}
+
+/// A real entry whose backup is gone can't come back: the dialog warns that it will be missing.
+#[test]
+fn restore_warns_when_a_backup_is_gone() {
+    let mut s = setup();
+    plain_install(&s);
+    apply(&s, &s.a);
+    std::fs::remove_dir_all(s.data.join("backups")).unwrap();
+    menu_item(&mut s.h, "Switch back…");
+    s.h.get_by_label("Restore").click();
+    s.h.run();
+    s.h.get_by_label(
+        "imports was a real entry then, but no backup of it was found: it will be missing.",
+    );
+}
+
+#[test]
+fn switch_back_reports_a_damaged_history() {
+    let mut s = setup();
+    std::fs::create_dir_all(&s.data).unwrap();
+    let file = history::path(&s.data);
+    std::fs::write(&file, [0u8; 400]).unwrap();
+    menu_item(&mut s.h, "Switch back…");
+    s.h.get_by_label_contains(&format!(
+        "The link history {} can't be read",
+        file.display()
+    ));
+    assert!(s.h.query_by_label_contains("No earlier links").is_none());
+    assert!(s.h.get_by_label("Close").accesskit_node().is_focused());
+    assert_eq!(std::fs::read(&file).unwrap(), [0u8; 400]);
+}
+
+/// Every install dialog keeps its buttons inside a small, zoomed window.
+#[test]
+fn the_other_dialogs_fit_small_windows() {
+    let size = eframe::egui::vec2(507.0, 373.0);
+    let window = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, size);
+    let mut s = setup();
+    for _ in 0..4 {
+        apply(&s, &s.a);
+        apply(&s, &s.b);
+    }
+    for (item, buttons) in [
+        ("Switch back…", vec!["Close"]),
+        (
+            "Reload Shell…",
+            vec!["I'll Ctrl+right-click myself", "Check shell.log"],
+        ),
+        ("Install folder…", vec!["Choose folder…", "Reset", "Close"]),
+    ] {
+        s.h.set_size(eframe::egui::vec2(1200.0, 800.0));
+        s.h.run();
+        menu_item(&mut s.h, item);
+        s.h.set_size(size);
+        s.h.run();
+        s.h.run();
+        for b in &buttons {
+            let rect = s.h.get_by_label(b).rect();
+            assert!(window.contains_rect(rect), "{item} {b} {rect:?}");
+        }
+        s.h.key_press(eframe::egui::Key::Escape);
+        s.h.run();
+    }
 }

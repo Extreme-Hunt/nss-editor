@@ -23,6 +23,19 @@ fn detect_install(config_dir: Option<&std::path::Path>) -> Option<Install> {
     }
 }
 
+/// The install the elevated helper applies to: the editor offers Apply and Restart Explorer for
+/// no other.
+fn detect_for_helper() -> Option<Install> {
+    #[cfg(windows)]
+    {
+        nss_editor::install::detect_for_helper(&nss_editor::install::RealReg)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// `--relink <plan.json>`: the elevated helper. Checks and runs the plan, writes
 /// `<plan>.result.json`, and exits 0 (applied), 1 (failed) or 2 (refused). Opens no window.
 /// It finds the install by the HKLM registration or the default folder only: nothing the user
@@ -33,16 +46,7 @@ fn relink(args: &[std::ffi::OsString]) -> i32 {
     };
     nss_editor::install::relink_helper(
         std::path::Path::new(plan),
-        || {
-            #[cfg(windows)]
-            {
-                nss_editor::install::detect_for_helper(&nss_editor::install::RealReg)
-            }
-            #[cfg(not(windows))]
-            {
-                None
-            }
-        },
+        detect_for_helper,
         &nss_editor::install::RealLinks,
     )
 }
@@ -107,7 +111,9 @@ fn run(args: &[std::ffi::OsString], data_dir: Option<PathBuf>) -> eframe::Result
         "NSS Editor",
         options,
         Box::new(|_cc| {
-            let mut app = App::new(project, config_dir).with_install(install);
+            let mut app = App::new(project, config_dir)
+                .with_helper_detector(detect_for_helper)
+                .with_install(install);
             #[cfg(windows)]
             {
                 app = app.with_detector(|settings| {

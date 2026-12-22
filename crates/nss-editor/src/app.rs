@@ -25,7 +25,7 @@ use crate::document::{EditKind, History};
 use crate::fonts::{FontIndex, ShellFont, set_shell_font};
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
-use crate::install::{Elevate, FoundBy, Install, RealElevate, active_project};
+use crate::install::{Elevate, Install, RealElevate, active_project};
 use crate::preview_cache::FontsPending;
 use crate::preview_state::PreviewState;
 use crate::projects::{same_folder, window_title};
@@ -185,6 +185,9 @@ pub struct App {
     /// Finds the install for the given settings (`with_detector`; `new` finds none, so it
     /// never reads the registry). Used when the user changes the Install folder setting.
     pub(crate) detector: Detector,
+    /// Finds the install the elevated helper applies to (`with_helper_detector`; `new` finds
+    /// none, so nothing is offered that runs as administrator).
+    helper_detector: Box<dyn Fn() -> Option<Install>>,
     /// The main window's raw handle (HWND), the owner of the UAC prompt; None in tests.
     pub(crate) owner_window: Option<isize>,
     pub(crate) highlighter: Highlighter,
@@ -288,6 +291,7 @@ impl App {
             recovery: None,
             elevator: Arc::new(RealElevate),
             detector: Box::new(|_| None),
+            helper_detector: Box::new(|| None),
             owner_window: None,
             highlighter: Highlighter::default(),
             gutter: GutterCache::default(),
@@ -362,32 +366,32 @@ impl App {
         detector: impl Fn(&Settings) -> Option<Install> + 'static,
     ) -> App {
         self.detector = Box::new(detector);
+        self
+    }
+
+    /// Sets how the install the elevated helper applies to is found (`main` passes
+    /// `install::detect_for_helper`, which reads nothing the user can write; tests a fake).
+    pub fn with_helper_detector(mut self, detector: impl Fn() -> Option<Install> + 'static) -> App {
+        self.helper_detector = Box::new(detector);
         self.refresh_install_detected();
         self
     }
 
-    /// Whether Shell loads the open project (as of the last `refresh_active`).
-    pub(crate) fn project_is_active(&self) -> bool {
-        self.root_is_active
-    }
-
-    /// Whether the install is the one found through the registry or the default folder, the
-    /// only one the elevated helper applies to: Apply, Switch back and Restart Explorer need
-    /// it. A hand-picked folder counts when it is that same folder.
+    /// Whether the install is the one the elevated helper finds (registered for all users, or in
+    /// the default folder), the only one it applies to: Apply, Switch back and Restart Explorer
+    /// need it. A hand-picked folder, or one a per-user registration names, counts when it is
+    /// that same folder.
     pub(crate) fn install_is_detected(&self) -> bool {
         self.install_detected
     }
 
-    /// Recomputes [`install_is_detected`](Self::install_is_detected). For a hand-picked
-    /// install this runs the detector with default settings, so it runs when the install or
-    /// detector changes, not every frame.
+    /// Recomputes [`install_is_detected`](Self::install_is_detected). This reads the
+    /// registry, so it runs when the install or detector changes, not every frame.
     fn refresh_install_detected(&mut self) {
-        self.install_detected = match &self.install {
-            None => false,
-            Some(i) if i.found_by != FoundBy::Manual => true,
-            Some(i) => (self.detector)(&Settings::default())
-                .is_some_and(|d| d.found_by != FoundBy::Manual && same_folder(&d.dir, &i.dir)),
-        };
+        self.install_detected = self
+            .install
+            .as_ref()
+            .is_some_and(|i| (self.helper_detector)().is_some_and(|d| same_folder(&d.dir, &i.dir)));
     }
 
     /// Reads Shell's glyph font from the install's `shell.dll` (read as data, never loaded);

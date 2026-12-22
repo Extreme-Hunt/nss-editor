@@ -50,7 +50,8 @@ at it.
   editable as raw text.
 - Touching the install folder without an explicit Apply, or applying without a way back (the
   previous link targets, or a backup of replaced real files).
-- Breaking the dotfiles setup. Never replace a symlink with a real file, and never copy project files
+- Breaking the dotfiles setup. Never replace a symlink with a real file (except when the user confirms
+  a Restore that moves the install's own file back), and never copy project files
   through a link into another project.
 - Making hand-editing worse: the files must remain normal `.nss` files that Shell and a text editor
   read exactly as before.
@@ -280,9 +281,12 @@ install.
   below).
 - **Export:** copy the project (minus `.nss-editor/`) to a folder or a `.zip`.
 - **Managed install entries:** `shell.nss`, `imports\`, `themes\`, `scripts\`, plus any other
-  top-level file or folder the project contains (except `.nss-editor/`). Shell's binaries, `LICENSE`,
+  top-level `.nss` file or folder the project contains (except dot-names such as `.nss-editor/`, and
+  `*.local`). The dialog names the files it leaves out. Shell's binaries, `LICENSE`,
   `readme.txt` and `shell.log` are never touched.
-- **Apply…** is offered only when the project isn't already active. It opens a dialog:
+- **Apply…** is also offered for the active project, which may have entries the install doesn't link
+  yet; correct links are kept, and with nothing to change the button is off. Exactly the plan shown
+  runs: if the install or project changed since, the dialog updates and asks again. It opens a dialog:
   1. A table of the managed entries, showing each one's current state (link → target, real file, or
      missing) and its new target. Entries the install has but the project lacks are listed too. Their
      links are left alone by default, with a checkbox to remove the link (never the target).
@@ -290,14 +294,19 @@ install.
   3. On confirm:
      - The editor writes a relink plan and relaunches itself elevated (`ShellExecute` verb `runas`)
        with `--relink <plan.json>`.
-     - That instance only creates or replaces symlinks per the plan, then exits.
-     - The previous targets are recorded in `%LOCALAPPDATA%\nss-editor\link-history.json`.
+     - That instance only creates, replaces or removes symlinks and moves real entries to or from
+       the backup per the plan, then exits.
+     - The previous targets, and where real entries are moved, are recorded first in
+       `%LOCALAPPDATA%\nss-editor\link-history.json`.
 - **Real files in the install** (a plain install that was never linked): Apply first moves them to
-  `%LOCALAPPDATA%\nss-editor\backups\<timestamp>\`, offering to open that folder as a new project,
-  and then links. Real files are never overwritten in place.
+  `%LOCALAPPDATA%\nss-editor\backups\<timestamp>\`, offering to copy that folder to a new project
+  (the backup keeps the install's permissions, so it isn't editable itself), and then
+  links. Real files are never overwritten in place.
 - Links are file and directory **symbolic links**, the same kind the install uses today (not
   junctions). They are created by the elevated instance, so Developer Mode isn't needed.
 - **Switch back…** lists earlier link sets from the history and re-applies one the same way.
+  Real entries an Apply moved to a backup are moved back from it. A real entry that is in the install
+  now is never replaced by an older one.
 - **Reload Shell** (after Save or Apply) offers two choices:
   - (a) "I'll Ctrl+right-click myself" (the default, no disruption);
   - (b) restart Explorer via `shell.exe -restart`.

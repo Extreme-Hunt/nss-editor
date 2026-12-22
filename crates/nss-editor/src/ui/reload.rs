@@ -12,6 +12,7 @@ use eframe::egui;
 
 use crate::app::App;
 use crate::install::new_log_lines;
+use crate::ui::{apply, dialog};
 
 /// How long after Explorer's restart started the log is checked.
 pub(crate) const RESTART_CHECK_DELAY: Duration = Duration::from_secs(3);
@@ -119,9 +120,9 @@ pub(crate) fn tick(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// Whether Explorer may be restarted through this install's `shell.exe`: only one found
-/// through the registry or the default folder (or hand-picked as that same folder). Any other
-/// hand-picked folder is never run elevated, as the relink helper never applies to one.
+/// Whether Explorer may be restarted through this install's `shell.exe`: only the install the
+/// relink helper applies to. A program from any other folder (hand-picked, or named by a
+/// per-user registration) is never run elevated.
 fn can_restart(app: &App) -> bool {
     app.install_is_detected()
 }
@@ -160,7 +161,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let mut choice = None;
     let mut dont_ask = app.shell_log.dont_ask_after_save;
     let modal = egui::Modal::new(egui::Id::unique("reload_shell")).show(ctx, |ui| {
-        ui.set_max_width(520.0);
+        dialog::fit(ui, 520.0);
         ui.heading("Reload Shell");
         ui.label(
             "Shell reads the config when it loads. Ctrl+right-click to reload it, or restart \
@@ -168,9 +169,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         );
         ui.add_space(4.0);
         let myself = ui.button("I'll Ctrl+right-click myself");
-        if ui.memory(|m| m.focused().is_none()) {
-            myself.request_focus();
-        }
+        dialog::focus_safe(ui, &myself);
         if myself.clicked() {
             choice = Some(Choice::Myself);
         }
@@ -184,7 +183,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
             .on_disabled_hover_text(if running {
                 "Explorer is being restarted"
             } else {
-                "Only for an install found through the registry or the default folder"
+                apply::NOT_DETECTED
             })
             .clicked()
         {

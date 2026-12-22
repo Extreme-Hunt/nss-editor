@@ -5,9 +5,9 @@ mod detect;
 mod elevate;
 mod exec;
 pub mod history;
-mod plan;
+pub(crate) mod plan;
 mod shell_log;
-mod state;
+pub(crate) mod state;
 
 #[cfg(windows)]
 pub use detect::RealReg;
@@ -28,4 +28,5 @@ pub use plan::{
 pub use shell_log::{MAX_LOG_READ, OLDER_SKIPPED, new_log_lines};
 pub use state::{
     EntryState, active_project, entry_state, is_linkable, is_protected, managed_names,
+    unlinkable_entries,
 };

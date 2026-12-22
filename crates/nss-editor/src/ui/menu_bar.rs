@@ -223,7 +223,7 @@ fn project_menu(app: &mut App, ui: &mut egui::Ui) {
         .on_disabled_hover_text(if foreign_install {
             apply::NOT_DETECTED
         } else {
-            "Needs a Shell install and an open project that isn't active"
+            "Needs a Shell install and an open project"
         })
         .clicked()
     {
