@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Align, Button, ComboBox, Layout, UiBuilder};
+use eframe::egui::{self, Align, ComboBox, Layout, UiBuilder};
 use nss_model::ast::{Assign, AstNode, Section};
-use nss_model::form::{BoolStyle, FieldState, Literal, Stop, Widget, key_edits, value_state};
+use nss_model::form::{ChoiceStyle, FieldState, Literal, Widget, key_edits, value_state};
 use nss_model::keys::{KeyField, canonical_key, key_fields};
 use nss_model::locate::entry_starting_at;
 use nss_model::section_edit::{KeySite, key_sites};
@@ -22,9 +22,12 @@ use nss_preview::{KeySource, KeyValue};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextSize;
 
-use super::fields::{Mode, Shown, needs_own_line, value_id, value_label};
+use super::fields::{
+    Mode, Shown, default_literal, expr_field, mode_of, mode_selector, needs_own_line, value_id,
+    value_label,
+};
 use super::widgets::{self, Numbers};
-use super::{FieldKey, draft_written, keep_draft, read_only_value};
+use super::{FieldKey, edit, keep_draft, settle_draft, unapplied};
 use crate::app::{App, Selection};
 use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
@@ -231,8 +234,6 @@ struct Row {
     winner: Option<TextSize>,
     /// The section path `file`'s top level sits under (`None`: in a menu body).
     prefix: Option<Vec<String>>,
-    /// The live parse of `file`.
-    root: Option<Root>,
     /// The assignment in the live text: the winner re-found, or one just added.
     site: Option<KeySite>,
 }
@@ -264,7 +265,6 @@ impl Row {
             file,
             winner: winner.map(|w| w.site_start),
             prefix,
-            root,
             site,
         }
     }
@@ -272,7 +272,7 @@ impl Row {
     fn key(&self, field: &KeyField) -> FieldKey {
         FieldKey {
             file: self.file.clone(),
-            start: TextSize::default(),
+            start: None,
             name: field.key,
         }
     }
@@ -283,7 +283,6 @@ impl Row {
         match &self.site {
             Some(site) if site.value.is_none() => Some(FieldState::Expr(String::new())),
             Some(site) => Some(value_state(
-                self.root.as_ref()?,
                 site.value.as_ref(),
                 &field.widget,
                 field.default_word,
@@ -437,8 +436,11 @@ fn key_row(
     highlighted: bool,
 ) -> egui::Response {
     let key = row.key(field);
-    keep_draft(app, ui, &key, value_id(&key));
     let state = row.state(field);
+    if state.is_some() {
+        let written = row.site.as_ref().map(KeySite::value_text);
+        keep_draft(app, ui, &key, written);
+    }
     let prefer_expr = app.inspector.expr_mode.contains(&key);
     let mode = state.as_ref().map(|s| {
         app.inspector
@@ -457,6 +459,7 @@ fn key_row(
             Shown::Pending
         }
     });
+    let shown = unapplied(app, &key).or(shown);
     let mut frame = egui::Frame::new().inner_margin(2.0);
     if highlighted {
         frame = frame.fill(ui.visuals().selection.bg_fill.gamma_multiply(0.35));
@@ -475,6 +478,7 @@ fn key_row(
                 let wide = field.default_word || matches!(field.widget, Widget::Number { .. });
                 let own_line = mode
                     .is_some_and(|m| needs_own_line(m, field.widget) || (m == Mode::Value && wide));
+                let extra = field.default_word.then_some((Mode::Default, "default"));
                 let go_on = ui
                     .horizontal_wrapped(|ui| {
                         let (Some(state), Some(mode)) = (&state, mode) else {
@@ -482,8 +486,8 @@ fn key_row(
                                 .on_hover_text("waiting for the preview to catch up with the text");
                             return false;
                         };
-                        if let Some(to) = mode_selector(ui, field, mode, state) {
-                            switch(app, section, field, row, to, state);
+                        if let Some(to) = mode_selector(ui, extra, field.widget, mode, state) {
+                            switch(app, ui, section, field, row, to, state);
                             return false;
                         }
                         if !own_line {
@@ -507,51 +511,11 @@ fn key_row(
     inner.inner
 }
 
-fn mode_of(state: &FieldState, prefer_expr: bool) -> Mode {
-    match state {
-        FieldState::Expr(_) | FieldState::Block(_) | FieldState::Bare => Mode::Expr,
-        _ if prefer_expr => Mode::Expr,
-        FieldState::Unset => Mode::Unset,
-        FieldState::Literal(Literal::Default(_)) => Mode::Default,
-        FieldState::Literal(_) => Mode::Value,
-    }
-}
-
-/// `unset` / `default` / `value` / `ƒx`; the mode clicked, if it is another one.
-fn mode_selector(
-    ui: &mut egui::Ui,
-    field: &KeyField,
-    mode: Mode,
-    state: &FieldState,
-) -> Option<Mode> {
-    let mut to = None;
-    let mut option = |ui: &mut egui::Ui, m: Mode, text: &str, why_not: Option<&str>| {
-        let r = ui.add_enabled(why_not.is_none(), Button::selectable(mode == m, text));
-        let r = match why_not {
-            Some(why) => r.on_disabled_hover_text(why),
-            None => r,
-        };
-        if r.clicked() && mode != m {
-            to = Some(m);
-        }
-    };
-    option(ui, Mode::Unset, "unset", None);
-    if field.default_word {
-        option(ui, Mode::Default, "default", None);
-    }
-    if !matches!(field.widget, Widget::ExprOnly) {
-        let why = (mode == Mode::Expr && matches!(state, FieldState::Expr(_)))
-            .then_some("this expression can't be shown as a value");
-        option(ui, Mode::Value, "value", why);
-    }
-    option(ui, Mode::Expr, "ƒx", None);
-    to
-}
-
 /// Switches a key's mode: `unset` and `default` write at once, `value` writes the widget's
 /// default unless the key already holds a value, `ƒx` writes nothing until edited.
 fn switch(
     app: &mut App,
+    ui: &egui::Ui,
     section: &'static str,
     field: &'static KeyField,
     row: &Row,
@@ -570,44 +534,14 @@ fn switch(
         Mode::Default => FieldState::Literal(Literal::Default("default".into())),
         Mode::Value => match state {
             FieldState::Literal(l) if !matches!(l, Literal::Default(_)) => return,
-            _ => match default_literal(field) {
+            _ => match default_literal(field.widget, || ChoiceStyle::Ident) {
                 Some(lit) => FieldState::Literal(lit),
                 None => return,
             },
         },
         _ => return,
     };
-    commit(app, section, field, row, EditKind::Other, |_| Some(new));
-}
-
-/// What switching a key to `value` writes.
-fn default_literal(field: &KeyField) -> Option<Literal> {
-    const BLACK: &str = "#000000";
-    Some(match field.widget {
-        Widget::Text | Widget::Image => Literal::Text(String::new()),
-        Widget::Number { min, .. } => Literal::Number(min.unwrap_or(0.0).max(0.0)),
-        Widget::Bool => Literal::Bool(true, BoolStyle::Word),
-        Widget::Choice(members) | Widget::ChoiceOrInt(members) => Literal::Choice(
-            (*members.first()?).to_string(),
-            nss_model::form::ChoiceStyle::Ident,
-        ),
-        Widget::Color => Literal::Color(BLACK.into()),
-        Widget::Sides => Literal::Sides(vec![0.0]),
-        Widget::ColorList(n) => Literal::Colors(vec![BLACK.into(); usize::from(n)]),
-        Widget::Gradient => Literal::Stops(vec![
-            Stop {
-                offset: 0.0,
-                color: BLACK.into(),
-                opacity: None,
-            },
-            Stop {
-                offset: 1.0,
-                color: "#ffffff".into(),
-                opacity: None,
-            },
-        ]),
-        Widget::TypeList | Widget::ExprOnly => return None,
-    })
+    commit(app, ui, section, field, row, EditKind::Other, |_| Some(new));
 }
 
 /// The key's value in `mode`: its widget, and for an image the picker.
@@ -626,65 +560,34 @@ fn key_value(
             let change =
                 widgets::value_widget(app, ui, field.key, field.widget, &key, state, Numbers::Live);
             if let Some(c) = change {
-                commit(app, section, field, row, c.kind, c.new);
+                commit(app, ui, section, field, row, c.kind, c.new);
             }
         }
-        Mode::Expr => expr_field(app, ui, section, field, row, state),
+        Mode::Expr => {
+            let value = row.site.as_ref().and_then(|s| s.value.as_ref());
+            let current = row
+                .site
+                .as_ref()
+                .map(KeySite::value_text)
+                .unwrap_or_default();
+            if let Some(new) = expr_field(app, ui, &key, field.widget, current, value) {
+                commit(app, ui, section, field, row, EditKind::Typing, |_| {
+                    Some(new)
+                });
+            }
+        }
         _ => {}
     }
     if field.widget == Widget::Image {
         let current = row
             .site
             .as_ref()
-            .and_then(|s| s.value.as_ref())
-            .map(|v| v.text().to_string())
+            .map(KeySite::value_text)
             .unwrap_or_default();
         if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
             let change = widgets::picked(current, choice);
-            commit(app, section, field, row, change.kind, change.new);
+            commit(app, ui, section, field, row, change.kind, change.new);
         }
-    }
-}
-
-/// The ƒx field of a key: committed on every change, except while empty.
-fn expr_field(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    section: &'static str,
-    field: &'static KeyField,
-    row: &Row,
-    state: &FieldState,
-) {
-    let value = row.site.as_ref().and_then(|s| s.value.clone());
-    let current = match state {
-        FieldState::Expr(t) => t.clone(),
-        _ => value
-            .as_ref()
-            .map(|v| v.text().to_string())
-            .unwrap_or_default(),
-    };
-    if current.contains('\n') {
-        // A multi-line expression is edited in the text.
-        if let Some(v) = &value {
-            read_only_value(app, ui, &row.file, &current, v.text_range());
-        }
-        return;
-    }
-    let key = row.key(field);
-    let label = format!("{} value", field.key);
-    let after = if field.widget == Widget::Image {
-        widgets::AFTER_IMAGE
-    } else {
-        0.0
-    };
-    if let Some(text) = widgets::expr_edit(app, ui, &key, &label, current, after)
-        && !text.trim().is_empty()
-    {
-        // What is typed as ƒx stays ƒx, even when it reads back as a literal.
-        app.inspector.expr_mode.insert(key);
-        commit(app, section, field, row, EditKind::Typing, |_| {
-            Some(FieldState::Expr(text))
-        });
     }
 }
 
@@ -693,6 +596,7 @@ fn expr_field(
 /// added. A winner that can't be found is left alone (`FILE_CHANGED`).
 fn commit(
     app: &mut App,
+    ui: &egui::Ui,
     section: &'static str,
     field: &'static KeyField,
     row: &Row,
@@ -717,27 +621,24 @@ fn commit(
     }
     let winner = row.winner;
     let mut moved = false;
-    let result = app.edit_file(&row.file, kind, |root| {
+    let result = edit(app, &row.file, kind, |root| {
         let site = live_site(root, section, &prefix, winner, field.key, || {
             added_site(root, section, field.key)
         });
         if winner.is_some() && site.is_none() {
             moved = true;
-            return Vec::new();
+            return Ok(Vec::new());
         }
         match new(root) {
             Some(new) => key_edits(root, section, field, site.as_ref(), &new),
-            None => Vec::new(),
+            None => Ok(Vec::new()),
         }
     });
     if moved {
         app.status_note = Some(FILE_CHANGED.into());
         return;
     }
-    match result {
-        Ok(()) => draft_written(app, &key),
-        Err(e) => app.status_error = Some(format!("Could not change {}: {e}", field.key)),
-    }
+    settle_draft(app, ui, &key, result);
 }
 
 /// "imports/theme.nss:7", and when it overrides others, "overrides themes/…:5": each a link

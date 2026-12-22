@@ -23,6 +23,19 @@ fn string_value_decoding() {
     );
 }
 
+/// A backslash before a character longer than a byte: kept as written, never sliced into.
+#[test]
+fn unknown_escapes_before_non_ascii() {
+    for (token, want) in [
+        (r#""D:\Über""#, r"D:\Über"),
+        (r#""\é""#, r"\é"),
+        ("\"\\😀x\"", "\\😀x"),
+        ("\"\\", "\\"),
+    ] {
+        assert_eq!(string_value(token).as_deref(), Some(want), "{token}");
+    }
+}
+
 fn value_of(src: &str) -> Option<LiteralValue> {
     let (root, errors) = Root::parse(src);
     assert!(errors.is_empty(), "{src}: {errors:?}");
@@ -61,6 +74,13 @@ fn round_trips(s: &str, style: QuoteStyle) {
 }
 
 proptest! {
+    /// Decoding takes any text after a quote.
+    #[test]
+    fn string_value_never_panics(quote in "[\"'`]", body in r#"([\\@"'`xuU0-9a-f(/*%]|\PC)*"#) {
+        let _ = string_value(&format!("{quote}{body}"));
+        let _ = string_value(&format!("{quote}{body}{quote}"));
+    }
+
     #[test]
     fn string_literal_round_trips(
         any_s in any::<String>(),

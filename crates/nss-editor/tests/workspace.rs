@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use nss_editor::config::{load_recent, push_recent};
 use nss_editor::document::EditKind;
-use nss_editor::watcher::{Watcher, watch_dirs};
+use nss_editor::watcher::{WatchDirs, Watcher};
 use nss_editor::workspace::{ConflictKind, FsChange, Resolution, Workspace};
 use nss_model::AstNode;
 use nss_model::diagnostics::DiagCode;
@@ -51,6 +51,10 @@ fn type_at_end(ws: &mut Workspace, path: &Path, extra: &str, now: Instant) {
     let new = format!("{}{extra}", d.text());
     d.set_text(new, EditKind::Other, now);
     ws.edited(now);
+}
+
+fn watch_dirs(ws: &Workspace) -> WatchDirs {
+    WatchDirs::of(ws, &WatchDirs::default())
 }
 
 fn poll_until(w: &Watcher, want: &FsChange) -> bool {
@@ -127,7 +131,7 @@ fn external_change_on_dirty_file_conflicts() {
     assert_eq!(ws.conflicts(), &[(p.clone(), ConflictKind::Modified)]);
     assert_eq!(ws.doc(&p).unwrap().text(), mine);
 
-    ws.resolve(&p, Resolution::KeepMine);
+    ws.resolve(&p, Resolution::KeepMine).unwrap();
     assert!(ws.conflicts().is_empty());
     assert_eq!(ws.doc(&p).unwrap().text(), mine);
     assert!(ws.doc(&p).unwrap().is_dirty());
@@ -135,7 +139,7 @@ fn external_change_on_dirty_file_conflicts() {
     std::fs::write(&p, "// theirs again\n").unwrap();
     ws.handle_fs_change(FsChange::Modified(p.clone()));
     assert_eq!(ws.conflicts().len(), 1);
-    ws.resolve(&p, Resolution::Reload);
+    ws.resolve(&p, Resolution::Reload).unwrap();
     assert!(ws.conflicts().is_empty());
     assert_eq!(ws.doc(&p).unwrap().text(), "// theirs again\n");
     assert!(!ws.doc(&p).unwrap().is_dirty());
@@ -158,7 +162,7 @@ fn deleted_file() {
     std::fs::remove_file(&q).unwrap();
     ws.handle_fs_change(FsChange::Removed(q.clone()));
     assert_eq!(ws.conflicts(), &[(q.clone(), ConflictKind::Deleted)]);
-    ws.resolve(&q, Resolution::KeepMine);
+    ws.resolve(&q, Resolution::KeepMine).unwrap();
     assert!(ws.conflicts().is_empty());
     assert!(ws.doc(&q).is_some());
     ws.save(&q).unwrap();
@@ -270,7 +274,7 @@ fn keep_mine_acknowledges_disk_text() {
     let (_td, mut ws) = fixture();
     let p = shell(&ws);
     dirty_with_external(&mut ws, &p, "// theirs\n");
-    ws.resolve(&p, Resolution::KeepMine);
+    ws.resolve(&p, Resolution::KeepMine).unwrap();
     ws.handle_fs_change(FsChange::Modified(p.clone()));
     assert!(
         ws.conflicts().is_empty(),
@@ -290,7 +294,7 @@ fn save_is_refused_while_modified_conflict_pending() {
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "// theirs\n");
     assert!(ws.save_all().iter().any(|(q, _)| q == &p));
     assert_eq!(ws.conflicts().len(), 1);
-    ws.resolve(&p, Resolution::KeepMine);
+    ws.resolve(&p, Resolution::KeepMine).unwrap();
     ws.save(&p).unwrap();
     assert!(!ws.doc(&p).unwrap().is_dirty());
     // after the save the acknowledgement is gone: normal rules apply again
@@ -306,7 +310,7 @@ fn keep_mine_then_undo_to_old_baseline_stays_dirty() {
     let p = shell(&ws);
     let base = ws.doc(&p).unwrap().text().to_string();
     dirty_with_external(&mut ws, &p, "// theirs\n");
-    ws.resolve(&p, Resolution::KeepMine);
+    ws.resolve(&p, Resolution::KeepMine).unwrap();
     assert!(ws.doc_mut(&p).unwrap().undo());
     assert_eq!(ws.doc(&p).unwrap().text(), base);
     assert!(ws.doc(&p).unwrap().is_dirty(), "the disk holds theirs");
@@ -325,7 +329,7 @@ fn keep_mine_on_deleted_then_undo_stays_dirty_and_save_recreates() {
     type_at_end(&mut ws, &q, "\n// mine\n", Instant::now());
     std::fs::remove_file(&q).unwrap();
     ws.handle_fs_change(FsChange::Removed(q.clone()));
-    ws.resolve(&q, Resolution::KeepMine);
+    ws.resolve(&q, Resolution::KeepMine).unwrap();
     assert!(ws.doc_mut(&q).unwrap().undo());
     assert_eq!(ws.doc(&q).unwrap().text(), base);
     assert!(ws.doc(&q).unwrap().is_dirty(), "nothing is on disk");
@@ -346,11 +350,10 @@ fn removed_event_for_existing_path_is_a_modification() {
 }
 
 #[test]
-fn watcher_skips_unwatchable_dir_and_poll_dedups() {
+fn poll_dedups() {
     let (_td, ws) = fixture();
-    let mut dirs = watch_dirs(&ws);
-    dirs.insert(ws.root().join("does-not-exist"));
-    let w = Watcher::new(&dirs, || {}).unwrap();
+    let w = Watcher::new(&watch_dirs(&ws), || {}).unwrap();
+    assert!(w.failed().is_empty());
     let p = shell(&ws);
     std::fs::write(&p, "// one\n").unwrap();
     std::fs::write(&p, "// two\n").unwrap();
@@ -377,4 +380,276 @@ fn parsed_is_the_refreshed_parse() {
     let after = ws.parsed(&path).unwrap();
     assert_eq!(after.syntax().to_string(), ws.doc(&path).unwrap().text());
     assert!(ws.parsed(&path.join("missing.nss")).is_none());
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_not_saved_over() {
+    use nss_editor::app::App;
+    use nss_editor::config::{Settings, load_settings, save_settings};
+    let td = tempfile::tempdir().unwrap();
+    let file = td.path().join("settings.json");
+    let picked = Settings {
+        install_dir: Some("C:/picked".into()),
+        ..Settings::default()
+    };
+    save_settings(td.path(), &picked).unwrap();
+
+    // A byte order mark an editor added is no reason to lose the settings.
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("\u{feff}{text}")).unwrap();
+    let mut app = App::new(None, Some(td.path().to_path_buf()));
+    app.set_format_on_save(true);
+    let saved = load_settings(td.path());
+    assert_eq!(saved.install_dir, picked.install_dir);
+    assert!(saved.format_on_save);
+
+    let broken = text.replace('}', "");
+    std::fs::write(&file, &broken).unwrap();
+    let mut app = App::new(None, Some(td.path().to_path_buf()));
+    app.set_format_on_save(true);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_recent_list_is_not_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let td = tempfile::tempdir().unwrap();
+    push_recent(td.path(), Path::new("C:/a")).unwrap();
+    // Others may write and delete, but not read.
+    let lock = std::fs::File::options()
+        .write(true)
+        .share_mode(2 | 4)
+        .open(td.path().join("recent.json"))
+        .unwrap();
+    assert!(push_recent(td.path(), Path::new("C:/b")).is_err());
+    drop(lock);
+    assert_eq!(load_recent(td.path()), [PathBuf::from("C:/a")]);
+}
+
+#[test]
+fn opening_removes_the_temp_file_of_a_crashed_save() {
+    let (td, ws) = fixture();
+    drop(ws);
+    let temp = td.path().join("imports").join(".develop.nss.1.0.nss-tmp");
+    let f = std::fs::File::create(&temp).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(f);
+    Workspace::open(td.path()).unwrap();
+    assert!(!temp.exists());
+}
+
+fn edit(ws: &mut Workspace, path: &Path, text: &str) {
+    let now = Instant::now();
+    let doc = ws.doc_mut(path).unwrap();
+    doc.set_text(text.into(), EditKind::Other, now);
+    ws.edited(now);
+}
+
+fn small(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Workspace) {
+    let td = tempfile::tempdir().unwrap();
+    for (rel, bytes) in files {
+        let path = td.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let ws = Workspace::open(td.path()).unwrap();
+    (td, ws)
+}
+
+#[test]
+fn save_refuses_to_overwrite_a_change_nobody_reported() {
+    let (_td, mut ws) = small(&[("shell.nss", b"// one\n")]);
+    let p = shell(&ws);
+    edit(&mut ws, &p, "// mine\n");
+    std::fs::write(&p, "// theirs\n").unwrap();
+    let e = ws.save(&p).unwrap_err();
+    assert!(e.to_string().contains("another program changed it"), "{e}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "// theirs\n");
+    assert_eq!(ws.conflicts(), &[(p.clone(), ConflictKind::Modified)]);
+    ws.resolve(&p, Resolution::KeepMine).unwrap();
+    ws.save(&p).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "// mine\n");
+}
+
+#[test]
+fn saving_a_clean_file_never_writes() {
+    let (_td, mut ws) = small(&[("shell.nss", b"// one\n")]);
+    let p = shell(&ws);
+    std::fs::write(&p, "// theirs\n").unwrap();
+    ws.save(&p).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "// theirs\n");
+    assert_eq!(ws.doc(&p).unwrap().text(), "// theirs\n");
+}
+
+#[test]
+fn saving_a_file_whose_folder_was_deleted_asks_then_recreates_it() {
+    let (td, mut ws) = small(&[("shell.nss", b""), ("imports/b.nss", b"// b\n")]);
+    let b = td.path().join("imports").join("b.nss");
+    edit(&mut ws, &b, "// mine\n");
+    std::fs::remove_dir_all(td.path().join("imports")).unwrap();
+    assert!(ws.save(&b).is_err());
+    assert_eq!(ws.conflicts(), &[(b.clone(), ConflictKind::Deleted)]);
+    assert!(!b.exists());
+    ws.resolve(&b, Resolution::KeepMine).unwrap();
+    // Looking again does not ask again.
+    ws.rescan();
+    assert!(ws.conflicts().is_empty());
+    ws.save(&b).unwrap();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "// mine\n");
+}
+
+#[test]
+fn unreadable_content_is_shown_and_overwritten_only_on_request() {
+    let (_td, mut ws) = small(&[("shell.nss", b"// one\n")]);
+    let p = shell(&ws);
+    let ansi = b"// caf\xe9\n";
+    std::fs::write(&p, ansi).unwrap();
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    assert!(ws.unreadable()[&p].error.contains("UTF-8"));
+    assert!(ws.conflicts().is_empty());
+
+    edit(&mut ws, &p, "// mine\n");
+    assert!(ws.save(&p).is_err());
+    assert_eq!(std::fs::read(&p).unwrap(), ansi);
+    assert_eq!(ws.conflicts(), &[(p.clone(), ConflictKind::Modified)]);
+    assert!(ws.resolve(&p, Resolution::Reload).is_err());
+    assert_eq!(ws.conflicts().len(), 1, "still to be decided");
+
+    ws.resolve(&p, Resolution::KeepMine).unwrap();
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    assert!(ws.conflicts().is_empty(), "the trailing event is an echo");
+    std::fs::write(&p, b"// other caf\xe9\n").unwrap();
+    assert!(ws.save(&p).is_err(), "not what was decided on");
+    ws.resolve(&p, Resolution::KeepMine).unwrap();
+    ws.save(&p).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "// mine\n");
+    assert!(ws.unreadable().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_held_by_another_program_is_read_once_it_is_free() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_td, mut ws) = small(&[("shell.nss", b"// one\n")]);
+    let p = shell(&ws);
+    std::fs::write(&p, "// two\n").unwrap();
+    let lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&p)
+        .unwrap();
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    assert!(ws.unreadable().contains_key(&p) && ws.retry_pending());
+    edit(&mut ws, &p, "// mine\n");
+    assert!(ws.save(&p).is_err());
+    assert!(ws.conflicts().is_empty());
+    assert!(ws.doc_mut(&p).unwrap().undo());
+    drop(lock);
+    ws.tick(Instant::now() + Duration::from_secs(5));
+    assert!(ws.unreadable().is_empty() && !ws.retry_pending());
+    assert_eq!(ws.doc(&p).unwrap().text(), "// two\n");
+}
+
+#[test]
+fn encoding_changed_elsewhere_is_kept() {
+    let bom = "\u{feff}// one\n";
+    let (_td, mut ws) = small(&[("shell.nss", b"// one\n")]);
+    let p = shell(&ws);
+    // Same text (clean file), and taken in by the save itself (edited file).
+    for reported in [true, false] {
+        std::fs::write(&p, bom).unwrap();
+        if reported {
+            ws.handle_fs_change(FsChange::Modified(p.clone()));
+        }
+        edit(&mut ws, &p, "// mine\n");
+        ws.save(&p).unwrap();
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(saved, "\u{feff}// mine\n", "reported: {reported}");
+        std::fs::write(&p, "// one\n").unwrap();
+        ws.handle_fs_change(FsChange::Modified(p.clone()));
+    }
+    // A reload brings the encoding along.
+    std::fs::write(&p, "\u{feff}// theirs\n").unwrap();
+    ws.handle_fs_change(FsChange::Modified(p.clone()));
+    edit(&mut ws, &p, "// mine\n");
+    ws.save(&p).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "\u{feff}// mine\n");
+}
+
+#[test]
+fn rescan_finds_what_changed_joined_and_left() {
+    let (td, mut ws) = small(&[
+        ("shell.nss", b"// one\n"),
+        ("old/a.nss", b"// a\n"),
+        ("old/dirty.nss", b"// d\n"),
+    ]);
+    let p = shell(&ws);
+    let dirty = td.path().join("old").join("dirty.nss");
+    edit(&mut ws, &dirty, "// mine\n");
+    std::fs::rename(td.path().join("old"), td.path().join("new")).unwrap();
+    std::fs::write(&p, "// two\n").unwrap();
+    assert!(ws.handle_fs_change(FsChange::Rescan));
+    assert_eq!(ws.doc(&p).unwrap().text(), "// two\n");
+    let a = td.path().join("new").join("a.nss");
+    assert!(ws.doc(&a).is_some());
+    assert!(ws.doc(&td.path().join("old").join("a.nss")).is_none());
+    assert_eq!(ws.doc(&dirty).unwrap().text(), "// mine\n");
+    assert_eq!(ws.conflicts(), &[(dirty, ConflictKind::Deleted)]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_also_reached_through_a_link_is_listed_once() {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), "").unwrap();
+    let real = td.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("x.nss"), "// 1\n").unwrap();
+    let link = td.path().join("a_link");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([&link, &real])
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let mut ws = Workspace::open(td.path()).unwrap();
+    assert_eq!(ws.files().count(), 2);
+    std::fs::write(real.join("x.nss"), "// 2\n").unwrap();
+    // Reported under the path the project does not list.
+    ws.handle_fs_change(FsChange::Modified(real.join("x.nss")));
+    assert_eq!(ws.files().count(), 2);
+    assert_eq!(ws.doc(&link.join("x.nss")).unwrap().text(), "// 2\n");
+}
+
+#[test]
+fn watcher_follows_a_linked_file() {
+    let td = tempfile::tempdir().unwrap();
+    let (proj, dots) = (td.path().join("proj"), td.path().join("dots"));
+    std::fs::create_dir(&proj).unwrap();
+    std::fs::create_dir(&dots).unwrap();
+    let (link, real) = (proj.join("shell.nss"), dots.join("shell.nss"));
+    std::fs::write(&real, "// 1\n").unwrap();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&real, &link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, &link);
+    if made.is_err() {
+        eprintln!("skipped: no symlink privilege");
+        return;
+    }
+    let ws = Workspace::open(&proj).unwrap();
+    let dirs = watch_dirs(&ws);
+    let w = Watcher::new(&dirs, || {}).unwrap();
+    assert!(w.failed().is_empty(), "{:?}", w.failed());
+    std::fs::write(&real, "// 2\n").unwrap();
+    assert!(poll_until(&w, &FsChange::Modified(link.clone())));
+    // The target replaced, as an atomic save does.
+    std::fs::write(dots.join("tmp"), "// 3\n").unwrap();
+    std::fs::rename(dots.join("tmp"), &real).unwrap();
+    assert!(poll_until(&w, &FsChange::Created(link)));
+    // While the target is away the watch on its folder stays.
+    std::fs::remove_file(&real).unwrap();
+    assert_eq!(WatchDirs::of(&ws, &dirs), dirs);
 }

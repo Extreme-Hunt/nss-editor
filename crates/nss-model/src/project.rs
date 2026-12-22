@@ -5,8 +5,9 @@ use rowan::TextRange;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const UTF16LE_BOM: [u8; 2] = [0xFF, 0xFE];
@@ -71,8 +72,9 @@ impl SourceFile {
     }
 
     /// Writes a temp file next to the real target, then renames it over the
-    /// target. Symlinks are followed (never replaced). A failing rename (for
-    /// example a read-only or locked target) is returned as-is.
+    /// target. Symlinks are followed (never replaced) and the target's attributes
+    /// (hidden, system) are kept; its own access rules and hard links are not. A failing
+    /// rename (for example a read-only or locked target) is returned as-is.
     pub fn save(&self) -> io::Result<()> {
         use std::io::Write;
         let is_link = std::fs::symlink_metadata(&self.path)
@@ -97,10 +99,14 @@ impl SourceFile {
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let result = (|| {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(windows)]
+            if let Ok(meta) = std::fs::metadata(&target) {
+                use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+                options.attributes(meta.file_attributes() & KEPT_ATTRIBUTES);
+            }
+            let mut f = options.open(&tmp)?;
             f.write_all(&self.encode())?;
             f.sync_all()?;
             drop(f);
@@ -110,6 +116,42 @@ impl SourceFile {
             let _ = std::fs::remove_file(&tmp);
         }
         result
+    }
+}
+
+/// `FILE_ATTRIBUTE_HIDDEN | SYSTEM | ARCHIVE | NOT_CONTENT_INDEXED`: what a save carries over.
+#[cfg(windows)]
+const KEPT_ATTRIBUTES: u32 = 0x2 | 0x4 | 0x20 | 0x2000;
+
+/// How old a save's temp file must be to count as left behind by a crash: a save takes
+/// moments, and another editor may be in the middle of one.
+const STALE_TEMP: Duration = Duration::from_secs(60);
+
+/// Whether `name` is one [`SourceFile::save`] gives its temp file: `.<name>.<pid>.<n>.nss-tmp`.
+pub fn is_save_temp(name: &str) -> bool {
+    let number =
+        |s: Option<&str>| s.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    let Some(rest) = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".nss-tmp"))
+    else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(3, '.');
+    number(parts.next()) && number(parts.next()) && parts.next().is_some_and(|n| !n.is_empty())
+}
+
+/// Deletes the temp files a crash during a save left in `dir`. What can't be read or deleted
+/// is left alone.
+pub fn remove_stale_temps(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let stale = || {
+            let meta = entry.metadata().ok()?;
+            Some(meta.is_file() && meta.modified().ok()?.elapsed().ok()? > STALE_TEMP)
+        };
+        if is_save_temp(&entry.file_name().to_string_lossy()) && stale() == Some(true) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -124,6 +166,7 @@ pub struct ImportEdge {
     pub range: TextRange,
     pub partial: bool,
     pub lang: bool,
+    /// False also for a target that is not looked up (see [`is_unchecked_target`]).
     pub exists: bool,
 }
 
@@ -212,7 +255,7 @@ fn normalize(p: &Path) -> PathBuf {
 }
 
 pub(crate) fn resolve_import(importing_dir: &Path, literal: &str) -> Option<PathBuf> {
-    if literal.is_empty() || literal.contains('@') {
+    if literal.is_empty() {
         return None;
     }
     let sep = if cfg!(windows) { '/' } else { '\\' };
@@ -221,6 +264,16 @@ pub(crate) fn resolve_import(importing_dir: &Path, literal: &str) -> Option<Path
 }
 
 type WalkErrors = Vec<(PathBuf, io::Error)>;
+
+/// Every `.nss` file under the project folder `root` (links followed, each folder once), and
+/// what could not be read. Fails only when `root` itself can't be read.
+pub fn read_files(root: &Path) -> io::Result<(BTreeMap<PathBuf, SourceFile>, WalkErrors)> {
+    std::fs::read_dir(root)?;
+    let mut visited = HashSet::from([std::fs::canonicalize(root)?]);
+    let (mut files, mut errors) = (BTreeMap::new(), Vec::new());
+    walk(root, &mut visited, &mut files, &mut errors);
+    Ok((files, errors))
+}
 
 /// Collects `*.nss` files; per-entry failures are recorded and skipped.
 fn walk(
@@ -277,9 +330,29 @@ fn walk(
     }
 }
 
-/// An import target exists if it is a project file or a file on disk.
-fn target_exists(lookup: &HashSet<OsString>, to: &Path) -> bool {
-    lookup.contains(&key_of(to)) || to.is_file()
+/// The network share (or device) `p` starts with, if it does: a path that is not on a drive
+/// letter.
+fn share_of(p: &Path) -> Option<Prefix<'_>> {
+    match p.components().next() {
+        Some(Component::Prefix(c)) => match c.kind() {
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => None,
+            share => Some(share),
+        },
+        _ => None,
+    }
+}
+
+/// Whether the import target `to` is on a network share (or device) other than the project's
+/// own. Looking there could freeze the window and would contact a server the project's author
+/// chose, so it is never done.
+pub fn is_unchecked_target(root: &Path, to: &Path) -> bool {
+    share_of(to).is_some_and(|share| share_of(root) != Some(share))
+}
+
+/// An import target exists if it is a project file or a file on disk (see
+/// [`is_unchecked_target`] for the ones not looked up).
+fn target_exists(root: &Path, lookup: &HashSet<OsString>, to: &Path) -> bool {
+    lookup.contains(&key_of(to)) || (!is_unchecked_target(root, to) && to.is_file())
 }
 
 /// Import edges and unresolvable imports of one file's `text`; `exists`
@@ -316,12 +389,7 @@ impl Project {
     /// `shell.nss` fails the whole open.
     pub fn open(root: &Path) -> io::Result<Project> {
         let root = std::path::absolute(root)?;
-        std::fs::read_dir(&root)?;
-        let mut visited = HashSet::new();
-        visited.insert(std::fs::canonicalize(&root)?);
-        let mut files = BTreeMap::new();
-        let mut errors = Vec::new();
-        walk(&root, &mut visited, &mut files, &mut errors);
+        let (files, mut errors) = read_files(&root)?;
 
         let lookup: HashSet<OsString> = files.keys().map(|p| key_of(p)).collect();
         let shell_key = key_of(&root.join("shell.nss"));
@@ -338,7 +406,7 @@ impl Project {
         let mut imports = Vec::new();
         let mut unresolved = Vec::new();
         for (path, sf) in &files {
-            let (e, u) = edges_of(path, &sf.text, &|to| target_exists(&lookup, to));
+            let (e, u) = edges_of(path, &sf.text, &|to| target_exists(&root, &lookup, to));
             imports.extend(e);
             unresolved.extend(u);
         }
@@ -413,7 +481,7 @@ impl Project {
     fn refresh_exists(&mut self) {
         let lookup: HashSet<OsString> = self.files.keys().map(|p| key_of(p)).collect();
         for e in &mut self.imports {
-            e.exists = target_exists(&lookup, &e.to);
+            e.exists = target_exists(&self.root, &lookup, &e.to);
         }
     }
 

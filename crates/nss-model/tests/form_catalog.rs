@@ -1,4 +1,4 @@
-use nss_model::form::{aliases_of, fields_for};
+use nss_model::form::fields_for;
 use nss_model::schema::{prop_spec, prop_specs};
 
 const KINDS: [&str; 5] = ["item", "menu", "separator", "modify", "remove"];
@@ -46,15 +46,4 @@ fn bare_matches_schema() {
             assert_eq!(f.bare, prop_spec(f.name).unwrap().bare, "{}", f.name);
         }
     }
-}
-
-#[test]
-fn aliases_reverse() {
-    assert_eq!(aliases_of("sep"), ["separator"]);
-    let menu = aliases_of("menu");
-    for a in ["parent", "sub", "move"] {
-        assert!(menu.contains(&a), "{a}");
-    }
-    assert!(aliases_of("cmd-line").contains(&"cmd.prompt"));
-    assert!(aliases_of("nope").is_empty());
 }

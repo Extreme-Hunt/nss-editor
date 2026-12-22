@@ -367,3 +367,37 @@ fn real_configs_have_no_false_positives() {
         );
     }
 }
+
+#[test]
+fn an_import_on_disk_but_not_loaded_is_reported() {
+    let td = tempfile::tempdir().unwrap();
+    let root = td.path().join("proj");
+    std::fs::create_dir(&root).unwrap();
+    write(td.path(), "shared.nss", "item(title='s')");
+    write(&root, "extra.txt", "item(title='t')");
+    std::fs::write(root.join("bad.nss"), [0xFF, 0x00, 0xFF]).unwrap();
+    write(&root, "ok.nss", "item(title='o')");
+    let lines = "import '../shared.nss'\nimport 'extra.txt'\nimport 'bad.nss'\nimport 'ok.nss'\n";
+    write(&root, "shell.nss", lines);
+    let p = Project::open(&root).unwrap();
+    let found: Vec<String> = check_project(&p)
+        .into_iter()
+        .filter(|d| d.code == DiagCode::NotLoadedImport)
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(found.len(), 3, "{found:#?}");
+    assert!(found[0].contains("outside the project folder"), "{found:?}");
+    assert!(found[1].contains("does not end in .nss"), "{found:?}");
+    assert!(found[2].contains("can't be read"), "{found:?}");
+}
+
+#[test]
+fn an_at_sign_in_an_import_path_is_followed() {
+    let (_td, p) = project(&[
+        ("shell.nss", "import 'a@@b.nss'\nimport \"@c.nss\""),
+        ("a@b.nss", "item(title='x')"),
+        ("@c.nss", "item(title='y')"),
+    ]);
+    assert!(p.unresolved.is_empty());
+    assert!(check_project(&p).is_empty(), "{:?}", check_project(&p));
+}

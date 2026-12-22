@@ -3,7 +3,7 @@
 //! screen with only the dragged entry moved.
 
 use crate::drop::DropPlan;
-use crate::drop_edits::drop_edits;
+use crate::drop_edits::{DropEdits, NOTHING, drop_edits};
 use crate::layout::NodePath;
 use crate::pipeline::{PreviewEnv, build_menu_with_budget};
 use crate::tree::{MenuNode, MenuTree, NodeKind, same_file};
@@ -138,6 +138,8 @@ pub(crate) enum Outcome {
     /// The right place but for a `sep=` line, which stays with the entry it belongs to.
     Fenced,
     Wrong,
+    /// The edit can't be made.
+    Unwritable(String),
 }
 
 /// The menu a drop promises.
@@ -201,11 +203,14 @@ impl<'a> Promise<'a> {
     }
 
     pub(crate) fn outcome(&self, plan: &DropPlan) -> Outcome {
-        self.try_outcome(plan).unwrap_or(Outcome::Wrong)
+        match drop_edits(self.project, plan) {
+            Ok(drop) => self.after(&drop).unwrap_or(Outcome::Wrong),
+            Err(why) if why == NOTHING => Outcome::Wrong,
+            Err(why) => Outcome::Unwritable(why),
+        }
     }
 
-    fn try_outcome(&self, plan: &DropPlan) -> Option<Outcome> {
-        let drop = drop_edits(self.project, plan).ok()?;
+    fn after(&self, drop: &DropEdits) -> Option<Outcome> {
         let mut project = self.project.clone();
         for (file, edits) in &drop.files {
             let text = apply_edits(&project.file(file)?.text, edits).ok()?;

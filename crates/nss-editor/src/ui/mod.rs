@@ -13,6 +13,7 @@ pub(crate) mod menu_bar;
 pub(crate) mod outline;
 pub(crate) mod preview;
 pub(crate) mod problems;
+pub(crate) mod recover;
 pub(crate) mod reload;
 pub(crate) mod scenario_bar;
 pub(crate) mod status;

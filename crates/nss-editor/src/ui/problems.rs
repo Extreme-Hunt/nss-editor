@@ -62,19 +62,38 @@ fn diagnostic_rows(app: &App) -> Vec<(String, Severity, Selection)> {
         .collect()
 }
 
-/// One row per diagnostic, then one per `shell.log` line of the last check ("Shell: <line>",
+/// One line per file or folder that can't be read (it has no text to go to).
+fn unreadable_rows(app: &App) -> Vec<String> {
+    let Some(ws) = &app.ws else {
+        return Vec::new();
+    };
+    ws.unreadable()
+        .iter()
+        .map(|(path, u)| {
+            let rel = path.strip_prefix(ws.root()).unwrap_or(path);
+            let shown = match ws.doc(path) {
+                Some(_) => " (the editor still shows the text it had before)",
+                None => "",
+            };
+            format!("{}  error  can't be read: {}{shown}", display(rel), u.error)
+        })
+        .collect()
+}
+
+/// One row per unreadable file and per diagnostic, and one per `shell.log` line of the last check ("Shell: <line>",
 /// no file location; they stay until the next check).
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.ws.is_none() && app.shell_log.lines.is_empty() {
         ui.weak("Problems");
         return;
     }
+    let unreadable = unreadable_rows(app);
     let rows = diagnostic_rows(app);
     let mut clicked = None;
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Problems"),
         |ui| {
-            let count = rows.len() + app.shell_log.lines.len();
+            let count = unreadable.len() + rows.len() + app.shell_log.lines.len();
             ui.strong(format!("Problems ({count})"));
             egui::ScrollArea::vertical()
                 .id_salt("problems")
@@ -82,6 +101,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 .show(ui, |ui| {
                     for line in &app.shell_log.lines {
                         ui.colored_label(ui.visuals().warn_fg_color, format!("Shell: {line}"));
+                    }
+                    for text in &unreadable {
+                        ui.colored_label(ui.visuals().error_fg_color, text);
                     }
                     for (text, severity, sel) in rows {
                         let color = match severity {

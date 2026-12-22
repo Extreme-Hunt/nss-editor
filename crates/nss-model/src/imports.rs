@@ -3,7 +3,7 @@
 //! An import is on when it is a real `import` entry and off when it is a `//` line comment alone
 //! on its line whose text parses as exactly one clean `import` entry.
 
-use crate::ast::{AstNode, Entry, Import, Root};
+use crate::ast::{AstNode, Entry, Import, Root, full_text};
 use crate::edit::TextEdit;
 use nss_syntax::SyntaxKind;
 use rowan::{TextRange, TextSize};
@@ -35,10 +35,6 @@ fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
-fn full_text(root: &Root) -> String {
-    root.syntax().text().to_string()
-}
-
 fn offset(n: TextSize) -> usize {
     usize::from(n)
 }
@@ -51,7 +47,7 @@ fn alone_before(text: &str, pos: usize) -> bool {
 
 /// All imports in file order, including the ones commented out.
 pub fn import_lines(root: &Root) -> Vec<ImportLine> {
-    let text = full_text(root);
+    let text = full_text(root.syntax());
     let mut out = Vec::new();
     for el in root.syntax().descendants_with_tokens() {
         if let Some(node) = el.as_node() {
@@ -101,7 +97,7 @@ pub fn set_import_enabled(root: &Root, line: &ImportLine, enabled: bool) -> Vec<
     if line.enabled == enabled {
         return Vec::new();
     }
-    let text = full_text(root);
+    let text = full_text(root.syntax());
     let start = offset(line.range.start());
     if !alone_before(&text, start) {
         return Vec::new();

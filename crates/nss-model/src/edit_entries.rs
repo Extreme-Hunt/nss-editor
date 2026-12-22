@@ -4,7 +4,7 @@
 //! that never overlap; when they would start at the same offset they are merged
 //! into one replacement, so `apply_edits` ordering never matters.
 
-use crate::ast::{AstNode, Entry, Menu, Root, Section};
+use crate::ast::{AstNode, Entry, Menu, Root, Section, full_text};
 use crate::edit::{EditError, TextEdit};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::{TextRange, TextSize};
@@ -83,7 +83,7 @@ fn is_string(kind: SyntaxKind) -> bool {
     )
 }
 
-/// Byte ranges of string tokens under `node`.
+/// Byte ranges of string tokens under `node`, in order.
 fn string_ranges(node: &SyntaxNode) -> Vec<(usize, usize)> {
     node.descendants_with_tokens()
         .filter_map(|e| e.into_token())
@@ -94,7 +94,9 @@ fn string_ranges(node: &SyntaxNode) -> Vec<(usize, usize)> {
 
 /// True when a line starting at `offset` begins inside a string token.
 fn starts_in_string(strings: &[(usize, usize)], offset: usize) -> bool {
-    strings.iter().any(|&(s, e)| s < offset && offset < e)
+    // The first string that ends after `offset`.
+    let i = strings.partition_point(|&(_, e)| e <= offset);
+    strings.get(i).is_some_and(|&(s, _)| s < offset)
 }
 
 /// `"\t"` if any line starts with a tab, else the smallest non-zero run of
@@ -124,14 +126,6 @@ pub fn indent_unit(text: &str) -> String {
 
 fn range_of(r: TextRange) -> (usize, usize) {
     (usize::from(r.start()), usize::from(r.end()))
-}
-
-fn full_text(node: &SyntaxNode) -> String {
-    node.ancestors()
-        .last()
-        .unwrap_or_else(|| node.clone())
-        .text()
-        .to_string()
 }
 
 fn is_blank(c: char) -> bool {
@@ -168,29 +162,24 @@ fn edit(range: (usize, usize), insert: String) -> TextEdit {
     }
 }
 
-/// Start of the line where the comment block directly above the entry line
-/// at `entry_start` begins (the entry's own line start when there is none).
-/// Whole-line `//` lines and whole-line `/* */` blocks count; a blank line,
-/// code, or a trailing comment on another entry's line ends the block.
-fn attached_start(text: &str, entry_start: usize) -> usize {
-    let mut cur = line_start(text, entry_start);
-    let floor = if text.starts_with('\u{FEFF}') { 3 } else { 0 };
-    while cur > floor {
-        let prev = line_start(text, cur - 1);
-        if prev >= cur {
-            break;
-        }
-        let line = text[prev..cur - 1].trim();
-        if line.starts_with("//") {
-            cur = prev;
-        } else if line.ends_with("*/") {
-            let end = prev + text[prev..cur - 1].trim_end().len();
-            match text[..end].rfind("/*") {
-                Some(open) if is_line_leading(text, open) => cur = line_start(text, open),
-                _ => break,
+/// Start of the line where the comment block directly above `entry` (which leads its line)
+/// begins; the entry's own line start when there is none. Whole-line `//` and `/* */` comments
+/// count; a blank line, code, or a trailing comment on another entry's line ends the block.
+fn attached_start(text: &str, entry: &SyntaxNode) -> usize {
+    let mut cur = line_start(text, range_of(entry.text_range()).0);
+    let before = entry.first_token().and_then(|t| t.prev_token());
+    // Tokens, not text lines: a comment may hold `/*`, and a string's last line may start with
+    // `//`.
+    for t in std::iter::successors(before, |t| t.prev_token()) {
+        match t.kind() {
+            SyntaxKind::WHITESPACE if t.text().matches('\n').count() < 2 => {}
+            SyntaxKind::LINE_COMMENT | SyntaxKind::BLOCK_COMMENT => {
+                let start = range_of(t.text_range()).0;
+                if is_line_leading(text, start) {
+                    cur = line_start(text, start);
+                }
             }
-        } else {
-            break;
+            _ => break,
         }
     }
     cur
@@ -214,7 +203,7 @@ fn plan_insert(c: &Container, index: usize, text: &str) -> Option<InsertPlan> {
         let s = range_of(next.syntax().text_range()).0;
         return Some(if is_line_leading(text, s) {
             // Keep a comment block directly above the entry glued to it.
-            let at = attached_start(text, s);
+            let at = attached_start(text, next.syntax());
             InsertPlan {
                 range: (at, at),
                 trail: nl.to_string(),
@@ -356,9 +345,10 @@ fn close_plan(
 /// Insert `entry_src` (no leading indentation) so it becomes entry `index` of
 /// the container; pass the entry count to append. A comment block directly
 /// above the entry at `index` stays glued to that entry. Lines of `entry_src`
-/// that start inside a multi-line string literal are not indented.
+/// that start inside a multi-line string literal are not indented. A `//` comment may follow the
+/// entry in `entry_src`; what comes after it then starts a new line.
 ///
-/// Fails with `InvalidSource` unless `entry_src` is exactly one entry, and with
+/// Fails with `InvalidSource` unless `entry_src` is exactly one entry without syntax errors, and with
 /// `NotAllowedHere` when the container cannot hold that kind of entry.
 pub fn insert_entry(
     c: &Container,
@@ -370,7 +360,10 @@ pub fn insert_entry(
         .strip_suffix("\r\n")
         .or_else(|| entry_src.strip_suffix('\n'))
         .unwrap_or(entry_src);
-    let (parsed, _) = Root::parse(entry_src);
+    let (parsed, errors) = Root::parse(entry_src);
+    if !errors.is_empty() {
+        return Err(EditError::InvalidSource);
+    }
     let mut parsed_entries = parsed.entries();
     let (Some(parsed_entry), None) = (parsed_entries.next(), parsed_entries.next()) else {
         return Err(EditError::InvalidSource);
@@ -386,10 +379,17 @@ pub fn insert_entry(
         });
     }
     let text = full_text(c.node());
-    let Some(plan) = plan_insert(c, index, &text) else {
+    let Some(mut plan) = plan_insert(c, index, &text) else {
         return Ok(Vec::new());
     };
     let nl = newline_style(&text);
+    let ends_in_comment = std::iter::successors(parsed.syntax().last_token(), |t| t.prev_token())
+        .find(|t| t.kind() != SyntaxKind::WHITESPACE)
+        .is_some_and(|t| t.kind() == SyntaxKind::LINE_COMMENT);
+    if plan.inline && ends_in_comment {
+        // The comment must not swallow what follows on the line.
+        plan.trail = format!("{nl}{}", line_indent(&text, plan.range.0));
+    }
     let strings = string_ranges(parsed.syntax());
     let mut offset = 0;
     let body = entry_src
@@ -428,7 +428,7 @@ fn delete_plans(e: &Entry, text: &str, block: bool) -> Vec<DeletePlan> {
     let rest = text[end..line_end].trim();
     if is_line_leading(text, s) && (rest.is_empty() || rest.starts_with("//")) {
         let start = if block {
-            attached_start(text, s)
+            attached_start(text, e.syntax())
         } else {
             line_start(text, s)
         };

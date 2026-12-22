@@ -97,14 +97,17 @@ fn variable_edit_in_list() {
     show_list(&mut harness, "variables");
     harness.get_by_label("$color3 value").focus();
     harness.run();
-    harness.get_by_label("$color3 value").type_text("1");
+    harness.get_by_label("$color3 value").type_text(" + 1");
     harness.run();
     let after = text_of(&harness, &file);
-    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.len(), before.len() + " + 1".len());
     // Only the value's text changed.
     assert_eq!(after[..value_at], before[..value_at]);
-    assert_eq!(after[value_at + old_value.len() + 1..], before[end..]);
-    assert!(after[value_at..].contains('1'));
+    assert_eq!(
+        after[value_at + old_value.len() + " + 1".len()..],
+        before[end..]
+    );
+    assert!(after[value_at..].starts_with(&format!("{old_value} + 1")));
     assert!(
         harness
             .state()

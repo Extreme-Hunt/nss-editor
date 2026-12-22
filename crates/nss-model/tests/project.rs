@@ -280,3 +280,97 @@ fn save_through_junction_keeps_link_and_paths() {
         assert!(!n.ends_with(".nss-tmp"), "{n}");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn save_keeps_the_hidden_attribute() {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 2;
+    let td = tempfile::tempdir().unwrap();
+    let p = td.path().join("shell.nss");
+    write(td.path(), "shell.nss", "a=1");
+    let hide = std::process::Command::new("attrib")
+        .arg("+h")
+        .arg(&p)
+        .status()
+        .unwrap();
+    assert!(hide.success());
+    let mut sf = SourceFile::load(&p).unwrap();
+    sf.text = "a=2".into();
+    sf.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "a=2");
+    let attributes = std::fs::metadata(&p).unwrap().file_attributes();
+    assert_ne!(attributes & HIDDEN, 0, "still hidden");
+}
+
+#[test]
+fn stale_save_temps_are_removed_and_nothing_else() {
+    let td = tempfile::tempdir().unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let make = |name: &str, age: bool| {
+        write(td.path(), name, "x");
+        if age {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(td.path().join(name))
+                .unwrap();
+            f.set_modified(old).unwrap();
+        }
+    };
+    make(".shell.nss.123.0.nss-tmp", true);
+    // Another editor may be saving right now.
+    make(".shell.nss.124.0.nss-tmp", false);
+    make("notes.nss-tmp", true);
+    make(".mine.nss-tmp", true);
+    make("shell.nss", true);
+    remove_stale_temps(td.path());
+    let mut left: Vec<_> = std::fs::read_dir(td.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            ".mine.nss-tmp",
+            ".shell.nss.124.0.nss-tmp",
+            "notes.nss-tmp",
+            "shell.nss"
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn import_from_the_network_is_not_looked_up() {
+    let td = tempfile::tempdir().unwrap();
+    // `localhost` answers at once and has the file: only "never asked" makes it unchecked.
+    write(td.path(), "x.nss", "");
+    let drive = td.path().to_string_lossy().replace('\\', "/");
+    let unc = format!("//localhost/{}$/{}/x.nss", &drive[..1], &drive[3..]);
+    write(td.path(), "shell.nss", &format!("import '{unc}'\n"));
+    let p = Project::open(td.path()).unwrap();
+    assert_eq!(p.imports.len(), 1);
+    assert!(!p.imports[0].exists);
+    let diags = nss_model::diagnostics::check_project(&p);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].message.contains("not checked"), "{diags:?}");
+    assert_eq!(diags[0].severity, nss_model::diagnostics::Severity::Info);
+}
+
+#[test]
+fn repeated_imports_do_not_multiply_without_end() {
+    let td = tempfile::tempdir().unwrap();
+    let n = 24;
+    std::fs::write(td.path().join("shell.nss"), "import 'f0.nss'\n").unwrap();
+    for i in 0..n {
+        let next = format!("import 'f{0}.nss'\nimport 'f{0}.nss'\n", i + 1);
+        std::fs::write(td.path().join(format!("f{i}.nss")), next).unwrap();
+    }
+    std::fs::write(td.path().join(format!("f{n}.nss")), "").unwrap();
+    let p = Project::open(td.path()).unwrap();
+    // 2^24 follows without the cap.
+    let mut entries = 0usize;
+    nss_model::walk_entries(&p, &mut |_, _, _| entries += 1);
+    assert!((n..20_000).contains(&entries), "{entries}");
+}

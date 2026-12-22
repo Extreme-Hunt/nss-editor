@@ -2,15 +2,17 @@
 //! properties a form shows, in which section, with which widget; plus reading
 //! and writing a field's state without coercion.
 
-use crate::aliases::{ALIASES, canonical_prop};
-use crate::ast::{AstNode, Entry, HasProps, PropValue, Property, Root};
+use crate::aliases::canonical_prop;
+use crate::ast::{AstNode, Entry, HasProps, PropValue, Property, Root, tokens};
 use crate::diagnostics::is_type_name;
 use crate::edit::{
-    NewValue, QuoteStyle, TextEdit, preferred_quote, remove_property, set_property,
-    string_literal_styled,
+    EditError, NewValue, QuoteStyle, TextEdit, preferred_quote, remove_property, set_property,
+    string_literal_styled, whole,
 };
 use crate::keys::KeyField;
-use crate::literal::{LiteralValue, literal_value, parse_color, string_value};
+use crate::literal::{
+    LiteralValue, color_of, glyph_literal, literal_value, parse_color, string_value,
+};
 use crate::schema::prop_spec;
 use crate::section_edit::{KeySite, key_sites, remove_key, set_key, set_key_value};
 use nss_syntax::{SyntaxKind, SyntaxNode, is_unterminated};
@@ -204,15 +206,6 @@ pub fn fields_for(kind_name: &str) -> Vec<&'static FieldSpec> {
     fields
 }
 
-/// Alias spellings of a canonical property name, in alias-table order.
-pub fn aliases_of(canonical: &str) -> Vec<&'static str> {
-    ALIASES
-        .iter()
-        .filter(|(_, c)| *c == canonical)
-        .map(|(alias, _)| *alias)
-        .collect()
-}
-
 /// How a choice constant is written: `label`, `vis.label` or `'label'`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChoiceStyle {
@@ -296,12 +289,7 @@ pub fn field_state(entry: &Entry, spec: &FieldSpec) -> FieldState {
 /// way `field_state` reads a property. Where `default_word` is set, the bare word `default` or
 /// `auto` is `Literal::Default`, unless the widget's choices list it. A key written with no
 /// value (`size =`) is `Expr("")`, which `key_edits` works out from its `KeySite`.
-pub fn value_state(
-    _root: &Root,
-    value: Option<&SyntaxNode>,
-    widget: &Widget,
-    default_word: bool,
-) -> FieldState {
+pub fn value_state(value: Option<&SyntaxNode>, widget: &Widget, default_word: bool) -> FieldState {
     let Some(v) = value else {
         return FieldState::Unset;
     };
@@ -424,14 +412,6 @@ fn elements(expr: &SyntaxNode) -> Option<Vec<SyntaxNode>> {
 fn number_of(expr: &SyntaxNode) -> Option<f64> {
     match literal_value(expr)? {
         LiteralValue::Number(n) if n.is_finite() => Some(n),
-        _ => None,
-    }
-}
-
-/// A colour token Shell reads, as written.
-fn color_of(expr: &SyntaxNode) -> Option<String> {
-    match literal_value(expr)? {
-        LiteralValue::Color(c) if parse_color(&c).is_some() => Some(c),
         _ => None,
     }
 }
@@ -568,15 +548,6 @@ fn string_of(expr: &SyntaxNode) -> Option<(String, QuoteStyle)> {
     Some((string_value(text)?, quote))
 }
 
-/// The non-trivia tokens below `expr`.
-fn tokens(expr: &SyntaxNode) -> Vec<(SyntaxKind, String)> {
-    expr.descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .filter(|t| !t.kind().is_trivia())
-        .map(|t| (t.kind(), t.text().to_string()))
-        .collect()
-}
-
 /// A plain name reference: `label`.
 fn ident_of(expr: &SyntaxNode) -> Option<String> {
     if expr.kind() != SyntaxKind::NAME_REF {
@@ -645,21 +616,24 @@ fn type_tokens(list: &str) -> Option<Vec<(String, Option<char>)>> {
 
 /// The edits that make `spec`'s property on `entry` hold `new`. Empty when `new` equals the
 /// current state, so looking never edits. `Block` is never written, and `Bare` only when the
-/// property may be a flag; an empty type list unsets.
+/// property may be a flag; an empty type list unsets. Fails when `new` is not one complete value
+/// (see [`check_value`](crate::edit::check_value)), or when the value to replace or remove has a
+/// syntax error ([`EditError::BrokenValue`]).
 pub fn field_edits(
     root: &Root,
     entry: &Entry,
     spec: &FieldSpec,
     new: &FieldState,
-) -> Vec<TextEdit> {
+) -> Result<Vec<TextEdit>, EditError> {
     if *new == field_state(entry, spec) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    check_numbers(new)?;
     let value = match new {
         FieldState::Unset => None,
         FieldState::Literal(Literal::TypeList(t)) if t.is_empty() => None,
         FieldState::Bare if spec.bare => Some(NewValue::Bare),
-        FieldState::Bare | FieldState::Block(_) => return Vec::new(),
+        FieldState::Bare | FieldState::Block(_) => return Ok(Vec::new()),
         FieldState::Expr(t) => Some(NewValue::Raw(t.clone())),
         FieldState::Literal(lit) => {
             let value = entry.prop(spec.name).and_then(|p| match p.value() {
@@ -685,11 +659,21 @@ pub fn field_edits(
             }))
         }
     };
-    fn on<T: HasProps>(n: &T, name: &str, value: Option<NewValue>) -> Vec<TextEdit> {
-        match value {
-            Some(v) => set_property(n, name, v),
-            None => remove_property(n, name),
+    fn on<T: HasProps>(
+        n: &T,
+        name: &str,
+        value: Option<NewValue>,
+    ) -> Result<Vec<TextEdit>, EditError> {
+        if let Some(v) = value {
+            return set_property(n, name, v);
         }
+        let want = canonical_prop(name);
+        for p in n.props().iter().filter(|p| p.canonical() == want) {
+            if let PropValue::Expr(v) | PropValue::Block(v) = p.value() {
+                whole(&v)?;
+            }
+        }
+        Ok(remove_property(n, name))
     }
     match entry {
         Entry::Item(n) => on(n, spec.name, value),
@@ -697,7 +681,24 @@ pub fn field_edits(
         Entry::Separator(n) => on(n, spec.name, value),
         Entry::Modify(n) => on(n, spec.name, value),
         Entry::Remove(n) => on(n, spec.name, value),
-        _ => Vec::new(),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Fails for a number that has no source text (`inf` would be written as a name).
+fn check_numbers(new: &FieldState) -> Result<(), EditError> {
+    let finite = match new {
+        FieldState::Literal(Literal::Number(n)) => n.is_finite(),
+        FieldState::Literal(Literal::Sides(v)) => v.iter().all(|n| n.is_finite()),
+        FieldState::Literal(Literal::Stops(s)) => s
+            .iter()
+            .all(|s| s.offset.is_finite() && s.opacity.is_none_or(f64::is_finite)),
+        _ => true,
+    };
+    if finite {
+        Ok(())
+    } else {
+        Err(EditError::InvalidValue("this is not a number".into()))
     }
 }
 
@@ -755,7 +756,7 @@ fn render_with(
         }
         Literal::Choice(v, ChoiceStyle::Quoted(q)) => string_literal_styled(v, *q),
         Literal::TypeList(t) => render_type_list(t, quote(), |_| false),
-        Literal::Glyph(c) => format!("\\u{:04X}", u32::from(*c)),
+        Literal::Glyph(c) => glyph_literal(*c),
         Literal::Color(c) => Written::of(current).color(0, c),
         Literal::Sides(v) => Written::of(current).sides(v),
         Literal::Colors(c) => Written::of(current).colors(c),
@@ -768,25 +769,31 @@ fn render_with(
 /// is written now (the winning assignment), `None` when the file does not set it. Empty when
 /// `new` equals the current state, so looking never edits. With a site the value is rewritten
 /// in place (`Unset` removes the assignment); without one the key is added with `set_key`.
-/// `Bare` and `Block` never apply to keys.
+/// `Bare` and `Block` never apply to keys. Fails like [`field_edits`].
 pub fn key_edits(
     root: &Root,
     section: &str,
     field: &KeyField,
     site: Option<&KeySite>,
     new: &FieldState,
-) -> Vec<TextEdit> {
+) -> Result<Vec<TextEdit>, EditError> {
     let value = site.and_then(|s| s.value.as_ref());
     let current = match site {
         Some(s) if s.value.is_none() => FieldState::Expr(String::new()),
-        _ => value_state(root, value, &field.widget, field.default_word),
+        _ => value_state(value, &field.widget, field.default_word),
     };
     if *new == current {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    check_numbers(new)?;
     let raw = match new {
-        FieldState::Unset => return site.map(remove_key).unwrap_or_default(),
-        FieldState::Bare | FieldState::Block(_) => return Vec::new(),
+        FieldState::Unset => {
+            if let Some(v) = value {
+                whole(v)?;
+            }
+            return Ok(site.map(remove_key).unwrap_or_default());
+        }
+        FieldState::Bare | FieldState::Block(_) => return Ok(Vec::new()),
         FieldState::Expr(t) => t.clone(),
         FieldState::Literal(lit) => render_with(field.key, lit, value, || {
             key_quote(root, section, field.key)

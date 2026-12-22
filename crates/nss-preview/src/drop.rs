@@ -20,7 +20,7 @@ use nss_model::{
 };
 use nss_syntax::SyntaxKind;
 use rowan::TextSize;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 /// What is being dragged.
@@ -389,7 +389,7 @@ fn rule_menu_path(popup: &[&MenuNode]) -> String {
     popup.iter().fold(String::new(), |path, n| {
         let title = plain_title(&n.title);
         match &n.origin {
-            Some(o) => origin_path(&[o.menus.as_slice(), &[o.title.clone()]].concat()),
+            Some(o) => origin_path(&[o.menus.as_slice(), std::slice::from_ref(&o.title)].concat()),
             None if n.expanded || path.is_empty() => title,
             None => format!("{path}/{title}"),
         }
@@ -404,14 +404,18 @@ enum Attempt<'a> {
 }
 
 /// The first of `attempts` that keeps `promise`, or why there is none.
-fn first_right(promise: &Promise, attempts: Vec<Attempt>) -> Result<DropPlan, &'static str> {
-    let fenced = Cell::new(false);
+fn first_right(promise: &Promise, attempts: Vec<Attempt>) -> Result<DropPlan, String> {
+    let why = RefCell::new(NO_WAY.to_string());
     let right = |plan: DropPlan| match promise.outcome(&plan) {
         Outcome::Right => Ok(plan),
         Outcome::Off(early) => Err(Some(early)),
         Outcome::Fenced => {
-            fenced.set(true);
+            why.replace(FENCED.into());
             Err(Some(0))
+        }
+        Outcome::Unwritable(reason) => {
+            why.replace(reason);
+            Err(None)
         }
         Outcome::Wrong => Err(None),
     };
@@ -445,7 +449,7 @@ fn first_right(promise: &Promise, attempts: Vec<Attempt>) -> Result<DropPlan, &'
         }
         None
     });
-    found.ok_or(if fenced.get() { FENCED } else { NO_WAY })
+    found.ok_or_else(|| why.take())
 }
 
 const NO_WAY: &str = "no menu= or pos= puts it exactly there and leaves the rest as it is";
@@ -565,7 +569,7 @@ fn plan_preview_entry(
             note: None,
         })));
     }
-    first_right(&promise, attempts).map_err(String::from)
+    first_right(&promise, attempts)
 }
 
 /// The slot right after the top-level entry `e` is written in.
@@ -721,7 +725,7 @@ fn plan_preview_system(
                 shown_path(project, &rule.file)
             )
         }
-        _ => why.into(),
+        _ => why,
     })
 }
 

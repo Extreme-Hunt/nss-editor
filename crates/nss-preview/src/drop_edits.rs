@@ -16,7 +16,7 @@ use rowan::TextSize;
 use std::path::{Path, PathBuf};
 
 const GONE: &str = "the entry is no longer in its file";
-const NOTHING: &str = "nothing to change";
+pub(crate) const NOTHING: &str = "nothing to change";
 
 /// What a drop changes: the edits of each file (each one undo step), and where the moved or
 /// edited entry starts afterwards.
@@ -79,7 +79,7 @@ pub fn drop_edits(project: &Project, plan: &DropPlan) -> Result<DropEdits, Strin
         } => {
             // The edits are inside the entry: it still starts there.
             let start = src.range.start();
-            let edits = placement_edits(&root(&src.file)?, start, menu, pos);
+            let edits = placement_edits(&root(&src.file)?, start, menu, pos)?;
             if edits.is_empty() {
                 return Err(NOTHING.into());
             }
@@ -130,7 +130,7 @@ fn then_place(
 ) -> Result<Vec<TextEdit>, String> {
     let text = root.syntax().text().to_string();
     let moved = apply_edits(&text, &edits).map_err(|e| e.to_string())?;
-    let placed = placement_edits(&Root::parse(&moved).0, at, menu, pos);
+    let placed = placement_edits(&Root::parse(&moved).0, at, menu, pos)?;
     if placed.is_empty() {
         return Ok(edits);
     }
@@ -191,57 +191,54 @@ fn pos_literal(root: &Root, entry: Option<&Entry>, spec: &FieldSpec, text: &str)
     Literal::Choice(text.to_string(), style)
 }
 
-/// The edits that make `entry`'s `name` (`menu` or `pos`) follow `place`.
-fn placement_field(root: &Root, entry: &Entry, name: &str, place: &Placement) -> Vec<TextEdit> {
+/// The edits that make `entry`'s `name` (`menu` or `pos`) follow `place`. Fails when the value
+/// there is broken, which an edit could only make worse.
+fn placement_field(
+    root: &Root,
+    entry: &Entry,
+    name: &str,
+    place: &Placement,
+) -> Result<Vec<TextEdit>, String> {
     let Some(spec) = field(entry.kind_name(), name) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let new = match place {
-        Placement::Keep => return Vec::new(),
+        Placement::Keep => return Ok(Vec::new()),
         Placement::Remove => FieldState::Unset,
         Placement::Set(s) if name == "pos" => {
             FieldState::Literal(pos_literal(root, Some(entry), spec, s))
         }
         Placement::Set(s) => FieldState::Literal(Literal::Text(s.clone())),
     };
-    field_edits(root, entry, spec, &new)
+    field_edits(root, entry, spec, &new).map_err(|e| format!("{name}=: {e}"))
 }
 
 /// `menu=` and `pos=` of the entry starting at `start`, as one list of edits (one undo step).
 /// When both change, `pos=` is planned on the text with `menu=` already changed and the two
 /// become one edit spanning both: planned on one root they can collide (two `( … )` added to a
 /// bare `separator`, two properties glued into an empty `item()`, a removed `( … )` that
-/// `pos=` would be added into).
+/// `pos=` would be added into). Both or neither: an error leaves the entry as it is.
 fn placement_edits(
     root: &Root,
     start: TextSize,
     menu: &Placement,
     pos: &Placement,
-) -> Vec<TextEdit> {
-    let Some(entry) = entry_starting_at(root, start) else {
-        return Vec::new();
-    };
-    let menu_edits = placement_field(root, &entry, "menu", menu);
+) -> Result<Vec<TextEdit>, String> {
+    let entry = entry_starting_at(root, start).ok_or(GONE)?;
+    let menu_edits = placement_field(root, &entry, "menu", menu)?;
     if menu_edits.is_empty() {
         return placement_field(root, &entry, "pos", pos);
     }
     let text = root.syntax().text().to_string();
-    let Ok(step) = apply_edits(&text, &menu_edits) else {
-        return Vec::new();
-    };
+    let step = apply_edits(&text, &menu_edits).map_err(|e| e.to_string())?;
     let next = Root::parse(&step).0;
-    let Some(entry) = entry_starting_at(&next, start) else {
-        return Vec::new();
-    };
-    let pos_edits = placement_field(&next, &entry, "pos", pos);
+    let entry = entry_starting_at(&next, start).ok_or(GONE)?;
+    let pos_edits = placement_field(&next, &entry, "pos", pos)?;
     if pos_edits.is_empty() {
-        return menu_edits;
+        return Ok(menu_edits);
     }
-    apply_edits(&step, &pos_edits)
-        .ok()
-        .and_then(|done| diff_edit(&text, &done))
-        .into_iter()
-        .collect()
+    let done = apply_edits(&step, &pos_edits).map_err(|e| e.to_string())?;
+    Ok(diff_edit(&text, &done).into_iter().collect())
 }
 
 /// `modify(…)` for a new rule, without the parts it keeps or removes. Strings take the file's
@@ -295,7 +292,7 @@ mod tests {
     fn placed(text: &str, menu: &Placement, pos: &Placement) -> String {
         let root = Root::parse(text).0;
         let start = root.entries().next().unwrap().syntax().text_range().start();
-        let edits = placement_edits(&root, start, menu, pos);
+        let edits = placement_edits(&root, start, menu, pos).unwrap();
         assert!(edits.len() <= 1, "one edit at most: {edits:?}");
         apply_edits(text, &edits).unwrap()
     }
@@ -340,6 +337,22 @@ mod tests {
             placed("item(menu='x')\n", &Placement::Remove, &set("top")),
             "item(pos=top)\n"
         );
+    }
+
+    #[test]
+    fn a_broken_value_stops_the_whole_edit() {
+        for text in [
+            "item(title='a' menu='x' pos=[1)",
+            "item(title='a' pos=1 menu=[2)",
+        ] {
+            let root = Root::parse(text).0;
+            let edits = placement_edits(&root, 0.into(), &set("M"), &set("top"));
+            let why = edits.expect_err(text);
+            assert!(
+                why.starts_with("pos=: ") || why.starts_with("menu=: "),
+                "{why}"
+            );
+        }
     }
 
     #[test]

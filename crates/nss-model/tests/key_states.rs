@@ -29,7 +29,7 @@ fn state(src: &str, section: &str, key: &str) -> FieldState {
     let (root, _) = Root::parse(src);
     let f = field(section, key);
     let site = site_of(&root, section, key).expect("a site");
-    value_state(&root, site.value.as_ref(), &f.widget, f.default_word)
+    value_state(site.value.as_ref(), &f.widget, f.default_word)
 }
 
 /// `key_edits` for `new` applied to `src`.
@@ -37,7 +37,7 @@ fn write(src: &str, section: &str, key: &str, new: &FieldState) -> String {
     let (root, _) = Root::parse(src);
     let f = field(section, key);
     let site = site_of(&root, section, key);
-    let edits = key_edits(&root, section, f, site.as_ref(), new);
+    let edits = key_edits(&root, section, f, site.as_ref(), new).unwrap();
     assert!(!edits.is_empty(), "key_edits planned nothing");
     apply_edits(src, &edits).expect("edits apply")
 }
@@ -280,10 +280,18 @@ fn key_edits_rules() {
     let f = field("theme", "font.size");
     let site = site_of(&root, "theme", "font.size");
     let same = lit(Literal::Number(15.0));
-    assert!(key_edits(&root, "theme", f, site.as_ref(), &same).is_empty());
+    assert!(
+        key_edits(&root, "theme", f, site.as_ref(), &same)
+            .unwrap()
+            .is_empty()
+    );
     // `Bare` and `Block` never apply.
     for new in [FieldState::Bare, FieldState::Block("{}".into())] {
-        assert!(key_edits(&root, "theme", f, site.as_ref(), &new).is_empty());
+        assert!(
+            key_edits(&root, "theme", f, site.as_ref(), &new)
+                .unwrap()
+                .is_empty()
+        );
     }
     // Unset removes; a value in place; a new key goes in with `set_key`.
     assert_eq!(
@@ -305,7 +313,8 @@ fn key_edits_rules() {
         field("theme", "font.weight"),
         None,
         &FieldState::Unset,
-    );
+    )
+    .unwrap();
     assert!(none.is_empty());
     // A namespaced choice keeps its namespace.
     let src = "theme{ view = view.small }";
@@ -374,9 +383,11 @@ fn catalog_roundtrip() {
                 };
                 sites += 1;
                 let at = format!("{} {}", path.display(), site.written);
-                let state = value_state(&root, site.value.as_ref(), &f.widget, f.default_word);
+                let state = value_state(site.value.as_ref(), &f.widget, f.default_word);
                 assert!(
-                    key_edits(&root, section, f, Some(&site), &state).is_empty(),
+                    key_edits(&root, section, f, Some(&site), &state)
+                        .unwrap()
+                        .is_empty(),
                     "{at}: {state:?}"
                 );
                 if let FieldState::Literal(l) = &state {
