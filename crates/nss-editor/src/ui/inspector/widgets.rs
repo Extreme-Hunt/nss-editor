@@ -7,12 +7,15 @@
 use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
 use eframe::egui::{self, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider};
 use eframe::egui::{Response, TextBuffer};
-use nss_model::Root;
+use nss_model::complete::Owner;
 use nss_model::edit::EditError;
 use nss_model::form::{FieldState, Literal, Widget, preferred_choice_style};
 use nss_model::image_raw::{ImageChoice, image_raw};
+use nss_model::keys::key_fields;
 use nss_model::literal::parse_color;
+use nss_model::locate::entry_starting_at;
 use nss_model::schema::TYPE_NAMES;
+use nss_model::{Entry, Root};
 use rowan::TextSize;
 
 use super::fields::{Mode, value_id};
@@ -21,6 +24,7 @@ use super::{FieldKey, FormCx, OpenPicker, doc_version, set_draft, settle_draft, 
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
+use crate::ui::complete;
 use crate::ui::image_picker::{self, ImagePicker, Outcome};
 use crate::ui::preview;
 
@@ -357,6 +361,7 @@ pub(super) fn expr_edit(
         Some(d) if d.mode == Mode::Expr => d.text.clone(),
         _ => current.clone(),
     };
+    let accepted = complete::accept_in_field(app, ui, id, &mut buf);
     let theme = if ui.visuals().dark_mode {
         HighlightTheme::dark()
     } else {
@@ -372,10 +377,15 @@ pub(super) fn expr_edit(
         .code_editor()
         .desired_width(field_width(ui, after))
         .layouter(&mut layouter);
-    let response = ui.name_inputs(label, |ui| ui.add(edit));
-    focus_editor(app, ui, key, &response);
-    mark_unapplied(app, ui, key, &response);
-    if !response.changed() {
+    let output = ui.name_inputs(label, |ui| edit.show(ui));
+    let response = &output.response.response;
+    focus_editor(app, ui, key, response);
+    mark_unapplied(app, ui, key, response);
+    if response.has_focus() || app.complete.concerns(id) {
+        let owner = value_owner(app, key);
+        complete::show_in_field(app, ui, &key.file, owner, &output, &buf);
+    }
+    if !accepted && !response.changed() {
         return None;
     }
     set_draft(app, key, Mode::Expr, buf.clone());
@@ -384,6 +394,25 @@ pub(super) fn expr_edit(
         return None;
     }
     Some(buf)
+}
+
+/// Whose value the field `key` writes, for completion.
+fn value_owner(app: &mut App, key: &FieldKey) -> Owner<'static> {
+    let Some(start) = key.start else {
+        let of = |section: &str| key_fields(section).iter().any(|f| f.key == key.name);
+        return Owner::Key {
+            section: if of("settings") { "settings" } else { "theme" },
+            key: key.name,
+        };
+    };
+    let doc = app.ws.as_mut().and_then(|ws| ws.doc_mut(&key.file));
+    match doc.and_then(|d| entry_starting_at(&d.parsed().root, start)) {
+        Some(e) if !matches!(e, Entry::VarDecl(_) | Entry::ImageDecl(_)) => Owner::Property {
+            kind: e.kind_name(),
+            name: key.name,
+        },
+        _ => Owner::Declaration,
+    }
 }
 
 /// The highlighting of an expression: classified as the value of a declaration.

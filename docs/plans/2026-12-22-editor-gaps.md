@@ -26,13 +26,13 @@ and merge them one at a time, with the full suite after each round.
   Tests: byte-exact results with comments and CRLF; paste of something that isn't entries is refused;
   Ctrl+C in a text field copies text; move stops at the ends; each is one undo step; the moved entry
   stays selected.
-- [ ] **5. Find** (`ui/find.rs`): bar in the file, results list for the project, unsaved text included.
+- [x] **5. Find** (`ui/find.rs`): bar in the file, results list for the project, unsaved text included.
   Tests: next/previous wrap; case-insensitive by default; matches in non-ASCII text select the right bytes; Esc
   returns the focus.
 - [x] **6. Start screen and panel sizes** (`ui/start.rs`, `app/layout.rs`, `config.rs`).
   Tests: a recent project that is gone says so and stays usable; sizes survive a restart; a saved size too large for
   the window is capped; old `settings.json` still loads.
-- [ ] **7. Autocomplete** (`nss-model/src/complete.rs`, `ui/complete.rs`), after 5 (same editor file).
+- [x] **7. Autocomplete** (`nss-model/src/complete.rs`, `ui/complete.rs`), after 5 (same editor file).
   Tests: what is offered by position; nothing in comments and plain strings; Enter, Tab, Esc and arrows; accepting
   is one undo step; ƒx fields too.
 - [ ] **8. Finish:** full suite, clippy, fmt, release build, before/after screenshots, `docs/todo.md`.

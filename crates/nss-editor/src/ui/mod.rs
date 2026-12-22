@@ -2,6 +2,7 @@
 
 pub(crate) mod apply;
 pub(crate) mod backdrop;
+pub(crate) mod complete;
 pub(crate) mod conflict;
 pub(crate) mod dialog;
 pub(crate) mod editor;

@@ -137,7 +137,8 @@ impl App {
             }
         }
         let escape = |i: &mut egui::InputState| i.consume_key(Modifiers::NONE, Key::Escape);
-        if egui::Popup::is_any_open(ctx) {
+        // A menu or the completion list closes first.
+        if egui::Popup::is_any_open(ctx) || self.complete.is_open(ctx) {
             return;
         }
         if self.search.open && self.search.query.focused && ctx.input_mut(escape) {
