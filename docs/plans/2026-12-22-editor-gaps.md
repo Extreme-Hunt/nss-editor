@@ -35,7 +35,7 @@ and merge them one at a time, with the full suite after each round.
 - [x] **7. Autocomplete** (`nss-model/src/complete.rs`, `ui/complete.rs`), after 5 (same editor file).
   Tests: what is offered by position; nothing in comments and plain strings; Enter, Tab, Esc and arrows; accepting
   is one undo step; ƒx fields too.
-- [ ] **8. Finish:** full suite, clippy, fmt, release build, before/after screenshots, `docs/todo.md`.
+- [x] **8. Finish:** full suite, clippy, fmt, release build, before/after screenshots, `docs/todo.md`.
 
 ## Review focus
 

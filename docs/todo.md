@@ -620,3 +620,24 @@ Editor polish, 4 tasks, reviewed per task plus a final whole-branch review (2026
 
 **Left alone:** splitting `App` (its own refactor), scaling limits far above real configs, a hostile
 process of the same user during Apply, replacing `ttf-parser` (unmaintained, no known hole).
+
+## Review: editor gaps of 2026-12-22
+
+[Design](superpowers/specs/2026-12-22-editor-gaps-design.md), [plan](plans/2026-12-22-editor-gaps.md).
+
+**What changed**
+- New: find in the file and the project, completion (after two letters, `.`, `$`, `@` or Ctrl+Space),
+  duplicate, copy, cut, paste and move for entries, a start screen, kept panel sizes.
+- Redesigned: the inspector's rows, outline names, one place for files and imports.
+- `app.rs` and `pipeline.rs` are split into modules.
+- Two older bugs that lost text: Enter on "Edit in text" replaced the text it selected, and Del after
+  a click on a Windows item deleted the entry selected before it.
+
+**Checked:** 1206 tests pass (12 ignored: they need symlinks), clippy and fmt are clean, the release
+build works, screenshots at 1280x800 and 760x560.
+
+**Known gaps**
+- Never tried in the running app, with the real clipboard, an input method (IME) or a screen reader.
+- References inside pasted text are not renamed when its variable or image gets a new name.
+- With the preview hidden, outline names fall back to the written text after an edit.
+- Ctrl+Z undoes in the open file only, not an edit a theme or settings form made in another one.
