@@ -321,12 +321,7 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
             .into_iter()
             .find_map(|n| glyph_font_named(ctx, Some(index), n))
     });
-    if let Some(note) = note {
-        p.add_note(note);
-    }
-    for family in take_gave_up(ctx) {
-        p.add_note(format!("font '{family}' did not load, using Segoe UI"));
-    }
+    p.set_font_notes(note, take_gave_up(ctx));
     Fonts {
         text,
         glyph,
@@ -686,7 +681,8 @@ fn paint_menu(
 }
 
 /// The drop slot under `pos` (content coordinates) in the topmost panel there: before or after
-/// the nearest row by which half the pointer is in, as (parent, index, line y, line x range).
+/// the nearest row by which half the pointer is in, as (parent, index, line y, line x range). The
+/// pointer's column comes first: rows of other columns are beside it, not below.
 /// An empty panel takes a drop at its start.
 fn drop_slot(list: &DrawList, pos: Pos2) -> Option<(NodePath, usize, f32, (f32, f32))> {
     let panel = list
@@ -695,12 +691,12 @@ fn drop_slot(list: &DrawList, pos: Pos2) -> Option<(NodePath, usize, f32, (f32, 
         .rev()
         .find(|p| p.rect.contains(pos.x, pos.y))?;
     let x = (panel.rect.x, panel.rect.x + panel.rect.w);
-    let off = |r: &PRect| (r.y - pos.y).max(pos.y - (r.y + r.h)).max(0.0);
-    let Some(row) = panel
-        .rows
-        .iter()
-        .min_by(|a, b| off(&a.rect).total_cmp(&off(&b.rect)))
-    else {
+    let off = |at: f32, from: f32, size: f32| (from - at).max(at - (from + size)).max(0.0);
+    let away = |r: &PRect| (off(pos.x, r.x, r.w), off(pos.y, r.y, r.h));
+    let Some(row) = panel.rows.iter().min_by(|a, b| {
+        let (a, b) = (away(&a.rect), away(&b.rect));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    }) else {
         return Some((panel.path.clone(), 0, panel.rect.y, x));
     };
     let (&last, parent) = row.path.0.split_last()?;
@@ -710,6 +706,7 @@ fn drop_slot(list: &DrawList, pos: Pos2) -> Option<(NodePath, usize, f32, (f32, 
     } else {
         row.rect.y
     };
+    let x = (row.rect.x, row.rect.x + row.rect.w);
     Some((NodePath(parent.to_vec()), last + usize::from(lower), y, x))
 }
 
@@ -1361,6 +1358,27 @@ mod tests {
         );
         assert_eq!(slot(160.0, 5.0), Some((vec![2], 0, 0.0)), "an empty panel");
         assert_eq!(slot(500.0, 5.0), None, "outside every panel");
+    }
+
+    #[test]
+    fn drop_slot_stays_in_its_column() {
+        let item = |x, y, i| {
+            let rect = r(x, y, 100.0, 20.0);
+            row(NodeKind::Item, VisState::Normal, rect, &[i])
+        };
+        let rows = vec![item(0.0, 0.0, 0), item(0.0, 20.0, 1), item(100.0, 0.0, 2)];
+        let list = DrawList {
+            panels: vec![panel(r(0.0, 0.0, 200.0, 40.0), rows)],
+            theme: theme(),
+        };
+        let slot = |x, y| drop_slot(&list, Pos2::new(x, y)).map(|(_, i, y, x)| (i, y, x));
+        assert_eq!(slot(150.0, 5.0), Some((2, 0.0, (100.0, 200.0))));
+        assert_eq!(
+            slot(150.0, 35.0),
+            Some((3, 20.0, (100.0, 200.0))),
+            "below it"
+        );
+        assert_eq!(slot(50.0, 35.0), Some((2, 40.0, (0.0, 100.0))));
     }
 
     fn placed(root: PRect, sub: PRect, view: Rect) -> Panel {

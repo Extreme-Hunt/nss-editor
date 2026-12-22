@@ -1,7 +1,9 @@
+use nss_editor::document::EditKind;
 use nss_editor::preview_state::PreviewState;
 use nss_editor::workspace::Workspace;
 use nss_eval::{FakeSystem, System, Value};
 use rowan::{TextRange, TextSize};
+use std::time::Instant;
 
 /// A system whose every query panics, standing in for a bug deep in a build.
 struct Panicky;
@@ -72,6 +74,25 @@ fn a_panicking_build_keeps_the_previous_tree_and_says_so() {
         "a failed build is not retried every frame"
     );
     assert_eq!(p.rebuild_count(), built);
+}
+
+#[test]
+fn after_a_failed_build_the_rows_are_still_of_the_old_text() {
+    let (td, mut ws) = open("item(title='a' where=sys.name != '')");
+    let mut p = PreviewState::new(Some(ws.root()));
+    p.rebuild(&ws, &FakeSystem::new().with_env("COMPUTERNAME", "pc"));
+    let built_for = p.built_for;
+    assert_eq!(built_for, ws.generation());
+
+    let text = "item(title='b')\nitem(title='a' where=sys.name != '')".to_string();
+    let file = td.path().join("shell.nss");
+    ws.doc_mut(&file)
+        .unwrap()
+        .set_text(text, EditKind::Other, Instant::now());
+    ws.refresh();
+    p.rebuild(&ws, &Panicky);
+    assert_eq!(p.built_for, built_for);
+    assert!(!p.needs_rebuild(&ws), "nor is it retried");
 }
 
 #[test]
