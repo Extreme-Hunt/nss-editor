@@ -223,9 +223,17 @@ fn svg_image(text: &str, size: u32) -> Option<ColorImage> {
     ))
 }
 
-/// The pixels of an icon file. Network and device paths are refused before anything is read.
+#[cfg(windows)]
+use crate::real_system::safe_to_read;
+#[cfg(not(windows))]
+fn safe_to_read(path: &str) -> bool {
+    !nss_eval::is_network_path(path)
+}
+
+/// The pixels of an icon file. Network and device paths, mapped drives included, are refused
+/// before anything is read.
 fn file_image(path: &str, index: i32, size: u32, colors: Option<[Rgba; 3]>) -> Option<ColorImage> {
-    if path.is_empty() || path.contains('\0') || nss_eval::is_network_path(path) {
+    if path.is_empty() || path.contains('\0') || !safe_to_read(path) {
         return None;
     }
     let ext = std::path::Path::new(path)

@@ -463,3 +463,70 @@ fn scenario_names_are_case_insensitive() {
     assert_eq!(list.len(), builtin_scenarios().len(), "no duplicate");
     assert_eq!(list[0].windows_build, 19045);
 }
+
+#[test]
+fn reg_exists_asks_for_the_key_or_for_any_value() {
+    let sys = FakeSystem::new().with_reg_key(r"HKCU\Software\X").with_reg(
+        r"HKCU\Software\Y",
+        "v",
+        Value::Number(1.0),
+    );
+    let sc = scenario(false);
+    for (text, want) in [
+        (r"reg.exists('HKCU\Software\X')", true),
+        (r"reg.exists('HKCU\Software\X', 'v')", false),
+        (r"reg.exists('HKCU\Software\X', '')", false),
+        (r"reg.exists('HKCU\Software\Y')", true),
+        (r"reg.exists('HKCU\Software\Y', 'v')", true),
+        (r"reg.exists('HKCU\Software\Z')", false),
+        ("reg.exists('')", false),
+    ] {
+        assert_eq!(val(&sys, &sc, text), Value::Bool(want), "{text}");
+    }
+}
+
+#[test]
+fn a_mapped_network_drive_is_undetermined_and_never_queried() {
+    use nss_eval::{MemoSystem, System};
+    let sys = FakeSystem::new()
+        .with_remote_drive('Z')
+        .with_path(r"Z:\x", false);
+    let sc = scenario(false);
+    for text in [
+        r"path.exists('Z:\x')",
+        r"path.isdir('z:\x')",
+        r"io.attributes('Z:\x')",
+    ] {
+        let o = eval(&sys, &sc, text);
+        assert_eq!(
+            o.undetermined.as_deref(),
+            Some("network path not queried"),
+            "{text}"
+        );
+    }
+    assert_eq!(sys.calls(), Vec::<String>::new());
+    assert!(MemoSystem::new(&sys).is_remote(r"Z:\x"));
+    assert!(!MemoSystem::new(&sys).is_remote(r"C:\x"));
+}
+
+#[test]
+fn sel_with_several_paths() {
+    let sys = FakeSystem::new();
+    let sc = Scenario {
+        paths: vec![r"C:\d\a b.txt".into(), r"C:\d\c.txt".into()],
+        ..scenario(false)
+    };
+    for (text, want) in [
+        ("sel", r#""C:\d\a b.txt" "C:\d\c.txt""#),
+        ("sel(false, '|')", r"C:\d\a b.txt|C:\d\c.txt"),
+        ("sel.path", r"C:\d\a b.txt"),
+        ("sel.get(1)", r"C:\d\c.txt"),
+        ("sel.get(2)", ""),
+        ("sel.paths[1]", r"C:\d\c.txt"),
+        ("sel.file.ext", ".txt"),
+        ("sel.dir", r"C:\d"),
+    ] {
+        assert_eq!(val(&sys, &sc, text), Value::Str(want.into()), "{text}");
+    }
+    assert_eq!(val(&sys, &sc, "len(sel.paths)"), Value::Number(2.0));
+}

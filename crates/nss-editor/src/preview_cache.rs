@@ -199,6 +199,12 @@ impl System for FontsPending<'_> {
     fn reg_get(&self, key: &str, value: &str) -> Option<Value> {
         self.0.reg_get(key, value)
     }
+    fn reg_exists(&self, key: &str, value: Option<&str>) -> bool {
+        self.0.reg_exists(key, value)
+    }
+    fn is_remote(&self, p: &str) -> bool {
+        self.0.is_remote(p)
+    }
     fn font_exists(&self, _family: &str) -> bool {
         false
     }

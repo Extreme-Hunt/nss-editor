@@ -1,10 +1,10 @@
 //! `ScenarioCtx`: the `Context` the preview evaluates against for a simulated right-click.
 
 use crate::builtins::call_builtin;
-use crate::eval::{Context, EvalError, Evaluator};
+use crate::eval::{Context, EvalError, Evaluator, utf16_len};
 use crate::ids::id_info;
 use crate::scenario::{BackOf, Scenario, Target};
-use crate::system::{System, is_network_path};
+use crate::system::System;
 use crate::value::{IconRef, Rgba, Value};
 use std::collections::HashMap;
 
@@ -155,14 +155,6 @@ fn components(p: &str) -> Vec<String> {
         .collect()
 }
 
-/// Refuses a network or device path before it reaches `System`.
-fn local_only(p: &str) -> Result<(), EvalError> {
-    if is_network_path(p) {
-        return undetermined("network path not queried");
-    }
-    Ok(())
-}
-
 /// True when `path` is `base` or below it, comparing whole components.
 fn is_under(path: &[String], base: &[String]) -> bool {
     !base.is_empty() && path.starts_with(base)
@@ -223,7 +215,7 @@ impl ScenarioCtx<'_> {
             && matches!(last.as_str(), "len" | "length")
         {
             match self.dispatch(ev, prefix, None) {
-                Ok(Value::Str(s)) => return count_value(s.chars().count()),
+                Ok(Value::Str(s)) => return count_value(utf16_len(&s)),
                 Err(EvalError::Undetermined(r)) if !r.starts_with("unknown") => {
                     return undetermined(r);
                 }
@@ -339,13 +331,26 @@ impl ScenarioCtx<'_> {
                 Ok(self.system.reg_get(&first, &value).unwrap_or(Value::Null))
             }
             ["reg", "exists"] => {
-                let value = a.get(1).map(Value::to_text).unwrap_or_default();
-                boolean(self.system.reg_get(&first, &value).is_some())
+                // One argument asks for the key. As in Shell, an empty name is never a value.
+                let value = a.get(1).map(Value::to_text);
+                boolean(
+                    !first.trim().is_empty()
+                        && value.as_deref() != Some("")
+                        && self.system.reg_exists(&first, value.as_deref()),
+                )
             }
             ["font", "exists"] => boolean(self.system.font_exists(&first)),
             // Getters such as `clipboard.get`, `ini.get`, `io.dt.created(p)`.
             _ => undetermined(format!("system query: {}", p.join("."))),
         }
+    }
+
+    /// Refuses a path that could leave the machine before anything asks about it.
+    fn local_only(&self, p: &str) -> Result<(), EvalError> {
+        if self.system.is_remote(p) {
+            return undetermined("network path not queried");
+        }
+        Ok(())
     }
 
     /// Where `raw` sits relative to the fake selection (see [`Scope`]).
@@ -377,7 +382,7 @@ impl ScenarioCtx<'_> {
 
     /// `path.exists` and friends. Without `use_real_paths` the fake selection is answered from
     /// the scenario and never reaches `System`; every other path is a real, read-only query.
-    /// Network and device paths are never queried (see [`is_network_path`]).
+    /// Network and device paths are never queried (see [`System::is_remote`]).
     fn path_query(&self, raw: &str, q: PathQuery) -> Result<bool, EvalError> {
         if raw.trim().is_empty() {
             return Ok(false);
@@ -393,7 +398,7 @@ impl ScenarioCtx<'_> {
                 (Scope::Own(dir), PathQuery::IsFile) => return Ok(!dir),
             }
         }
-        local_only(raw)?;
+        self.local_only(raw)?;
         Ok(match q {
             PathQuery::Exists => self.system.path_exists(raw),
             PathQuery::IsDir => self.system.is_dir(raw),
@@ -408,7 +413,7 @@ impl ScenarioCtx<'_> {
         {
             return Ok(0);
         }
-        local_only(path)?;
+        self.local_only(path)?;
         Ok(self.system.attributes(path).unwrap_or(0))
     }
 
@@ -487,7 +492,7 @@ impl ScenarioCtx<'_> {
                 if !(is_lnk && self.scenario.use_real_paths) {
                     return boolean(false);
                 }
-                local_only(path)?;
+                self.local_only(path)?;
                 boolean(self.system.path_exists(path))
             }
             ["readonly"] => boolean(self.attributes(path)? & 0x1 != 0),
