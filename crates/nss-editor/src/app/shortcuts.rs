@@ -5,6 +5,7 @@ use std::time::Instant;
 use eframe::egui::{self, Event, InputState, Key, KeyboardShortcut, Modifiers};
 
 use super::App;
+use crate::ui;
 
 pub(super) const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 
@@ -70,10 +71,13 @@ impl App {
         if self.inspector.picker_open() && !self.modal_open() {
             return;
         }
+        // The find fields keep undo and redo for what is typed into them.
+        let in_find = !self.modal_open() && ui::find::field_focused(ctx);
         // Most specific first: `consume_shortcut` ignores extra Shift.
         let (redo, undo, save_all, save, format) = ctx.input_mut(|i| {
-            let redo = i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y);
-            let undo = i.consume_shortcut(&UNDO);
+            let redo =
+                !in_find && (i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y));
+            let undo = !in_find && i.consume_shortcut(&UNDO);
             let save_all = i.consume_shortcut(&SAVE_ALL);
             let save = i.consume_shortcut(&SAVE);
             let format = consume_shortcut_and_text(i, &FORMAT);
@@ -86,13 +90,18 @@ impl App {
         }
         // Del deletes the entry unless a text field has the focus (the text editor and the form's
         // text fields keep it as a text delete). A focused row or button does not count: a row
-        // selected with the keyboard keeps the focus.
-        let delete = !ctx.text_edit_focused()
+        // selected with the keyboard keeps the focus. A search result does: it is no entry.
+        let in_results = self.search.in_results();
+        let delete = !in_results
+            && !ctx.text_edit_focused()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
         if delete {
             self.delete_selected();
         }
-        self.entry_shortcuts(ctx);
+        if !in_results {
+            self.entry_shortcuts(ctx);
+        }
+        self.find_shortcuts(ctx);
         if undo {
             self.undo(now);
         }

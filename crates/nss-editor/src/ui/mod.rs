@@ -6,6 +6,7 @@ pub(crate) mod conflict;
 pub(crate) mod dialog;
 pub(crate) mod editor;
 pub(crate) mod file_tree;
+pub(crate) mod find;
 pub(crate) mod gutter;
 pub(crate) mod image_picker;
 pub(crate) mod inspector;

@@ -113,6 +113,13 @@ mod tests {
                     }
                 }
             }
+            // Code on a find match, and a match in the search results.
+            for (name, c) in &colors[5..] {
+                let ratio = contrast(*c, code.find_match);
+                if ratio < 4.5 {
+                    faint.push(format!("{theme:?} {name} on a match: {ratio:.2}"));
+                }
+            }
             let selected = contrast(v.selection.stroke.color, v.selection.bg_fill);
             assert!(selected >= 4.5, "{theme:?} selected: {selected}");
         }

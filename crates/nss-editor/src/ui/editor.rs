@@ -1,6 +1,7 @@
 //! The active tab's text editor: a `TextEdit` laid out by `Highlighter`, with
 //! the document as the single source of truth for its text.
 
+use std::path::Path;
 use std::time::Instant;
 
 use eframe::egui::text::{CCursor, CCursorRange};
@@ -13,30 +14,33 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection};
 use crate::document::{EditKind, keep_crlf};
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
+use crate::ui::find;
 use crate::ui::gutter::{self, Behind};
 use crate::ui::problems::describe;
 
 /// Space between the text and the editor area's edges.
 const TEXT_PADDING: f32 = 4.0;
 
+/// The id of `path`'s text editor.
+pub(crate) fn id(path: &Path) -> egui::Id {
+    egui::Id::unique(("nss_editor", path))
+}
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let Some(path) = app.active.clone() else {
         ui.weak("Open a file from the project tree.");
         return;
     };
+    find::bar(app, ui);
     let Some(ws) = app.ws.as_mut() else { return };
     let Some(doc) = ws.doc(&path) else { return };
     let mut buf = doc.text().to_string();
     let file_diags: Vec<&Diagnostic> = ws.diagnostics().iter().filter(|d| d.file == path).collect();
     let diags: Vec<(TextRange, Severity)> =
         file_diags.iter().map(|d| (d.range, d.severity)).collect();
-    let theme = if ui.visuals().dark_mode {
-        HighlightTheme::dark()
-    } else {
-        HighlightTheme::light()
-    };
+    let theme = HighlightTheme::of(ui.visuals());
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let id = egui::Id::unique(("nss_editor", &path));
+    let id = id(&path);
     // The gutter on the left, the text to its right.
     let line_count = app.gutter.line_starts(&path, doc).len();
     let area = ui.available_rect_before_wrap();
@@ -221,6 +225,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         app.follow_edits(&path, &edits, false);
     }
 
+    if let Some(range) = range {
+        app.note_selection(&path, range);
+    }
+    find::mark(app, &behind, &output.galley, output.galley_pos, &theme);
     let frame = gutter::EditorFrame {
         path: &path,
         galley: &output.galley,

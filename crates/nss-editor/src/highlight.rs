@@ -174,9 +174,22 @@ pub struct HighlightTheme {
     /// The box behind a bracket and its match at the caret.
     pub bracket_match: Color32,
     pub bracket_match_stroke: Color32,
+    /// The box behind a find match, its outline and the current match's.
+    pub find_match: Color32,
+    pub find_outline: Color32,
+    pub find_current: Color32,
 }
 
 impl HighlightTheme {
+    /// The theme that goes with egui's.
+    pub fn of(visuals: &eframe::egui::Visuals) -> Self {
+        if visuals.dark_mode {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+
     pub fn dark() -> Self {
         Self {
             plain: Color32::from_rgb(212, 212, 212),
@@ -200,6 +213,9 @@ impl HighlightTheme {
             current_line: Color32::from_white_alpha(10),
             bracket_match: Color32::from_white_alpha(20),
             bracket_match_stroke: Color32::from_rgb(120, 120, 120),
+            find_match: Color32::from_rgb(46, 29, 0),
+            find_outline: Color32::from_rgb(150, 110, 40),
+            find_current: Color32::from_rgb(255, 190, 60),
         }
     }
 
@@ -226,6 +242,9 @@ impl HighlightTheme {
             current_line: Color32::from_black_alpha(10),
             bracket_match: Color32::from_black_alpha(18),
             bracket_match_stroke: Color32::from_rgb(170, 170, 170),
+            find_match: Color32::from_rgb(255, 244, 205),
+            find_outline: Color32::from_rgb(190, 145, 50),
+            find_current: Color32::from_rgb(150, 80, 0),
         }
     }
 

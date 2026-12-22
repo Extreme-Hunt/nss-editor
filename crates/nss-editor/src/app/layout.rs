@@ -20,7 +20,8 @@ pub(super) const LEFT_WIDTH: f32 = 240.0;
 /// The least width a side panel can be dragged to.
 pub(super) const MIN_SIDE: f32 = 200.0;
 /// The inspector's width at first.
-pub(super) const INSPECTOR_WIDTH: f32 = 340.0;
+pub(super) const SEARCH_HEIGHT: f32 = 220.0;
+const INSPECTOR_WIDTH: f32 = 340.0;
 /// The largest share of the window's width each side panel takes.
 pub(super) const MAX_LEFT_SHARE: f32 = 0.3;
 
@@ -182,23 +183,36 @@ impl App {
     }
 
     fn show_problems(&mut self, ui: &mut egui::Ui) {
-        if !self.panels.bottom {
-            return;
+        if self.panels.bottom {
+            self.show_bottom(ui, "problems", None, ui::problems::show);
         }
+    }
+
+    fn show_bottom(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &'static str,
+        default: Option<f32>,
+        body: impl FnOnce(&mut App, &mut egui::Ui),
+    ) {
         let max = (ui.available_height() - MIN_MAIN_HEIGHT).max(60.0);
         let panel = Sized {
-            name: "problems",
+            name,
             edge: Edge::Bottom,
-            default: None,
+            default,
             range: Rangef::new(20.0, max),
             whole: None,
             frame: None,
         };
-        self.show_sized(ui, panel, ui::problems::show);
+        self.show_sized(ui, panel, body);
     }
 
     fn show_panels(&mut self, ui: &mut egui::Ui, now: Instant) {
-        self.show_problems(ui);
+        if self.search.open {
+            self.show_bottom(ui, "search", Some(SEARCH_HEIGHT), ui::find::search_panel);
+        } else {
+            self.show_problems(ui);
+        }
         // Capped, so neither what the side panels show nor a small window squeezes the preview
         // and the editor out.
         let width = ui.available_width();

@@ -181,6 +181,9 @@ pub struct App {
     pub(crate) owner_window: Option<isize>,
     pub(crate) highlighter: Highlighter,
     pub(crate) gutter: GutterCache,
+    /// The find bar above the editor, and the project search in the bottom panel.
+    pub(crate) find: ui::find::FindBar,
+    pub(crate) search: ui::find::ProjectSearch,
     pub(crate) panels: Panels,
     preview_rect: Option<egui::Rect>,
     /// The preview is above the editor because the window is too narrow for the chosen side.
@@ -299,6 +302,8 @@ impl App {
             owner_window: None,
             highlighter: Highlighter::default(),
             gutter: GutterCache::default(),
+            find: ui::find::FindBar::default(),
+            search: ui::find::ProjectSearch::default(),
             preview_rect: None,
             preview_stacked: false,
             panels: Panels {
