@@ -122,8 +122,7 @@ fn inspector_lists_props_and_flags() {
     };
     assert_eq!(value("title").as_deref(), Some("x"));
     assert_eq!(value("cmd").as_deref(), Some("notepad.exe"));
-    let flag = inspector.get_by_label("admin").get_by_label("flag");
-    assert_eq!(flag.accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(value("admin").as_deref(), Some("admin"));
 }
 
 #[test]

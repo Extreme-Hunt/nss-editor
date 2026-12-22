@@ -1,7 +1,7 @@
-//! One form field: its label (and the alias it is written with), the mode selector, the widget
-//! and what it evaluates to. Mode switches and edits become minimal text edits.
+//! One form field: its row (see `rows`), its widget and what it evaluates to. Setting, clearing
+//! and editing become minimal text edits.
 
-use eframe::egui::{self, Align, Button, Layout, RichText, UiBuilder};
+use eframe::egui::{self, Align, Layout, RichText, UiBuilder};
 use nss_model::ast::{AstNode, PropValue};
 use nss_model::edit::set_decl_value;
 use nss_model::form::{
@@ -14,6 +14,7 @@ use nss_model::{Entry, Root};
 use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;
 
+use super::rows::{Row, Switch};
 use super::widgets::Numbers;
 use super::{
     FieldKey, FormCx, edit, keep_draft, read_only_value, settle_draft, unapplied, widgets,
@@ -54,12 +55,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
     let written = prop.as_ref().map(|p| p.value_text().unwrap_or_default());
     keep_draft(app, ui, &key, written);
     let state = field_state(&cx.entry, spec);
-    let prefer_expr = app.inspector.expr_mode.contains(&key);
-    let mode = app
-        .inspector
-        .drafts
-        .get(&key)
-        .map_or_else(|| mode_of(&state, prefer_expr), |d| d.mode);
+    let mode = app.inspector.mode_of(&key, &state);
     let alias = prop
         .as_ref()
         .map(|p| p.name_text())
@@ -69,55 +65,36 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         _ => None,
     };
     let shown = unapplied(app, &key).or(shown);
+    let row = Row {
+        key: &key,
+        label: spec.label,
+        alias: alias.as_deref(),
+        word: spec.bare.then_some((Mode::Flag, spec.name)),
+        widget: spec.widget,
+        numbers: Numbers::OnRelease,
+        mode,
+        state: &state,
+    };
     ui.scope_builder(UiBuilder::new().accessibility_label(spec.name), |ui| {
-        ui.horizontal(|ui| {
-            ui.label(spec.label);
-            if let Some(w) = &alias {
-                ui.weak(w);
+        let mut word = None;
+        let switched = row.show(app, ui, shown, |app, ui| {
+            if mode == Mode::Block {
+                if let Some(PropValue::Block(n)) = cx.entry.prop(spec.name).map(|p| p.value()) {
+                    let text = n.text().to_string();
+                    read_only_value(app, ui, &cx.file, &text, n.text_range());
+                }
+                return;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                value_label(ui, shown);
-            });
+            if mode == Mode::Flag {
+                word = row.word_menu(app, ui);
+            }
+            field_value(app, ui, cx, spec, &key, mode, &state);
         });
-        let own_line = needs_own_line(mode, spec.widget);
-        let extra = spec.bare.then_some((Mode::Flag, "flag"));
-        let go_on = ui
-            .horizontal_wrapped(|ui| {
-                if mode == Mode::Block {
-                    if let Some(PropValue::Block(n)) = cx.entry.prop(spec.name).map(|p| p.value()) {
-                        let text = n.text().to_string();
-                        read_only_value(app, ui, &cx.file, &text, n.text_range());
-                    }
-                    return false;
-                }
-                if let Some(to) = mode_selector(ui, extra, spec.widget, mode, &state) {
-                    switch(app, ui, cx, spec, &key, to, &state);
-                    return false;
-                }
-                if !own_line {
-                    field_value(app, ui, cx, spec, &key, mode, &state);
-                }
-                true
-            })
-            .inner;
-        if go_on && own_line {
-            ui.horizontal_wrapped(|ui| field_value(app, ui, cx, spec, &key, mode, &state));
+        if let Some(to) = switched.or(word) {
+            switch(app, ui, cx, spec, &key, to, &state);
         }
     });
     ui.add_space(2.0);
-}
-
-/// Whether a value goes on a line of its own under the mode buttons: beside them a wide one would
-/// have no room, or widen the panel.
-pub(super) fn needs_own_line(mode: Mode, widget: Widget) -> bool {
-    match mode {
-        Mode::Expr => true,
-        Mode::Value => matches!(
-            widget,
-            Widget::Text | Widget::Image | Widget::TypeList | Widget::Gradient
-        ),
-        _ => false,
-    }
 }
 
 /// The field's value in `mode`: its widget, and for an image the picker and the icon.
@@ -183,87 +160,30 @@ pub(super) fn value_id(key: &FieldKey) -> egui::Id {
     egui::Id::unique(("inspector_value", key))
 }
 
-/// The mode `state` is shown in; an unset or literal one in ƒx when the user chose that.
-pub(super) fn mode_of(state: &FieldState, prefer_expr: bool) -> Mode {
-    match state {
-        FieldState::Block(_) => Mode::Block,
-        FieldState::Expr(_) => Mode::Expr,
-        _ if prefer_expr => Mode::Expr,
-        FieldState::Unset => Mode::Unset,
-        FieldState::Bare => Mode::Flag,
-        FieldState::Literal(Literal::Default(_)) => Mode::Default,
-        FieldState::Literal(_) => Mode::Value,
-    }
-}
-
-/// The `unset` / (`extra`) / `value` / `ƒx` row; the mode clicked, if it is another one.
-pub(super) fn mode_selector(
-    ui: &mut egui::Ui,
-    extra: Option<(Mode, &str)>,
-    widget: Widget,
-    mode: Mode,
-    state: &FieldState,
-) -> Option<Mode> {
-    let mut to = None;
-    let mut option = |ui: &mut egui::Ui, m: Mode, text: &str, why_not: Option<&str>| {
-        let r = ui.add_enabled(why_not.is_none(), Button::selectable(mode == m, text));
-        let r = match why_not {
-            Some(why) => r.on_disabled_hover_text(why),
-            None => r,
-        };
-        if r.clicked() && mode != m {
-            to = Some(m);
-        }
-    };
-    option(ui, Mode::Unset, "unset", None);
-    if let Some((mode, text)) = extra {
-        option(ui, mode, text, None);
-    }
-    if widget != Widget::ExprOnly {
-        // An expression becomes a value only when it is a literal the widget shows exactly.
-        let why = (mode == Mode::Expr && matches!(state, FieldState::Expr(_)))
-            .then_some("this expression can't be shown as a value");
-        option(ui, Mode::Value, "value", why);
-    }
-    option(ui, Mode::Expr, "ƒx", None);
-    to
-}
-
-/// Switches a field's mode: `unset` and `flag` write at once, `value` writes the widget's
-/// default unless the text already is a literal, `ƒx` writes nothing until edited.
+/// Shows the field as `to` asks, and writes it when that is more than another view of it: a
+/// value starts as the widget's default.
 fn switch(
     app: &mut App,
     ui: &egui::Ui,
     cx: &FormCx,
     spec: &'static FieldSpec,
     key: &FieldKey,
-    to: Mode,
+    to: Switch,
     state: &FieldState,
 ) {
-    app.inspector.drafts.remove(key);
-    if to == Mode::Expr {
-        app.inspector.expr_mode.insert(key.clone());
+    if !app.inspector.switch(ui, key, spec.widget, state, to) {
         return;
     }
-    app.inspector.expr_mode.remove(key);
-    match to {
-        Mode::Unset => commit(app, ui, cx, spec, EditKind::Other, |_| {
-            Some(FieldState::Unset)
-        }),
-        Mode::Flag => commit(app, ui, cx, spec, EditKind::Other, |_| {
-            Some(FieldState::Bare)
-        }),
-        Mode::Value if !matches!(state, FieldState::Literal(_)) => {
-            commit(app, ui, cx, spec, EditKind::Other, |root| {
-                default_literal(spec.widget, || preferred_choice_style(root, spec.name))
-                    .map(FieldState::Literal)
-            });
-        }
-        _ => {}
-    }
+    commit(app, ui, cx, spec, EditKind::Other, |root| match to.to {
+        Mode::Unset => Some(FieldState::Unset),
+        Mode::Flag => Some(FieldState::Bare),
+        Mode::Value => default_literal(spec.widget, || preferred_choice_style(root, spec.name))
+            .map(FieldState::Literal),
+        _ => None,
+    });
 }
 
-/// What switching a field to `value` writes; `style` is how a choice is written.
+/// What setting a field to a value writes; `style` is how a choice is written.
 pub(super) fn default_literal(
     widget: Widget,
     style: impl FnOnce() -> ChoiceStyle,
@@ -449,43 +369,42 @@ const SHOWN_CHARS: usize = 40;
 
 pub(super) fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
     let Some(shown) = shown else { return };
+    let (text, hover) = shown_text(ui.visuals(), shown);
+    let r = ui.add(egui::Label::new(text).truncate());
+    if let Some(hover) = hover {
+        r.on_hover_text(hover);
+    }
+}
+
+/// The text for `shown`, and its tooltip.
+pub(super) fn shown_text(v: &egui::Visuals, shown: Shown) -> (RichText, Option<String>) {
+    let colored = |text: &str, color| RichText::new(text).color(color);
     match shown {
-        Shown::Pending => {
-            ui.weak("…")
-                .on_hover_text("waiting for the preview to catch up with the text");
-        }
-        Shown::NotApplied(why) => {
-            let text = RichText::new(format!("not applied: {why}"));
-            ui.add(egui::Label::new(text.color(ui.visuals().error_fg_color)).truncate())
-                .on_hover_text(format!(
-                    "The file keeps the old value until this is complete: {why}"
-                ));
-        }
-        Shown::Value(FieldValue::Yes) => {
-            ui.label(RichText::new("✓").color(ok_color(ui.visuals())));
-        }
-        Shown::Value(FieldValue::No) => {
-            ui.label(RichText::new("✗").color(ui.visuals().error_fg_color));
-        }
+        Shown::Pending => (
+            RichText::new("…").weak(),
+            Some("waiting for the preview to catch up with the text".into()),
+        ),
+        Shown::NotApplied(why) => (
+            colored(&format!("not applied: {why}"), v.error_fg_color),
+            Some(format!(
+                "The file keeps the old value until this is complete: {why}"
+            )),
+        ),
+        Shown::Value(FieldValue::Yes) => (colored("✓", ok_color(v)), None),
+        Shown::Value(FieldValue::No) => (colored("✗", v.error_fg_color), None),
         Shown::Value(FieldValue::Text(t)) => {
             let t = visible(&t);
             let short = match t.char_indices().nth(SHOWN_CHARS) {
                 Some((cut, _)) => format!("{}…", &t[..cut]),
                 None => t.clone(),
             };
-            ui.add(egui::Label::new(RichText::new(short).weak()).truncate())
-                .on_hover_text(t);
+            (RichText::new(short).weak(), Some(t))
         }
         Shown::Value(FieldValue::CantEvaluate(r)) => {
             let text = format!("can't evaluate: {}", visible(&r));
-            ui.add(
-                egui::Label::new(RichText::new(&text).color(ui.visuals().warn_fg_color)).truncate(),
-            )
-            .on_hover_text(text);
+            (colored(&text, v.warn_fg_color), Some(text))
         }
-        Shown::Value(FieldValue::SideEffect) => {
-            ui.weak("side effect skipped");
-        }
+        Shown::Value(FieldValue::SideEffect) => (RichText::new("side effect skipped").weak(), None),
     }
 }
 

@@ -160,6 +160,7 @@ fn inspecting_theme_never_edits() {
     open_form(&mut harness, "Theme");
     expand_every_group(&mut harness, "theme");
     // The image picker, opened on an image key, every tab looked at, then cancelled.
+    click_in_row(&mut harness, "background.image", "Set Image");
     click_in_row(&mut harness, "background.image", "pick image");
     for tab in ["Icons", "Glyphs", "File", "SVG", "Swatch"] {
         harness
@@ -205,6 +206,7 @@ fn picker_writes_background_image() {
     open_form(&mut harness, "Theme");
     expand_every_group(&mut harness, "theme");
     let before = text_of(&harness, &theme_file(&td));
+    click_in_row(&mut harness, "background.image", "Set Image");
     click_in_row(&mut harness, "background.image", "pick image");
     harness
         .get_by_label("Image picker")
@@ -234,7 +236,9 @@ fn edits_the_winning_source() {
     let inspector = harness.get_by_label("Inspector");
     let row = inspector.get_by_label("background.opacity");
     assert_eq!(
-        row.get_by_label("ƒx").accesskit_node().toggled(),
+        row.get_by_label("Opacity as expression")
+            .accesskit_node()
+            .toggled(),
         Some(Toggled::True)
     );
     assert_eq!(
@@ -264,7 +268,11 @@ fn edits_the_winning_source() {
     );
     let theme = text_of(&harness, &macchiato(&td));
     let other = text_of(&harness, &theme_file(&td));
-    click_in_row(&mut harness, "item.text.normal.disabled", "ƒx");
+    click_in_row(
+        &mut harness,
+        "item.text.normal.disabled",
+        "Text, normal, disabled as expression",
+    );
     type_in_row(
         &mut harness,
         "item.text.normal.disabled",
@@ -355,7 +363,7 @@ fn add_key_goes_to_target() {
         .value();
     assert_eq!(target.as_deref(), Some("imports/theme.nss"));
     // `shadow.offset` is set nowhere.
-    click_in_row(&mut harness, "shadow.offset", "value");
+    click_in_row(&mut harness, "shadow.offset", "Set Offset");
     let after = text_of(&harness, &path);
     assert_eq!(
         after,
@@ -568,7 +576,7 @@ fn editing_above_the_selected_key_keeps_the_form() {
     });
     harness.run();
     settle(&mut harness);
-    click_in_row(&mut harness, "font.size", "ƒx");
+    click_in_row(&mut harness, "font.size", "Size as expression");
     for ch in ["3", "4", "5"] {
         type_in_row(&mut harness, "font.size", "font.size value", ch);
         settle(&mut harness);
@@ -576,7 +584,7 @@ fn editing_above_the_selected_key_keeps_the_form() {
         let fx = harness
             .get_by_label("Inspector")
             .get_by_label("font.size")
-            .get_by_label("ƒx")
+            .get_by_label("Size as expression")
             .accesskit_node()
             .toggled();
         assert_eq!(fx, Some(Toggled::True), "{}", text_of(&harness, &path));
@@ -611,7 +619,7 @@ fn chosen_target_gets_new_keys() {
         .get_by_label("new keys target")
         .value();
     assert_eq!(target.as_deref(), Some("shell.nss"));
-    click_in_row(&mut harness, "shadow.offset", "value");
+    click_in_row(&mut harness, "shadow.offset", "Set Offset");
     // A new `theme{}` block, in shell.nss's own style (four spaces, `key=value`).
     assert!(
         text_of(&harness, &shell).ends_with("\ntheme{\n    shadow.offset=0\n}\n"),

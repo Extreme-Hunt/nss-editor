@@ -1,5 +1,5 @@
-//! The theme and settings forms: every key of the section's catalog, grouped, each with its
-//! mode, its widget, its effective value, the line that sets it and the lines it overrides.
+//! The theme and settings forms: every key of the section's catalog, grouped, each as a row like
+//! an entry's fields (see `rows`), with its its effective value, the line that sets it and the lines it overrides.
 //!
 //! Where a key comes from is the preview build's answer (`key_values`), so it can lag the text
 //! by a refresh. An edit therefore re-finds the winning assignment in the live text of its file
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Align, ComboBox, Layout, UiBuilder};
+use eframe::egui::{self, Align, ComboBox, UiBuilder};
 use nss_model::ast::{Assign, AstNode, Section};
 use nss_model::form::{ChoiceStyle, FieldState, Literal, Widget, key_edits, value_state};
 use nss_model::keys::{KeyField, canonical_key, key_fields};
@@ -22,10 +22,8 @@ use nss_preview::{KeySource, KeyValue};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextSize;
 
-use super::fields::{
-    Mode, Shown, default_literal, expr_field, mode_of, mode_selector, needs_own_line, value_id,
-    value_label,
-};
+use super::fields::{Mode, Shown, default_literal, expr_field, value_id};
+use super::rows::{self, Switch};
 use super::widgets::{self, Numbers};
 use super::{FieldKey, edit, keep_draft, settle_draft, unapplied};
 use crate::app::{App, Selection};
@@ -336,12 +334,14 @@ pub(super) fn form(
         .id_salt("inspector_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            super::clear_scroll_bar(ui);
             for group in groups(fields) {
                 let in_group = |f: &&KeyField| f.group == group;
-                let any_set = fields
+                let set = fields
                     .iter()
                     .filter(in_group)
-                    .any(|f| keys.values.contains_key(f.key));
+                    .filter(|f| keys.values.contains_key(f.key))
+                    .count();
                 let open_now = reveal
                     && fields
                         .iter()
@@ -349,21 +349,18 @@ pub(super) fn form(
                         .any(|f| highlight.as_deref() == Some(f.key));
                 let label = format!("{group} group");
                 ui.scope_builder(UiBuilder::new().accessibility_label(label), |ui| {
-                    egui::CollapsingHeader::new(group)
-                        .id_salt(("inspector_key_group", section, group))
-                        .default_open(any_set)
-                        .open(open_now.then_some(true))
-                        .show(ui, |ui| {
-                            for field in fields.iter().filter(in_group) {
-                                let lit = highlight.as_deref() == Some(field.key);
-                                let kv = keys.values.get(field.key);
-                                let row = Row::new(app, section, field, kv, &target, &mut files);
-                                let response = key_row(app, ui, section, field, kv, &row, lit);
-                                if lit && reveal {
-                                    response.scroll_to_me(Some(Align::Center));
-                                }
+                    let id = egui::Id::unique(("inspector_key_group", section, group));
+                    rows::group(ui, id, group, set, set > 0, open_now, |ui| {
+                        for field in fields.iter().filter(in_group) {
+                            let lit = highlight.as_deref() == Some(field.key);
+                            let kv = keys.values.get(field.key);
+                            let row = Row::new(app, section, field, kv, &target, &mut files);
+                            let response = key_row(app, ui, section, field, kv, &row, lit);
+                            if lit && reveal {
+                                response.scroll_to_me(Some(Align::Center));
                             }
-                        });
+                        }
+                    });
                 });
             }
         });
@@ -425,7 +422,7 @@ fn relative(root: &Path, file: &Path) -> String {
         .join("/")
 }
 
-/// One key: its label, mode, widget and effective value, then where it is set.
+/// One key: its row, then where it is set.
 fn key_row(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -441,13 +438,6 @@ fn key_row(
         let written = row.site.as_ref().map(KeySite::value_text);
         keep_draft(app, ui, &key, written);
     }
-    let prefer_expr = app.inspector.expr_mode.contains(&key);
-    let mode = state.as_ref().map(|s| {
-        app.inspector
-            .drafts
-            .get(&key)
-            .map_or_else(|| mode_of(s, prefer_expr), |d| d.mode)
-    });
     let shown = kv.map(|kv| {
         let current = kv
             .sources
@@ -467,39 +457,15 @@ fn key_row(
     let inner = ui.scope_builder(UiBuilder::new().accessibility_label(field.key), |ui| {
         frame
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(field.label);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        value_label(ui, shown);
-                    });
-                });
-                // A slider with its box, or anything next to the extra "default" button, is too wide
-                // to stay beside the mode buttons.
-                let wide = field.default_word || matches!(field.widget, Widget::Number { .. });
-                let own_line = mode
-                    .is_some_and(|m| needs_own_line(m, field.widget) || (m == Mode::Value && wide));
-                let extra = field.default_word.then_some((Mode::Default, "default"));
-                let go_on = ui
-                    .horizontal_wrapped(|ui| {
-                        let (Some(state), Some(mode)) = (&state, mode) else {
+                match &state {
+                    Some(state) => key_value(app, ui, section, field, row, state, shown),
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.label(field.label);
                             ui.weak("…")
                                 .on_hover_text("waiting for the preview to catch up with the text");
-                            return false;
-                        };
-                        if let Some(to) = mode_selector(ui, extra, field.widget, mode, state) {
-                            switch(app, ui, section, field, row, to, state);
-                            return false;
-                        }
-                        if !own_line {
-                            key_value(app, ui, section, field, row, mode, state);
-                        }
-                        true
-                    })
-                    .inner;
-                if let (true, true, Some(state), Some(mode)) = (go_on, own_line, &state, mode) {
-                    ui.horizontal_wrapped(|ui| {
-                        key_value(app, ui, section, field, row, mode, state);
-                    });
+                        });
+                    }
                 }
                 if let Some(kv) = kv {
                     sources_line(app, ui, &kv.sources);
@@ -511,41 +477,68 @@ fn key_row(
     inner.inner
 }
 
-/// Switches a key's mode: `unset` and `default` write at once, `value` writes the widget's
-/// default unless the key already holds a value, `ƒx` writes nothing until edited.
+/// Shows the key as `to` asks, and writes it when that is more than another view of it: a value
+/// starts as the widget's default.
 fn switch(
     app: &mut App,
     ui: &egui::Ui,
     section: &'static str,
     field: &'static KeyField,
     row: &Row,
-    to: Mode,
+    to: Switch,
     state: &FieldState,
 ) {
     let key = row.key(field);
-    app.inspector.drafts.remove(&key);
-    if to == Mode::Expr {
-        app.inspector.expr_mode.insert(key);
+    if !app.inspector.switch(ui, &key, field.widget, state, to) {
         return;
     }
-    app.inspector.expr_mode.remove(&key);
-    let new = match to {
-        Mode::Unset => FieldState::Unset,
-        Mode::Default => FieldState::Literal(Literal::Default("default".into())),
-        Mode::Value => match state {
-            FieldState::Literal(l) if !matches!(l, Literal::Default(_)) => return,
-            _ => match default_literal(field.widget, || ChoiceStyle::Ident) {
-                Some(lit) => FieldState::Literal(lit),
-                None => return,
-            },
-        },
-        _ => return,
+    let new = match to.to {
+        Mode::Unset => Some(FieldState::Unset),
+        Mode::Default => Some(FieldState::Literal(Literal::Default("default".into()))),
+        Mode::Value => {
+            default_literal(field.widget, || ChoiceStyle::Ident).map(FieldState::Literal)
+        }
+        _ => None,
     };
-    commit(app, ui, section, field, row, EditKind::Other, |_| Some(new));
+    commit(app, ui, section, field, row, EditKind::Other, |_| new);
+}
+
+/// The key's row and editor.
+fn key_value(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    section: &'static str,
+    field: &'static KeyField,
+    row: &Row,
+    state: &FieldState,
+    shown: Option<Shown>,
+) {
+    let key = row.key(field);
+    let mode = app.inspector.mode_of(&key, state);
+    let line = rows::Row {
+        key: &key,
+        label: field.label,
+        alias: None,
+        word: field.default_word.then_some((Mode::Default, "default")),
+        widget: field.widget,
+        numbers: Numbers::Live,
+        mode,
+        state,
+    };
+    let mut word = None;
+    let switched = line.show(app, ui, shown, |app, ui| {
+        if mode == Mode::Default {
+            word = line.word_menu(app, ui);
+        }
+        key_editor(app, ui, section, field, row, mode, state);
+    });
+    if let Some(to) = switched.or(word) {
+        switch(app, ui, section, field, row, to, state);
+    }
 }
 
 /// The key's value in `mode`: its widget, and for an image the picker.
-fn key_value(
+fn key_editor(
     app: &mut App,
     ui: &mut egui::Ui,
     section: &'static str,
