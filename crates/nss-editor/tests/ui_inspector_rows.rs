@@ -1,0 +1,469 @@
+//! The rows of the forms: an unset field is one line with "Set"; a set one has its editor, "ƒx"
+//! and "×". Where the focus goes, what is written and when, and that rows fit a narrow panel.
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::*;
+use eframe::egui::accesskit::Toggled;
+use eframe::egui::{Key, Modifiers, pos2, vec2};
+use egui_kittest::Node;
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Selection;
+use nss_model::locate::entry_at;
+use rowan::TextSize;
+
+struct Form {
+    _td: tempfile::TempDir,
+    path: PathBuf,
+    h: H,
+}
+
+/// A project of one `shell.nss`, its entry at `needle` selected.
+fn item(text: &str, needle: &str) -> Form {
+    let (td, h) = project(&[("shell.nss", text.as_bytes())]);
+    let path = td.path().join("shell.nss");
+    let mut form = Form { _td: td, path, h };
+    form.select(needle);
+    form
+}
+
+/// The same with the form of `section` shown.
+fn keys(text: &str, section: &'static str) -> Form {
+    let (td, mut h) = project(&[("shell.nss", text.as_bytes())]);
+    h.state_mut().show_key_form(section);
+    h.run();
+    let path = td.path().join("shell.nss");
+    Form { _td: td, path, h }
+}
+
+impl Form {
+    fn select(&mut self, needle: &str) {
+        let at = u32::try_from(self.text().find(needle).unwrap()).unwrap();
+        let app = self.h.state_mut();
+        let doc = app.workspace_mut().unwrap().doc_mut(&self.path).unwrap();
+        let entry = entry_at(&doc.parsed().root, TextSize::new(at)).unwrap();
+        let range = entry.syntax().text_range();
+        app.select(Selection {
+            file: self.path.clone(),
+            range,
+        });
+        self.h.run();
+    }
+
+    fn text(&self) -> String {
+        let ws = self.h.state().workspace().unwrap();
+        ws.doc(&self.path).unwrap().text().to_string()
+    }
+
+    /// Clicks `label` in the row of `key`: several keys share a label ("Opacity").
+    fn click_in(&mut self, key: &str, label: &str) {
+        self.node(key).get_by_label(label).scroll_to_me();
+        self.h.run();
+        self.node(key).get_by_label(label).click();
+        self.h.run();
+    }
+
+    /// Ctrl+Z; whether that changed the text.
+    fn undo(&mut self) -> bool {
+        let before = self.text();
+        self.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        self.h.run();
+        self.text() != before
+    }
+
+    fn can_undo(&self) -> bool {
+        let ws = self.h.state().workspace().unwrap();
+        ws.doc(&self.path).unwrap().can_undo()
+    }
+
+    fn node<'a>(&'a self, label: &'a str) -> Node<'a> {
+        self.h.get_by_label("Inspector").get_by_label(label)
+    }
+
+    fn has(&self, label: &str) -> bool {
+        let inspector = self.h.get_by_label("Inspector");
+        inspector.query_by_label(label).is_some()
+    }
+
+    fn click(&mut self, label: &str) {
+        self.node(label).scroll_to_me();
+        self.h.run();
+        self.node(label).click();
+        self.h.run();
+    }
+
+    /// Focuses `label` and presses Enter.
+    fn press(&mut self, label: &str) {
+        self.node(label).focus();
+        self.h.run();
+        self.h.key_press(Key::Enter);
+        self.h.run();
+    }
+
+    /// Types into whatever has the focus, a character at a time.
+    fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.h.event(eframe::egui::Event::Text(c.to_string()));
+            self.h.run();
+        }
+    }
+
+    fn focused(&self) -> String {
+        let nodes = self.h.root().children_recursive();
+        nodes
+            .filter_map(|n| {
+                let n = n.accesskit_node();
+                n.is_focused().then(|| n.label().unwrap_or_default())
+            })
+            .last()
+            .unwrap_or_default()
+    }
+}
+
+const ITEM: &str = "// ä\r\nitem(title='x' cmd='y')\r\n";
+
+#[test]
+fn an_unset_field_is_one_line() {
+    let f = item(ITEM, "item");
+    assert!(!f.has("tip value"));
+    assert!(!f.has("Tip as expression"));
+    assert!(!f.has("Clear Tip"));
+    assert!(f.has("Set Tip"));
+    let top = |control: &str| f.node(control).rect().min.y;
+    let height = top("Set Keys") - top("Set Tip");
+    assert!(height > 0.0 && height < 28.0, "{height}");
+    // A set one has its editor, and no "Set".
+    assert!(f.has("title value"));
+    assert!(!f.has("Set Title"));
+}
+
+#[test]
+fn set_opens_a_text_and_writes_what_is_typed() {
+    let mut f = item(ITEM, "item");
+    f.click("Set Tip");
+    assert_eq!(f.focused(), "tip value");
+    assert_eq!(f.text(), ITEM);
+    assert!(!f.can_undo());
+    f.type_text("Hé");
+    let typed = ITEM.replace("cmd='y'", "cmd='y' tip='Hé'");
+    assert_eq!(f.text(), typed);
+    assert_eq!(f.focused(), "tip value");
+    // One undo step.
+    assert!(f.undo());
+    assert_eq!(f.text(), ITEM);
+    assert!(!f.can_undo());
+}
+
+#[test]
+fn clearing_an_empty_editor_writes_nothing() {
+    let mut f = item(ITEM, "item");
+    f.press("Set Tip");
+    assert_eq!(f.focused(), "tip value");
+    f.press("Clear Tip");
+    assert!(!f.has("tip value"));
+    assert_eq!(f.focused(), "Set Tip");
+    assert_eq!(f.text(), ITEM);
+    assert!(!f.can_undo());
+}
+
+#[test]
+fn clear_is_one_undo_step_and_moves_the_focus_to_set() {
+    let mut f = item(ITEM, "item");
+    f.press("Clear Command");
+    assert_eq!(f.text(), ITEM.replace(" cmd='y'", ""));
+    assert_eq!(f.focused(), "Set Command");
+    settle(&mut f.h);
+    assert_eq!(f.focused(), "Set Command");
+    assert!(f.undo());
+    assert_eq!(f.text(), ITEM);
+    assert!(!f.can_undo());
+    // With the mouse too.
+    f.h.run();
+    f.click("Clear Command");
+    assert_eq!(f.text(), ITEM.replace(" cmd='y'", ""));
+    assert_eq!(f.focused(), "Set Command");
+}
+
+#[test]
+fn the_other_widgets_start_with_a_value_and_the_focus() {
+    let text = "item(title='x' cmd='y' type='file' pos=1 id=1)\n";
+    for (field, name, written) in [
+        ("sep", "Separator", " sep=none"),
+        ("col", "Column", " col=0"),
+        ("expanded", "Expanded", " expanded=true"),
+        ("checked", "Checked", " checked=0"),
+        ("admin", "Run as admin", " admin=true"),
+    ] {
+        let mut f = item(&text.replace("item(", "menu("), "menu(");
+        if !f.has(field) {
+            f = item(text, "item(");
+        }
+        let before = f.text();
+        f.click(&format!("Set {name}"));
+        assert_eq!(
+            f.text(),
+            before.replace(" id=1", &format!(" id=1{written}"))
+        );
+        assert_eq!(f.focused(), format!("{field} value"));
+        assert!(f.undo());
+        assert_eq!(f.text(), before);
+    }
+}
+
+#[test]
+fn a_number_is_typed_over_right_after_set() {
+    let mut f = item("menu(title='x' pos=1)\n", "menu(");
+    f.click("Set Column");
+    f.type_text("12");
+    assert_eq!(f.text(), "menu(title='x' pos=1 col=12)\n");
+}
+
+#[test]
+fn a_type_list_starts_with_the_focus_on_a_type() {
+    let mut f = item("item(title='x' mode=single)\n", "item(");
+    f.click("Set Type");
+    assert_eq!(f.text(), "item(title='x' mode=single type='file')\n");
+    let focused = f.h.ctx.memory(|m| m.focused());
+    assert!(focused.is_some());
+    assert!(!f.focused().starts_with("Set"));
+}
+
+#[test]
+fn expression_only_fields_open_as_an_expression() {
+    let mut f = item("item(title='x' mode=single)\n", "item(");
+    assert!(!f.has("Other ways to set Where"));
+    f.click("Set Where");
+    assert_eq!(f.focused(), "where value");
+    f.type_text("sel.count>1");
+    assert_eq!(f.text(), "item(title='x' mode=single where=sel.count>1)\n");
+    let fx = f.node("Where as expression").accesskit_node();
+    assert_eq!(fx.toggled(), Some(Toggled::True));
+    assert!(fx.is_disabled());
+}
+
+#[test]
+fn expression_and_back_keeps_the_text() {
+    let mut f = item(ITEM, "item");
+    f.press("Title as expression");
+    assert_eq!(f.node("title value").value().as_deref(), Some("'x'"));
+    // The toggle keeps the focus, so it can be pressed again.
+    assert_eq!(f.focused(), "Title as expression");
+    f.h.key_press(Key::Enter);
+    f.h.run();
+    assert_eq!(f.node("title value").value().as_deref(), Some("x"));
+    assert_eq!(f.text(), ITEM);
+    assert!(!f.can_undo());
+    // From a small editor on the label's line to one below it, too.
+    let text = "item(title='x' admin=true cmd='y')\n";
+    let mut f = item(text, "item");
+    f.press("Run as admin as expression");
+    assert_eq!(f.focused(), "Run as admin as expression");
+    assert_eq!(f.node("admin value").value().as_deref(), Some("true"));
+    f.press("Run as admin as expression");
+    assert_eq!(
+        f.node("admin value").accesskit_node().toggled(),
+        Some(Toggled::True)
+    );
+    assert_eq!(f.text(), text);
+}
+
+#[test]
+fn the_ways_menu_reaches_the_word_and_the_expression() {
+    let mut f = item(ITEM, "item");
+    f.press("Other ways to set Run as admin");
+    assert_eq!(f.focused(), "Value");
+    // Esc gives the focus back.
+    f.h.key_press(Key::Escape);
+    f.h.run();
+    assert_eq!(f.focused(), "Other ways to set Run as admin");
+    assert_eq!(f.text(), ITEM);
+    // The word, by keyboard.
+    f.h.key_press(Key::Enter);
+    f.h.run();
+    f.h.key_press(Key::Tab);
+    f.h.run();
+    assert_eq!(f.focused(), "The word admin");
+    f.h.key_press(Key::Enter);
+    f.h.run();
+    let word = ITEM.replace("cmd='y'", "cmd='y' admin");
+    assert_eq!(f.text(), word);
+    assert_eq!(f.focused(), "admin value");
+    // From the word to a value.
+    f.h.key_press(Key::Enter);
+    f.h.run();
+    f.h.get_by_label("Value").click();
+    f.h.run();
+    assert_eq!(f.text(), word.replace("admin", "admin=true"));
+    assert!(f.undo());
+    assert_eq!(f.text(), word);
+    // An expression writes nothing until it is typed.
+    let mut f = item(ITEM, "item");
+    f.click("Other ways to set Run as admin");
+    f.h.get_by_label("Expression (ƒx)").click();
+    f.h.run();
+    assert_eq!(f.focused(), "admin value");
+    assert_eq!(f.text(), ITEM);
+    f.type_text("$a");
+    assert_eq!(f.text(), ITEM.replace("cmd='y'", "cmd='y' admin=$a"));
+}
+
+#[test]
+fn an_empty_editor_follows_its_entry_and_leaves_with_it() {
+    let text = "item(title='a' cmd='c')\nitem(title='b' cmd='c')\n";
+    let mut f = item(text, "item(title='b'");
+    f.click("Set Tip");
+    let path = f.path.clone();
+    change_on_disk(&mut f.h, &path, &format!("// new\n{text}"));
+    settle(&mut f.h);
+    assert!(f.has("tip value"));
+    f.select("item(title='a'");
+    assert!(!f.has("tip value"));
+}
+
+#[test]
+fn a_closed_group_counts_its_set_fields() {
+    let mut f = item("item(title='x' tip='t' cmd='y')\n", "item");
+    let counted = "Basic · 2 set";
+    assert!(f.has("Basic") && !f.has(counted));
+    f.click("Basic");
+    settle(&mut f.h);
+    assert!(f.has(counted));
+    // Nothing for a group without any.
+    assert!(f.has("Placement"));
+    f.click(counted);
+    settle(&mut f.h);
+    assert!(f.has("Basic") && f.has("title value"));
+}
+
+#[test]
+fn theme_keys_use_the_same_rows() {
+    let text = "theme{\n\tbackground.color = #112233\n\tborder.enabled = true\n}\n";
+    let mut f = keys(text, "theme");
+    settle(&mut f.h);
+    let color = f.node("background.color");
+    assert!(color.query_by_label("Clear Color").is_some());
+    assert!(color.query_by_label("shell.nss:2").is_some());
+    // `default`, from the menu.
+    f.click_in("background.opacity", "Other ways to set Opacity");
+    f.h.get_by_label("The word default").click();
+    f.h.run();
+    let with = text.replace("}\n", "\tbackground.opacity = default\n}\n");
+    assert_eq!(f.text(), with);
+    assert_eq!(f.focused(), "background.opacity value");
+    settle(&mut f.h);
+    assert!(f.has("shell.nss:4"));
+    // Cleared: the focus waits for the preview to know.
+    f.press("Clear Opacity");
+    assert_eq!(f.text(), text);
+    settle(&mut f.h);
+    assert_eq!(f.focused(), "Set Opacity");
+    // A closed group counts its keys.
+    f.click("Background");
+    settle(&mut f.h);
+    assert!(f.has("Background · 1 set"));
+}
+
+#[test]
+fn clearing_a_key_shows_the_one_it_overrode() {
+    let text = "theme.font.size = 10\ntheme.font.size = 12\n";
+    let mut f = keys(text, "theme");
+    settle(&mut f.h);
+    f.click_in("font.size", "Clear Size");
+    assert_eq!(f.text(), "theme.font.size = 10\n");
+    settle(&mut f.h);
+    assert_eq!(f.focused(), "Clear Size");
+}
+
+#[test]
+fn settings_text_keys_wait_for_what_is_typed() {
+    let text = "settings{\n\texclude.where = 1\n}\n";
+    let mut f = keys(text, "settings");
+    settle(&mut f.h);
+    f.click("Set Windows");
+    assert_eq!(f.focused(), "exclude.window value");
+    assert_eq!(f.text(), text);
+    f.type_text("ab");
+    settle(&mut f.h);
+    f.type_text("c");
+    assert_eq!(
+        f.text(),
+        text.replace("}\n", "\texclude.window = 'abc'\n}\n")
+    );
+    assert!(f.undo());
+    assert_eq!(f.text(), text);
+}
+
+#[test]
+fn undo_after_set_leaves_a_working_row() {
+    let mut f = item(ITEM, "item");
+    f.click("Set Tip");
+    f.type_text("a");
+    f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    f.h.run();
+    assert_eq!(f.text(), ITEM);
+    f.type_text("b");
+    assert_eq!(f.text(), ITEM.replace("cmd='y'", "cmd='y' tip='b'"));
+}
+
+/// Every control of every row lies inside the narrowest panel, clear of its neighbours.
+#[test]
+fn rows_fit_the_narrowest_panel() {
+    let text = "menu(title='x' pos=auto sep=before col=1234 expanded mode=multi_unique \
+                vis=disable checked=1 image)\ntheme{ background.color=#112233 \
+                item.back.select.disabled=#112233 item.back=default item.view=compact }\n";
+    let mut f = item(text, "menu(");
+    f.h.set_size(vec2(760.0, 1600.0));
+    f.h.run();
+    // Drag the column's edge (the frame's margin left of the code) as far as it goes.
+    let tab = f.h.get_by_label("Tabs").get_by_label("shell.nss").rect();
+    let edge = pos2(tab.min.x - 8.0, 700.0);
+    f.h.hover_at(edge);
+    f.h.step();
+    f.h.drag_at(edge);
+    f.h.step();
+    f.h.hover_at(edge - vec2(100.0, 0.0));
+    f.h.step();
+    f.h.drop_at(edge - vec2(100.0, 0.0));
+    f.h.run();
+    let check = |f: &Form| {
+        // The column ends where the code begins.
+        let right =
+            f.h.get_by_label("Tabs")
+                .get_by_label("shell.nss")
+                .rect()
+                .min
+                .x;
+        assert!(right < 260.0, "{right}");
+        let mut controls = Vec::new();
+        for n in f.h.get_by_label("Inspector").children_recursive() {
+            let a = n.accesskit_node();
+            let name = a.label().unwrap_or_default();
+            let ours = name.ends_with(" value")
+                || name.ends_with(" as expression")
+                || name.starts_with("Clear ")
+                || name.starts_with("Set ");
+            if ours {
+                let rect = n.rect();
+                assert!(rect.max.x <= right, "{name}: {rect:?} {right}");
+                controls.push((name, rect));
+            }
+        }
+        assert!(controls.len() > 20, "{}", controls.len());
+        for (i, (a, ra)) in controls.iter().enumerate() {
+            for (b, rb) in &controls[i + 1..] {
+                let both = ra.intersect(*rb);
+                assert!(
+                    both.width() <= 0.5 || both.height() <= 0.5,
+                    "{a} {ra:?} over {b} {rb:?}"
+                );
+            }
+        }
+    };
+    check(&f);
+    f.h.state_mut().show_key_form("theme");
+    f.h.run();
+    settle(&mut f.h);
+    check(&f);
+}

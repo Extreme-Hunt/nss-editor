@@ -305,9 +305,9 @@ fn a_broken_value_is_left_to_the_text() {
     focus(&mut harness, "where value");
     type_all(&mut harness, "where value", "b");
     assert!(not_applied(&harness).unwrap().contains("syntax error"));
-    // Nor does `unset` take the text that followed.
+    // Nor does "Clear" take the text that followed.
     let row = harness.get_by_label("Inspector").get_by_label("where");
-    row.get_by_label("unset").click();
+    row.get_by_label("Clear Where").click();
     harness.run();
     assert_eq!(text_of(&harness, &shell(&td)), text);
     assert!(status_text(&harness).contains("Could not change where"));

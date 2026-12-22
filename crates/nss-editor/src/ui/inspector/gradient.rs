@@ -17,7 +17,8 @@ use nss_preview::{Gradient, GradientShape};
 
 use super::FieldKey;
 use super::fields::value_id;
-use super::widgets::{Change, color_button};
+use super::rows::focus_editor;
+use super::widgets::{Change, color_field};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::focus_ring;
@@ -62,7 +63,7 @@ pub(super) fn editor(
         let Some(stop) = stops.get(select) else {
             return;
         };
-        if let Some(c) = selected_stop(app, ui, stops, select, stop) {
+        if let Some(c) = selected_stop(app, ui, key, stops, select, stop) {
             change = Some(c);
         }
         ui.horizontal(|ui| {
@@ -183,6 +184,7 @@ fn handles(
         let response = ui.interact(rect, id, Sense::click_and_drag());
         let name = format!("gradient stop {}", i + 1);
         let percent = position(stop.offset) * 100.0;
+        focus_editor(app, ui, key, &response);
         response.widget_info(|| WidgetInfo::slider(true, percent, &name));
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_selected(i == *select);
@@ -246,6 +248,7 @@ fn handles(
 fn selected_stop(
     app: &mut App,
     ui: &mut egui::Ui,
+    key: &FieldKey,
     stops: &[Stop],
     i: usize,
     stop: &Stop,
@@ -253,7 +256,7 @@ fn selected_stop(
     let mut change = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(format!("Stop {}", i + 1));
-        if let Some(c) = color_button(app, ui, "gradient stop color", &stop.color) {
+        if let Some(c) = color_field(app, ui, key, "gradient stop color", &stop.color) {
             let mut new = stops.to_vec();
             new[i].color = c;
             change = Some(stops_change(EditKind::Typing, new));

@@ -1,12 +1,13 @@
-//! The inspector: the selected entry as a form. Every field can be unset, a bare flag, a
-//! literal value in a fitting widget or a raw expression (ƒx), with what it evaluates to in the
-//! preview's scenario next to it. Every change is a minimal text edit through
+//! The inspector: the selected entry as a form. An unset field is one quiet line; a set one is a
+//! bare flag, a literal value in a fitting widget or a raw expression (ƒx), with what it
+//! evaluates to in the preview's scenario next to it. Every change is a minimal text edit through
 //! [`App::edit_file`], planned on the live text; looking never edits.
 
 mod fields;
 mod gradient;
 mod keys;
 mod lists;
+mod rows;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -45,6 +46,11 @@ pub(crate) struct InspectorState {
     refocus: Option<(egui::Id, egui::Id)>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
     expr_mode: HashSet<FieldKey>,
+    /// Unset text-like fields whose editor "Set" opened: nothing is written until something is
+    /// typed.
+    opened: HashSet<FieldKey>,
+    /// What gets the focus once it is drawn, after "Set" or "×".
+    focus_next: Option<(FieldKey, rows::Part)>,
     /// The image picker, while open.
     picker: Option<OpenPicker>,
     /// The filter box of the variables and images lists.
@@ -159,10 +165,16 @@ impl InspectorState {
                 None => note = dropped_note(&old, &draft).or(note),
             }
         }
-        self.expr_mode = std::mem::take(&mut self.expr_mode)
-            .into_iter()
-            .filter_map(moved_key)
-            .collect();
+        for keys in [&mut self.expr_mode, &mut self.opened] {
+            *keys = std::mem::take(keys)
+                .into_iter()
+                .filter_map(moved_key)
+                .collect();
+        }
+        self.focus_next = self
+            .focus_next
+            .take()
+            .and_then(|(key, part)| Some((moved_key(key)?, part)));
         self.picker = self.picker.take().and_then(|p| {
             Some(OpenPicker {
                 field: moved_key(p.field)?,
@@ -382,12 +394,19 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 .id_salt("inspector_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    clear_scroll_bar(ui);
                     form(app, ui, &cx);
                     ui.separator();
                     preview_section(ui, explain.as_ref().map(Option::as_ref));
                 });
         },
     );
+}
+
+/// Keeps the form clear of the scroll bar, which floats over its right edge.
+fn clear_scroll_bar(ui: &mut egui::Ui) {
+    let width = ui.available_width() - ui.spacing().scroll.bar_width;
+    ui.set_max_width(width);
 }
 
 /// The form for the entry's kind.
@@ -455,17 +474,18 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         }
     }
     for (section, specs) in sections {
-        let any_set = specs.iter().any(|s| {
-            cx.entry.prop(s.name).is_some() || app.inspector.drafts.contains_key(&cx.key(s.name))
+        let set = specs.iter().filter(|s| cx.entry.prop(s.name).is_some());
+        let set = set.count();
+        let any_open = set > 0
+            || specs
+                .iter()
+                .any(|s| app.inspector.drafts.contains_key(&cx.key(s.name)));
+        let id = egui::Id::unique(("inspector_section", &cx.file, cx.start(), section));
+        rows::group(ui, id, section_name(section), set, any_open, false, |ui| {
+            for spec in specs {
+                field_row(app, ui, cx, spec);
+            }
         });
-        egui::CollapsingHeader::new(section_name(section))
-            .id_salt(("inspector_section", &cx.file, cx.start(), section))
-            .default_open(any_set)
-            .show(ui, |ui| {
-                for spec in specs {
-                    field_row(app, ui, cx, spec);
-                }
-            });
     }
     if let Entry::Item(item) = &cx.entry {
         let groups = item.command_groups();

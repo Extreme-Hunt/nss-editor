@@ -252,7 +252,7 @@ fn form_edit_keeps_selection_with_cursor_elsewhere() {
     let (_, entry) = harness.state_mut().current_entry().unwrap();
     assert!(entry.syntax().text().to_string().contains("&Develop"));
     // Removing `sep=sep.bottom` moves the text under the caret's old offset.
-    click_in_row(&mut harness, "sep", "unset");
+    click_in_row(&mut harness, "sep", "Clear Separator");
     assert!(!text_of(&harness, &path).contains("sep=sep.bottom"));
     settle(&mut harness);
     // Back in the editor (e.g. by keyboard), the caret is where the text it was in went.
@@ -273,7 +273,7 @@ fn form_edit_keeps_selection_with_cursor_elsewhere() {
 }
 
 #[test]
-fn unset_and_flag() {
+fn clear_and_flag() {
     let (td, mut harness) = file_scenario();
     let path = develop(&td);
     select_at(
@@ -281,7 +281,7 @@ fn unset_and_flag() {
         &path,
         "menu(mode=\"multiple\" title='&Develop'",
     );
-    click_in_row(&mut harness, "sep", "unset");
+    click_in_row(&mut harness, "sep", "Clear Separator");
     let text = text_of(&harness, &path);
     assert!(
         text.contains("menu(mode=\"multiple\" title='&Develop' image=\\uE26E){"),
@@ -293,7 +293,9 @@ fn unset_and_flag() {
         &path,
         "item(mode=\"single\" type='file|dir|back.dir|drive'",
     );
-    click_in_row(&mut harness, "admin", "flag");
+    click_in_row(&mut harness, "admin", "Other ways to set Run as admin");
+    harness.get_by_label("The word admin").click();
+    harness.run();
     let text = text_of(&harness, &path);
     let Entry::Item(item) = entry_in(&text, "item(mode=\"single\" type='file|dir|back.dir|drive'")
     else {
@@ -316,18 +318,21 @@ fn expr_mode_is_kept() {
     );
     let inspector = harness.get_by_label("Inspector");
     let row = inspector.get_by_label("vis");
+    let fx = row.get_by_label("Visibility as expression");
+    assert_eq!(fx.accesskit_node().toggled(), Some(Toggled::True));
+    // It can't be switched off, and says why.
+    assert!(fx.accesskit_node().is_disabled());
     assert_eq!(
-        row.get_by_label("ƒx").accesskit_node().toggled(),
-        Some(Toggled::True)
+        fx.accesskit_node().description().as_deref(),
+        Some("this expression can't be shown as a value")
     );
-    assert!(row.get_by_label("value").accesskit_node().is_disabled());
     assert_eq!(
         row.get_by_label("vis value").value().as_deref(),
         Some("key.shift()")
     );
-    // Clicking the disabled mode changes nothing.
+    // Clicking the disabled toggle changes nothing.
     let before = text_of(&harness, &path);
-    click_in_row(&mut harness, "vis", "value");
+    click_in_row(&mut harness, "vis", "Visibility as expression");
     assert_eq!(text_of(&harness, &path), before);
 }
 
