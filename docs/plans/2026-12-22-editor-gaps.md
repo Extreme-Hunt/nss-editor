@@ -14,15 +14,15 @@ and merge them one at a time, with the full suite after each round.
 ## Tasks
 
 - [x] **1. Split** `app.rs` and `pipeline.rs` into submodules. Code only moves; same tests, same results.
-- [ ] **2. Inspector** (`ui/inspector/*`): one line per unset field; Set / × / ƒx; counts on closed groups;
+- [x] **2. Inspector** (`ui/inspector/*`): one line per unset field; Set / × / ƒx; counts on closed groups;
   the same rows in theme and settings forms.
   Tests: an unset field has no editor; Set opens it with the focus in it; × clears in one undo step; ƒx and
   back keeps the text; a bare-word field can be set bare; groups count.
-- [ ] **3. Outline and left panel** (`ui/outline.rs`, `ui/file_tree.rs`): evaluated titles; import
+- [x] **3. Outline and left panel** (`ui/outline.rs`, `ui/file_tree.rs`): evaluated titles; import
   checkboxes on file rows; a group for the other imports.
   Tests: title from a variable; undetermined title falls back to the text; a file imported twice and a
   missing import stay in the group; the checkbox toggles the right line.
-- [ ] **4. Entry actions** (`app/entries.rs`, row menus, Edit menu): duplicate, copy, cut, paste, move.
+- [x] **4. Entry actions** (`app/entries.rs`, row menus, Edit menu): duplicate, copy, cut, paste, move.
   Tests: byte-exact results with comments and CRLF; paste of something that isn't entries is refused;
   Ctrl+C in a text field copies text; move stops at the ends; each is one undo step; the moved entry
   stays selected.
