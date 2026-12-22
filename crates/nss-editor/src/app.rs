@@ -1443,8 +1443,12 @@ impl App {
             self.watched.is_none() || self.watch_retry.as_ref().is_some_and(|(at, _)| now >= *at);
         if let Some(w) = &self.watcher {
             for c in w.poll() {
-                again |= ws.handle_fs_change(c);
                 changed = true;
+                if ws.handle_fs_change(c) {
+                    // Every file was looked at again, so the other changes are in too.
+                    again = true;
+                    break;
+                }
             }
         }
         if ws.tick(now) {
