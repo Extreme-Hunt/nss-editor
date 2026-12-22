@@ -1,3 +1,7 @@
+// A release build opens no console window, whose closing would end the app without a question.
+// The `--relink` helper needs none: it reports by its exit code and a file.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 use eframe::egui;
