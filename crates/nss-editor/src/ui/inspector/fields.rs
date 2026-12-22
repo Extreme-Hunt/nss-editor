@@ -1,7 +1,7 @@
 //! One form field: its label (and the alias it is written with), the mode selector, the widget
 //! and what it evaluates to. Mode switches and edits become minimal text edits.
 
-use eframe::egui::{self, Align, Button, Color32, Layout, RichText, UiBuilder};
+use eframe::egui::{self, Align, Button, Layout, RichText, UiBuilder};
 use nss_model::ast::{AstNode, PropValue};
 use nss_model::edit::set_decl_value;
 use nss_model::form::{
@@ -18,6 +18,7 @@ use super::widgets::Numbers;
 use super::{FieldKey, FormCx, draft_written, keep_draft, read_only_value, widgets};
 use crate::app::App;
 use crate::document::EditKind;
+use crate::ui::style::ok_color;
 
 /// How a field is shown and edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,9 +430,6 @@ fn evaluated_expr(app: &mut App, cx: &FormCx, name: &str, expr: &SyntaxNode) -> 
         .map(Shown::Value)
 }
 
-const GREEN: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
-const RED: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
-const ORANGE: Color32 = Color32::from_rgb(0xf0, 0x8c, 0x2a);
 /// Longest evaluated text shown in the row; the rest is in the tooltip.
 const SHOWN_CHARS: usize = 40;
 
@@ -443,10 +441,10 @@ pub(super) fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
                 .on_hover_text("waiting for the preview to catch up with the text");
         }
         Shown::Value(FieldValue::Yes) => {
-            ui.label(RichText::new("✓").color(GREEN));
+            ui.label(RichText::new("✓").color(ok_color(ui.visuals())));
         }
         Shown::Value(FieldValue::No) => {
-            ui.label(RichText::new("✗").color(RED));
+            ui.label(RichText::new("✗").color(ui.visuals().error_fg_color));
         }
         Shown::Value(FieldValue::Text(t)) => {
             let t = visible(&t);
@@ -459,8 +457,10 @@ pub(super) fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
         }
         Shown::Value(FieldValue::CantEvaluate(r)) => {
             let text = format!("can't evaluate: {}", visible(&r));
-            ui.add(egui::Label::new(RichText::new(&text).color(ORANGE)).truncate())
-                .on_hover_text(text);
+            ui.add(
+                egui::Label::new(RichText::new(&text).color(ui.visuals().warn_fg_color)).truncate(),
+            )
+            .on_hover_text(text);
         }
         Shown::Value(FieldValue::SideEffect) => {
             ui.weak("side effect skipped");
