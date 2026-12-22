@@ -179,6 +179,23 @@ fn preview_rebuilds_only_on_change() {
     assert_eq!(harness.state().preview().rebuild_count(), rebuilds);
 }
 
+#[test]
+fn typing_does_not_read_the_icons_again() {
+    let (_td, mut harness) = fixture();
+    harness.state_mut().set_scenario("File");
+    harness.run();
+    open_develop(&mut harness);
+    type_in_editor(&mut harness, " ");
+    settle(&mut harness);
+    let tries = harness.state().icon_raster_attempts();
+    let builds = harness.state().preview().rebuild_count();
+    assert!(tries > 0);
+    type_in_editor(&mut harness, " ");
+    settle(&mut harness);
+    assert!(harness.state().preview().rebuild_count() > builds);
+    assert_eq!(harness.state().icon_raster_attempts(), tries);
+}
+
 fn select_entry(harness: &mut H, label: &str) -> OutlineNode {
     let node = find(&harness.state().workspace().unwrap().outline().menus, label)
         .unwrap_or_else(|| panic!("no outline node {label}"))
