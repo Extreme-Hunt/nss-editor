@@ -14,9 +14,9 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection};
 use crate::document::{EditKind, keep_crlf};
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
-use crate::ui::find;
 use crate::ui::gutter::{self, Behind};
 use crate::ui::problems::describe;
+use crate::ui::{complete, find};
 
 /// Space between the text and the editor area's edges.
 const TEXT_PADDING: f32 = 4.0;
@@ -32,6 +32,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         return;
     };
     find::bar(app, ui);
+    let id = id(&path);
+    complete::accept_in_editor(app, ui, &path, id, now);
     let Some(ws) = app.ws.as_mut() else { return };
     let Some(doc) = ws.doc(&path) else { return };
     let mut buf = doc.text().to_string();
@@ -40,7 +42,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         file_diags.iter().map(|d| (d.range, d.severity)).collect();
     let theme = HighlightTheme::of(ui.visuals());
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let id = id(&path);
     // The gutter on the left, the text to its right.
     let line_count = app.gutter.line_starts(&path, doc).len();
     let area = ui.available_rect_before_wrap();
@@ -198,7 +199,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     // known so edits made elsewhere can move it, but it does not drive the selection.
     let caret = range.or_else(|| output.state.cursor.char_range());
     if store {
-        let mut state = output.state;
+        let mut state = output.state.clone();
         state.cursor.set_char_range(range);
         state.store(ui.ctx(), id);
     }
@@ -222,6 +223,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     if let Some(range) = range {
         app.note_selection(&path, range);
     }
+    complete::show_in_editor(app, ui, &path, &output, range, behind.viewport);
     find::mark(app, &behind, &output.galley, output.galley_pos, &theme);
     let frame = gutter::EditorFrame {
         path: &path,

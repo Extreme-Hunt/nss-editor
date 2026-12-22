@@ -179,6 +179,8 @@ pub struct App {
     /// The find bar above the editor, and the project search in the bottom panel.
     pub(crate) find: ui::find::FindBar,
     pub(crate) search: ui::find::ProjectSearch,
+    /// The completion list, while it is up.
+    pub(crate) complete: ui::complete::Completer,
     pub(crate) panels: Panels,
     preview_rect: Option<egui::Rect>,
     /// The preview is above the editor because the window is too narrow for the chosen side.
@@ -296,6 +298,7 @@ impl App {
             gutter: GutterCache::default(),
             find: ui::find::FindBar::default(),
             search: ui::find::ProjectSearch::default(),
+            complete: ui::complete::Completer::default(),
             preview_rect: None,
             preview_stacked: false,
             panels: Panels {
