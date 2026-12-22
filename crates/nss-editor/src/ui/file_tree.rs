@@ -241,12 +241,15 @@ fn other_import(
 ) {
     let selected =
         at.line.enabled && selection.is_some_and(|s| s.file == at.file && s.range == at.line.range);
-    let mut text = egui::RichText::new(&at.line.path);
-    if why == NoRow::Missing {
-        text = egui::RichText::new(format!("{} (missing)", at.line.path));
-        if !selected {
-            text = text.color(ui.visuals().warn_fg_color);
-        }
+    let path = &at.line.path;
+    let mut text = egui::RichText::new(match why {
+        NoRow::Missing => format!("{path} (missing)"),
+        // Tells the lines apart.
+        NoRow::Several => format!("{path} (line {})", at.line_number),
+        _ => path.clone(),
+    });
+    if why == NoRow::Missing && !selected {
+        text = text.color(ui.visuals().warn_fg_color);
     } else if !at.line.enabled {
         text = text.weak();
     }
@@ -262,8 +265,7 @@ fn other_import(
     let row = ui
         .add(egui::Button::selectable(selected, text).truncate())
         .on_hover_text(format!(
-            "{}\n{state}: {}\n{reason}\nClick to go to the import",
-            at.line.path,
+            "{path}\n{state}: {}\n{reason}\nClick to go to the import",
             place(at)
         ));
     if row.clicked() {

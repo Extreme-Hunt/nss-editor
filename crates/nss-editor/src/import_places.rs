@@ -108,8 +108,9 @@ impl ImportPlaces {
                 }
             }
         }
-        places.others.sort_by(|(a, _), (b, _)| {
-            (&a.file, a.line.range.start()).cmp(&(&b.file, b.line.range.start()))
+        places.others.sort_by_key(|(at, why)| {
+            let start = at.line.range.start();
+            (*why != NoRow::Missing, at.file.clone(), start)
         });
         places
     }
@@ -119,7 +120,7 @@ impl ImportPlaces {
         self.by_file.get(&norm(path))
     }
 
-    /// The imports without a file row of their own, by file and place in it.
+    /// The imports without a file row of their own: missing ones first, then by file and place.
     pub fn others(&self) -> &[(ImportAt, NoRow)] {
         &self.others
     }

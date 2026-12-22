@@ -228,7 +228,7 @@ fn imports_without_one_file_are_in_a_group() {
     // Its name leads to the entry.
     let files = harness.get_by_label("Files");
     files
-        .get_by_role_and_label(Role::Button, "TWICE.nss")
+        .get_by_role_and_label(Role::Button, "TWICE.nss (line 3)")
         .click();
     harness.run();
     let (_, entry) = harness.state_mut().current_entry().expect("selected");
