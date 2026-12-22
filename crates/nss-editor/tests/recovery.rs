@@ -173,7 +173,7 @@ fn not_now_asks_again_and_discard_does_not() {
     assert_eq!(shell_text(&h, &s), "// one\n");
     drop(h);
     let mut h = s.app(Some(s.proj.clone()));
-    h.get_by_label("Discard").click();
+    h.get_by_label("Discard changes").click();
     h.run();
     drop(h);
     assert!(s.app(None).query_by_label("Restore").is_none());
@@ -203,7 +203,7 @@ fn edits_in_the_app_are_kept_until_closing_with_discard() {
     assert_eq!(s.copies(), 1);
     request_close(&mut h);
     h.run();
-    h.get_by_label("Discard").click();
+    h.get_by_label("Discard changes").click();
     h.step();
     h.step();
     assert_eq!(s.copies(), 0);

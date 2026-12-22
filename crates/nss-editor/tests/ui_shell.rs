@@ -467,7 +467,8 @@ fn unsavable(names: &[&str]) -> (tempfile::TempDir, H) {
     let mut harness = harness(&root);
     for name in names {
         open_in_tree(&mut harness, name);
-        type_in_editor(&mut harness, " ");
+        // An edit formatting keeps: a file it leaves unchanged has nothing to save.
+        type_in_editor(&mut harness, "//");
         read_only(&root.join(name), true);
     }
     (td, harness)
