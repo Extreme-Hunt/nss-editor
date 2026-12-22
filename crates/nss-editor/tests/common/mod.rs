@@ -230,3 +230,9 @@ pub fn settle(harness: &mut H) {
     std::thread::sleep(std::time::Duration::from_millis(200));
     harness.run();
 }
+
+/// No refresh runs from now on: what an edit leaves out of date stays so.
+pub fn hold_refresh(harness: &mut H) {
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    ws.set_refresh_delay(std::time::Duration::MAX);
+}

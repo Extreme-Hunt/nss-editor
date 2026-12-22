@@ -31,6 +31,7 @@ fn form_edit_right_after_typing() {
     open_develop(&mut harness);
     harness.state_mut().set_cursor_byte(0);
     harness.run();
+    hold_refresh(&mut harness);
     type_in_editor(&mut harness, "item(title='x')\n");
     let path = develop(&td);
     // No frame step in between: the workspace refresh has not run.

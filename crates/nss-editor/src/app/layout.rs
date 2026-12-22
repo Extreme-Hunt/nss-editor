@@ -138,7 +138,10 @@ impl App {
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);
         if self.ws.is_none() {
-            // The panels would all be empty.
+            // The panels would be empty, but for what "Check shell.log" found.
+            if !self.shell_log.lines.is_empty() {
+                self.show_problems(ui);
+            }
             egui::CentralPanel::default().show(ui, |ui| ui::start::show(self, ui));
         } else {
             self.show_panels(ui, now);
@@ -177,19 +180,24 @@ impl App {
         }
     }
 
-    fn show_panels(&mut self, ui: &mut egui::Ui, now: Instant) {
-        if self.panels.bottom {
-            let max = (ui.available_height() - MIN_MAIN_HEIGHT).max(60.0);
-            let panel = Sized {
-                name: "problems",
-                edge: Edge::Bottom,
-                default: None,
-                range: Rangef::new(20.0, max),
-                whole: None,
-                frame: None,
-            };
-            self.show_sized(ui, panel, ui::problems::show);
+    fn show_problems(&mut self, ui: &mut egui::Ui) {
+        if !self.panels.bottom {
+            return;
         }
+        let max = (ui.available_height() - MIN_MAIN_HEIGHT).max(60.0);
+        let panel = Sized {
+            name: "problems",
+            edge: Edge::Bottom,
+            default: None,
+            range: Rangef::new(20.0, max),
+            whole: None,
+            frame: None,
+        };
+        self.show_sized(ui, panel, ui::problems::show);
+    }
+
+    fn show_panels(&mut self, ui: &mut egui::Ui, now: Instant) {
+        self.show_problems(ui);
         // Capped, so neither what the side panels show nor a small window squeezes the preview
         // and the editor out.
         let width = ui.available_width();

@@ -29,7 +29,7 @@ and merge them one at a time, with the full suite after each round.
 - [ ] **5. Find** (`ui/find.rs`): bar in the file, results list for the project, unsaved text included.
   Tests: next/previous wrap; case-insensitive by default; matches in non-ASCII text select the right bytes; Esc
   returns the focus.
-- [ ] **6. Start screen and panel sizes** (`ui/start.rs`, `app/layout.rs`, `config.rs`).
+- [x] **6. Start screen and panel sizes** (`ui/start.rs`, `app/layout.rs`, `config.rs`).
   Tests: a recent project that is gone says so and stays usable; sizes survive a restart; a saved size too large for
   the window is capped; old `settings.json` still loads.
 - [ ] **7. Autocomplete** (`nss-model/src/complete.rs`, `ui/complete.rs`), after 5 (same editor file).

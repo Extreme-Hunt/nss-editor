@@ -200,7 +200,9 @@ fn open_project_menu(h: &mut H) {
 
 fn menu_item(h: &mut H, label: &str) {
     open_project_menu(h);
-    h.get_by_label(label).click();
+    // The start screen may have a button of the same name, off without an install.
+    let enabled = |i: &egui_kittest::Node| !i.accesskit_node().is_disabled();
+    h.get_all_by_label(label).find(enabled).unwrap().click();
     h.run();
 }
 

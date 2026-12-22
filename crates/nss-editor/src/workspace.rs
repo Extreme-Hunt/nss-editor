@@ -96,6 +96,7 @@ pub struct Workspace {
     reachable: BTreeSet<String>,
     /// Time of the last edit, while a refresh is owed.
     pending: Option<Instant>,
+    refresh_delay: Duration,
     conflicts: Vec<(PathBuf, ConflictKind)>,
     /// Parses of the project's text, made on demand and dropped when it changes.
     parsed: BTreeMap<PathBuf, Parsed>,
@@ -151,6 +152,7 @@ impl Workspace {
             outline,
             reachable: BTreeSet::new(),
             pending: None,
+            refresh_delay: REFRESH_DELAY,
             conflicts: Vec::new(),
             parsed: BTreeMap::new(),
             last_good: BTreeMap::new(),
@@ -254,12 +256,18 @@ impl Workspace {
             self.retry_unreadable();
         }
         match self.pending {
-            Some(t) if now.saturating_duration_since(t) >= REFRESH_DELAY => {
+            Some(t) if now.saturating_duration_since(t) >= self.refresh_delay => {
                 self.refresh();
                 true
             }
             _ => false,
         }
+    }
+
+    /// Waits `delay` instead of `REFRESH_DELAY` (tests: what needs a refresh to be still owed
+    /// must not depend on the machine's speed).
+    pub fn set_refresh_delay(&mut self, delay: Duration) {
+        self.refresh_delay = delay;
     }
 
     /// Whether a refresh is owed (the UI keeps repainting until `tick` runs it).

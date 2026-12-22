@@ -343,6 +343,7 @@ fn stale_row_never_deletes_another_entry() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
     // Text typed above the entries, with no refresh yet: the outline's ranges are out of date.
+    hold_refresh(&mut harness);
     harness
         .state_mut()
         .edit_file(&f, nss_editor::document::EditKind::Typing, |_| {
@@ -453,6 +454,7 @@ fn stale_row_left_click_changes_nothing() {
     select_at(&mut harness, &f, "item(title='a')");
     let before = harness.state().selection().cloned();
     // Text typed above the entries, with no refresh yet: the rows' ranges are out of date.
+    hold_refresh(&mut harness);
     harness
         .state_mut()
         .edit_file(&f, nss_editor::document::EditKind::Typing, |_| {

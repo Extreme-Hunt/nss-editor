@@ -96,7 +96,7 @@ fn errors(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// `path`, or as many of its last folders as fit in `width` after "…".
-fn shorten_path(ui: &egui::Ui, path: &str, width: f32) -> String {
+pub(crate) fn shorten_path(ui: &egui::Ui, path: &str, width: f32) -> String {
     let font = TextStyle::Body.resolve(ui.style());
     let fits = |s: &str| {
         let galley = ui

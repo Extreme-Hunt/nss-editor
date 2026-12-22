@@ -5,8 +5,11 @@ use eframe::egui::{self, Button};
 
 use crate::app::App;
 use crate::ui::menu_bar;
+use crate::ui::status::shorten_path;
 
 const WIDTH: f32 = 440.0;
+/// Between a project's name and its path.
+const GAP: f32 = 12.0;
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let width = WIDTH.min(ui.available_width());
@@ -59,12 +62,16 @@ fn content(app: &mut App, ui: &mut egui::Ui) {
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = name.to_string_lossy().into_owned();
         let whole = path.display().to_string();
-        // One text, so a long path is cut off and does not widen the row.
+        // One text, so what does not fit is cut off and does not widen the row. The path keeps
+        // its last folders: they tell projects apart.
         let mut text = LayoutJob::default();
         let font = egui::TextStyle::Button.resolve(ui.style());
         let format = |color| TextFormat::simple(font.clone(), color);
         text.append(&name, 0.0, format(ui.visuals().strong_text_color()));
-        text.append(&whole, 12.0, format(ui.visuals().weak_text_color()));
+        let name_width = ui.fonts_mut(|f| f.layout_job(text.clone())).size().x;
+        let room = ui.available_width() - name_width - GAP - 2.0 * ui.spacing().button_padding.x;
+        let shown = shorten_path(ui, &whole, room);
+        text.append(&shown, GAP, format(ui.visuals().weak_text_color()));
         let row = Button::selectable(false, text)
             .truncate()
             .min_size(egui::vec2(ui.available_width(), 28.0));
