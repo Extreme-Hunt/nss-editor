@@ -4,7 +4,10 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{
+    self, Align, Color32, FontId, Layout, Rect, Sense, Stroke, StrokeKind, Vec2, WidgetInfo,
+    accesskit::Role,
+};
 use nss_model::edit::set_decl_value;
 use nss_model::edit_entries::insert_entry;
 use nss_model::outline::{OutlineKind, OutlineNode};
@@ -18,6 +21,7 @@ use super::{FieldKey, edit, keep_draft, refreshed_entry, settle_draft, unapplied
 use crate::app::{App, Selection};
 use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
+use crate::ui::focus_ring;
 use crate::ui::image_picker::{NEW_IMAGES_PER_FRAME, Painted, paint_budgeted};
 
 /// The group names the inspector routes here (`App::key_form`).
@@ -348,8 +352,8 @@ fn image_cell(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode, budget: &mut
     } else {
         format!("@{names}")
     };
-    ui.ctx()
-        .accesskit_node_builder(response.id, |n| n.set_label(label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    focus_ring(ui, &response);
     response.on_hover_text(format!("@{names}")).clicked()
 }
 

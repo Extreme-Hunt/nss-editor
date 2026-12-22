@@ -652,7 +652,7 @@ fn start(app: &mut App, ctx: &egui::Context, d: &mut ApplyDialog) -> Result<Phas
         && app.dirty_count() > 0
         && !app.save_all()
     {
-        let why = app.save_error.clone().unwrap_or("Could not save".into());
+        let why = app.save_error().unwrap_or("Could not save".into());
         return Err(format!("{why}{UNCHANGED}"));
     }
     // The user confirmed what the dialog shows: nothing else runs.

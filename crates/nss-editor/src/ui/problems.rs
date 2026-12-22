@@ -112,7 +112,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                             Severity::Info => ui.visuals().text_color(),
                         };
                         let selected = app.selection.as_ref() == Some(&sel);
-                        let label = egui::RichText::new(text).color(color);
+                        let mut label = egui::RichText::new(text);
+                        // The selection's own text colour on its fill; the row names the
+                        // severity in words.
+                        if !selected {
+                            label = label.color(color);
+                        }
                         if ui.selectable_label(selected, label).clicked() {
                             clicked = Some(sel);
                         }

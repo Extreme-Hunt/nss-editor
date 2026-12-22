@@ -40,7 +40,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                             ui.close();
                         }
                     }
+                    if app.preview_stacked {
+                        ui.weak("Above the editor while the window is narrow");
+                    }
                 });
+                ui.separator();
+                zoom_items(ui);
                 ui.separator();
                 // The group's form or list in the inspector, as its outline group shows it.
                 for (label, section) in [
@@ -61,6 +66,24 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
+}
+
+/// Zoom in, out and reset. egui handles the shortcuts itself; `App::show` saves the factor.
+fn zoom_items(ui: &mut egui::Ui) {
+    let item = |text: &str, keys: &str| egui::Button::new(text).shortcut_text(keys);
+    if ui.add(item("Zoom in", "Ctrl++")).clicked() {
+        egui::gui_zoom::zoom_in(ui.ctx());
+    }
+    if ui.add(item("Zoom out", "Ctrl+-")).clicked() {
+        egui::gui_zoom::zoom_out(ui.ctx());
+    }
+    let zoomed = ui.ctx().zoom_factor() != 1.0;
+    if ui
+        .add_enabled(zoomed, item("Reset zoom", "Ctrl+0"))
+        .clicked()
+    {
+        ui.ctx().set_zoom_factor(1.0);
+    }
 }
 
 fn file_menu(app: &mut App, ui: &mut egui::Ui) {
@@ -284,6 +307,7 @@ fn export(
     let unsaved = app.dirty_count() > 0;
     match run(&root) {
         Ok(report) => {
+            app.succeeded();
             app.status_note = Some(report_note(
                 "Exported",
                 &format!("to a {what}"),

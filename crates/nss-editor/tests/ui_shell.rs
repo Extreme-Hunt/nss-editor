@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 #[test]
 fn file_tree_opens_tab() {
@@ -104,12 +104,12 @@ fn close_with_dirty_asks() {
     assert!(sent_commands(&harness).contains(&ViewportCommand::CancelClose));
     harness.run();
     harness.get_by_label("Save all");
-    harness.get_by_label("Discard");
+    harness.get_by_label("Discard changes");
     harness.get_by_label("Cancel").click();
     harness.step();
     assert!(!sent_commands(&harness).contains(&ViewportCommand::Close));
     harness.run();
-    assert!(harness.query_by_label("Discard").is_none());
+    assert!(harness.query_by_label("Discard changes").is_none());
     assert!(has_tab(&harness, "develop.nss ●"));
     assert_eq!(disk(&td), original);
 }
@@ -122,7 +122,7 @@ fn close_discard_closes_without_saving() {
     type_in_editor(&mut harness, "x");
     request_close(&mut harness);
     harness.run();
-    harness.get_by_label("Discard").click();
+    harness.get_by_label("Discard changes").click();
     harness.step();
     assert!(sent_commands(&harness).contains(&ViewportCommand::Close));
     // The close that follows is let through.
@@ -183,10 +183,10 @@ fn open_project_while_dirty_asks_and_cancel_stays() {
     harness.state_mut().open_project(other.path()).unwrap();
     harness.run();
     harness.get_by_label("Save all");
-    harness.get_by_label("Discard");
+    harness.get_by_label("Discard changes");
     harness.get_by_label("Cancel").click();
     harness.run();
-    assert!(harness.query_by_label("Discard").is_none());
+    assert!(harness.query_by_label("Discard changes").is_none());
     assert_eq!(root(&harness), td.path());
     assert!(has_tab(&harness, "develop.nss ●"));
 }
@@ -200,10 +200,10 @@ fn open_project_while_dirty_discard_opens() {
     let other = other_project();
     harness.state_mut().open_project(other.path()).unwrap();
     harness.run();
-    harness.get_by_label("Discard").click();
+    harness.get_by_label("Discard changes").click();
     harness.run();
     assert_eq!(root(&harness), other.path());
-    assert!(harness.query_by_label("Discard").is_none());
+    assert!(harness.query_by_label("Discard changes").is_none());
     assert_eq!(disk(&td), original);
 }
 
@@ -235,7 +235,7 @@ fn open_project_save_all_failure_stays_and_reports() {
     harness.get_by_label("Save all").click();
     harness.run();
     assert_eq!(root(&harness), td.path());
-    assert!(harness.query_by_label("Discard").is_none());
+    assert!(harness.query_by_label("Discard changes").is_none());
     let status = status_text(&harness);
     assert!(status.contains("unresolved external change"), "{status}");
 }
@@ -383,4 +383,223 @@ fn right_arrow_crosses_a_crlf_line_end() {
     harness.run();
     type_char(&mut harness, "y");
     assert_eq!(active_text(&harness), "a\r\nyb\r\n");
+}
+
+/// Whether the ring that marks the keyboard focus is drawn around `rect`.
+fn has_focus_ring(harness: &H, rect: egui::Rect) -> bool {
+    let color = harness.ctx.global_style().visuals.selection.stroke.color;
+    harness.output().shapes.iter().any(|s| {
+        matches!(&s.shape, egui::Shape::Rect(r)
+            if r.rect == rect && r.stroke.width >= 2.0 && r.stroke.color == color)
+    })
+}
+
+#[test]
+fn widgets_that_draw_themselves_show_the_focus() {
+    let (_td, mut harness) = project(&[(
+        "shell.nss",
+        b"theme { background { gradient.stop = [[0, #ff0000], [1, #0000ff]] } }\n@pic = icon.copy\nmenu(title='m') { item(title='a') }\n",
+    )]);
+    let check = |harness: &mut H, region: &str, label: &str| {
+        let rect = |h: &H| h.get_by_label(region).get_by_label(label).rect();
+        assert!(!has_focus_ring(harness, rect(harness)), "{label}");
+        harness.get_by_label(region).get_by_label(label).focus();
+        harness.run();
+        assert!(has_focus_ring(harness, rect(harness)), "{label}");
+    };
+    check(&mut harness, "Preview", "m");
+    check(&mut harness, "Outline", "Expand m");
+    harness.state_mut().show_key_form("images");
+    harness.run();
+    check(&mut harness, "Inspector", "@pic");
+}
+
+#[test]
+fn rows_and_tabs_tell_their_state_and_name() {
+    let (_td, mut harness) = project(&[(
+        "shell.nss",
+        b"menu(title='m') { item(title='a') }\nitem(title='b')\n",
+    )]);
+    let row = |h: &H, name: &str| {
+        let node = h.get_by_label("Preview").get_by_label(name);
+        let node = node.accesskit_node();
+        (node.toggled(), node.data().is_expanded())
+    };
+    use egui::accesskit::Toggled::{False, True};
+    assert_eq!(row(&harness, "m"), (Some(False), Some(false)));
+    assert_eq!(row(&harness, "b"), (Some(False), None));
+    harness.get_by_label("Preview").get_by_label("m").click();
+    harness.run();
+    assert_eq!(row(&harness, "m"), (Some(True), Some(true)));
+    // The arrow in the outline.
+    harness
+        .get_by_label("Outline")
+        .get_by_label("Expand m")
+        .click();
+    harness.run();
+    harness.get_by_label("Outline").get_by_label("Collapse m");
+    // Each tab's close button says which file, and is as high as the tab.
+    let tabs = harness.get_by_label("Tabs");
+    let close = tabs.get_by_label("Close shell.nss").rect();
+    let tab = tabs.get_by_label("shell.nss").rect();
+    assert!(close.height() >= tab.height(), "{close:?} {tab:?}");
+    harness.get_by_label("Close shell.nss").click();
+    harness.run();
+    assert!(!has_tab(&harness, "shell.nss"));
+}
+
+/// A project in a folder with a long path, with `names` changed and read-only.
+fn unsavable(names: &[&str]) -> (tempfile::TempDir, H) {
+    let td = tempfile::tempdir().unwrap();
+    let root = td
+        .path()
+        .join("a-really-long-folder-name-for-the-context-menu-configuration")
+        .join("another-long-level-of-nesting-in-the-dotfiles-repository");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("shell.nss"), "item(title='a')\n").unwrap();
+    for name in names {
+        let import = format!("import '{name}'\n");
+        let mut text = std::fs::read_to_string(root.join("shell.nss")).unwrap();
+        text.push_str(&import);
+        std::fs::write(root.join("shell.nss"), text).unwrap();
+        std::fs::write(root.join(name), "item(title='x')\n").unwrap();
+    }
+    let mut harness = harness(&root);
+    for name in names {
+        open_in_tree(&mut harness, name);
+        type_in_editor(&mut harness, " ");
+        read_only(&root.join(name), true);
+    }
+    (td, harness)
+}
+
+fn read_only(path: &Path, on: bool) {
+    let mut p = std::fs::metadata(path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    p.set_readonly(on);
+    std::fs::set_permissions(path, p).unwrap();
+}
+
+/// The label in the status bar that contains `text`, fully inside the window and not shortened.
+fn assert_readable(harness: &H, text: &str) {
+    let bar = harness.get_by_label("Status bar");
+    let label = bar.get_by_label_contains(text);
+    let window = harness.ctx.content_rect();
+    assert!(window.contains_rect(label.rect()), "{:?}", label.rect());
+    // Wrapped, not cut off: its text drawn on one line would need its area.
+    let one_line = 7.0 * text.len() as f32;
+    let area = label.rect().width() * label.rect().height();
+    assert!(area >= one_line * 10.0, "{:?}", label.rect());
+}
+
+#[test]
+fn a_failed_save_is_always_readable() {
+    let (_td, mut harness) = unsavable(&["one.nss"]);
+    let root = root(&harness);
+    for width in [1280.0, 760.0] {
+        harness.set_size(egui::vec2(width, 560.0));
+        // A long note does not push it out.
+        harness.key_press_modifiers(Modifiers::SHIFT.plus(Modifiers::ALT), Key::F);
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        harness.run();
+        assert_readable(&harness, "Could not save one.nss: ");
+    }
+    read_only(&root.join("one.nss"), false);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert!(!status_text(&harness).contains("Could not save"));
+}
+
+#[test]
+fn saving_one_file_keeps_the_error_of_another() {
+    let (_td, mut harness) = unsavable(&["one.nss", "two.nss"]);
+    let root = root(&harness);
+    harness.key_press_modifiers(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+    harness.run();
+    let status = status_text(&harness);
+    assert!(
+        status.contains("one.nss") && status.contains("two.nss"),
+        "{status}"
+    );
+    read_only(&root.join("two.nss"), false);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    let status = status_text(&harness);
+    assert!(
+        status.contains("one.nss") && !status.contains("two.nss"),
+        "{status}"
+    );
+    // Undoing the edit leaves nothing to save.
+    open_in_tree(&mut harness, "one.nss ●");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    let status = status_text(&harness);
+    assert!(!status.contains("Could not save"), "{status}");
+    read_only(&root.join("one.nss"), false);
+}
+
+#[test]
+fn messages_clear_when_something_succeeds() {
+    let (td, mut harness) = project(&[("shell.nss", b"item(title='a')\nitem(title='b')\n")]);
+    let missing = td.path().join("missing");
+    let fail = |h: &mut H| {
+        let _ = h.state_mut().open_project(&missing);
+        h.run();
+        if h.query_by_label("Discard changes").is_some() {
+            h.get_by_label("Discard changes").click();
+            h.run();
+        }
+        assert!(status_text(h).contains("Could not open"));
+    };
+    let gone = |h: &H, after: &str| {
+        let status = status_text(h);
+        assert!(!status.contains("Could not open"), "{after}: {status}");
+    };
+    // A form or outline edit.
+    fail(&mut harness);
+    harness.get_by_label("Outline").get_by_label("a").click();
+    harness.run();
+    harness.key_press(Key::Delete);
+    harness.run();
+    gone(&harness, "an edit");
+    fail(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    gone(&harness, "undo");
+    type_in_editor(&mut harness, " ");
+    fail(&mut harness);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    gone(&harness, "a save");
+    fail(&mut harness);
+    harness.get_by_label("Dismiss the error").click();
+    harness.run();
+    gone(&harness, "dismissing it");
+}
+
+#[test]
+fn unsaved_prompt_names_the_files_and_stays_when_saving_fails() {
+    let (_td, mut harness) = unsavable(&["one.nss", "two.nss"]);
+    let root = root(&harness);
+    read_only(&root.join("two.nss"), false);
+    let named = |h: &H, name: &str| h.query_all_by_label(name).count();
+    let before = [named(&harness, "one.nss"), named(&harness, "two.nss")];
+    request_close(&mut harness);
+    harness.run();
+    assert_eq!(named(&harness, "one.nss"), before[0] + 1);
+    assert_eq!(named(&harness, "two.nss"), before[1] + 1);
+    // Enter saves: the safe button has the focus.
+    harness.key_press(Key::Enter);
+    harness.step();
+    assert!(!sent_commands(&harness).contains(&ViewportCommand::Close));
+    harness.run();
+    harness.get_by_label("Discard changes");
+    // The error is in the prompt (and in the status bar); only what failed is still listed.
+    let errors = harness.query_all_by_label_contains("Could not save one.nss");
+    assert_eq!(errors.count(), 2);
+    harness.get_by_label("1 file has unsaved changes:");
+    read_only(&root.join("one.nss"), false);
+    harness.get_by_label("Save all").click();
+    harness.step();
+    assert!(sent_commands(&harness).contains(&ViewportCommand::Close));
 }

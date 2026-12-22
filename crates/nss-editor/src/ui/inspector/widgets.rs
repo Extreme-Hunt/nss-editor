@@ -16,7 +16,7 @@ use nss_model::schema::TYPE_NAMES;
 use rowan::TextSize;
 
 use super::fields::{Mode, value_id};
-use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
+use super::{FieldKey, FormCx, OpenPicker, doc_version, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
@@ -545,16 +545,18 @@ pub(super) fn image_picker(
     if r.clicked() {
         app.end_typing();
         let picker = ImagePicker::new(app, current);
-        app.inspector.picker = Some((key.clone(), picker));
+        app.inspector.picker = Some(OpenPicker {
+            field: key.clone(),
+            version: doc_version(app, &key.file),
+            picker,
+            drawn: false,
+        });
     }
-    let (from, mut picker) = app.inspector.picker.take()?;
-    if &from != key {
-        app.inspector.picker = Some((from, picker));
-        return None;
-    }
-    match image_picker::show(app, ui.ctx(), &mut picker) {
+    let mut open = app.inspector.picker.take_if(|p| &p.field == key)?;
+    match image_picker::show(app, ui.ctx(), &mut open.picker) {
         Outcome::Open => {
-            app.inspector.picker = Some((from, picker));
+            open.drawn = true;
+            app.inspector.picker = Some(open);
             None
         }
         Outcome::Cancel => None,

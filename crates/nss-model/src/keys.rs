@@ -167,7 +167,7 @@ fn tip_fields(out: &mut Vec<KeyField>, theme: bool) {
     ] {
         out.push(field(key, label, G, Widget::ColorList(2)));
     }
-    out.push(d(dflt("tip.border", "Border colour", G, COLOR)));
+    out.push(d(dflt("tip.border", "Border color", G, COLOR)));
     out.push(field("tip.width", "Width", G, range(200.0, 2000.0)));
     out.push(d(dflt("tip.opacity", "Opacity", G, PERCENT)));
     out.push(field("tip.radius", "Corner radius", G, range(0.0, 3.0)));
@@ -188,7 +188,7 @@ fn theme_fields() -> Vec<KeyField> {
         ),
         field("view", "View", "General", Widget::Choice(VIEWS)),
         // Background
-        dflt("background.color", "Colour", "Background", COLOR),
+        dflt("background.color", "Color", "Background", COLOR),
         dflt("background.opacity", "Opacity", "Background", PERCENT),
         dflt(
             "background.effect",
@@ -196,7 +196,7 @@ fn theme_fields() -> Vec<KeyField> {
             "Background",
             Widget::ChoiceOrInt(EFFECTS),
         ),
-        dflt("background.tintcolor", "Tint colour", "Background", COLOR),
+        dflt("background.tintcolor", "Tint color", "Background", COLOR),
         field("background.image", "Image", "Background", Widget::Image),
         field(
             "background.gradient.enabled",
@@ -242,14 +242,14 @@ fn theme_fields() -> Vec<KeyField> {
         // Border
         field("border.enabled", "Border", "Border", BOOL),
         dflt("border.size", "Size", "Border", range(0.0, 10.0)),
-        dflt("border.color", "Colour", "Border", COLOR),
+        dflt("border.color", "Color", "Border", COLOR),
         dflt("border.opacity", "Opacity", "Border", PERCENT),
         field("border.radius", "Corner radius", "Border", COUNT),
         field("border.padding", "Padding", "Border", SIDES),
         // Shadow
         field("shadow.enabled", "Shadow", "Shadow", BOOL),
         dflt("shadow.size", "Size", "Shadow", range(0.0, 30.0)),
-        dflt("shadow.color", "Colour", "Shadow", COLOR),
+        dflt("shadow.color", "Color", "Shadow", COLOR),
         dflt("shadow.opacity", "Opacity", "Shadow", PERCENT),
         dflt("shadow.offset", "Offset", "Shadow", range(0.0, 30.0)),
         // Font
@@ -264,7 +264,7 @@ fn theme_fields() -> Vec<KeyField> {
         field("font.italic", "Italic", "Font", BOOL),
         // Separator
         dflt("separator.size", "Size", "Separator", range(0.0, 40.0)),
-        dflt("separator.color", "Colour", "Separator", COLOR),
+        dflt("separator.color", "Color", "Separator", COLOR),
         dflt("separator.opacity", "Opacity", "Separator", PERCENT),
         field("separator.margin", "Margin", "Separator", SIDES),
     ];
@@ -273,10 +273,10 @@ fn theme_fields() -> Vec<KeyField> {
     }
     v.extend([
         field("image.enabled", "Images", "Image", BOOL),
-        field("image.color", "Colours", "Image", Widget::ColorList(3)),
-        field("image.color1", "Colour 1", "Image", COLOR),
-        field("image.color2", "Colour 2", "Image", COLOR),
-        field("image.color3", "Colour 3", "Image", COLOR),
+        field("image.color", "Colors", "Image", Widget::ColorList(3)),
+        field("image.color1", "Color 1", "Image", COLOR),
+        field("image.color2", "Color 2", "Image", COLOR),
+        field("image.color3", "Color 3", "Image", COLOR),
         field("image.gap", "Gap", "Image", COUNT),
         dflt("image.size", "Size", "Image", COUNT),
         field("image.glyph", "Glyph font", "Image", Widget::Text),

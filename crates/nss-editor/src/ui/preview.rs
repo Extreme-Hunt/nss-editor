@@ -36,7 +36,7 @@ use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::scenario_bar;
-use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, row_menu};
+use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu};
 
 /// Space around the root panel inside the preview area.
 const MARGIN: f32 = 16.0;
@@ -601,7 +601,12 @@ fn paint_menu(
                 Sense::hover()
             };
             let resp = ui.interact(r, id, sense);
-            resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ok, &label));
+            resp.widget_info(|| WidgetInfo::selected(Role::MenuItem, ok, selected, &label));
+            if row.kind == NodeKind::Menu {
+                let open = p.open.contains(&row.path);
+                ctx.accesskit_node_builder(resp.id, |n| n.set_expanded(open));
+            }
+            focus_ring(ui, &resp);
             let node = node_at(tree, &row.path);
             let tip = node
                 .and_then(|n| n.tip.clone())
@@ -623,10 +628,10 @@ fn paint_menu(
             } else {
                 resp
             };
-            // A right-click selects its row too, so the menu acts on it.
             if ok && resp.clicked() {
                 out.click = Some(row.path.clone());
             }
+            // A right-click selects its row too, so the menu acts on it.
             if ok && resp.secondary_clicked() {
                 out.right_click = Some(row.path.clone());
             }
@@ -652,15 +657,17 @@ fn paint_menu(
                 out.drag_started = dragged.or(out.drag_started.take());
             }
             if ok && let Some(src) = user_source {
-                resp.context_menu(|ui| {
-                    if let Some(action) = row_menu(ui, row.kind == NodeKind::Menu) {
-                        let sel = Selection {
-                            file: src.file.clone(),
-                            range: src.range,
-                        };
-                        out.action = Some((sel, action));
-                    }
-                });
+                let menu = row_menu(ui, &resp, row.kind == NodeKind::Menu);
+                if menu.opened {
+                    out.right_click = Some(row.path.clone());
+                }
+                if let Some(action) = menu.action {
+                    let sel = Selection {
+                        file: src.file.clone(),
+                        range: src.range,
+                    };
+                    out.action = Some((sel, action));
+                }
             }
             if row.side_effect {
                 let fx = side_effect_rect(r);

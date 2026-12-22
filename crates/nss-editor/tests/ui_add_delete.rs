@@ -287,7 +287,7 @@ fn outline_context_menu_adds_after_and_deletes() {
         .get_by_label("a")
         .click_secondary();
     harness.run();
-    harness.get_by_label("Add after ▸").click();
+    harness.get_by_label("Add after").click();
     harness.run();
     harness.get_by_label("Separator").click();
     harness.run();
@@ -400,7 +400,7 @@ fn preview_system_rows_have_no_menu() {
         .get_by_role_and_label(Role::MenuItem, "Delete")
         .click_secondary();
     harness.run();
-    assert!(harness.query_by_label("Add after ▸").is_none());
+    assert!(harness.query_by_label("Add after").is_none());
     assert_eq!(text(&harness, &f), String::from_utf8_lossy(TWO_ITEMS));
 }
 
@@ -500,4 +500,60 @@ fn reload_from_disk_keeps_the_selection_on_its_entry() {
             || t == "item(title='z')\nitem(title='a')\nitem(title='b')\n",
         "{t:?}"
     );
+}
+
+/// A row selected with the keyboard keeps the focus; Del still deletes its entry.
+#[test]
+fn delete_key_after_selecting_with_the_keyboard() {
+    let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+    let f = shell(&td);
+    harness.get_by_label("Outline").get_by_label("a").focus();
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.state().selection().is_some());
+    harness.key_press(Key::Delete);
+    harness.run();
+    assert_eq!(text(&harness, &f), "item(title='b')\n");
+}
+
+#[test]
+fn row_menu_opens_and_works_with_the_keyboard() {
+    for (region, modifiers, key) in [
+        ("Outline", Modifiers::SHIFT, Key::F10),
+        ("Outline", Modifiers::NONE, Key::Menu),
+        ("Preview", Modifiers::SHIFT, Key::F10),
+    ] {
+        let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
+        let f = shell(&td);
+        let focused = |h: &H| h.ctx.memory(|m| m.focused());
+        harness.get_by_label(region).get_by_label("a").focus();
+        harness.run();
+        let row = focused(&harness);
+        harness.key_press_modifiers(modifiers, key);
+        harness.run();
+        assert_eq!(
+            selected_text(&mut harness).as_deref(),
+            Some("item(title='a')"),
+            "{region} {key:?}"
+        );
+        assert!(harness.query_by_label("Add after").is_some(), "{region}");
+        // Escape goes back to the row.
+        harness.key_press(Key::Escape);
+        harness.run();
+        assert!(harness.query_by_label("Add after").is_none(), "{region}");
+        assert_eq!(focused(&harness), row, "{region}");
+        // Into "Add after" (Enter), to its third kind and Enter: a separator after `a`.
+        harness.key_press_modifiers(modifiers, key);
+        harness.run();
+        for key in [Key::Enter, Key::ArrowDown, Key::ArrowDown, Key::Enter] {
+            harness.key_press(key);
+            harness.run();
+        }
+        assert_eq!(
+            text(&harness, &f),
+            "item(title='a')\nseparator\nitem(title='b')\n",
+            "{region} {key:?}"
+        );
+    }
 }

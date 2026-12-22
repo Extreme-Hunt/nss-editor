@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Rect, vec2};
+use eframe::egui::{self, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::App;
 use nss_editor::config::{PreviewPos, Settings, load_settings, save_settings};
@@ -199,4 +199,106 @@ fn selecting_entries_never_squeezes_the_editor() {
     h.run();
     let r = preview_rect(&h);
     assert!(r.width() >= 190.0 && r.height() >= 200.0, "{r:?}");
+}
+
+/// The main journey in the smallest window, at 100 % and at the size 200 % zoom leaves of
+/// 1280x800: the menu shows, its item is selected by a click, its title can be edited and some
+/// code read, all without scrolling to them.
+#[test]
+fn small_windows_keep_room_for_every_step() {
+    for size in [vec2(760.0, 560.0), vec2(640.0, 400.0)] {
+        for pos in PreviewPos::ALL {
+            let (_td, mut h) = project(&[(
+                "shell.nss",
+                b"item(title='first' pos=top cmd='a')\nitem(title='second' cmd='b')\n",
+            )]);
+            h.set_size(size);
+            set_pos(&mut h, pos);
+            h.run();
+            let what = format!("{size:?} {pos:?}");
+            let row = h.get_by_label("Preview").get_by_label("first").rect();
+            let preview = preview_rect(&h);
+            assert!(preview.contains_rect(row), "{what}: {row:?} {preview:?}");
+            assert!(preview.width() >= 320.0, "{what}: {preview:?}");
+            h.get_by_label("Preview").get_by_label("first").click();
+            h.run();
+            assert!(h.state().selection().is_some(), "{what}");
+            let title = h.get_by_label("title value").rect();
+            assert!(
+                title.width() >= 150.0 && title.max.y < size.y - 60.0,
+                "{what}: {title:?}"
+            );
+            // The code: right of the side column, wide enough for a line, and some lines high.
+            let tab = h.get_by_label("Tabs").get_by_label("shell.nss").rect();
+            let bottom = match h.state().preview_pos() {
+                PreviewPos::Bottom => preview_rect(&h).min.y,
+                _ => h.get_by_label_contains("Problems (").rect().min.y,
+            };
+            let code = Rect::from_min_max(tab.left_bottom(), egui::pos2(size.x, bottom));
+            assert!(
+                code.width() >= 320.0 && code.height() >= 70.0,
+                "{what}: {code:?}"
+            );
+            assert!(code.min.x >= title.max.x, "{what}");
+        }
+    }
+}
+
+/// A half-snapped window has no room for the preview beside the editor: it goes above, and back
+/// to the chosen side when there is.
+#[test]
+fn side_docking_falls_back_to_above_while_narrow() {
+    let (_td, mut h) = fixture();
+    open_develop(&mut h);
+    set_pos(&mut h, PreviewPos::Right);
+    let tab = |h: &H| h.get_by_label("Tabs").get_by_label("develop.nss").rect();
+    for width in [760.0, 1000.0] {
+        h.set_size(vec2(width, 700.0));
+        h.run();
+        assert!(preview_rect(&h).max.y <= tab(&h).min.y + 1.0, "{width}");
+        assert_eq!(h.state().preview_pos(), PreviewPos::Right);
+    }
+    h.set_size(vec2(1280.0, 800.0));
+    h.run();
+    assert!(preview_rect(&h).min.x >= tab(&h).max.x);
+}
+
+/// A passing small window (or zoom) does not leave the preview small.
+#[test]
+fn preview_height_comes_back_after_a_small_window() {
+    let (_td, mut h) = fixture();
+    h.set_size(vec2(1280.0, 800.0));
+    h.run();
+    let before = preview_rect(&h).height();
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+    assert!(preview_rect(&h).height() < before);
+    h.set_size(vec2(1280.0, 800.0));
+    h.run();
+    assert_eq!(preview_rect(&h).height(), before);
+}
+
+#[test]
+fn zoom_is_in_the_view_menu_and_saved() {
+    let td = tempfile::tempdir().unwrap();
+    let cfg = td.path().join("cfg");
+    let zoom = |h: &mut H, item: &str| {
+        h.get_by_label("View").click();
+        h.run();
+        h.get_by_label_contains(item).click();
+        h.run();
+        h.run();
+        h.ctx.zoom_factor()
+    };
+    let mut h = harness_for(App::new(None, Some(cfg.clone())));
+    assert_eq!(zoom(&mut h, "Zoom in"), 1.1);
+    assert_eq!(load_settings(&cfg).zoom, Some(1.1));
+    // The next start has it.
+    let mut h = harness_for(App::new(None, Some(cfg.clone())));
+    h.run();
+    assert_eq!(h.ctx.zoom_factor(), 1.1);
+    assert_eq!(zoom(&mut h, "Zoom out"), 1.0);
+    assert_eq!(zoom(&mut h, "Zoom in"), 1.1);
+    assert_eq!(zoom(&mut h, "Reset zoom"), 1.0);
+    assert_eq!(load_settings(&cfg).zoom, Some(1.0));
 }

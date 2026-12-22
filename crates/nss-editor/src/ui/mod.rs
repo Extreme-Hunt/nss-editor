@@ -24,7 +24,7 @@ pub(crate) mod tabs;
 
 use std::path::Path;
 
-use eframe::egui;
+use eframe::egui::{self, Key, Modifiers};
 
 use nss_model::templates::NewEntry;
 use nss_preview::DropTarget;
@@ -78,18 +78,61 @@ pub(crate) fn add_button(app: &mut App, ui: &mut egui::Ui) {
 
 /// The right-click menu of a row that stands for an entry: Add after, Add inside (menus only)
 /// and Delete.
-pub(crate) fn row_menu(ui: &mut egui::Ui, is_menu: bool) -> Option<RowAction> {
+///
+/// A right-click opens it, and so do Shift+F10 and the Menu key on the focused row: then its
+/// first entry has the focus, and the row gets it back afterwards.
+pub(crate) fn row_menu(ui: &egui::Ui, row: &egui::Response, is_menu: bool) -> RowMenu {
+    let ctx = ui.ctx();
+    let popup_id = egui::Popup::default_response_id(row);
+    let by_keyboard = popup_id.with("by_keyboard");
+    let mut out = RowMenu {
+        opened: row.secondary_clicked(),
+        action: None,
+    };
+    let key = row.has_focus()
+        && ui.input_mut(|i| {
+            i.consume_key(Modifiers::SHIFT, Key::F10) || i.consume_key(Modifiers::NONE, Key::Menu)
+        });
+    if key {
+        out.opened = true;
+        ctx.data_mut(|d| d.insert_temp(by_keyboard, true));
+    } else if row.secondary_clicked() {
+        ctx.data_mut(|d| d.remove::<bool>(by_keyboard));
+    }
+    let keyboard = ctx.data(|d| d.get_temp(by_keyboard)).unwrap_or(false);
+    let popup = if keyboard {
+        // Under the row: there may be no pointer to open at.
+        egui::Popup::menu(row).open_memory(key.then_some(egui::SetOpenCommand::Bool(true)))
+    } else {
+        egui::Popup::context_menu(row)
+    };
+    popup.show(|ui| out.action = row_menu_entries(ui, is_menu, key));
+    if keyboard && !egui::Popup::is_id_open(ctx, popup_id) {
+        ctx.data_mut(|d| d.remove::<bool>(by_keyboard));
+        row.request_focus();
+    }
+    out
+}
+
+/// What a frame of a row's menu did.
+pub(crate) struct RowMenu {
+    /// It was opened: its row becomes the selection.
+    pub opened: bool,
+    pub action: Option<RowAction>,
+}
+
+fn row_menu_entries(ui: &mut egui::Ui, is_menu: bool, focus: bool) -> Option<RowAction> {
     let mut action = None;
-    if let Some(kind) = ui
-        .menu_button("Add after ▸", add_kind_buttons)
-        .inner
-        .flatten()
-    {
+    let after = ui.menu_button("Add after", add_kind_buttons);
+    if focus {
+        after.response.request_focus();
+    }
+    if let Some(kind) = after.inner.flatten() {
         action = Some(RowAction::Add(kind, Placement::After));
     }
     if is_menu
         && let Some(kind) = ui
-            .menu_button("Add inside ▸", add_kind_buttons)
+            .menu_button("Add inside", add_kind_buttons)
             .inner
             .flatten()
     {
@@ -122,6 +165,7 @@ impl App {
     pub(crate) fn click_row(&mut self, sel: Selection, preview: bool) {
         if self.row_is_current(&sel.file, preview) {
             self.select(sel);
+            self.status_note = None;
         } else {
             self.status_note = Some(FILE_CHANGED.into());
         }
@@ -214,13 +258,54 @@ pub(crate) fn drop_feedback(
     }
 }
 
+/// Marks a widget that draws itself as focused, and scrolls it into view when it becomes so.
+/// Two colours, so it shows on any background (the preview's is the user's own theme).
+pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if response.has_focus() {
+        let (v, r, inside) = (ui.visuals(), response.rect, egui::StrokeKind::Inside);
+        let ring = egui::Stroke::new(2.0, v.selection.stroke.color);
+        let gap = egui::Stroke::new(1.0, v.extreme_bg_color);
+        ui.painter().rect_stroke(r, 3.0, ring, inside);
+        ui.painter().rect_stroke(r.shrink(2.0), 1.0, gap, inside);
+    }
+}
+
+/// Focuses `button` while nothing has the focus: a dialog's starting point for the keyboard.
+pub(crate) fn focus_first(button: &egui::Response) {
+    if button.ctx.memory(|m| m.focused().is_none()) {
+        button.request_focus();
+    }
+}
+
+/// A dialog's width: `wanted`, or what the window has room for.
+pub(crate) fn dialog_width(ctx: &egui::Context, wanted: f32) -> f32 {
+    wanted.min(ctx.content_rect().width() - 48.0)
+}
+
+/// A path as the user reads it: one kind of separator (`root.join("imports/x.nss")` has two).
+pub(crate) fn shown_path(path: &Path) -> String {
+    let shown = path.display().to_string();
+    if cfg!(windows) {
+        shown.replace('/', "\\")
+    } else {
+        shown
+    }
+}
+
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 /// The text shown for a file in the tree and on its tab: the file name, plus
 /// ` ●` while it has unsaved changes.
 pub(crate) fn file_label(app: &App, path: &Path) -> String {
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+    let name = file_name(path);
     let dirty = app
         .ws
         .as_ref()
@@ -230,30 +315,56 @@ pub(crate) fn file_label(app: &App, path: &Path) -> String {
 }
 
 /// The "unsaved changes" prompt, raised by a window close request or by
-/// opening another project: Save all, Discard or Cancel.
+/// opening another project: Save all, Discard changes or Cancel. It stays, with the errors, when
+/// a save fails.
 pub(crate) fn unsaved_prompt(app: &mut App, ctx: &egui::Context) {
     let Some(pending) = app.dialogs.unsaved.clone() else {
         return;
     };
-    let count = app.dirty_count();
+    let files: Vec<String> = app.ws.as_ref().map_or_else(Vec::new, |ws| {
+        let dirty = ws.dirty_files();
+        let relative = dirty.iter().map(|f| f.strip_prefix(ws.root()).unwrap_or(f));
+        relative.map(shown_path).collect()
+    });
     let modal = egui::Modal::new(egui::Id::unique("unsaved_prompt")).show(ctx, |ui| {
+        ui.set_max_width(dialog_width(ctx, 480.0));
         ui.heading("Unsaved changes");
-        ui.label(format!(
-            "{count} file{} unsaved changes.",
-            if count == 1 { " has" } else { "s have" }
-        ));
-        if let Pending::Open(root) = &pending {
-            ui.label(format!("Save before opening {}?", root.display()));
+        ui.label(match files.len() {
+            1 => "1 file has unsaved changes:".to_string(),
+            n => format!("{n} files have unsaved changes:"),
+        });
+        egui::ScrollArea::vertical()
+            .max_height(120.0)
+            .show(ui, |ui| {
+                for file in &files {
+                    ui.monospace(file);
+                }
+            });
+        ui.label(match &pending {
+            Pending::Open(root) => format!("Save before opening {}?", shown_path(root)),
+            Pending::Close => "Save before closing?".to_string(),
+        });
+        if let Some(e) = app.save_error() {
+            ui.colored_label(ui.visuals().error_fg_color, e);
         }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Save all").clicked() {
-                app.dialogs.unsaved = None;
-                // On failure the errors are in the status bar; stay.
+            let save = ui.button("Save all");
+            focus_first(&save);
+            if save.clicked() {
                 if app.save_all() {
+                    app.dialogs.unsaved = None;
                     app.proceed(ctx, pending.clone());
+                } else if app.ws.as_ref().is_some_and(|w| !w.conflicts().is_empty()) {
+                    // A file changed on disk too: its own prompt comes first, and says so.
+                    app.dialogs.unsaved = None;
                 }
             }
-            if ui.button("Discard").clicked() {
+            if ui
+                .button("Discard changes")
+                .on_hover_text("The changes are lost")
+                .clicked()
+            {
                 app.dialogs.unsaved = None;
                 app.proceed(ctx, pending.clone());
             }

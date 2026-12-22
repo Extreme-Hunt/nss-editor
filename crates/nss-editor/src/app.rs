@@ -49,9 +49,22 @@ const LEFT_WIDTH: f32 = 240.0;
 const MAX_LEFT_SHARE: f32 = 0.3;
 const MAX_RIGHT_SHARE: f32 = 0.4;
 
-/// The preview's smallest size along the split, and what the editor keeps.
+/// What the side panels leave for the preview and the editor.
+const MIN_CENTER: f32 = 340.0;
+/// In a narrower window the project panel and the inspector share one column, the inspector
+/// below: beside each other they would leave too little for the preview and the code.
+const SPLIT_WIDTH: f32 = 960.0;
+/// That column's width, at first and at least.
+const COLUMN_WIDTH: f32 = 280.0;
+const MIN_COLUMN_WIDTH: f32 = 240.0;
+/// What the problems panel leaves of the height for everything above it.
+const MIN_MAIN_HEIGHT: f32 = 300.0;
+
+/// The preview's smallest size along the split, its size at first, and what the editor keeps.
 const MIN_PREVIEW_WIDTH: f32 = 240.0;
 const MIN_PREVIEW_HEIGHT: f32 = 120.0;
+const PREVIEW_WIDTH: f32 = 420.0;
+const PREVIEW_HEIGHT: f32 = 380.0;
 const MIN_EDITOR: f32 = 240.0;
 
 /// How long after a folder could not be watched it is tried again.
@@ -113,6 +126,16 @@ pub(crate) enum OutlineMode {
     File,
 }
 
+/// A save that failed.
+pub(crate) struct SaveError {
+    file: PathBuf,
+    /// The document's version then: once the text changed and nothing is unsaved (undone,
+    /// reloaded), there is nothing left to save.
+    version: Option<u64>,
+    /// `imports\develop.nss: Access is denied.`
+    why: String,
+}
+
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 const REDO_SHIFT_Z: KeyboardShortcut =
@@ -129,8 +152,8 @@ pub struct App {
     /// The folders the current watcher watches, and the workspace's `file_set` they are for;
     /// `None`: none built yet.
     watched: Option<(WatchDirs, u64)>,
-    /// When to try again after a folder could not be watched, and what the status bar says.
-    watch_retry: Option<(Instant, String)>,
+    /// When to try again after a folder could not be watched.
+    watch_retry: Option<Instant>,
     pub(crate) tabs: Vec<PathBuf>,
     pub(crate) active: Option<PathBuf>,
     pub(crate) selection: Option<Selection>,
@@ -194,10 +217,15 @@ pub struct App {
     pub(crate) gutter: GutterCache,
     pub(crate) panels: Panels,
     preview_rect: Option<egui::Rect>,
-    /// The last error, shown in the status bar.
+    /// The preview is above the editor because the window is too narrow for the chosen side.
+    pub(crate) preview_stacked: bool,
+    /// The last error, shown in the status bar until something succeeds (see `succeeded`) or the
+    /// user dismisses it.
     pub(crate) status_error: Option<String>,
-    /// The last failed save, shown in the status bar until a save succeeds.
-    pub(crate) save_error: Option<String>,
+    /// The files whose last save failed, shown in the status bar until each is saved.
+    save_errors: Vec<SaveError>,
+    /// Why files are not watched for changes, shown in the status bar while they aren't.
+    pub(crate) watch_error: Option<String>,
     /// A passing remark in the status bar (e.g. which system item was clicked).
     pub(crate) status_note: Option<String>,
     /// What the last format said (refused, or what Format all changed and skipped); its own
@@ -233,6 +261,13 @@ pub struct App {
     pub(crate) format_on_save: bool,
     /// The indent formatting uses (Edit menu; saved in `settings.json`).
     pub(crate) indent: IndentSetting,
+    /// The zoom factor as last seen; a change (View menu, Ctrl+Plus and so on) is saved in
+    /// `settings.json`.
+    zoom: f32,
+    /// What had the keyboard focus before a dialog opened; it gets it back once the dialog is
+    /// gone (`restore_focus`).
+    focus_before_dialog: Option<egui::Id>,
+    restore_focus: bool,
 }
 
 /// The machine the app evaluates against.
@@ -296,6 +331,7 @@ impl App {
             highlighter: Highlighter::default(),
             gutter: GutterCache::default(),
             preview_rect: None,
+            preview_stacked: false,
             panels: Panels {
                 left: true,
                 right: true,
@@ -304,7 +340,8 @@ impl App {
                 preview_pos: settings.preview_pos,
             },
             status_error: None,
-            save_error: None,
+            save_errors: Vec::new(),
+            watch_error: None,
             status_note: None,
             format_note: None,
             sent_title: String::new(),
@@ -323,6 +360,9 @@ impl App {
             backdrop: ui::backdrop::BackdropView::new(settings.preview_backdrop),
             format_on_save: settings.format_on_save,
             indent: settings.indent,
+            zoom: settings.zoom.unwrap_or(1.0).clamp(0.2, 5.0),
+            focus_before_dialog: None,
+            restore_focus: false,
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -480,7 +520,8 @@ impl App {
     fn try_open_project(&mut self, root: &Path) -> io::Result<()> {
         let ws = Workspace::open(root)?;
         self.status_error = None;
-        self.save_error = None;
+        self.save_errors.clear();
+        self.watch_error = None;
         if let Some(dir) = &self.config_dir {
             match push_recent(dir, ws.root()) {
                 Ok(list) => self.recent = list,
@@ -1003,6 +1044,7 @@ impl App {
         doc.apply_as(edits, kind, now)?;
         let path = doc.path().to_path_buf();
         ws.edited(now);
+        self.edited();
         self.follow_edits(&path, edits, true);
         Ok(())
     }
@@ -1095,27 +1137,68 @@ impl App {
     }
 
     fn write_active(&mut self) {
-        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
+        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.clone()) else {
             return;
         };
-        let first = ws.save_order(path);
-        if let Some((_, first)) = first.split_last()
-            && !first.is_empty()
-        {
-            let names: Vec<_> = first
-                .iter()
-                .filter_map(|f| f.file_name())
-                .map(|n| n.to_string_lossy())
-                .collect();
-            self.status_note = Some(format!(
-                "Saving {} too: an entry was moved there",
-                names.join(", ")
-            ));
+        let dirty = ws.doc(&path).is_some_and(|d| d.is_dirty());
+        let order = ws.save_order(&path);
+        match ws.save(&path) {
+            Ok(()) => {
+                self.save_errors
+                    .retain(|e| e.file != path && !order.contains(&e.file));
+                if dirty {
+                    self.succeeded();
+                }
+                if let Some((_, first)) = order.split_last()
+                    && !first.is_empty()
+                {
+                    let names: Vec<_> = first
+                        .iter()
+                        .filter_map(|f| f.file_name())
+                        .map(|n| n.to_string_lossy())
+                        .collect();
+                    self.status_note = Some(format!(
+                        "Saved {} too: an entry was moved there",
+                        names.join(", ")
+                    ));
+                }
+            }
+            Err(e) => self.save_failed(&path, &e),
         }
-        self.save_error = ws
-            .save(path)
-            .err()
-            .map(|e| format!("Could not save {}: {e}", path.display()));
+    }
+
+    /// Records that saving `path` failed; it shows until the file is saved.
+    pub(crate) fn save_failed(&mut self, path: &Path, why: &io::Error) {
+        let Some(ws) = &self.ws else { return };
+        let shown = ui::shown_path(path.strip_prefix(ws.root()).unwrap_or(path));
+        let doc = ws.doc(path);
+        let file = doc.map_or(path, |d| d.path()).to_path_buf();
+        let version = doc.map(|d| d.version());
+        self.save_errors.retain(|e| e.file != file);
+        self.save_errors.push(SaveError {
+            file,
+            version,
+            why: format!("{shown}: {why}"),
+        });
+    }
+
+    /// The failed saves as one message.
+    pub(crate) fn save_error(&self) -> Option<String> {
+        let list: Vec<&str> = self.save_errors.iter().map(|e| e.why.as_str()).collect();
+        (!list.is_empty()).then(|| format!("Could not save {}", list.join("; ")))
+    }
+
+    /// The user changed something (other than by typing in the editor): what was said before is
+    /// about earlier text.
+    fn edited(&mut self) {
+        self.succeeded();
+        self.format_note = None;
+    }
+
+    /// Something the user asked for worked: messages about earlier attempts are over.
+    pub(crate) fn succeeded(&mut self) {
+        self.status_error = None;
+        self.status_note = None;
     }
 
     /// Save (or Save all) as the user asked for it: when that saved changes of the project
@@ -1141,7 +1224,10 @@ impl App {
             self.write_all()
         } else {
             self.write_active();
-            self.save_error.is_none()
+            !self
+                .save_errors
+                .iter()
+                .any(|e| self.active.as_ref() == Some(&e.file))
         };
         if dirty && saved {
             self.offer_reload();
@@ -1168,17 +1254,16 @@ impl App {
         let Some(ws) = self.ws.as_mut() else {
             return true;
         };
+        let dirty = !ws.dirty_files().is_empty();
         let failed = ws.save_all();
-        if failed.is_empty() {
-            self.save_error = None;
-            return true;
+        self.save_errors.clear();
+        for (path, why) in &failed {
+            self.save_failed(path, why);
         }
-        let list: Vec<String> = failed
-            .iter()
-            .map(|(p, e)| format!("{}: {e}", p.display()))
-            .collect();
-        self.save_error = Some(format!("Could not save {}", list.join("; ")));
-        false
+        if dirty && failed.is_empty() {
+            self.succeeded();
+        }
+        failed.is_empty()
     }
 
     pub(crate) fn undo(&mut self, now: Instant) {
@@ -1209,6 +1294,7 @@ impl App {
             return;
         }
         ws.edited(now);
+        self.edited();
         if let [_, (other, ..)] = changes.as_slice() {
             let verb = if way == History::Undo {
                 "Undid"
@@ -1254,6 +1340,14 @@ impl App {
         if !self.styled {
             self.styled = true;
             ui::style::apply(&ctx);
+            ctx.set_zoom_factor(self.zoom);
+        } else if ctx.zoom_factor() != self.zoom {
+            self.zoom = ctx.zoom_factor();
+            self.save_setting(|s| s.zoom = Some(ctx.zoom_factor()));
+        }
+        let dialog = self.modal_open() || self.inspector.picker_open();
+        if !dialog && !self.restore_focus {
+            self.focus_before_dialog = ctx.memory(|m| m.focused());
         }
         // A reload since the last frame (e.g. a conflict's "Reload") before any key acts.
         self.follow_reloads();
@@ -1261,6 +1355,7 @@ impl App {
         self.handle_shortcuts(&ctx, now);
         self.sync_external(&ctx, now);
         self.follow_reloads();
+        ui::inspector::close_stale_picker(self);
         self.handle_close_request(&ctx);
         ui::reload::tick(self, &ctx);
         self.sync_selection();
@@ -1274,32 +1369,34 @@ impl App {
             self.sent_title = title;
         }
 
+        self.forget_settled_saves();
         ui::menu_bar::show(self, ui);
         ui::status::show(self, ui);
         if self.panels.bottom {
             egui::Panel::bottom("problems_panel")
                 .resizable(true)
+                .max_size((ui.available_height() - MIN_MAIN_HEIGHT).max(60.0))
                 .show(ui, |ui| ui::problems::show(self, ui));
         }
         // Capped, so neither what the side panels show nor a small window squeezes the preview
         // and the editor out.
         let width = ui.available_width();
-        if self.panels.left {
+        let one_column = self.panels.left && self.panels.right && width < SPLIT_WIDTH;
+        if one_column {
+            self.show_side_column(ui);
+        }
+        if self.panels.left && !one_column {
             egui::Panel::left("project_panel")
                 .resizable(true)
                 .default_size(LEFT_WIDTH)
                 .max_size((width * MAX_LEFT_SHARE).max(LEFT_WIDTH))
-                .show(ui, |ui| {
-                    ui::file_tree::show(self, ui);
-                    ui.separator();
-                    ui::outline::show(self, ui);
-                });
+                .show(ui, |ui| self.show_project_panel(ui));
         }
-        if self.panels.right {
+        if self.panels.right && !one_column {
             egui::Panel::right("inspector_panel")
                 .resizable(true)
                 .default_size(340.0)
-                .max_size(width * MAX_RIGHT_SHARE)
+                .max_size((width * MAX_RIGHT_SHARE).min(ui.available_width() - MIN_CENTER))
                 .show(ui, |ui| ui::inspector::show(self, ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1310,6 +1407,7 @@ impl App {
             ui::tabs::show(self, ui);
             ui::editor::show(self, ui, now);
         });
+        self.inspector.close_lost_picker();
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
             ui::unsaved_prompt(self, &ctx);
@@ -1325,6 +1423,10 @@ impl App {
             ui::install_folder::show(self, &ctx);
         } else {
             ui::conflict::show(self, &ctx);
+        }
+        self.restore_focus |= dialog;
+        if self.restore_focus && !self.modal_open() && !self.inspector.picker_open() {
+            self.give_focus_back(&ctx);
         }
 
         self.keep_unsaved(&ctx, now);
@@ -1355,19 +1457,74 @@ impl App {
         }
     }
 
-    /// The preview, docked to the chosen side of the central area. Each side has its own panel
-    /// id, so egui remembers one size per orientation. The editor keeps `MIN_EDITOR` along the
-    /// split axis; in a window too small for both, the preview keeps its minimum.
+    /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog
+    /// from having the focus until the frame after next.
+    fn give_focus_back(&mut self, ctx: &egui::Context) {
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            ctx.request_repaint();
+            return;
+        }
+        self.restore_focus = false;
+        if let Some(id) = self.focus_before_dialog.take()
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+    }
+
+    fn show_project_panel(&mut self, ui: &mut egui::Ui) {
+        ui::file_tree::show(self, ui);
+        ui.separator();
+        ui::outline::show(self, ui);
+    }
+
+    /// The project panel with the inspector below it, for a narrow window.
+    fn show_side_column(&mut self, ui: &mut egui::Ui) {
+        let max = (ui.available_width() - MIN_CENTER).clamp(MIN_COLUMN_WIDTH, LEFT_WIDTH * 1.5);
+        egui::Panel::left("side_column")
+            .resizable(true)
+            .default_size(COLUMN_WIDTH)
+            .size_range(MIN_COLUMN_WIDTH..=max)
+            .show(ui, |ui| {
+                // The same height with or without a selection, so a click in the outline does not
+                // move the row clicked.
+                let height = ui.available_height();
+                egui::Panel::bottom("side_column_inspector")
+                    .frame(egui::Frame::NONE)
+                    .resizable(true)
+                    .default_size(height * 0.55)
+                    .size_range(height * 0.3..=height * 0.75)
+                    .show(ui, |ui| {
+                        ui.set_min_height(ui.available_height());
+                        ui::inspector::show(self, ui);
+                    });
+                egui::CentralPanel::no_frame().show(ui, |ui| self.show_project_panel(ui));
+            });
+    }
+
+    /// The preview, docked to the chosen side of the central area, or above the editor while the
+    /// area is too narrow for both side by side. Each side has its own panel id, so egui
+    /// remembers one size per orientation; so does a small area, whose sizes would otherwise
+    /// stay behind when the window grows again. The editor keeps `MIN_EDITOR` along the split
+    /// axis; in a window too small for that, the two share it.
     fn show_preview_panel(&mut self, ui: &mut egui::Ui) {
-        let pos = self.panels.preview_pos;
         let area = ui.available_size();
-        let (min, default, along): (f32, f32, f32) = match pos {
-            PreviewPos::Top | PreviewPos::Bottom => (MIN_PREVIEW_HEIGHT, 380.0, area.y),
-            PreviewPos::Left | PreviewPos::Right => (MIN_PREVIEW_WIDTH, 420.0, area.x),
+        let chosen = self.panels.preview_pos;
+        self.preview_stacked = matches!(chosen, PreviewPos::Left | PreviewPos::Right)
+            && area.x < MIN_PREVIEW_WIDTH + MIN_EDITOR;
+        let pos = if self.preview_stacked {
+            PreviewPos::Top
+        } else {
+            chosen
         };
-        let max = (along - MIN_EDITOR).max(min);
-        let panel = |id: &'static str, side: fn(&'static str) -> egui::Panel| {
-            side(id)
+        let (min, default, along) = match pos {
+            PreviewPos::Top | PreviewPos::Bottom => (MIN_PREVIEW_HEIGHT, PREVIEW_HEIGHT, area.y),
+            PreviewPos::Left | PreviewPos::Right => (MIN_PREVIEW_WIDTH, PREVIEW_WIDTH, area.x),
+        };
+        let max = (along - MIN_EDITOR).max(along / 2.0).max(min);
+        let small = max < default;
+        let panel = |id: &'static str, side: fn(egui::Id) -> egui::Panel| {
+            side(egui::Id::unique((id, small)))
                 .resizable(true)
                 .default_size(default.clamp(min, max))
                 .size_range(min..=max)
@@ -1392,8 +1549,9 @@ impl App {
         }
     }
 
-    /// Whether a modal dialog (unsaved changes, Restore, Apply, Switch back, Reload, Install folder or
-    /// a conflict) is up.
+    /// Whether a modal dialog (unsaved changes, Restore, Apply, Switch back, Reload, Install
+    /// folder or a conflict) is up. The image picker is modal too, but has text fields (see
+    /// `handle_shortcuts`).
     fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
             || self.dialogs.recover.is_some()
@@ -1408,6 +1566,11 @@ impl App {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context, now: Instant) {
+        // Behind the image picker nothing may act on the document either, but undo and redo stay
+        // for the picker's own text fields.
+        if self.inspector.picker_open() && !self.modal_open() {
+            return;
+        }
         // Most specific first: `consume_shortcut` ignores extra Shift.
         let (redo, undo, save_all, save, format) = ctx.input_mut(|i| {
             let redo = i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y);
@@ -1422,9 +1585,10 @@ impl App {
         if self.modal_open() {
             return;
         }
-        // Del deletes the entry only when no widget is taking keyboard input (the text editor and
-        // the form's text fields keep it as a text delete).
-        let delete = !ctx.egui_wants_keyboard_input()
+        // Del deletes the entry unless a text field has the focus (the text editor and the form's
+        // text fields keep it as a text delete). A focused row or button does not count: a row
+        // selected with the keyboard keeps the focus.
+        let delete = !ctx.text_edit_focused()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
         if delete {
             self.delete_selected();
@@ -1452,8 +1616,7 @@ impl App {
             return;
         };
         let mut changed = false;
-        let mut again =
-            self.watched.is_none() || self.watch_retry.as_ref().is_some_and(|(at, _)| now >= *at);
+        let mut again = self.watched.is_none() || self.watch_retry.is_some_and(|at| now >= at);
         if let Some(w) = &self.watcher {
             for c in w.poll() {
                 changed = true;
@@ -1504,16 +1667,18 @@ impl App {
         if let Some(ws) = self.ws.as_mut() {
             ws.rescan();
         }
-        if let Some((_, said)) = self.watch_retry.take()
-            && self.status_error.as_ref() == Some(&said)
-        {
-            self.status_error = None;
-        }
-        if let Some(why) = failure {
-            let message = format!("Changes by other programs may go unnoticed: {why}");
-            self.status_error.get_or_insert_with(|| message.clone());
-            self.watch_retry = Some((now + WATCH_RETRY, message));
-        }
+        self.watch_retry = failure.is_some().then(|| now + WATCH_RETRY);
+        self.watch_error =
+            failure.map(|why| format!("Changes by other programs may go unnoticed: {why}"));
+    }
+
+    /// Drops the failed saves there is nothing left to save of.
+    fn forget_settled_saves(&mut self) {
+        let Some(ws) = &self.ws else { return };
+        self.save_errors.retain(|e| {
+            ws.doc(&e.file)
+                .is_some_and(|d| d.is_dirty() || e.version == Some(d.version()))
+        });
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
