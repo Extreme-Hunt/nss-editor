@@ -173,7 +173,7 @@ fn not_now_asks_again_and_discard_does_not() {
     assert_eq!(shell_text(&h, &s), "// one\n");
     drop(h);
     let mut h = s.app(Some(s.proj.clone()));
-    h.get_by_label("Discard changes").click();
+    h.get_by_label("Discard").click();
     h.run();
     drop(h);
     assert!(s.app(None).query_by_label("Restore").is_none());
