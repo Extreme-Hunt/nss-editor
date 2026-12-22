@@ -78,8 +78,12 @@ fn windows_name(build: u32) -> String {
     }
 }
 
-/// What the backdrop's label, choice and "Image…" take side by side.
+/// What the backdrop's label, choice and "Image…" take side by side. Where the bar has less room
+/// left they are with the unfolded settings instead of on a second row.
 const BACKDROP_WIDTH: f32 = 250.0;
+/// What the unfolded settings leave for the menu, and what they get at least.
+const MIN_MENU_HEIGHT: f32 = 120.0;
+const MIN_DETAILS_HEIGHT: f32 = 50.0;
 /// The width of the row names in the unfolded settings.
 const NAME_WIDTH: f32 = 64.0;
 
@@ -88,6 +92,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let backdrop = app.backdrop.choice().clone();
     let backdrop_note = app.backdrop.note().map(str::to_owned);
     let mut new_backdrop = None;
+    let mut backdrop_fits = true;
     let p = &mut app.preview;
     let mut error = None;
     ui.scope_builder(UiBuilder::new().accessibility_label("Scenario bar"), |ui| {
@@ -114,17 +119,30 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             if ui.add(edit).on_hover_text(summary).clicked() {
                 p.scenario_open = !p.scenario_open;
             }
-            // Its label never ends a row without it.
-            if ui.available_size_before_wrap().x < BACKDROP_WIDTH {
-                ui.end_row();
+            backdrop_fits = ui.available_size_before_wrap().x >= BACKDROP_WIDTH;
+            if backdrop_fits {
+                let label = ui.label("Backdrop").id;
+                new_backdrop = backdrop_picker(ui, label, &backdrop, backdrop_note.as_deref());
             }
-            new_backdrop = backdrop_picker(ui, &backdrop, backdrop_note.as_deref());
         });
         let mut sc: Scenario = p.scenario().clone();
         if p.scenario_open {
-            details(p, ui, &mut sc);
-            p.edit_scenario(sc);
-            ui.horizontal_wrapped(|ui| save_as(p, ui, root.as_deref(), &mut error));
+            // It scrolls where it would leave the menu no room.
+            egui::ScrollArea::vertical()
+                .id_salt("nss_scenario_details")
+                .max_height((ui.available_height() - MIN_MENU_HEIGHT).max(MIN_DETAILS_HEIGHT))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    details(p, ui, &mut sc);
+                    p.edit_scenario(sc);
+                    if !backdrop_fits {
+                        row(ui, "Backdrop", |ui, name| {
+                            let note = backdrop_note.as_deref();
+                            new_backdrop = backdrop_picker(ui, name, &backdrop, note);
+                        });
+                    }
+                    ui.horizontal_wrapped(|ui| save_as(p, ui, root.as_deref(), &mut error));
+                });
         } else if let Some((draft, _)) = p.path_draft.take() {
             // Folded while a path was being typed: it counts as finished.
             set_first_path(&mut sc, draft);
@@ -305,10 +323,15 @@ fn save_as(
     }
 }
 
-/// "Backdrop: Dark ▾" and "Image…", with the note when the chosen image isn't drawn.
-fn backdrop_picker(ui: &mut egui::Ui, current: &Backdrop, note: Option<&str>) -> Option<Backdrop> {
+/// The backdrop's choice (named by `label`) and "Image…", with the note when the chosen image
+/// isn't drawn.
+fn backdrop_picker(
+    ui: &mut egui::Ui,
+    label: egui::Id,
+    current: &Backdrop,
+    note: Option<&str>,
+) -> Option<Backdrop> {
     let mut picked = None;
-    let label = ui.label("Backdrop");
     egui::ComboBox::from_id_salt("nss_backdrop")
         .selected_text(current.title())
         .show_ui(ui, |ui| {
@@ -322,7 +345,7 @@ fn backdrop_picker(ui: &mut egui::Ui, current: &Backdrop, note: Option<&str>) ->
             }
         })
         .response
-        .labelled_by(label.id)
+        .labelled_by(label)
         .on_hover_text("What the preview draws behind the menu");
     if ui
         .button("Image…")

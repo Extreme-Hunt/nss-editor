@@ -144,6 +144,9 @@ pub struct Settings {
     /// The indent formatting uses.
     #[serde(deserialize_with = "or_default")]
     pub indent: IndentSetting,
+    /// The window's zoom factor; `None` is 1.
+    #[serde(deserialize_with = "or_default")]
+    pub zoom: Option<f32>,
 }
 
 /// The saved settings. A missing or corrupt file gives the defaults.

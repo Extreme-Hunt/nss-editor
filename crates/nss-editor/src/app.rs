@@ -48,9 +48,22 @@ const LEFT_WIDTH: f32 = 240.0;
 const MAX_LEFT_SHARE: f32 = 0.3;
 const MAX_RIGHT_SHARE: f32 = 0.4;
 
-/// The preview's smallest size along the split, and what the editor keeps.
+/// What the side panels leave for the preview and the editor.
+const MIN_CENTER: f32 = 340.0;
+/// In a narrower window the project panel and the inspector share one column, the inspector
+/// below: beside each other they would leave too little for the preview and the code.
+const SPLIT_WIDTH: f32 = 960.0;
+/// That column's width, at first and at least.
+const COLUMN_WIDTH: f32 = 280.0;
+const MIN_COLUMN_WIDTH: f32 = 240.0;
+/// What the problems panel leaves of the height for everything above it.
+const MIN_MAIN_HEIGHT: f32 = 300.0;
+
+/// The preview's smallest size along the split, its size at first, and what the editor keeps.
 const MIN_PREVIEW_WIDTH: f32 = 240.0;
 const MIN_PREVIEW_HEIGHT: f32 = 120.0;
+const PREVIEW_WIDTH: f32 = 420.0;
+const PREVIEW_HEIGHT: f32 = 380.0;
 const MIN_EDITOR: f32 = 240.0;
 
 /// Which docked panels are shown (View menu).
@@ -181,6 +194,8 @@ pub struct App {
     pub(crate) panels: Panels,
     preview_rect: Option<egui::Rect>,
     /// The last error, shown in the status bar.
+    /// The preview is above the editor because the window is too narrow for the chosen side.
+    pub(crate) preview_stacked: bool,
     pub(crate) status_error: Option<String>,
     /// The last failed save, shown in the status bar until a save succeeds.
     pub(crate) save_error: Option<String>,
@@ -219,6 +234,9 @@ pub struct App {
     pub(crate) format_on_save: bool,
     /// The indent formatting uses (Edit menu; saved in `settings.json`).
     pub(crate) indent: IndentSetting,
+    /// The zoom factor as last seen; a change (View menu, Ctrl+Plus and so on) is saved in
+    /// `settings.json`.
+    zoom: f32,
 }
 
 /// The machine the app evaluates against.
@@ -271,6 +289,7 @@ impl App {
             highlighter: Highlighter::default(),
             gutter: GutterCache::default(),
             preview_rect: None,
+            preview_stacked: false,
             panels: Panels {
                 left: true,
                 right: true,
@@ -298,6 +317,7 @@ impl App {
             backdrop: ui::backdrop::BackdropView::new(settings.preview_backdrop),
             format_on_save: settings.format_on_save,
             indent: settings.indent,
+            zoom: settings.zoom.unwrap_or(1.0).clamp(0.2, 5.0),
         };
         if let Some(root) = project {
             // A failure is already shown in the status bar.
@@ -1163,6 +1183,10 @@ impl App {
         if !self.styled {
             self.styled = true;
             ui::style::apply(&ctx);
+            ctx.set_zoom_factor(self.zoom);
+        } else if ctx.zoom_factor() != self.zoom {
+            self.zoom = ctx.zoom_factor();
+            self.save_setting(|s| s.zoom = Some(ctx.zoom_factor()));
         }
         // A reload since the last frame (e.g. a conflict's "Reload") before any key acts.
         self.follow_reloads();
@@ -1188,27 +1212,28 @@ impl App {
         if self.panels.bottom {
             egui::Panel::bottom("problems_panel")
                 .resizable(true)
+                .max_size((ui.available_height() - MIN_MAIN_HEIGHT).max(60.0))
                 .show(ui, |ui| ui::problems::show(self, ui));
         }
         // Capped, so neither what the side panels show nor a small window squeezes the preview
         // and the editor out.
         let width = ui.available_width();
-        if self.panels.left {
+        let one_column = self.panels.left && self.panels.right && width < SPLIT_WIDTH;
+        if one_column {
+            self.show_side_column(ui);
+        }
+        if self.panels.left && !one_column {
             egui::Panel::left("project_panel")
                 .resizable(true)
                 .default_size(LEFT_WIDTH)
                 .max_size((width * MAX_LEFT_SHARE).max(LEFT_WIDTH))
-                .show(ui, |ui| {
-                    ui::file_tree::show(self, ui);
-                    ui.separator();
-                    ui::outline::show(self, ui);
-                });
+                .show(ui, |ui| self.show_project_panel(ui));
         }
-        if self.panels.right {
+        if self.panels.right && !one_column {
             egui::Panel::right("inspector_panel")
                 .resizable(true)
                 .default_size(340.0)
-                .max_size(width * MAX_RIGHT_SHARE)
+                .max_size((width * MAX_RIGHT_SHARE).min(ui.available_width() - MIN_CENTER))
                 .show(ui, |ui| ui::inspector::show(self, ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1239,19 +1264,59 @@ impl App {
         }
     }
 
-    /// The preview, docked to the chosen side of the central area. Each side has its own panel
-    /// id, so egui remembers one size per orientation. The editor keeps `MIN_EDITOR` along the
-    /// split axis; in a window too small for both, the preview keeps its minimum.
+    fn show_project_panel(&mut self, ui: &mut egui::Ui) {
+        ui::file_tree::show(self, ui);
+        ui.separator();
+        ui::outline::show(self, ui);
+    }
+
+    /// The project panel with the inspector below it, for a narrow window.
+    fn show_side_column(&mut self, ui: &mut egui::Ui) {
+        let max = (ui.available_width() - MIN_CENTER).clamp(MIN_COLUMN_WIDTH, LEFT_WIDTH * 1.5);
+        egui::Panel::left("side_column")
+            .resizable(true)
+            .default_size(COLUMN_WIDTH)
+            .size_range(MIN_COLUMN_WIDTH..=max)
+            .show(ui, |ui| {
+                // The same height with or without a selection, so a click in the outline does not
+                // move the row clicked.
+                let height = ui.available_height();
+                egui::Panel::bottom("side_column_inspector")
+                    .frame(egui::Frame::NONE)
+                    .resizable(true)
+                    .default_size(height * 0.55)
+                    .size_range(height * 0.3..=height * 0.75)
+                    .show(ui, |ui| {
+                        ui.set_min_height(ui.available_height());
+                        ui::inspector::show(self, ui);
+                    });
+                egui::CentralPanel::no_frame().show(ui, |ui| self.show_project_panel(ui));
+            });
+    }
+
+    /// The preview, docked to the chosen side of the central area, or above the editor while the
+    /// area is too narrow for both side by side. Each side has its own panel id, so egui
+    /// remembers one size per orientation; so does a small area, whose sizes would otherwise
+    /// stay behind when the window grows again. The editor keeps `MIN_EDITOR` along the split
+    /// axis; in a window too small for that, the two share it.
     fn show_preview_panel(&mut self, ui: &mut egui::Ui) {
-        let pos = self.panels.preview_pos;
         let area = ui.available_size();
-        let (min, default, along): (f32, f32, f32) = match pos {
-            PreviewPos::Top | PreviewPos::Bottom => (MIN_PREVIEW_HEIGHT, 380.0, area.y),
-            PreviewPos::Left | PreviewPos::Right => (MIN_PREVIEW_WIDTH, 420.0, area.x),
+        let chosen = self.panels.preview_pos;
+        self.preview_stacked = matches!(chosen, PreviewPos::Left | PreviewPos::Right)
+            && area.x < MIN_PREVIEW_WIDTH + MIN_EDITOR;
+        let pos = if self.preview_stacked {
+            PreviewPos::Top
+        } else {
+            chosen
         };
-        let max = (along - MIN_EDITOR).max(min);
-        let panel = |id: &'static str, side: fn(&'static str) -> egui::Panel| {
-            side(id)
+        let (min, default, along) = match pos {
+            PreviewPos::Top | PreviewPos::Bottom => (MIN_PREVIEW_HEIGHT, PREVIEW_HEIGHT, area.y),
+            PreviewPos::Left | PreviewPos::Right => (MIN_PREVIEW_WIDTH, PREVIEW_WIDTH, area.x),
+        };
+        let max = (along - MIN_EDITOR).max(along / 2.0).max(min);
+        let small = max < default;
+        let panel = |id: &'static str, side: fn(egui::Id) -> egui::Panel| {
+            side(egui::Id::unique((id, small)))
                 .resizable(true)
                 .default_size(default.clamp(min, max))
                 .size_range(min..=max)
