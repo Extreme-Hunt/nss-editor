@@ -7,6 +7,7 @@ pub mod fonts;
 mod format_cmd;
 pub mod highlight;
 pub mod icons;
+pub mod import_places;
 pub mod install;
 pub(crate) mod preview_cache;
 pub mod preview_state;

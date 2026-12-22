@@ -21,7 +21,7 @@ pub use icons::{IconSource, icon_source, substitute_svg_colors};
 pub use key_values::{KeySource, KeyValue, key_values, target_file};
 pub use layout::{
     CHEVRON_W, DrawList, FontSpec, MIN_PANEL_WIDTH, NodePath, PRect, Panel, Row, SUBMENU_OVERLAP,
-    TEXT_GAP, TextMeasure, layout_with_icons,
+    TEXT_GAP, TextMeasure, layout_with_icons, shown_title,
 };
 pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 pub use pipeline::{BUILD_BUDGET, PreviewEnv, build_menu, build_menu_with_budget};

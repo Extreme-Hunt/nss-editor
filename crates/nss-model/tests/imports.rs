@@ -137,3 +137,15 @@ fn lang_and_partial_imports() {
     assert!(toggle(src, 1, false).contains("    // import 'p.nss'\n"));
     assert!(toggle(src, 2, true).contains("    import 'q.nss'\n"));
 }
+
+#[test]
+fn an_import_line_knows_its_file_on_or_off() {
+    let ls = lines("import 'sub/../a.nss'\n// import 'b.nss'\n// import x + '.nss'\nimport ''\n");
+    let dir = std::env::temp_dir();
+    let targets: Vec<_> = ls
+        .iter()
+        .map(|l| l.target(&dir.join("shell.nss")))
+        .collect();
+    let want = [Some(dir.join("a.nss")), Some(dir.join("b.nss")), None, None];
+    assert_eq!(targets, want);
+}

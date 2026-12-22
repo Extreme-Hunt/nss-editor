@@ -13,6 +13,7 @@ use nss_model::outline::{OutlineNode, ProjectOutline, file_outline, project_outl
 use nss_model::project::{Encoding, Project, SourceFile, read_files, remove_stale_temps};
 
 use crate::document::{DiskChange, Document, EditKind, History, MoveHalf, next_version};
+use crate::import_places::ImportPlaces;
 
 /// Quiet time after the last edit before diagnostics and outline are recomputed.
 pub const REFRESH_DELAY: Duration = Duration::from_millis(150);
@@ -94,6 +95,7 @@ pub struct Workspace {
     diagnostics: Vec<Diagnostic>,
     outline: ProjectOutline,
     reachable: BTreeSet<String>,
+    imports: ImportPlaces,
     /// Time of the last edit, while a refresh is owed.
     pending: Option<Instant>,
     conflicts: Vec<(PathBuf, ConflictKind)>,
@@ -150,6 +152,7 @@ impl Workspace {
             diagnostics: Vec::new(),
             outline,
             reachable: BTreeSet::new(),
+            imports: ImportPlaces::default(),
             pending: None,
             conflicts: Vec::new(),
             parsed: BTreeMap::new(),
@@ -223,6 +226,11 @@ impl Workspace {
 
     pub fn is_reachable(&self, path: &Path) -> bool {
         self.reachable.contains(&norm(path))
+    }
+
+    /// Which import line switches which file, as of the last refresh.
+    pub fn import_places(&self) -> &ImportPlaces {
+        &self.imports
     }
 
     fn key(&self, path: &Path) -> Option<PathBuf> {
@@ -301,6 +309,9 @@ impl Workspace {
         self.diagnostics = check_project(&self.project);
         self.outline = project_outline(&self.project);
         self.reachable = self.project.reachable().iter().map(|p| norm(p)).collect();
+        // A folder can't be read either, but has no row.
+        let unreadable = self.unreadable.keys().filter(|f| !f.is_dir()).cloned();
+        self.imports = ImportPlaces::of(&self.project, &self.reachable, unreadable);
         self.track_last_good();
         self.pending = None;
         self.generation += 1;
