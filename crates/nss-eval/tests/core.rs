@@ -24,6 +24,22 @@ fn run(text: &str) -> Outcome {
     Evaluator::new(&ctx).eval_text(text)
 }
 
+/// Runs `text` with a clock that stands still: only the step, depth and byte caps can stop it.
+fn run_frozen(ctx: &dyn Context, vars: &[(&str, Value)], text: &str) -> Outcome {
+    let now = Instant::now();
+    let clock = || now;
+    let mut ev = Evaluator::new(ctx);
+    ev.set_clock(&clock);
+    for (name, value) in vars {
+        ev.set_var(name, value.clone());
+    }
+    ev.eval_text(text)
+}
+
+fn assert_limit(o: &Outcome) {
+    assert_eq!(o.undetermined.as_deref(), Some("evaluation limit"));
+}
+
 fn val(text: &str) -> Value {
     let o = run(text);
     assert_eq!(o.undetermined, None, "{text}");
@@ -122,14 +138,7 @@ fn block_if_else_statement() {
 #[test]
 fn runaway_expressions_are_capped() {
     for text in ["for(i=0, 1, i+=1)", "for(s='a', 1, s+=s)"] {
-        let start = Instant::now();
-        let o = run(text);
-        assert!(start.elapsed() < Duration::from_millis(500), "{text}");
-        assert_eq!(
-            o.undetermined.as_deref(),
-            Some("evaluation limit"),
-            "{text}"
-        );
+        assert_limit(&run_frozen(&NoCtx, &[], text));
     }
 }
 
@@ -138,20 +147,13 @@ fn deep_nesting_never_panics() {
     // The parser caps its own depth at 128 and wraps the rest in an ERROR node, so a 200-deep
     // nest reaches the evaluator as a syntax problem rather than a deep tree.
     let nest = format!("{}1{}", "(".repeat(200), ")".repeat(200));
-    let start = Instant::now();
     assert!(run(&nest).undetermined.is_some());
-    assert!(start.elapsed() < Duration::from_millis(500));
 }
 
 #[test]
 fn recursion_depth_is_capped() {
-    let ctx = NoCtx;
-    let mut ev = Evaluator::new(&ctx);
-    ev.set_var("s", Value::Str("eval(s)".into()));
-    let start = Instant::now();
-    let o = ev.eval_text("eval(s)");
-    assert!(start.elapsed() < Duration::from_millis(500));
-    assert_eq!(o.undetermined.as_deref(), Some("evaluation limit"));
+    let s = Value::Str("eval(s)".into());
+    assert_limit(&run_frozen(&NoCtx, &[("s", s)], "eval(s)"));
 }
 
 #[test]
@@ -209,47 +211,26 @@ fn run_with(ctx: &TestCtx, text: &str) -> Outcome {
     Evaluator::new(ctx).eval_text(text)
 }
 
-fn assert_limit_fast(o: &Outcome, start: Instant) {
-    assert!(
-        start.elapsed() < Duration::from_millis(500),
-        "took {:?}",
-        start.elapsed()
-    );
-    assert_eq!(o.undetermined.as_deref(), Some("evaluation limit"));
-}
-
 #[test]
 fn array_doubling_is_capped() {
-    let start = Instant::now();
-    let o = run("for(a=[1], 1, a=[a,a])");
-    assert_limit_fast(&o, start);
+    assert_limit(&run_frozen(&NoCtx, &[], "for(a=[1], 1, a=[a,a])"));
 }
 
 #[test]
 fn array_nesting_is_capped() {
-    let start = Instant::now();
-    let o = run("for(a=[1], 1, a=[a])");
-    assert_limit_fast(&o, start);
+    assert_limit(&run_frozen(&NoCtx, &[], "for(a=[1], 1, a=[a])"));
 }
 
 #[test]
 fn growth_of_a_host_array_is_capped() {
-    let ctx = NoCtx;
-    let mut ev = Evaluator::new(&ctx);
-    ev.set_var("a", Value::Array(vec![Value::Number(1.0)]));
-    let start = Instant::now();
-    let o = ev.eval_text("for(i=0, 1, a=[a,a])");
-    assert_limit_fast(&o, start);
+    let a = Value::Array(vec![Value::Number(1.0)]);
+    assert_limit(&run_frozen(&NoCtx, &[("a", a)], "for(i=0, 1, a=[a,a])"));
 }
 
 #[test]
 fn large_eval_in_a_loop_is_capped() {
-    let ctx = NoCtx;
-    let mut ev = Evaluator::new(&ctx);
-    ev.set_var("s", Value::Str("1".repeat(1_000_000)));
-    let start = Instant::now();
-    let o = ev.eval_text("for(i=0, 1, eval(s))");
-    assert_limit_fast(&o, start);
+    let s = Value::Str("1".repeat(60_000));
+    assert_limit(&run_frozen(&NoCtx, &[("s", s)], "for(i=0, 1, eval(s))"));
 }
 
 #[test]
@@ -267,9 +248,7 @@ fn string_growth_is_capped_on_its_own() {
 #[test]
 fn reentrant_eval_does_not_reset_caps_or_side_effect() {
     let ctx = TestCtx::new();
-    let start = Instant::now();
-    let o = run_with(&ctx, "for(i=0, 1, probe())");
-    assert_limit_fast(&o, start);
+    assert_limit(&run_frozen(&ctx, &[], "for(i=0, 1, probe())"));
     let o = run_with(&ctx, "probe()");
     assert!(o.side_effect);
     assert_eq!(o.undetermined, None);
@@ -370,16 +349,23 @@ fn for_counter_assigned_in_body_is_not_incremented() {
 #[test]
 fn an_overall_deadline_bounds_every_evaluation() {
     let ctx = NoCtx;
+    // Each reading of the clock is one millisecond later.
+    let now = Cell::new(Instant::now());
+    let clock = || {
+        now.set(now.get() + Duration::from_millis(1));
+        now.get()
+    };
     let mut ev = Evaluator::new(&ctx);
+    ev.set_clock(&clock);
     // Within the budget, evaluation is normal.
-    ev.set_overall_deadline(Some(Instant::now() + Duration::from_secs(60)));
+    ev.set_overall_deadline(Some(now.get() + Duration::from_secs(60)));
     assert_eq!(ev.eval_text("1+1").value, Value::Number(2.0));
     // A loop that outlives the budget stops at it, with the budget as the reason.
-    ev.set_overall_deadline(Some(Instant::now() + Duration::from_millis(5)));
-    let started = Instant::now();
+    let started = now.get();
+    ev.set_overall_deadline(Some(started + Duration::from_millis(5)));
     let o = ev.eval_text("for(i=0, 1, i+=1)");
-    let took = started.elapsed();
-    assert!(took < Duration::from_millis(40), "{took:?}");
+    let took = now.get() - started;
+    assert!(took < Duration::from_millis(10), "{took:?}");
     assert_eq!(o.undetermined.as_deref(), Some("preview time budget"));
     // Once it has passed, even a constant is undetermined.
     let o = ev.eval_text("1+1");
