@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use nss_model::project::is_save_temp;
 use zip::write::SimpleFileOptions;
 
 /// Folders that belong to tooling, not to the project: never copied or exported.
@@ -74,7 +75,8 @@ pub fn new_project(dest: &Path) -> io::Result<()> {
     fs::write(dest.join("shell.nss"), TEMPLATE)
 }
 
-/// Copies every file under `src` into `dest` as real files and folders.
+/// Copies every file under `src` (but not the temp files of unfinished saves) into `dest` as
+/// real files and folders.
 pub fn copy_project(src: &Path, dest: &Path) -> io::Result<CopyReport> {
     let src = src.canonicalize()?;
     check_destination(&src, dest)?;
@@ -90,16 +92,27 @@ pub fn copy_project(src: &Path, dest: &Path) -> io::Result<CopyReport> {
     Ok(listing.report)
 }
 
-/// The same file set as [`copy_project`], deflated into a zip with `/` separated paths.
+/// The same file set as [`copy_project`], deflated into a zip with `/` separated paths. It is
+/// written beside `zip_path` and renamed at the end: a failure leaves an earlier zip as it was.
 pub fn export_zip(src: &Path, zip_path: &Path) -> io::Result<CopyReport> {
     let src = src.canonicalize()?;
     if resolve_future(zip_path)?.starts_with(&src) {
         return Err(invalid("the zip would be inside the project"));
     }
     let listing = list(&src)?;
-    let mut zip = zip::ZipWriter::new(fs::File::create(zip_path)?);
+    let part = zip_path.with_added_extension(format!("{}.part", std::process::id()));
+    let result =
+        write_zip(&src, &listing.report.files, &part).and_then(|()| fs::rename(&part, zip_path));
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result.map(|()| listing.report)
+}
+
+fn write_zip(src: &Path, files: &[PathBuf], to: &Path) -> io::Result<()> {
+    let mut zip = zip::ZipWriter::new(fs::File::create(to)?);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    for file in &listing.report.files {
+    for file in files {
         let name: Vec<_> = file
             .components()
             .map(|c| c.as_os_str().to_string_lossy())
@@ -108,8 +121,7 @@ pub fn export_zip(src: &Path, zip_path: &Path) -> io::Result<CopyReport> {
             .map_err(io::Error::other)?;
         zip.write_all(&fs::read(src.join(file))?)?;
     }
-    zip.finish().map_err(io::Error::other)?;
-    Ok(listing.report)
+    zip.finish().map_err(io::Error::other)?.sync_all()
 }
 
 fn require_empty(dest: &Path) -> io::Result<()> {
@@ -193,7 +205,9 @@ fn walk(
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name();
-        if SKIPPED_NAMES.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+        if SKIPPED_NAMES.iter().any(|s| name.eq_ignore_ascii_case(s))
+            || is_save_temp(&name.to_string_lossy())
+        {
             continue;
         }
         let rel = rel.join(&name);
