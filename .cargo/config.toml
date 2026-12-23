@@ -9,3 +9,6 @@
 [target.x86_64-pc-windows-gnu]
 linker = "rust-lld"
 rustflags = ["-C", "link-self-contained=yes", "-C", "linker-flavor=ld.lld"]
+
+[alias]
+xtask = "run --quiet --package xtask --"

@@ -14,7 +14,37 @@ use crate::workspace::Workspace;
 
 use super::{App, Pending, SaveError};
 
+/// The nearest folder above `file` that holds a `shell.nss`.
+fn project_root_of(file: &Path) -> Option<&Path> {
+    file.ancestors()
+        .skip(1)
+        .find(|dir| dir.join("shell.nss").is_file())
+}
+
 impl App {
+    /// Opens what the command line names: a project folder, or a file (as "Open with" passes it)
+    /// with the project it belongs to. A failure is shown in the status bar.
+    pub(super) fn open_argument(&mut self, path: &Path) {
+        if !path.is_file() {
+            let _ = self.open_project(path);
+            return;
+        }
+        let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        match project_root_of(&file) {
+            Some(root) => {
+                if self.open_project(root).is_ok() {
+                    self.open_file(&file);
+                }
+            }
+            None => {
+                self.status_error = Some(format!(
+                    "Could not open {}: it belongs to no project (no shell.nss in its folder or above)",
+                    file.display()
+                ));
+            }
+        }
+    }
+
     /// Opens `root` as the project, replacing the current one. While the
     /// current project has unsaved changes it first asks (Save all, Discard,
     /// Cancel) and opens after the answer; `Ok` then means the question is up.

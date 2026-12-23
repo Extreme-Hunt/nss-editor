@@ -639,9 +639,28 @@ Automation (what screen readers use): start screen, recents, duplicate, move, un
 bytes, save, project search and completion. That found menus staying open after Enter; fixed.
 
 **Known gaps**
-- Not tried in the running app: the real mouse, the real clipboard, an input method (IME), a screen
-  reader itself.
+- Not tried in the running app: an input method (IME), a screen reader itself, and Apply beyond its
+  dialog. (The real mouse and clipboard were tried on 2026-12-23 and work.)
 - After undoing a move, the moved entry is no longer selected.
 - References inside pasted text are not renamed when its variable or image gets a new name.
 - With the preview hidden, outline names fall back to the written text after an edit.
 - Ctrl+Z undoes in the open file only, not an edit a theme or settings form made in another one.
+
+## Review: packaging of 2026-12-23
+
+[Design and plan](plans/2026-12-23-packaging.md), [how to build a release](release.md).
+
+**What changed**
+- `packaging/windows/package.ps1` builds an installer (MSI) and a portable zip, after ReasonCraft's.
+- The app has an icon and version details, prints `--version`, and opens a `.nss` file with its project.
+- DLLs load from System32 only, also for the administrator's part of Apply.
+- Licence: MIT OR Apache-2.0. The packages hold the licence texts of everything in the exe.
+- Package builds take the builder's user folder out of the exe; it was in there about 1800 times.
+
+**Checked:** 1220 tests pass (12 ignored: they need symlinks), clippy and fmt are clean. The MSI passes Windows
+Installer's validation and the policy checks; the exe from the zip runs and opens a file.
+
+**Known gaps**
+- The MSI was never installed: install, update, uninstall and "Open with" still need a try in a VM.
+- The packages are unsigned, so SmartScreen warns about a downloaded copy.
+- No release workflow and no web links in the installer: there is no remote yet.

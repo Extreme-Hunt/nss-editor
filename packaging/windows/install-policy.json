@@ -1,0 +1,96 @@
+{
+  "id": "nss-editor",
+  "name": "NSS Editor",
+  "upgradeCode": "AAB9F120-3EA4-4ED2-B27D-4F2752982E5B",
+  "components": {
+    "NssEditorApp": "2C230C07-89F4-4083-95AC-1428B038D5BC",
+    "NssEditorFileTypes": "113767F9-B10E-4DAF-8EF1-06FC29A19F38"
+  },
+  "sources": [
+    "nss-editor.wxs"
+  ],
+  "icon": "crates/nss-editor/assets/icon.ico",
+  "localization": [],
+  "extensions": [
+    "UI",
+    "Util"
+  ],
+  "payloads": [
+    "nss-editor.exe"
+  ],
+  "registry": [
+    [
+      "-1",
+      "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\nss-editor.exe",
+      "",
+      "[#NssEditorExe]"
+    ],
+    [
+      "-1",
+      "Software\\NSS Editor",
+      "InstallDir",
+      "[INSTALLFOLDER]"
+    ],
+    [
+      "-1",
+      "Software\\RegisteredApplications",
+      "NSS Editor",
+      "Software\\NSS Editor\\Capabilities"
+    ],
+    [
+      "-1",
+      "Software\\NSS Editor\\Capabilities",
+      "ApplicationName",
+      "NSS Editor"
+    ],
+    [
+      "-1",
+      "Software\\NSS Editor\\Capabilities",
+      "ApplicationDescription",
+      "Edit Nilesoft Shell context menus."
+    ],
+    [
+      "-1",
+      "Software\\NSS Editor\\Capabilities",
+      "ApplicationIcon",
+      "\"[#NssEditorExe]\",0"
+    ],
+    [
+      "-1",
+      "Software\\NSS Editor\\Capabilities\\FileAssociations",
+      ".nss",
+      "NssEditor.nss"
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\nss-editor.exe",
+      "FriendlyAppName",
+      "NSS Editor"
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\nss-editor.exe\\shell\\open\\command",
+      "",
+      "\"[#NssEditorExe]\" \"%1\""
+    ],
+    [
+      "-1",
+      "Software\\Classes\\Applications\\nss-editor.exe\\SupportedTypes",
+      ".nss",
+      ""
+    ],
+    [
+      "-1",
+      "Software\\Classes\\NssEditor.nss\\shell\\open\\command",
+      "",
+      "\"[#NssEditorExe]\" \"%1\""
+    ],
+    [
+      "-1",
+      "Software\\Classes\\.nss\\OpenWithProgids",
+      "NssEditor.nss",
+      ""
+    ]
+  ],
+  "mode": "dualScope"
+}

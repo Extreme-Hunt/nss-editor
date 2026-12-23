@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adapted from ReasonCraft's packaging/windows/reasoncraft.wxs, itself adapted from WordCraft
+     (https://github.com/storytold/wordcraft), used under MIT OR Apache-2.0; changed: NSS Editor's
+     identity and GUIDs, no web links, and `.nss` is offered under "Open with", never taken over.
+
+     One dual-scope package: per user by default into %LOCALAPPDATA%\Programs\NSS Editor, per
+     machine ("Everyone") into Program Files\NSS Editor. install-policy.wxi chooses the scope and
+     refuses a second copy in the other scope; check-install-policy.ps1 checks the compiled result.
+     The UpgradeCode and the component GUIDs never change (install-policy.json records them).
+
+     Variables: Version (numeric X.Y.Z), BinDir, IconPath, LicenseRtf, AppNoticesDir. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="NSS Editor" Manufacturer="NSS Editor contributors" Version="$(var.Version)" UpgradeCode="AAB9F120-3EA4-4ED2-B27D-4F2752982E5B" Scope="perUserOrMachine" Compressed="yes" Language="1033">
+    <SummaryInformation Description="NSS Editor" Manufacturer="NSS Editor contributors" />
+    <?include $(sys.SOURCEFILEDIR)install-policy.wxi?>
+    <!-- Same-version upgrades let successive pre-releases of one X.Y.Z replace each other
+         (MSI versions are numeric, so 1.2.3-rc.1 and 1.2.3-rc.2 are both 1.2.3). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of NSS Editor is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="NssEditorIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="NssEditorIcon.ico" />
+
+    <!-- Installer UI: WixUI_Minimal is welcome + licence, progress, then a finish page. Its dialogs
+         and bitmaps are WiX's own (WixToolset.UI.wixext); `cargo xtask licence-rtf` builds the
+         licence RTF from LICENSE-MIT and LICENSE-APACHE. The finish page offers to launch
+         NSS Editor (ticked) through WixShellExec (WixToolset.Util.wixext); silent installs (/qn)
+         never show it. -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch NSS Editor" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#NssEditorExe]" />
+    <CustomAction Id="LaunchNssEditor" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchNssEditor" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="NSS Editor" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="NSS Editor" Level="1">
+      <ComponentGroupRef Id="AppNotices" />
+      <ComponentGroupRef Id="NssEditorFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <!-- LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY.md and the third-party licence texts. -->
+    <ComponentGroup Id="AppNotices" Directory="INSTALLFOLDER">
+      <Files Include="$(var.AppNoticesDir)\**" />
+    </ComponentGroup>
+    <ComponentGroup Id="NssEditorFiles" Directory="INSTALLFOLDER">
+      <Component Id="NssEditorApp" Guid="2C230C07-89F4-4083-95AC-1428B038D5BC">
+        <File Id="NssEditorExe" Source="$(var.BinDir)\nss-editor.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="NSS Editor" Description="Edit Nilesoft Shell context menus." WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="NssEditorIcon.ico" IconIndex="0" />
+        </File>
+        <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\nss-editor.exe" Value="[#NssEditorExe]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\NSS Editor" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
+      </Component>
+
+      <!-- `.nss` files: NSS Editor is listed under "Open with" and in Settings > Default apps, so
+           the user can choose it. What opens them now stays: `.nss` itself gets no default value
+           and no content type (Nilesoft Shell sets those). Removed again on uninstall. -->
+      <Component Id="NssEditorFileTypes" Guid="113767F9-B10E-4DAF-8EF1-06FC29A19F38">
+        <RegistryValue Root="HKMU" Key="Software\RegisteredApplications" Name="NSS Editor" Value="Software\NSS Editor\Capabilities" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKMU" Key="Software\NSS Editor\Capabilities" Name="ApplicationName" Value="NSS Editor" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\NSS Editor\Capabilities" Name="ApplicationDescription" Value="Edit Nilesoft Shell context menus." Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\NSS Editor\Capabilities" Name="ApplicationIcon" Value="&quot;[#NssEditorExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\NSS Editor\Capabilities\FileAssociations" Name=".nss" Value="NssEditor.nss" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\nss-editor.exe" Name="FriendlyAppName" Value="NSS Editor" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\nss-editor.exe\shell\open\command" Value="&quot;[#NssEditorExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\nss-editor.exe\SupportedTypes" Name=".nss" Value="" Type="string" />
+
+        <ProgId Id="NssEditor.nss" Description="Nilesoft Shell config" Icon="NssEditorExe" IconIndex="0" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\NssEditor.nss\shell\open\command" Value="&quot;[#NssEditorExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.nss\OpenWithProgids" Name="NssEditor.nss" Value="" Type="string" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

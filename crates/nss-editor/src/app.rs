@@ -256,7 +256,8 @@ fn default_system() -> (Box<dyn System>, bool) {
 }
 
 impl App {
-    /// `config_dir` holds the recent list; `None` keeps no list.
+    /// `project` is a project folder, or a `.nss` file in one. `config_dir` holds the recent list;
+    /// `None` keeps no list.
     pub fn new(project: Option<PathBuf>, config_dir: Option<PathBuf>) -> App {
         let recent = config_dir.as_deref().map(load_recent).unwrap_or_default();
         let settings = config_dir
@@ -342,9 +343,8 @@ impl App {
             focus_before_dialog: None,
             restore_focus: false,
         };
-        if let Some(root) = project {
-            // A failure is already shown in the status bar.
-            let _ = app.open_project(&root);
+        if let Some(path) = project {
+            app.open_argument(&path);
         }
         if app.status_error.is_none() {
             app.status_error = settings_error;

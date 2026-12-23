@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><title>NSS Editor</title>
+<rect width="256" height="256" rx="56" fill="#1D2740"/>
+<rect x="48" y="48" width="112" height="24" rx="12" fill="#8FA3CC"/>
+<rect x="32" y="96" width="136" height="64" rx="20" fill="#FFB547"/>
+<path d="M184 80h40v16h-12v64h12v16h-40v-16h12V96h-12z" fill="#FFFFFF"/>
+<rect x="48" y="184" width="112" height="24" rx="12" fill="#8FA3CC"/>
+</svg>

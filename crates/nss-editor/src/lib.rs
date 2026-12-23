@@ -1,6 +1,8 @@
 pub mod app;
 pub mod config;
 pub mod crash;
+#[cfg(windows)]
+pub mod dll_search;
 pub mod document;
 mod drop;
 pub mod fonts;

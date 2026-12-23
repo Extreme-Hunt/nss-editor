@@ -10,8 +10,17 @@ everything the forms don't touch stay exactly as written.
 cargo run --release -p nss-editor -- <project folder>
 ```
 
-A project is a folder with a `shell.nss` at its root. Without a folder, the start screen offers your recent projects and the active one.
+A project is a folder with a `shell.nss` at its root; a `.nss` file in one opens the project and then the file. Without a folder, the start screen offers your recent projects and the active one.
 The toolchain is pinned in `rust-toolchain.toml` (GNU, not MSVC); `.cargo/config.toml` explains the linker setup.
+The build also needs `windres` and `ar` from MinGW-w64 on PATH, for the exe's icon.
+
+## Package
+
+```
+pwsh packaging/windows/package.ps1
+```
+
+writes the installer (MSI) and a portable zip to `dist\release`. [docs/release.md](docs/release.md) has the details.
 
 ## Check
 
@@ -44,3 +53,10 @@ After a crash, look in `%LOCALAPPDATA%\nss-editor`: `crash.log` has the report, 
 - [Status, how each feature works, and known gaps](docs/todo.md)
 - [Design](docs/superpowers/specs/2026-12-07-nss-editor-design.md)
 - [The `.nss` language](docs/reference/nss-language.md)
+- [Building a release](docs/release.md)
+
+## Licence
+
+Copyright (c) 2026 Extreme-Hunt and NSS Editor contributors.
+MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
+[THIRD-PARTY.md](THIRD-PARTY.md) lists what the app contains of others.
