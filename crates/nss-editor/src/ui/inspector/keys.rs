@@ -664,6 +664,7 @@ fn source_link(app: &mut App, ui: &mut egui::Ui, source: &KeySource) {
         text = format!("{text}:{line}");
     }
     if ui.link(text).clicked() {
+        app.open_text();
         app.click_row(
             Selection {
                 file: source.file.clone(),

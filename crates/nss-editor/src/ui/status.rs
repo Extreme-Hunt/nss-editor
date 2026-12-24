@@ -1,7 +1,7 @@
 //! The status bar: the errors, each in full on lines of its own, then one line with the project
-//! path, the unsaved-file count and passing notes.
+//! path, the unsaved-file count, passing notes and the button for the text.
 
-use eframe::egui::{self, Color32, Label, RichText, TextStyle};
+use eframe::egui::{self, Align, Color32, Label, Layout, RichText, TextStyle};
 
 use crate::app::App;
 use crate::ui::shown_path;
@@ -16,42 +16,66 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             |ui| {
                 errors(app, ui);
                 ui.horizontal(|ui| {
-                    let notes: Vec<&String> = [&app.status_note, &app.format_note]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                    match &app.ws {
-                        Some(ws) => {
-                            let share = if notes.is_empty() { 0.8 } else { PATH_SHARE };
-                            let path = shown_path(ws.root());
-                            let short = shorten_path(ui, &path, ui.available_width() * share);
-                            let label = ui.label(&short);
-                            if short != path {
-                                label.on_hover_text(path);
-                            }
-                        }
-                        None => {
-                            ui.weak("No project open");
-                        }
-                    };
-                    let dirty = app.dirty_count();
-                    if dirty > 0 {
-                        ui.separator();
-                        ui.label(format!("● {dirty} unsaved"));
-                    }
-                    for (i, note) in notes.iter().enumerate() {
-                        ui.separator();
-                        // Each gets its share of what is left; the tooltip has the whole of it.
-                        let width = ui.available_width() / (notes.len() - i) as f32;
-                        ui.scope(|ui| {
-                            ui.set_max_width(width);
-                            ui.add(Label::new(*note).truncate());
-                        });
-                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        text_button(app, ui);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| line(app, ui));
+                    });
                 });
             },
         );
     });
+}
+
+/// The project path, the unsaved-file count and passing notes.
+fn line(app: &App, ui: &mut egui::Ui) {
+    let notes: Vec<&String> = [&app.status_note, &app.format_note]
+        .into_iter()
+        .flatten()
+        .collect();
+    match &app.ws {
+        Some(ws) => {
+            let share = if notes.is_empty() { 0.8 } else { PATH_SHARE };
+            let path = shown_path(ws.root());
+            let short = shorten_path(ui, &path, ui.available_width() * share);
+            let label = ui.label(&short);
+            if short != path {
+                label.on_hover_text(path);
+            }
+        }
+        None => {
+            ui.weak("No project open");
+        }
+    };
+    let dirty = app.dirty_count();
+    if dirty > 0 {
+        ui.separator();
+        ui.label(format!("● {dirty} unsaved"));
+    }
+    for (i, note) in notes.iter().enumerate() {
+        ui.separator();
+        // Each gets its share of what is left; the tooltip has the whole of it.
+        let width = ui.available_width() / (notes.len() - i) as f32;
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(Label::new(*note).truncate());
+        });
+    }
+}
+
+/// Shows or hides the text; at the right end, always in the same place.
+fn text_button(app: &mut App, ui: &mut egui::Ui) {
+    if app.ws.is_none() {
+        return;
+    }
+    let shown = app.text_shown();
+    let name = if shown { "Hide text" } else { "Show text" };
+    let r = ui
+        .add_enabled(app.panels.preview, egui::Button::new(name))
+        .on_hover_text("Ctrl+E")
+        .on_disabled_hover_text("The text always shows while the preview is hidden");
+    if r.clicked() {
+        app.set_text_shown(!shown);
+    }
 }
 
 /// The errors, wrapped so the reason at the end always shows. A failed save stays until the file

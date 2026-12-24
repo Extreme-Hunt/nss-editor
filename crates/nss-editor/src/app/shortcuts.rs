@@ -22,6 +22,9 @@ pub(super) const SAVE_ALL: KeyboardShortcut =
 pub(super) const FORMAT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::SHIFT.plus(Modifiers::ALT), Key::F);
 
+/// Shows or hides the text.
+pub(super) const TEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+
 pub(super) const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 
 pub(super) const MOVE_UP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowUp);
@@ -74,14 +77,15 @@ impl App {
         // The find fields keep undo and redo for what is typed into them.
         let in_find = !self.modal_open() && ui::find::field_focused(ctx);
         // Most specific first: `consume_shortcut` ignores extra Shift.
-        let (redo, undo, save_all, save, format) = ctx.input_mut(|i| {
+        let (redo, undo, save_all, save, format, text) = ctx.input_mut(|i| {
             let redo =
                 !in_find && (i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y));
             let undo = !in_find && i.consume_shortcut(&UNDO);
             let save_all = i.consume_shortcut(&SAVE_ALL);
             let save = i.consume_shortcut(&SAVE);
             let format = consume_shortcut_and_text(i, &FORMAT);
-            (redo, undo, save_all, save, format)
+            let text = i.consume_shortcut(&TEXT);
+            (redo, undo, save_all, save, format, text)
         });
         // Behind a modal prompt the keys are swallowed: the document must not
         // change, or be saved, while the prompt asks about it.
@@ -102,6 +106,9 @@ impl App {
             self.entry_shortcuts(ctx);
         }
         self.find_shortcuts(ctx);
+        if text && self.ws.is_some() && self.panels.preview {
+            self.set_text_shown(!self.panels.text);
+        }
         if undo {
             self.undo(now);
         }

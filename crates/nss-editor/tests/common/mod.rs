@@ -35,8 +35,14 @@ pub fn harness(root: &Path) -> H {
     harness_for(App::new(Some(root.to_path_buf()), None))
 }
 
-/// [`harness`] for an app the test built itself (e.g. with an install or an elevator).
+/// [`harness`] for an app the test built itself (e.g. with an install or an elevator). The text
+/// is shown, which most tests are about; [`harness_as_started`] leaves it as a user finds it.
 pub fn harness_for(mut app: App) -> H {
+    app.open_text();
+    harness_as_started(app)
+}
+
+pub fn harness_as_started(mut app: App) -> H {
     app.set_system(Box::new(FakeSystem::new()));
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);

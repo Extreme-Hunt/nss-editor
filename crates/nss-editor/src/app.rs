@@ -49,6 +49,8 @@ pub(crate) struct Panels {
     pub right: bool,
     pub bottom: bool,
     pub preview: bool,
+    /// The tabs and the text; [`App::text_shown`] says whether they are on screen.
+    pub text: bool,
     pub preview_pos: PreviewPos,
 }
 
@@ -315,6 +317,7 @@ impl App {
                 right: true,
                 bottom: true,
                 preview: true,
+                text: settings.show_text,
                 preview_pos: settings.preview_pos,
             },
             status_error: None,

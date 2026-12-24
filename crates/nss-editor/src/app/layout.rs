@@ -245,6 +245,14 @@ impl App {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             self.preview_rect = None;
+            if !self.text_shown() {
+                self.preview_stacked = false;
+                self.leave_text();
+                self.follow_hidden_caret();
+                self.preview_rect = Some(ui.max_rect());
+                ui::preview::show(self, ui);
+                return;
+            }
             if self.panels.preview {
                 self.show_preview_panel(ui);
             }

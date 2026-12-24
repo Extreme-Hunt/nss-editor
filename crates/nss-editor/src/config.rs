@@ -173,6 +173,9 @@ pub struct Settings {
     /// Which side of the editor the preview is docked to.
     #[serde(deserialize_with = "or_default")]
     pub preview_pos: PreviewPos,
+    /// Whether the text is shown at the start.
+    #[serde(deserialize_with = "or_default")]
+    pub show_text: bool,
     /// Saving formats the file first (off by default).
     #[serde(deserialize_with = "or_default")]
     pub format_on_save: bool,

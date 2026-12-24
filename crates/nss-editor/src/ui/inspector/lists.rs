@@ -146,8 +146,9 @@ fn place(app: &App, file: &Path, start: TextSize) -> String {
     format!("{name}:{line}")
 }
 
-/// Selects the declaration of `node`, unless its file changed since the row was drawn.
+/// Shows the declaration of `node` in the text, unless its file changed since the row was drawn.
 fn select_node(app: &mut App, node: &OutlineNode) {
+    app.open_text();
     app.click_row(
         Selection {
             file: node.file.clone(),

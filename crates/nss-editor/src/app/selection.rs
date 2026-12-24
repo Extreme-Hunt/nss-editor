@@ -61,10 +61,36 @@ impl App {
     /// with the editor focused, e.g. a value the inspector cannot edit.
     pub fn select_text(&mut self, sel: Selection) {
         let end = usize::from(sel.range.end());
+        self.open_text();
         self.select(sel);
         if let Some((file, _)) = &self.pending_cursor {
             self.pending_anchor = Some((file.clone(), end));
             self.pending_focus = true;
+        }
+    }
+
+    /// With no file open: opens the main one, for the text to show something.
+    pub(crate) fn open_some_file(&mut self) {
+        if self.active.is_none()
+            && let Some(ws) = &self.ws
+        {
+            let main = ws.root().join("shell.nss");
+            self.open_file(&main);
+        }
+    }
+
+    /// The editor is not on screen: it has no focus, and its find bar is closed.
+    pub(super) fn leave_text(&mut self) {
+        self.cursor = None;
+        self.pending_focus = false;
+        self.find.close();
+    }
+
+    /// While the text is hidden, the caret goes along with the selection. The move itself waits
+    /// in `pending_cursor` for the editor, which then scrolls there.
+    pub(super) fn follow_hidden_caret(&mut self) {
+        if let Some(at) = &self.pending_cursor {
+            self.caret = Some(at.clone());
         }
     }
 

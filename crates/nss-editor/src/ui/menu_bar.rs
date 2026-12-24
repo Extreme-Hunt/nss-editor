@@ -34,7 +34,20 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.panels.left, "Project panel");
                 ui.checkbox(&mut app.panels.right, "Inspector panel");
                 ui.checkbox(&mut app.panels.bottom, "Problems panel");
-                ui.checkbox(&mut app.panels.preview, "Preview");
+                let preview = ui.checkbox(&mut app.panels.preview, "Preview");
+                if preview.clicked() && !app.panels.preview {
+                    // The text is all there is now.
+                    app.open_some_file();
+                }
+                let mut text = app.text_shown();
+                let toggle = egui::Checkbox::new(&mut text, "Text");
+                let toggle = ui
+                    .add_enabled(app.ws.is_some() && app.panels.preview, toggle)
+                    .on_hover_text("Ctrl+E")
+                    .on_disabled_hover_text("The text always shows while the preview is hidden");
+                if toggle.clicked() {
+                    app.set_text_shown(text);
+                }
                 ui.menu_button("Preview position", |ui| {
                     for pos in PreviewPos::ALL {
                         let current = app.preview_pos();

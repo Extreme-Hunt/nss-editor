@@ -70,6 +70,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             });
     });
     if let Some(path) = asked.open {
+        app.open_text();
         app.open_file(&path);
     }
     if let Some((at, on)) = asked.toggle {
@@ -282,6 +283,7 @@ fn go_to(app: &mut App, at: ImportAt) {
         range: at.line.range,
     };
     if at.line.enabled {
+        app.open_text();
         app.click_row(selection, false);
     } else if app.row_is_current(&selection.file, false) {
         app.select_text(selection);

@@ -61,6 +61,13 @@ pub(crate) struct FindBar {
     selection: Option<(PathBuf, u64, Range<usize>)>,
 }
 
+impl FindBar {
+    pub fn close(&mut self) {
+        self.open = false;
+        self.query.focused = false;
+    }
+}
+
 /// The project search in the bottom panel.
 #[derive(Default)]
 pub(crate) struct ProjectSearch {
@@ -132,6 +139,7 @@ impl App {
             if self.find.query.text.is_empty() {
                 self.open_find(ctx);
             } else {
+                self.open_text();
                 self.find.open = true;
                 self.find_step(next);
             }
@@ -153,9 +161,11 @@ impl App {
 
     /// Opens the bar (or goes back to it), with the text selected in the editor.
     pub(crate) fn open_find(&mut self, ctx: &egui::Context) {
+        self.open_some_file();
         if self.active.is_none() {
             return;
         }
+        self.open_text();
         self.find.open = true;
         self.find.query.take_focus = true;
         if ctx.memory(|m| m.has_focus(bar_field())) {
@@ -212,8 +222,7 @@ impl App {
     }
 
     fn close_find(&mut self, ctx: &egui::Context) {
-        self.find.open = false;
-        self.find.query.focused = false;
+        self.find.close();
         self.refresh_matches();
         match self.current_match() {
             Some(i) => self.go_to_match(i, true),
@@ -228,7 +237,9 @@ impl App {
     }
 
     fn focus_editor(&self, ctx: &egui::Context) {
-        if let Some(path) = &self.active {
+        if self.text_shown()
+            && let Some(path) = &self.active
+        {
             ctx.memory_mut(|m| m.request_focus(editor::id(path)));
         }
     }
@@ -754,6 +765,7 @@ pub(crate) fn search_panel(app: &mut App, ui: &mut egui::Ui) {
         app.search.row = focused;
         if let Some((path, bytes)) = open {
             swallow_press(ui);
+            app.open_text();
             app.open_file(&path);
             app.select_bytes(path, bytes, true);
         } else if close {
