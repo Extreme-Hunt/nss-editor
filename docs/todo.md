@@ -3,6 +3,8 @@
 Spec: [docs/superpowers/specs/2026-12-07-nss-editor-design.md](superpowers/specs/2026-12-07-nss-editor-design.md)
 Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
 
+**Now:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), waiting for approval.
+
 ## Roadmap
 
 The work is split into six plans. Each plan ends with software that works and is tested. A plan's
@@ -664,4 +666,4 @@ Installer's validation and the policy checks; the exe from the zip runs and open
 **Known gaps**
 - The MSI was never installed: install, update, uninstall and "Open with" still need a try in a VM.
 - The packages are unsigned, so SmartScreen warns about a downloaded copy.
-- No release workflow and no web links in the installer: there is no remote yet.
+- No release workflow and no web links in the installer.
