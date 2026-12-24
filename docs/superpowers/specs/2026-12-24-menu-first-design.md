@@ -1,7 +1,6 @@
 # NSS Editor: menu first (design)
 
-Direction approved by the user on 2026-12-24. This document and its [plan](../../plans/2026-12-24-menu-first.md) wait for
-approval. Branch `worktree-menu-first`.
+Approved by the user on 2026-12-24, with its [plan](../../plans/2026-12-24-menu-first.md). Branch `worktree-menu-first`.
 
 ## Intent
 

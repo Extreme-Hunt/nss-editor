@@ -3,7 +3,7 @@
 Spec: [docs/superpowers/specs/2026-12-07-nss-editor-design.md](superpowers/specs/2026-12-07-nss-editor-design.md)
 Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
 
-**Now:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), waiting for approval.
+**Now:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), approved and being built.
 
 ## Roadmap
 
