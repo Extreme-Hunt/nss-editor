@@ -344,7 +344,7 @@ install.
   5. Theme/settings/image editors.
   6. Projects, export, apply via symlinks.
 
-## 12. Decisions made by Claude (not yet confirmed by the user)
+## 12. Decisions made by Claude (confirmed by the user on 2026-12-24)
 - Text is the single source of truth; forms edit text (rather than a separate data model).
 - Read-only system queries in previews hit the real system; side-effecting ones are never run.
 - Apply leaves install links the project doesn't provide untouched, unless ticked for removal.
