@@ -642,6 +642,10 @@ fn commit(
         app.status_note = Some(FILE_CHANGED.into());
         return;
     }
+    if result.is_ok() {
+        // What Ctrl+Z and Ctrl+S act on.
+        app.open_file(&row.file);
+    }
     settle_draft(app, ui, &key, result);
 }
 

@@ -95,14 +95,15 @@ impl App {
         // Del deletes the entry unless a text field has the focus (the text editor and the form's
         // text fields keep it as a text delete). A focused row or button does not count: a row
         // selected with the keyboard keeps the focus. A search result does: it is no entry.
-        let in_results = self.search.in_results();
-        let delete = !in_results
+        // Nor does one in an open list or menu.
+        let elsewhere = self.search.in_results() || egui::Popup::is_any_open(ctx);
+        let delete = !elsewhere
             && !ctx.text_edit_focused()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
         if delete {
             self.delete_selected();
         }
-        if !in_results {
+        if !elsewhere {
             self.entry_shortcuts(ctx);
         }
         self.find_shortcuts(ctx);

@@ -10,6 +10,9 @@ use crate::ui::shown_path;
 /// The project path keeps this share of the line when there are notes.
 const PATH_SHARE: f32 = 0.4;
 
+/// Whether the project is live takes no more than this share of the line.
+const LIVE_SHARE: f32 = 0.6;
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::bottom("status_bar").show(ui, |ui| {
         ui.scope_builder(
@@ -37,14 +40,21 @@ fn line(app: &App, ui: &mut egui::Ui) {
         Some(ws) => {
             let share = if notes.is_empty() { 0.8 } else { PATH_SHARE };
             let path = shown_path(ws.root());
-            let short = shorten_path(ui, &path, ui.available_width() * share);
-            let label = ui.label(&short);
+            let live = live_text(app.live());
+            // The path gives way to whether the project is live.
+            let room = ui.available_width();
+            let live_width = live.as_ref().map_or(0.0, |text| {
+                (text_width(ui, text) + 1.0).min(room * LIVE_SHARE)
+            });
+            let path_width = (room - live_width) * share;
+            let short = shorten_path(ui, &path, path_width);
+            let label = narrow_label(ui, path_width, &short);
             if short != path {
                 label.on_hover_text(path);
             }
-            if let Some(live) = live_text(app.live()) {
+            if let Some(live) = live {
                 ui.separator();
-                ui.label(live).on_hover_text(RELOADS);
+                narrow_label(ui, live_width, &live).on_hover_text(RELOADS);
             }
         }
         None => {
@@ -60,11 +70,25 @@ fn line(app: &App, ui: &mut egui::Ui) {
         ui.separator();
         // Each gets its share of what is left; the tooltip has the whole of it.
         let width = ui.available_width() / (notes.len() - i) as f32;
-        ui.scope(|ui| {
-            ui.set_max_width(width);
-            ui.add(Label::new(*note).truncate());
-        });
+        narrow_label(ui, width, note);
     }
+}
+
+/// A label cut off at `width`; its tooltip then has the whole of it.
+fn narrow_label(ui: &mut egui::Ui, width: f32, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(Label::new(text).truncate())
+    })
+    .inner
+}
+
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    galley.size().x
 }
 
 const RELOADS: &str = "Shell loads saved changes at its next reload: Ctrl+right-click the desktop";
@@ -147,13 +171,7 @@ fn errors(app: &mut App, ui: &mut egui::Ui) {
 
 /// `path`, or as many of its last folders as fit in `width` after "…".
 pub(crate) fn shorten_path(ui: &egui::Ui, path: &str, width: f32) -> String {
-    let font = TextStyle::Body.resolve(ui.style());
-    let fits = |s: &str| {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE);
-        galley.size().x <= width
-    };
+    let fits = |s: &str| text_width(ui, s) <= width;
     if fits(path) {
         return path.to_string();
     }

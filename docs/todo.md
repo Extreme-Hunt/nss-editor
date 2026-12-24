@@ -653,7 +653,9 @@ bytes, save, project search and completion. That found menus staying open after 
 - A screen reader's "expand" command on an outline arrow only focuses it (Enter and a click do open it).
 - References inside pasted text are not renamed when its variable or image gets a new name.
 - With the preview hidden, outline names fall back to the written text after an edit.
-- Ctrl+Z undoes in the open file only, not an edit a theme or settings form made in another one.
+- Choosing another file under "New keys go to" hides a key whose text is half typed; choosing the first file again
+  brings it back.
+- Add property doesn't find `image.align` by its other name `image.display`.
 
 ## Review: packaging of 2026-12-23
 

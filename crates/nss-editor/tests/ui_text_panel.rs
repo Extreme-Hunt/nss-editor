@@ -8,6 +8,7 @@ use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::App;
 use nss_editor::config::load_settings;
+use nss_editor::install::{FoundBy, Install};
 use nss_editor::workspace::FsChange;
 
 const TEXT: &str = "item(title='one' cmd='a')\nitem(title='two' cmd='b' where=1+1)\nitem(titel='three' title='three')\ntheme { name = 'modern' }\n";
@@ -252,4 +253,34 @@ fn the_layout_fits_1280x800() {
     t.h.state_mut().open_text();
     t.h.run();
     assert!(t.h.get_by_label("Hide text").rect().max.x <= 1280.0);
+}
+
+/// At 200 % zoom a 1280 wide window has 640 points.
+#[test]
+fn the_status_fits_beside_a_long_path() {
+    for (width, folder) in [(640.0, 10), (640.0, 60), (1280.0, 170)] {
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path().join("p".repeat(folder));
+        let inst = td.path().join("inst");
+        std::fs::create_dir_all(root.join("imports")).unwrap();
+        std::fs::create_dir_all(&inst).unwrap();
+        std::fs::write(root.join("shell.nss"), TEXT).unwrap();
+        let install = Install {
+            dir: inst,
+            found_by: FoundBy::Manual,
+            config_override: None,
+        };
+        let app = App::new(Some(root), None).with_install(Some(install));
+        let mut h = harness_as_started(app);
+        h.set_size(vec2(width, 800.0));
+        h.run();
+        let live = h.get_by_label("Not live: Apply to use it").rect();
+        let button = h.get_by_label("Show text").rect();
+        assert!(
+            live.max.x <= button.min.x,
+            "{width} {folder}: {live:?} {button:?}"
+        );
+        assert!(live.width() > 100.0, "{width} {folder}: {live:?}");
+        assert!(button.max.x <= width, "{width} {folder}: {button:?}");
+    }
 }

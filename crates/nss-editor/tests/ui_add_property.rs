@@ -329,3 +329,65 @@ fn a_long_form_keeps_add_property_in_view() {
     assert_eq!(f.focused(), "Add property");
     assert_eq!((title(&f), button(&f)), (before, was));
 }
+
+/// The files start closed, as they do for a user.
+fn started(files: &[(&str, &str)]) -> Form {
+    let td = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        std::fs::write(td.path().join(name), text).unwrap();
+    }
+    let root = td.path().to_path_buf();
+    let h = harness_as_started(nss_editor::app::App::new(Some(root.clone()), None));
+    Form { _td: td, root, h }
+}
+
+const BORDER: &str = "theme{\n\tborder.enabled = true\n}\n";
+
+#[test]
+fn a_form_edit_is_undone_and_saved_with_no_file_open() {
+    let mut f = started(&[("shell.nss", BORDER)]);
+    f.h.state_mut().show_key_form("theme");
+    settle(&mut f.h);
+    f.click("Clear Border");
+    assert_ne!(f.text(), BORDER);
+    f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    f.h.run();
+    assert_eq!(f.text(), BORDER);
+    settle(&mut f.h);
+    f.click("Clear Border");
+    f.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    f.h.run();
+    let saved = std::fs::read_to_string(f.file()).unwrap();
+    assert!(!saved.contains("border"), "{saved}");
+}
+
+#[test]
+fn undo_and_save_act_on_the_file_the_form_changed() {
+    let shell = "import 'look.nss'\nitem(title='one')\n";
+    let mut f = started(&[("shell.nss", shell), ("look.nss", BORDER)]);
+    let (main, look) = (f.file(), f.root.join("look.nss"));
+    f.h.state_mut().open_file(&main);
+    f.h.state_mut().show_key_form("theme");
+    settle(&mut f.h);
+    f.click("Clear Border");
+    f.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    f.h.run();
+    let saved = std::fs::read_to_string(&look).unwrap();
+    assert!(!saved.contains("border"), "{saved}");
+    f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    f.h.run();
+    let ws = f.h.state().workspace().unwrap();
+    assert_eq!(ws.doc(&look).unwrap().text(), BORDER);
+    assert_eq!(f.text(), shell);
+}
+
+#[test]
+fn delete_in_the_list_leaves_the_entry() {
+    let mut f = entry(ITEM);
+    f.click("Add property");
+    f.press(Key::ArrowDown);
+    f.press(Key::Delete);
+    f.h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    f.h.run();
+    assert_eq!(f.text(), ITEM);
+}

@@ -489,3 +489,22 @@ fn real_install_detected() {
     assert_eq!(found.dir, PathBuf::from(r"C:\Program Files\Nilesoft Shell"));
     assert_eq!(found.found_by, FoundBy::Registry);
 }
+
+#[test]
+fn the_install_folder_itself_is_live_when_shell_loads_its_own_files() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = td.path().to_path_buf();
+    std::fs::create_dir(dir.join("imports")).unwrap();
+    std::fs::write(dir.join("shell.nss"), "").unwrap();
+    let mut install = Install {
+        dir: dir.clone(),
+        found_by: FoundBy::Manual,
+        config_override: None,
+    };
+    let unlinked = Vec::new();
+    assert_eq!(live(Some(&install), Some(&dir)), Live::Yes { unlinked });
+    // Not when a config elsewhere goes before it.
+    let other = tempfile::tempdir().unwrap();
+    install.config_override = Some(other.path().join("shell.nss"));
+    assert_eq!(live(Some(&install), Some(&dir)), Live::No);
+}

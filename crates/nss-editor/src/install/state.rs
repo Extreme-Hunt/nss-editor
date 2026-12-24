@@ -179,6 +179,15 @@ pub fn live_with(
     let (Some(install), Some(root)) = (install, project_root) else {
         return Live::Unknown;
     };
+    // Shell's own folder with its own files: there is nothing to link.
+    if install.config_override.is_none()
+        && state(&install.dir.join("shell.nss")) == EntryState::RealFile
+        && same_folder(&install.dir, root)
+    {
+        return Live::Yes {
+            unlinked: Vec::new(),
+        };
+    }
     if !active_with(install, state).is_some_and(|active| same_folder(&active, root)) {
         return Live::No;
     }
