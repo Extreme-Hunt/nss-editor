@@ -293,7 +293,8 @@ fn clear_and_flag() {
         &path,
         "item(mode=\"single\" type='file|dir|back.dir|drive'",
     );
-    click_in_row(&mut harness, "admin", "Other ways to set Run as admin");
+    add_property(&mut harness, "Run as admin, Command");
+    click_in_row(&mut harness, "admin", "Other ways to write Run as admin");
     harness.get_by_label("The word admin").click();
     harness.run();
     let text = text_of(&harness, &path);
@@ -387,16 +388,18 @@ fn modify_shows_subset() {
     let (td, mut harness) = file_scenario();
     let path = file(&td, "modify.nss");
     select_at(&mut harness, &path, "modify(find=\"unpin*\"");
-    harness
-        .get_by_label("Inspector")
-        .get_by_label("Command")
-        .click();
+    assert!(
+        harness
+            .get_by_label("Inspector")
+            .query_by_label("find")
+            .is_some()
+    );
+    harness.get_by_label("Add property").click();
     harness.run();
-    let inspector = harness.get_by_label("Inspector");
-    assert!(inspector.query_by_label("find").is_some());
-    assert!(inspector.query_by_label("invoke").is_some());
-    assert!(inspector.query_by_label("cmd").is_none());
-    assert!(inspector.query_by_label("admin").is_none());
+    let has = |label: &str| harness.query_by_label(label).is_some();
+    assert!(has("Invoke, Command"));
+    assert!(!has("Command, Command"));
+    assert!(!has("Run as admin, Command"));
 }
 
 #[test]

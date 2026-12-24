@@ -47,6 +47,14 @@ pub fn canonical_prop(name: &str) -> Cow<'static, str> {
     Cow::Owned(name.to_lowercase())
 }
 
+/// The other spellings of the property `canonical`.
+pub fn aliases_of(canonical: &str) -> impl Iterator<Item = &'static str> + '_ {
+    ALIASES
+        .iter()
+        .filter(move |(_, c)| *c == canonical)
+        .map(|(alias, _)| *alias)
+}
+
 /// Every alias spelling (not the canonical names), for typo suggestions.
 pub fn alias_names() -> impl Iterator<Item = &'static str> {
     ALIASES.iter().map(|(alias, _)| *alias)

@@ -1,5 +1,5 @@
-//! The rows of the forms: an unset field is one line with "Set"; a set one has its editor, "ƒx"
-//! and "×". Where the focus goes, what is written and when, and that rows fit a narrow panel.
+//! The rows of the forms: an unset field that shows is one line with "Set"; a set one has its
+//! editor, "ƒx" and "×". Where the focus goes, what is written and when, and that rows fit a narrow panel.
 
 mod common;
 
@@ -94,6 +94,11 @@ impl Form {
         self.h.run();
     }
 
+    /// Adds a property ("Tip, Basic") from the list.
+    fn add(&mut self, name: &str) {
+        add_property(&mut self.h, name);
+    }
+
     /// Focuses `label` and presses Enter.
     fn press(&mut self, label: &str) {
         self.node(label).focus();
@@ -127,12 +132,13 @@ const ITEM: &str = "// ä\r\nitem(title='x' cmd='y')\r\n";
 #[test]
 fn an_unset_field_is_one_line() {
     let f = item(ITEM, "item");
-    assert!(!f.has("tip value"));
-    assert!(!f.has("Tip as expression"));
-    assert!(!f.has("Clear Tip"));
-    assert!(f.has("Set Tip"));
-    let top = |control: &str| f.node(control).rect().min.y;
-    let height = top("Set Keys") - top("Set Tip");
+    assert!(!f.has("image value"));
+    assert!(!f.has("Image as expression"));
+    assert!(!f.has("Clear Image"));
+    assert!(f.has("Set Image"));
+    let g = item("item(cmd='y')\n", "item");
+    let top = |control: &str| g.node(control).rect().min.y;
+    let height = top("Set Image") - top("Set Title");
     assert!(height > 0.0 && height < 28.0, "{height}");
     // A set one has its editor, and no "Set".
     assert!(f.has("title value"));
@@ -142,7 +148,7 @@ fn an_unset_field_is_one_line() {
 #[test]
 fn set_opens_a_text_and_writes_what_is_typed() {
     let mut f = item(ITEM, "item");
-    f.click("Set Tip");
+    f.add("Tip, Basic");
     assert_eq!(f.focused(), "tip value");
     assert_eq!(f.text(), ITEM);
     assert!(!f.can_undo());
@@ -159,11 +165,11 @@ fn set_opens_a_text_and_writes_what_is_typed() {
 #[test]
 fn clearing_an_empty_editor_writes_nothing() {
     let mut f = item(ITEM, "item");
-    f.press("Set Tip");
+    f.add("Tip, Basic");
     assert_eq!(f.focused(), "tip value");
     f.press("Clear Tip");
     assert!(!f.has("tip value"));
-    assert_eq!(f.focused(), "Set Tip");
+    assert_eq!(f.focused(), "Add property");
     assert_eq!(f.text(), ITEM);
     assert!(!f.can_undo());
 }
@@ -190,18 +196,19 @@ fn clear_is_one_undo_step_and_moves_the_focus_to_set() {
 fn the_other_widgets_start_with_a_value_and_the_focus() {
     let text = "item(title='x' cmd='y' type='file' pos=1 id=1)\n";
     for (field, name, written) in [
-        ("sep", "Separator", " sep=none"),
-        ("col", "Column", " col=0"),
-        ("expanded", "Expanded", " expanded=true"),
-        ("checked", "Checked", " checked=0"),
-        ("admin", "Run as admin", " admin=true"),
+        ("sep", "Separator, Placement", " sep=none"),
+        ("col", "Column, Placement", " col=0"),
+        ("expanded", "Expanded, Placement", " expanded=true"),
+        ("checked", "Checked, State", " checked=0"),
+        ("admin", "Run as admin, Command", " admin=true"),
     ] {
-        let mut f = item(&text.replace("item(", "menu("), "menu(");
-        if !f.has(field) {
-            f = item(text, "item(");
-        }
+        let menu = text.replace("item(", "menu(");
+        let mut f = match field {
+            "expanded" => item(&menu, "menu("),
+            _ => item(text, "item("),
+        };
         let before = f.text();
-        f.click(&format!("Set {name}"));
+        f.add(name);
         assert_eq!(
             f.text(),
             before.replace(" id=1", &format!(" id=1{written}"))
@@ -215,7 +222,7 @@ fn the_other_widgets_start_with_a_value_and_the_focus() {
 #[test]
 fn a_number_is_typed_over_right_after_set() {
     let mut f = item("menu(title='x' pos=1)\n", "menu(");
-    f.click("Set Column");
+    f.add("Column, Placement");
     f.type_text("12");
     assert_eq!(f.text(), "menu(title='x' pos=1 col=12)\n");
 }
@@ -223,18 +230,17 @@ fn a_number_is_typed_over_right_after_set() {
 #[test]
 fn a_type_list_starts_with_the_focus_on_a_type() {
     let mut f = item("item(title='x' mode=single)\n", "item(");
-    f.click("Set Type");
+    f.add("Type, Conditions");
     assert_eq!(f.text(), "item(title='x' mode=single type='file')\n");
     let focused = f.h.ctx.memory(|m| m.focused());
     assert!(focused.is_some());
-    assert!(!f.focused().starts_with("Set"));
+    assert_ne!(f.focused(), "Add property");
 }
 
 #[test]
 fn expression_only_fields_open_as_an_expression() {
     let mut f = item("item(title='x' mode=single)\n", "item(");
-    assert!(!f.has("Other ways to set Where"));
-    f.click("Set Where");
+    f.add("Where, Conditions");
     assert_eq!(f.focused(), "where value");
     f.type_text("sel.count>1");
     assert_eq!(f.text(), "item(title='x' mode=single where=sel.count>1)\n");
@@ -271,14 +277,16 @@ fn expression_and_back_keeps_the_text() {
 
 #[test]
 fn the_ways_menu_reaches_the_word_and_the_expression() {
-    let mut f = item(ITEM, "item");
-    f.press("Other ways to set Run as admin");
+    let text = "item(title='x' admin=true)\n";
+    let mut f = item(text, "item");
+    let ways = "Other ways to write Run as admin";
+    f.press(ways);
     assert_eq!(f.focused(), "Value");
     // Esc gives the focus back.
     f.h.key_press(Key::Escape);
     f.h.run();
-    assert_eq!(f.focused(), "Other ways to set Run as admin");
-    assert_eq!(f.text(), ITEM);
+    assert_eq!(f.focused(), ways);
+    assert_eq!(f.text(), text);
     // The word, by keyboard.
     f.h.key_press(Key::Enter);
     f.h.run();
@@ -287,33 +295,39 @@ fn the_ways_menu_reaches_the_word_and_the_expression() {
     assert_eq!(f.focused(), "The word admin");
     f.h.key_press(Key::Enter);
     f.h.run();
-    let word = ITEM.replace("cmd='y'", "cmd='y' admin");
-    assert_eq!(f.text(), word);
+    assert_eq!(f.text(), "item(title='x' admin)\n");
     assert_eq!(f.focused(), "admin value");
     // From the word to a value.
     f.h.key_press(Key::Enter);
     f.h.run();
     f.h.get_by_label("Value").click();
     f.h.run();
-    assert_eq!(f.text(), word.replace("admin", "admin=true"));
+    assert_eq!(f.text(), text);
     assert!(f.undo());
-    assert_eq!(f.text(), word);
-    // An expression writes nothing until it is typed.
-    let mut f = item(ITEM, "item");
-    f.click("Other ways to set Run as admin");
+    assert_eq!(f.text(), "item(title='x' admin)\n");
+    // An expression writes nothing until it is typed, and has no value to go back to.
+    let mut f = item("item(title='x' admin=$a)\n", "item");
+    f.click(ways);
+    assert!(f.h.query_by_label("Value").is_none());
+    f.h.get_by_label("The word admin").click();
+    f.h.run();
+    assert_eq!(f.text(), "item(title='x' admin)\n");
+    // An unset field that shows has the menu too.
+    let mut f = item("item(title='x')\n", "item");
+    f.click("Other ways to set Command");
     f.h.get_by_label("Expression (ƒx)").click();
     f.h.run();
-    assert_eq!(f.focused(), "admin value");
-    assert_eq!(f.text(), ITEM);
+    assert_eq!(f.focused(), "cmd value");
+    assert_eq!(f.text(), "item(title='x')\n");
     f.type_text("$a");
-    assert_eq!(f.text(), ITEM.replace("cmd='y'", "cmd='y' admin=$a"));
+    assert_eq!(f.text(), "item(title='x' cmd=$a)\n");
 }
 
 #[test]
 fn an_empty_editor_follows_its_entry_and_leaves_with_it() {
     let text = "item(title='a' cmd='c')\nitem(title='b' cmd='c')\n";
     let mut f = item(text, "item(title='b'");
-    f.click("Set Tip");
+    f.add("Tip, Basic");
     let path = f.path.clone();
     change_on_disk(&mut f.h, &path, &format!("// new\n{text}"));
     settle(&mut f.h);
@@ -330,8 +344,8 @@ fn a_closed_group_counts_its_set_fields() {
     f.click("Basic");
     settle(&mut f.h);
     assert!(f.has(counted));
-    // Nothing for a group without any.
-    assert!(f.has("Placement"));
+    // A group without any does not show.
+    assert!(!f.has("Placement"));
     f.click(counted);
     settle(&mut f.h);
     assert!(f.has("Basic") && f.has("title value"));
@@ -346,7 +360,8 @@ fn theme_keys_use_the_same_rows() {
     assert!(color.query_by_label("Clear Color").is_some());
     assert!(color.query_by_label("shell.nss:2").is_some());
     // `default`, from the menu.
-    f.click_in("background.opacity", "Other ways to set Opacity");
+    f.add("Opacity, Background");
+    f.click_in("background.opacity", "Other ways to write Opacity");
     f.h.get_by_label("The word default").click();
     f.h.run();
     let with = text.replace("}\n", "\tbackground.opacity = default\n}\n");
@@ -358,7 +373,7 @@ fn theme_keys_use_the_same_rows() {
     f.press("Clear Opacity");
     assert_eq!(f.text(), text);
     settle(&mut f.h);
-    assert_eq!(f.focused(), "Set Opacity");
+    assert_eq!(f.focused(), "Add property");
     // A closed group counts its keys.
     f.click("Background");
     settle(&mut f.h);
@@ -384,7 +399,7 @@ fn settings_text_keys_wait_for_what_is_typed() {
     let path = f.path.clone();
     f.h.state_mut().open_file(&path);
     settle(&mut f.h);
-    f.click("Set Windows");
+    f.add("Windows, Exclude");
     assert_eq!(f.focused(), "exclude.window value");
     assert_eq!(f.text(), text);
     f.type_text("ab");
@@ -401,7 +416,7 @@ fn settings_text_keys_wait_for_what_is_typed() {
 #[test]
 fn undo_after_set_leaves_a_working_row() {
     let mut f = item(ITEM, "item");
-    f.click("Set Tip");
+    f.add("Tip, Basic");
     f.type_text("a");
     f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     f.h.run();
@@ -415,7 +430,9 @@ fn undo_after_set_leaves_a_working_row() {
 fn rows_fit_the_narrowest_panel() {
     let text = "menu(title='x' pos=auto sep=before col=1234 expanded mode=multi_unique \
                 vis=disable checked=1 image)\ntheme{ background.color=#112233 \
-                item.back.select.disabled=#112233 item.back=default item.view=compact }\n";
+                item.back.select.disabled=#112233 item.back=default item.view=compact \
+                view=view.compact background.opacity=50 border.enabled=true border.size=default \
+                font.size=12 font.name='x' layout.rtl=false shadow.offset=3 image.gap=2 }\n";
     let mut f = item(text, "menu(");
     f.h.set_size(vec2(760.0, 1600.0));
     f.h.run();
@@ -445,6 +462,7 @@ fn rows_fit_the_narrowest_panel() {
             let name = a.label().unwrap_or_default();
             let ours = name.ends_with(" value")
                 || name.ends_with(" as expression")
+                || name.starts_with("Other ways ")
                 || name.starts_with("Clear ")
                 || name.starts_with("Set ");
             if ours {

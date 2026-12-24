@@ -1,6 +1,6 @@
-//! The row every field and key is drawn as. Unset, it is one quiet line: the label, "Set" and
-//! the other ways to write it. Set, it is the label, what it evaluates to, "ƒx" (value or
-//! expression) and "×" (clear); its editor follows on the same line when it is small and fits,
+//! The row a field or key is drawn as. Set, it is the label, what it evaluates to, the other
+//! ways to write it, "ƒx" (value or expression) and "×" (clear). Unset, which only the fields
+//! that always show are, it is one quiet line: the label and "Set". Its editor follows on the same line when it is small and fits,
 //! else below.
 //!
 //! The controls have ids of their own, so that they keep the focus while the row changes around
@@ -89,8 +89,11 @@ impl Row<'_> {
         let has_tail = self.mode != Mode::Block;
         let gap = ui.spacing().item_spacing.x;
         let full = ui.available_width();
+        // A field that can be a bare word has a menu for it; as the word, its editor is that menu.
+        let has_more = self.word.is_some() && matches!(self.mode, Mode::Value | Mode::Expr);
+        let tail_width = TAIL + if has_more { MORE + TAIL_GAP } else { 0.0 };
         // Where the label, the value and a small editor go.
-        let room = (full - if has_tail { TAIL + gap } else { 0.0 }).max(0.0);
+        let room = (full - if has_tail { tail_width + gap } else { 0.0 }).max(0.0);
         let label_width = text_width(ui, self.label);
         let alias_width = self.alias.map_or(0.0, |a| text_width(ui, a) + gap);
         // A colour button does not say its code, so that needs room as well.
@@ -183,11 +186,11 @@ impl Row<'_> {
             );
             editor(app, &mut ui);
         }
-        let tail = slot(full - TAIL, full);
+        let tail = slot(full - tail_width, full);
         let switch = match self.mode {
             Mode::Unset => return self.unset_tail(app, ui, tail),
             Mode::Block => None,
-            _ => self.set_tail(app, ui, tail),
+            _ => self.set_tail(app, ui, tail, has_more),
         };
         if switch.is_none()
             && let Some(editor) = editor
@@ -228,8 +231,25 @@ impl Row<'_> {
         })
     }
 
-    /// "ƒx" and "×".
-    fn set_tail(&self, app: &mut App, ui: &mut egui::Ui, tail: Rect) -> Option<Switch> {
+    /// The other ways to write the field (`has_more`), "ƒx" and "×".
+    fn set_tail(
+        &self,
+        app: &mut App,
+        ui: &mut egui::Ui,
+        tail: Rect,
+        has_more: bool,
+    ) -> Option<Switch> {
+        let (more, tail) = tail.split_left_right_at_x(tail.max.x - TAIL);
+        let mut other = None;
+        if has_more {
+            let more = more.with_max_x(more.min.x + MORE);
+            let r = self.control(ui, more, "more", quiet("▾"), None);
+            name(&r, format!("Other ways to write {}", self.label));
+            let mut ways = self.ways();
+            // Its value can't be read from an expression, and would start from nothing.
+            ways.retain(|(m, _)| *m != Mode::Value || !matches!(self.state, FieldState::Expr(_)));
+            other = ways_menu(ui, &r, &ways, self.mode).filter(|to| *to != self.mode);
+        }
         let on = self.mode == Mode::Expr;
         // An expression becomes a value only when it is a literal the widget shows exactly.
         let why_not = match self.state {
@@ -252,7 +272,11 @@ impl Row<'_> {
                 _ => Mode::Value,
             });
         }
-        let mut switch = to.map(|to| Switch { to, focus: None });
+        let other = other.map(|to| Switch {
+            to,
+            focus: Some(Part::Editor),
+        });
+        let mut switch = to.map(|to| Switch { to, focus: None }).or(other);
         let r = self.control(ui, clear, "clear", quiet("×"), None);
         name(&r, format!("Clear {}", self.label));
         if app.inspector.take_focus(ui, self.key, Some(Part::Head)) {
@@ -469,6 +493,29 @@ impl InspectorState {
             }
             to => self.mode_of(key, state) != to,
         }
+    }
+
+    /// Whether `key` shows a row though it is unset: its editor is open, or holds text that is
+    /// not written.
+    pub(super) fn in_use(&self, key: &FieldKey) -> bool {
+        self.drafts.contains_key(key)
+            || self.opened.contains(key)
+            || self.expr_mode.contains(key)
+            || self.picker.as_ref().is_some_and(|p| p.field == *key)
+    }
+
+    /// Whether the editor of `key` is waiting to get the focus.
+    pub(super) fn opens(&self, key: &FieldKey) -> bool {
+        self.focus_next
+            .as_ref()
+            .is_some_and(|(k, p)| k.name == key.name && *p == Part::Editor)
+    }
+
+    /// Whether the row that was to get the focus is gone: its field is `offered` again. Asked
+    /// once, as `take_focus`.
+    pub(super) fn take_gone(&mut self, ui: &egui::Ui, offered: impl Fn(&str) -> bool) -> bool {
+        let gone = self.focus_next.take_if(|(k, _)| offered(k.name));
+        gone.is_some() && ui.memory(|m| m.focused().is_none())
     }
 
     /// Whether `part` of `key`'s row (`None`: any) is to get the focus now; asked once. Not when

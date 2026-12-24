@@ -242,3 +242,15 @@ pub fn hold_refresh(harness: &mut H) {
     let ws = harness.state_mut().workspace_mut().unwrap();
     ws.set_refresh_delay(std::time::Duration::MAX);
 }
+
+/// Adds a property to the shown form through its list; `name` is "Tip, Basic".
+pub fn add_property(h: &mut H, name: &str) {
+    h.get_by_label("Add property").scroll_to_me();
+    h.run();
+    h.get_by_label("Add property").click();
+    h.run();
+    h.get_by_label(name).scroll_to_me();
+    h.run();
+    h.get_by_label(name).click();
+    h.run();
+}

@@ -12,7 +12,6 @@ use eframe::egui::accesskit::Toggled;
 use eframe::egui::{self, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
-use nss_model::keys::key_fields;
 use nss_model::outline::OutlineNode;
 use nss_model::project::SourceFile;
 
@@ -100,45 +99,6 @@ fn all_nodes(nodes: &[OutlineNode], out: &mut Vec<OutlineNode>) {
     }
 }
 
-/// Clicks every closed group header of the `section` form open. A group is open when its first
-/// key's row is drawn.
-fn expand_every_group(harness: &mut H, section: &str) {
-    let mut groups: Vec<(&str, &str)> = Vec::new();
-    for f in key_fields(section) {
-        if !groups.iter().any(|(g, _)| *g == f.group) {
-            groups.push((f.group, f.key));
-        }
-    }
-    for (group, first) in groups {
-        let scope = format!("{group} group");
-        if harness
-            .get_by_label("Inspector")
-            .query_by_label(first)
-            .is_none()
-        {
-            harness
-                .get_by_label("Inspector")
-                .get_by_label(&scope)
-                .get_by_label(group)
-                .scroll_to_me();
-            harness.run();
-            harness
-                .get_by_label("Inspector")
-                .get_by_label(&scope)
-                .get_by_label(group)
-                .click();
-            harness.run();
-        }
-        assert!(
-            harness
-                .get_by_label("Inspector")
-                .query_by_label(first)
-                .is_some(),
-            "{group}"
-        );
-    }
-}
-
 fn assert_untouched(harness: &H) {
     let ws = harness.state().workspace().unwrap();
     for path in ws.files() {
@@ -156,11 +116,17 @@ fn inspecting_theme_never_edits() {
     file_scenario(&mut harness);
     // Settings first: the theme form has a "View" row, which the menu's name would collide with.
     open_form(&mut harness, "Settings");
-    expand_every_group(&mut harness, "settings");
     open_form(&mut harness, "Theme");
-    expand_every_group(&mut harness, "theme");
+    // The list of what can be added, looked at and closed.
+    harness.get_by_label("Add property").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Add property").click();
+    harness.run();
+    assert!(harness.query_by_label("Properties to add").is_some());
+    harness.key_press(Key::Escape);
+    harness.run();
     // The image picker, opened on an image key, every tab looked at, then cancelled.
-    click_in_row(&mut harness, "background.image", "Set Image");
+    add_property(&mut harness, "Image, Background");
     click_in_row(&mut harness, "background.image", "pick image");
     for tab in ["Icons", "Glyphs", "File", "SVG", "Swatch"] {
         harness
@@ -204,9 +170,8 @@ fn picker_writes_background_image() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
-    expand_every_group(&mut harness, "theme");
     let before = text_of(&harness, &theme_file(&td));
-    click_in_row(&mut harness, "background.image", "Set Image");
+    add_property(&mut harness, "Image, Background");
     click_in_row(&mut harness, "background.image", "pick image");
     harness
         .get_by_label("Image picker")
@@ -363,7 +328,7 @@ fn add_key_goes_to_target() {
         .value();
     assert_eq!(target.as_deref(), Some("imports/theme.nss"));
     // `shadow.offset` is set nowhere.
-    click_in_row(&mut harness, "shadow.offset", "Set Offset");
+    add_property(&mut harness, "Offset, Shadow");
     let after = text_of(&harness, &path);
     assert_eq!(
         after,
@@ -500,7 +465,6 @@ fn looking_never_rounds_numbers() {
     )]);
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
-    expand_every_group(&mut harness, "theme");
     for _ in 0..5 {
         harness.step();
     }
@@ -619,7 +583,7 @@ fn chosen_target_gets_new_keys() {
         .get_by_label("new keys target")
         .value();
     assert_eq!(target.as_deref(), Some("shell.nss"));
-    click_in_row(&mut harness, "shadow.offset", "Set Offset");
+    add_property(&mut harness, "Offset, Shadow");
     // A new `theme{}` block, in shell.nss's own style (four spaces, `key=value`).
     assert!(
         text_of(&harness, &shell).ends_with("\ntheme{\n    shadow.offset=0\n}\n"),
@@ -733,7 +697,6 @@ fn gradient_looking_never_edits() {
             "theme{{\n\tbackground.gradient.enabled = true\n\tbackground.gradient.stop = {stops}\n}}\n"
         );
         let (_td, mut harness) = gradient_project(&text);
-        expand_every_group(&mut harness, "theme");
         settle(&mut harness);
         // The stop editor is drawn, so the check below is not vacuous.
         assert!(

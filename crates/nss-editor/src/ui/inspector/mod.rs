@@ -3,6 +3,7 @@
 //! evaluates to in the preview's scenario next to it. Every change is a minimal text edit through
 //! [`App::edit_file`], planned on the live text; looking never edits.
 
+mod add;
 mod fields;
 mod gradient;
 mod keys;
@@ -15,9 +16,10 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use eframe::egui::text_edit::TextEditState;
+use nss_model::aliases::aliases_of;
 use nss_model::ast::AstNode;
 use nss_model::edit::{EditError, TextEdit, map_range};
-use nss_model::form::{Section, fields_for};
+use nss_model::form::{FieldSpec, Section, fields_for};
 use nss_model::imports::import_lines;
 use nss_model::locate::entry_starting_at;
 use nss_model::outline::entry_label;
@@ -29,7 +31,7 @@ use crate::app::{App, Selection};
 use crate::document::EditKind;
 use crate::ui::image_picker::ImagePicker;
 use crate::workspace::norm;
-use fields::{Mode, Shown, decl_form, field_row, value_id};
+use fields::{Mode, Shown, add_field, decl_form, field_row, value_id};
 
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
@@ -51,6 +53,8 @@ pub(crate) struct InspectorState {
     opened: HashSet<FieldKey>,
     /// What gets the focus once it is drawn, after "Set" or "×".
     focus_next: Option<(FieldKey, rows::Part)>,
+    /// The list of "Add property".
+    add: add::AddList,
     /// The image picker, while open.
     picker: Option<OpenPicker>,
     /// The filter box of the variables and images lists.
@@ -460,12 +464,17 @@ fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     }
 }
 
-/// Items, menus, separators and rules: one collapsing section per `Section`, open when any of
-/// its fields is set.
+/// Items, menus, separators and rules: the fields that are set, by section, and the rest in a
+/// list to add from.
 fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
-    let specs = fields_for(cx.entry.kind_name());
-    let mut sections: Vec<(Section, Vec<_>)> = Vec::new();
-    for spec in specs {
+    let mut sections: Vec<(Section, Vec<&'static FieldSpec>)> = Vec::new();
+    let mut unset = Vec::new();
+    for spec in fields_for(cx.entry.kind_name()) {
+        let set = cx.entry.prop(spec.name).is_some();
+        if !(set || always_shown(&cx.entry, spec) || app.inspector.in_use(&cx.key(spec.name))) {
+            unset.push(spec);
+            continue;
+        }
         match sections.last_mut() {
             Some((s, list)) if *s == spec.section => list.push(spec),
             _ => sections.push((spec.section, vec![spec])),
@@ -474,16 +483,26 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     for (section, specs) in sections {
         let set = specs.iter().filter(|s| cx.entry.prop(s.name).is_some());
         let set = set.count();
-        let any_open = set > 0
-            || specs
-                .iter()
-                .any(|s| app.inspector.drafts.contains_key(&cx.key(s.name)));
+        let open = specs.iter().any(|s| app.inspector.opens(&cx.key(s.name)));
         let id = egui::Id::unique(("inspector_section", &cx.file, cx.start(), section));
-        rows::group(ui, id, section_name(section), set, any_open, false, |ui| {
+        rows::group(ui, id, section_name(section), set, true, open, |ui| {
             for spec in specs {
                 field_row(app, ui, cx, spec);
             }
         });
+    }
+    let choices: Vec<_> = unset
+        .iter()
+        .map(|spec| add::Choice {
+            name: spec.name,
+            label: spec.label,
+            group: section_name(spec.section),
+            about: spec.about(),
+            aliases: aliases_of(spec.name).collect(),
+        })
+        .collect();
+    if let Some(i) = add::show(app, ui, &choices) {
+        add_field(app, ui, cx, unset[i]);
     }
     if let Entry::Item(item) = &cx.entry {
         let groups = item.command_groups();
@@ -505,6 +524,20 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 read_only_value(app, ui, &cx.file, &text.join(" "), range);
             }
         }
+    }
+}
+
+/// What an entry is known by, and what an item does, show before they are set.
+fn always_shown(entry: &Entry, spec: &FieldSpec) -> bool {
+    match (spec.name, entry) {
+        ("title" | "image", _) => true,
+        ("cmd", Entry::Item(item)) => {
+            item.command_groups().is_empty()
+                && !fields_for("item")
+                    .iter()
+                    .any(|s| s.name.starts_with("cmd-") && entry.prop(s.name).is_some())
+        }
+        _ => false,
     }
 }
 

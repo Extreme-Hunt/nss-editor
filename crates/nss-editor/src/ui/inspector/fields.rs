@@ -14,7 +14,7 @@ use nss_model::{Entry, Root};
 use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;
 
-use super::rows::{Row, Switch};
+use super::rows::{Part, Row, Switch};
 use super::widgets::Numbers;
 use super::{
     FieldKey, FormCx, edit, keep_draft, read_only_value, settle_draft, unapplied, widgets,
@@ -181,6 +181,23 @@ fn switch(
             .map(FieldState::Literal),
         _ => None,
     });
+}
+
+/// How a field starts when it is added: the first way to write it, with its editor focused.
+pub(super) fn first_way(widget: Widget) -> Switch {
+    Switch {
+        to: match widget {
+            Widget::ExprOnly => Mode::Expr,
+            _ => Mode::Value,
+        },
+        focus: Some(Part::Editor),
+    }
+}
+
+/// Adds the unset field `spec`.
+pub(super) fn add_field(app: &mut App, ui: &egui::Ui, cx: &FormCx, spec: &'static FieldSpec) {
+    let (key, to) = (cx.key(spec.name), first_way(spec.widget));
+    switch(app, ui, cx, spec, &key, to, &FieldState::Unset);
 }
 
 /// What setting a field to a value writes; `style` is how a choice is written.

@@ -1,5 +1,5 @@
-//! The theme and settings forms: every key of the section's catalog, grouped, each as a row like
-//! an entry's fields (see `rows`), with its its effective value, the line that sets it and the lines it overrides.
+//! The theme and settings forms: the keys that are set anywhere, grouped, each as a row like an
+//! entry's fields (see `rows`), with its effective value, the line that sets it and the lines it overrides.
 //!
 //! Where a key comes from is the preview build's answer (`key_values`), so it can lag the text
 //! by a refresh. An edit therefore re-finds the winning assignment in the live text of its file
@@ -22,7 +22,8 @@ use nss_preview::{KeySource, KeyValue};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextSize;
 
-use super::fields::{Mode, Shown, default_literal, expr_field, value_id};
+use super::add;
+use super::fields::{Mode, Shown, default_literal, expr_field, first_way, value_id};
 use super::rows::{self, Switch};
 use super::widgets::{self, Numbers};
 use super::{FieldKey, edit, keep_draft, settle_draft, unapplied};
@@ -335,46 +336,55 @@ pub(super) fn form(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             super::clear_scroll_bar(ui);
-            for group in groups(fields) {
-                let in_group = |f: &&KeyField| f.group == group;
-                let set = fields
+            let (mut shown, mut unset) = (Vec::new(), Vec::new());
+            for field in fields {
+                let kv = keys.values.get(field.key);
+                let row = Row::new(app, section, field, kv, &target, &mut files);
+                if kv.is_some() || row.site.is_some() || app.inspector.in_use(&row.key(field)) {
+                    shown.push((field, kv, row));
+                } else {
+                    unset.push((field, row));
+                }
+            }
+            if shown.is_empty() {
+                ui.weak("Nothing is set.");
+            }
+            for rows in shown.chunk_by(|a, b| a.0.group == b.0.group) {
+                let group = rows[0].0.group;
+                let set = rows.iter().filter(|(_, kv, _)| kv.is_some()).count();
+                let lit = |field: &KeyField| highlight.as_deref() == Some(field.key);
+                let open_now = rows
                     .iter()
-                    .filter(in_group)
-                    .filter(|f| keys.values.contains_key(f.key))
-                    .count();
-                let open_now = reveal
-                    && fields
-                        .iter()
-                        .filter(in_group)
-                        .any(|f| highlight.as_deref() == Some(f.key));
+                    .any(|(f, _, row)| (reveal && lit(f)) || app.inspector.opens(&row.key(f)));
                 let label = format!("{group} group");
                 ui.scope_builder(UiBuilder::new().accessibility_label(label), |ui| {
                     let id = egui::Id::unique(("inspector_key_group", section, group));
-                    rows::group(ui, id, group, set, set > 0, open_now, |ui| {
-                        for field in fields.iter().filter(in_group) {
-                            let lit = highlight.as_deref() == Some(field.key);
-                            let kv = keys.values.get(field.key);
-                            let row = Row::new(app, section, field, kv, &target, &mut files);
-                            let response = key_row(app, ui, section, field, kv, &row, lit);
-                            if lit && reveal {
+                    rows::group(ui, id, group, set, true, open_now, |ui| {
+                        for (field, kv, row) in rows {
+                            let response = key_row(app, ui, section, field, *kv, row, lit(field));
+                            if lit(field) && reveal {
                                 response.scroll_to_me(Some(Align::Center));
                             }
                         }
                     });
                 });
             }
+            let choices: Vec<_> = unset
+                .iter()
+                .map(|(field, _)| add::Choice {
+                    name: field.key,
+                    label: field.label,
+                    group: field.group,
+                    about: field.about(section),
+                    aliases: vec![field.write_as],
+                })
+                .collect();
+            if let Some(i) = add::show(app, ui, &choices) {
+                let (field, row) = &unset[i];
+                let to = first_way(field.widget);
+                switch(app, ui, section, field, row, to, &FieldState::Unset);
+            }
         });
-}
-
-/// The catalog's groups, in display order.
-fn groups(fields: &[KeyField]) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
-    for f in fields {
-        if !out.contains(&f.group) {
-            out.push(f.group);
-        }
-    }
-    out
 }
 
 /// "New keys go to: [file ▾]": the reachable files not imported inside a section.
