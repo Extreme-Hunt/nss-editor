@@ -1,19 +1,25 @@
 # NSS Editor
 
 A Windows app for editing your [Nilesoft Shell](https://nilesoft.org) right-click menu. Click an item in a live preview
-and change it in a form, or edit the `.nss` text beside it. Your comments and spacing stay exactly as you wrote them.
+and change it in a form, or show the `.nss` text and edit that. Your comments and spacing stay exactly as you wrote them.
 
-![The editor: a live preview of the menu with its submenus open, the text below it, and a form for the selected item](docs/images/editor.png)
+![The editor: a live preview of the menu with its submenus open, the outline on its left, and a form for the selected item on its right](docs/images/editor.png)
 
 ## What it does
 
 - **Shows the menu as you edit.** The preview uses your theme, fonts and icons, for a file, a folder, the desktop, the
   taskbar and more. Nothing in it is ever run.
 - **Forms instead of syntax.** Set an item's title, icon, command, conditions and placement, and the theme and settings.
-  Expressions show their value.
+  A form shows what is set. **Add property** finds the rest by name or by what it does.
 - **Rearranges by dragging.** Move, copy, paste and duplicate entries in the outline; their comments go along.
-- **A real text editor.** Highlighting, completion, formatting, and a list of problems with typo suggestions.
+- **A real text editor**, with Ctrl+E or **Show text**. Highlighting, completion, formatting, and a list of problems with typo suggestions.
 - **Keeps your config safe.** Unsaved text survives a crash, and applying a project can be switched back.
+
+### Forms
+
+Look for a property by its name, or by what it does.
+
+![The list of Add property, showing "Run as admin" for the search "admin"](docs/images/add-property.png)
 
 ### Theme
 
@@ -41,7 +47,8 @@ There is no download yet: [build it](#build) first. You need Windows x64, and Ni
    A project is a folder with a `shell.nss` in it.
 2. To try things out safely, use **Project > Copy project** and work in the copy.
 3. Click an item in the preview or the outline, change it, and save with Ctrl+S.
-4. If you work in a copy, choose **Project > Apply**. It lists what will change, then asks for administrator rights.
+4. The status bar says whether your project is **Live**. If it isn't, choose **Project > Apply**. It lists what will
+   change, then asks for administrator rights. Once it is live, saving is enough.
 5. Ctrl+right-click on the desktop makes Shell load the changes. **Project > Switch back** undoes an Apply.
 
 ## How it treats your files

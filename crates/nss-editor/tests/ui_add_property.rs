@@ -309,3 +309,23 @@ fn a_key_set_in_another_file_shows() {
     f.click("Add property");
     assert!(!f.offered().contains(&"Size, Font".to_string()));
 }
+
+#[test]
+fn a_long_form_keeps_add_property_in_view() {
+    use std::fmt::Write as _;
+    let mut text = String::from("theme{\n");
+    for f in nss_model::keys::key_fields("theme").iter().take(40) {
+        writeln!(text, "\t{} = 1", f.key).unwrap();
+    }
+    text.push_str("}\n");
+    let mut f = keys(&[("shell.nss", text.as_bytes())], "theme");
+    let button = |f: &Form| f.h.get_by_label("Add property").rect();
+    let title = |f: &Form| f.h.get_by_label("name value").rect().min.y;
+    assert!(button(&f).max.y < 300.0, "{:?}", button(&f));
+    // Clearing a key does not scroll away from the others.
+    let (before, was) = (title(&f), button(&f));
+    f.click("Clear Dark mode");
+    settle(&mut f.h);
+    assert_eq!(f.focused(), "Add property");
+    assert_eq!((title(&f), button(&f)), (before, was));
+}

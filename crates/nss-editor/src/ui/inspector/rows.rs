@@ -1,7 +1,7 @@
 //! The row a field or key is drawn as. Set, it is the label, what it evaluates to, the other
 //! ways to write it, "ƒx" (value or expression) and "×" (clear). Unset, which only the fields
-//! that always show are, it is one quiet line: the label and "Set". Its editor follows on the same line when it is small and fits,
-//! else below.
+//! that always show are, it is one quiet line: the label and "Set". The editor follows on the
+//! same line when it is small and fits, else below.
 //!
 //! The controls have ids of their own, so that they keep the focus while the row changes around
 //! them, and tab in the order they are read.

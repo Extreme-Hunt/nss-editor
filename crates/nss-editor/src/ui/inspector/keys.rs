@@ -311,7 +311,6 @@ pub(super) fn form(
         .cloned()
         .unwrap_or_else(|| keys.target.clone());
     target_picker(app, ui, section, &target);
-    ui.separator();
     let highlight = selected.and_then(|(file, start)| {
         keys.values
             .values()
@@ -331,21 +330,38 @@ pub(super) fn form(
     }
     let fields = key_fields(section);
     let mut files = FrameFiles::default();
+    let (mut shown, mut unset) = (Vec::new(), Vec::new());
+    for field in fields {
+        let kv = keys.values.get(field.key);
+        let row = Row::new(app, section, field, kv, &target, &mut files);
+        if kv.is_some() || row.site.is_some() || app.inspector.in_use(&row.key(field)) {
+            shown.push((field, kv, row));
+        } else {
+            unset.push((field, row));
+        }
+    }
+    // In view however long the form is.
+    let choices: Vec<_> = unset
+        .iter()
+        .map(|(field, _)| add::Choice {
+            name: field.key,
+            label: field.label,
+            group: field.group,
+            about: field.about(section),
+            aliases: vec![field.write_as],
+        })
+        .collect();
+    if let Some(i) = add::show(app, ui, &choices) {
+        let (field, row) = &unset[i];
+        let to = first_way(field.widget);
+        switch(app, ui, section, field, row, to, &FieldState::Unset);
+    }
+    ui.separator();
     egui::ScrollArea::vertical()
         .id_salt("inspector_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             super::clear_scroll_bar(ui);
-            let (mut shown, mut unset) = (Vec::new(), Vec::new());
-            for field in fields {
-                let kv = keys.values.get(field.key);
-                let row = Row::new(app, section, field, kv, &target, &mut files);
-                if kv.is_some() || row.site.is_some() || app.inspector.in_use(&row.key(field)) {
-                    shown.push((field, kv, row));
-                } else {
-                    unset.push((field, row));
-                }
-            }
             if shown.is_empty() {
                 ui.weak("Nothing is set.");
             }
@@ -368,21 +384,6 @@ pub(super) fn form(
                         }
                     });
                 });
-            }
-            let choices: Vec<_> = unset
-                .iter()
-                .map(|(field, _)| add::Choice {
-                    name: field.key,
-                    label: field.label,
-                    group: field.group,
-                    about: field.about(section),
-                    aliases: vec![field.write_as],
-                })
-                .collect();
-            if let Some(i) = add::show(app, ui, &choices) {
-                let (field, row) = &unset[i];
-                let to = first_way(field.widget);
-                switch(app, ui, section, field, row, to, &FieldState::Unset);
             }
         });
 }

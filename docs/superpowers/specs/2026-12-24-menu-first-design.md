@@ -62,7 +62,7 @@ This replaces the "one quiet line per unset field" of the [previous design](2026
 - Arrow keys and Enter work in the list. Choosing one adds its row with the editor open and focused. The other ways to
   write it (expression, bare word) are on the row, as now.
 - "×" clears a field and its row goes. The focus goes to Add property, and undo brings the field back.
-- The theme and settings forms work the same way. A key set in any file is shown, with its sources.
+- The theme and settings forms work the same way, with Add property at the top: those forms are long. A key set in any file is shown, with its sources.
 
 ## Approaches considered
 

@@ -578,6 +578,9 @@ fn chosen_target_gets_new_keys() {
         .expect("shell.nss in the combo")
         .click_accesskit();
     harness.run();
+    // Such a click leaves the list open, over the button below it.
+    harness.key_press(Key::Escape);
+    harness.run();
     let target = harness
         .get_by_label("Inspector")
         .get_by_label("new keys target")

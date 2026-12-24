@@ -13,7 +13,7 @@ never lose or reformat hand-written text, and never offer an edit that can't be 
 
 ## Inspector
 
-Only set fields have an editor; an unset one is a single quiet line.
+Only set fields have an editor; an unset one is a single quiet line. (Since replaced: see [menu first](2026-12-24-menu-first-design.md), section 4.)
 
     item "Commit"
     ▾ Basic

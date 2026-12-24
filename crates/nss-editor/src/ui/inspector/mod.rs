@@ -1,7 +1,7 @@
-//! The inspector: the selected entry as a form. An unset field is one quiet line; a set one is a
-//! bare flag, a literal value in a fitting widget or a raw expression (ƒx), with what it
-//! evaluates to in the preview's scenario next to it. Every change is a minimal text edit through
-//! [`App::edit_file`], planned on the live text; looking never edits.
+//! The inspector: the selected entry as a form. It has the fields that are set, each a bare flag,
+//! a literal value in a fitting widget or a raw expression (ƒx), with what it evaluates to in the
+//! preview's scenario next to it. "Add property" lists the others. Every change is a minimal text
+//! edit through [`App::edit_file`], planned on the live text; looking never edits.
 
 mod add;
 mod fields;

@@ -3,7 +3,13 @@
 Spec: [docs/superpowers/specs/2026-12-07-nss-editor-design.md](superpowers/specs/2026-12-07-nss-editor-design.md)
 Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
 
-**Now:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), approved and being built.
+**Now:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), built, on a branch.
+  - [x] The preview fills the middle; the text opens with Show text, Ctrl+E, or when something asks for it.
+  - [x] The status bar says whether the project is live.
+  - [x] Forms show what is set; Add property finds the rest, each with a line of explanation.
+  - [x] A test kit that photographs menus in the real Shell (`tools/shell-check`), for a virtual machine.
+  - [ ] Check that the kit refuses to run on a physical PC, then run it in the VM.
+  - [ ] Make the pictures into tests, fix the preview where Shell differs, and settle the guesses below.
 
 ## Roadmap
 
