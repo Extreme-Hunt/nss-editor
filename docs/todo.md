@@ -8,7 +8,8 @@ Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
   - [x] The status bar says whether the project is live.
   - [x] Forms show what is set; Add property finds the rest, each with a line of explanation.
   - [x] A test kit that photographs menus in the real Shell (`tools/shell-check`), for a virtual machine.
-  - [ ] Check that the kit refuses to run on a physical PC, then run it in the VM.
+  - [x] The kit refuses to run on a physical PC and changes nothing there.
+  - [ ] Run the kit in the VM.
   - [ ] Make the pictures into tests, fix the preview where Shell differs, and settle the guesses below.
 
 ## Roadmap
