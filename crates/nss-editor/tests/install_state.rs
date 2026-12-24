@@ -3,8 +3,9 @@ mod common;
 use common::{make_link, require_symlinks};
 use nss_editor::config::Settings;
 use nss_editor::install::{
-    EntryState, FakeReg, FoundBy, Install, RegRoot, active_project, detect, detect_for_helper_in,
-    detect_in, entry_state, managed_names, unlinkable_entries,
+    EntryState, FakeReg, FoundBy, Install, Live, RegRoot, active_project, detect,
+    detect_for_helper_in, detect_in, entry_state, live, live_with, managed_names,
+    unlinkable_entries,
 };
 use std::path::{Path, PathBuf};
 
@@ -300,6 +301,79 @@ fn managed_names_lists_install_symlinks() {
             "themes"
         ]
     );
+}
+
+/// `live` with what the install's entries are given, so no symlink is needed.
+fn live_among(entries: &[(&str, &Path)], inst: &Path, project: &Path) -> Live {
+    let install = Install {
+        dir: inst.to_path_buf(),
+        found_by: FoundBy::Manual,
+        config_override: None,
+    };
+    live_with(Some(&install), Some(project), &|path| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        match entries.iter().find(|(n, _)| *n == name) {
+            Some((_, target)) => EntryState::Link {
+                target: target.to_path_buf(),
+                dir: !name.ends_with(".nss"),
+            },
+            None if path.starts_with(inst) => EntryState::Missing,
+            None => entry_state(path),
+        }
+    })
+}
+
+#[test]
+fn live_says_what_is_not_linked() {
+    let td = tempfile::tempdir().unwrap();
+    let inst = install_dir(td.path(), "inst", true);
+    let project = td.path().join("project");
+    std::fs::create_dir_all(project.join("imports")).unwrap();
+    std::fs::create_dir_all(project.join("scripts")).unwrap();
+    std::fs::write(project.join("shell.nss"), "x").unwrap();
+    let [shell, imports, scripts] = ["shell.nss", "imports", "scripts"].map(|n| project.join(n));
+
+    let all = [
+        ("shell.nss", shell.as_path()),
+        ("imports", imports.as_path()),
+        ("scripts", scripts.as_path()),
+    ];
+    let yes = |unlinked: &[&str]| Live::Yes {
+        unlinked: unlinked.iter().map(|s| s.to_string()).collect(),
+    };
+    assert_eq!(live_among(&all, &inst, &project), yes(&[]));
+    // `themes` is in neither: there is nothing to link.
+    assert_eq!(live_among(&all[..2], &inst, &project), yes(&["scripts"]));
+    let elsewhere = td.path().join("other");
+    let mixed = [all[0], ("imports", elsewhere.as_path()), all[2]];
+    assert_eq!(live_among(&mixed, &inst, &project), yes(&["imports"]));
+    // Shell loads another project, or its own files.
+    let other = elsewhere.join("shell.nss");
+    assert_eq!(
+        live_among(&[("shell.nss", other.as_path())], &inst, &project),
+        Live::No
+    );
+    assert_eq!(live_among(&[], &inst, &project), Live::No);
+}
+
+#[test]
+fn live_follows_the_config_override() {
+    let td = tempfile::tempdir().unwrap();
+    let project = td.path().join("project");
+    std::fs::create_dir_all(project.join("imports")).unwrap();
+    std::fs::write(project.join("shell.nss"), "x").unwrap();
+    let mut install = Install {
+        dir: install_dir(td.path(), "inst", true),
+        found_by: FoundBy::Manual,
+        config_override: Some(project.join("shell.nss")),
+    };
+    // Shell reads the project itself, so no link matters.
+    let yes = Live::Yes { unlinked: vec![] };
+    assert_eq!(live(Some(&install), Some(&project)), yes);
+    install.config_override = Some(td.path().join("other").join("shell.nss"));
+    assert_eq!(live(Some(&install), Some(&project)), Live::No);
+    assert_eq!(live(None, Some(&project)), Live::Unknown);
+    assert_eq!(live(Some(&install), None), Live::Unknown);
 }
 
 #[test]

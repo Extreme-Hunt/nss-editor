@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use crate::config::Settings;
 use crate::fonts::ShellFont;
-use crate::install::{Elevate, Install, active_project};
+use crate::install::{Elevate, Install, Live, live};
 use crate::projects::same_folder;
 use crate::recovery::Recovery;
+use crate::workspace::Workspace;
 
 use super::App;
 
@@ -111,13 +112,20 @@ impl App {
         self.refresh_active();
     }
 
-    /// Recomputes whether Shell loads the open project. This reads the install's link, so it
-    /// runs when the install or project changes (and after an Apply), not every frame.
+    /// Recomputes whether Shell loads the open project. This reads the install's links, so it
+    /// runs when the install or the project's files change, after an Apply and when the window
+    /// gets the focus (something else may have changed the links), not every frame.
     pub fn refresh_active(&mut self) {
-        self.root_is_active = match (&self.ws, self.install.as_ref().and_then(active_project)) {
-            (Some(ws), Some(active)) => same_folder(&active, ws.root()),
-            _ => false,
-        };
+        self.live = live(self.install.as_ref(), self.ws.as_ref().map(Workspace::root));
+    }
+
+    /// How the open project relates to what Shell loads.
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        matches!(self.live, Live::Yes { .. })
     }
 
     /// The detected Shell install, when there is one.

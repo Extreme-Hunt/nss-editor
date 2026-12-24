@@ -1,6 +1,8 @@
 //! What each install entry is right now: a link, a real file or folder, or absent.
 
 use super::Install;
+use super::plan::{links_to, wanted_link};
+use crate::projects::same_folder;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -139,13 +141,58 @@ pub fn unlinkable_entries(project_root: &Path) -> Vec<String> {
 /// The project Shell currently loads: the folder of the `config` override, else of the
 /// target of the install's `shell.nss` link. None when neither says.
 pub fn active_project(install: &Install) -> Option<PathBuf> {
+    active_with(install, &entry_state)
+}
+
+fn active_with(install: &Install, state: &dyn Fn(&Path) -> EntryState) -> Option<PathBuf> {
     if let Some(file) = &install.config_override {
         return file.parent().map(Path::to_path_buf);
     }
-    match entry_state(&install.dir.join("shell.nss")) {
+    match state(&install.dir.join("shell.nss")) {
         EntryState::Link { target, .. } => project_of(&install.dir, &target),
         _ => None,
     }
+}
+
+/// How a project relates to what Shell loads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Live {
+    /// There is no project, or no Shell install was found.
+    #[default]
+    Unknown,
+    /// Shell loads something else.
+    No,
+    /// Shell loads it. `unlinked`: the entries Apply would still link.
+    Yes { unlinked: Vec<String> },
+}
+
+pub fn live(install: Option<&Install>, project_root: Option<&Path>) -> Live {
+    live_with(install, project_root, &entry_state)
+}
+
+/// [`live`], with `state` telling what each entry of the install is.
+pub fn live_with(
+    install: Option<&Install>,
+    project_root: Option<&Path>,
+    state: &dyn Fn(&Path) -> EntryState,
+) -> Live {
+    let (Some(install), Some(root)) = (install, project_root) else {
+        return Live::Unknown;
+    };
+    if !active_with(install, state).is_some_and(|active| same_folder(&active, root)) {
+        return Live::No;
+    }
+    let mut unlinked = Vec::new();
+    // With an override Shell reads the project itself, not through the links.
+    if install.config_override.is_none() {
+        unlinked = managed_names(root, &install.dir);
+        unlinked.retain(|name| {
+            wanted_link(root, name).is_some_and(|(target, dir)| {
+                !links_to(&install.dir, &state(&install.dir.join(name)), &target, dir)
+            })
+        });
+    }
+    Live::Yes { unlinked }
 }
 
 /// The folder of the file a link at `link_dir` points to. `read_link` returns a relative

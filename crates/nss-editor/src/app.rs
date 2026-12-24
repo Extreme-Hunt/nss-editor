@@ -26,7 +26,7 @@ use crate::config::{IndentSetting, PreviewPos, Settings, load_recent, read_setti
 use crate::fonts::ShellFont;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
-use crate::install::{Elevate, Install, RealElevate};
+use crate::install::{Elevate, Install, Live, RealElevate};
 use crate::preview_state::PreviewState;
 use crate::projects::window_title;
 use crate::recovery::Recovery;
@@ -208,8 +208,8 @@ pub struct App {
     sent_title: String,
     /// The text colours are set (once, on the first frame).
     styled: bool,
-    /// Shell loads the open project (see `refresh_active`).
-    root_is_active: bool,
+    /// Whether Shell loads the open project (see `refresh_active`).
+    live: Live,
     /// The install is the one the elevated helper finds (see `install_is_detected`).
     install_detected: bool,
     /// The Project menu was open last frame (it refreshes the install's state as it opens).
@@ -327,7 +327,7 @@ impl App {
             format_note: None,
             sent_title: String::new(),
             styled: false,
-            root_is_active: false,
+            live: Live::default(),
             install_detected: false,
             project_menu_open: false,
             preview: PreviewState::new(None),
@@ -359,7 +359,7 @@ impl App {
     pub fn window_title(&self) -> String {
         window_title(
             self.ws.as_ref().map(Workspace::root),
-            self.root_is_active,
+            self.is_live(),
             self.dirty_count() > 0,
         )
     }

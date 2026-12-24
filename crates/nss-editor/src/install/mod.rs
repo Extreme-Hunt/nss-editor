@@ -27,6 +27,6 @@ pub use plan::{
 };
 pub use shell_log::{MAX_LOG_READ, OLDER_SKIPPED, new_log_lines};
 pub use state::{
-    EntryState, active_project, entry_state, is_linkable, is_protected, managed_names,
-    unlinkable_entries,
+    EntryState, Live, active_project, entry_state, is_linkable, is_protected, live, live_with,
+    managed_names, unlinkable_entries,
 };

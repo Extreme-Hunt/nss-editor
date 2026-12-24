@@ -47,6 +47,8 @@ impl App {
             self.synced_cursor = None;
         }
         let files = ws.file_set();
+        let new_files = self.watched.as_ref().is_some_and(|(_, f)| *f != files);
+        let focused = ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
         if again || changed || self.watched.as_ref().is_none_or(|(_, f)| *f != files) {
             let (before, _) = self.watched.take().unwrap_or_default();
             let dirs = WatchDirs::of(ws, &before);
@@ -54,6 +56,9 @@ impl App {
                 self.watch(&dirs, ctx, now);
             }
             self.watched = Some((dirs, files));
+        }
+        if again || new_files || focused {
+            self.refresh_active();
         }
         let Some(ws) = &self.ws else { return };
         self.tabs.retain(|t| ws.doc(t).is_some());

@@ -223,7 +223,7 @@ impl App {
     /// Changes of the project Shell loads were saved: the Reload Shell prompt opens (unless
     /// ticked off for the session).
     pub(crate) fn offer_reload(&mut self) {
-        if self.root_is_active && !self.shell_log.dont_ask_after_save {
+        if self.is_live() && !self.shell_log.dont_ask_after_save {
             ui::reload::open(self);
         }
     }

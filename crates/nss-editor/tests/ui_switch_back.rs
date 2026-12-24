@@ -17,8 +17,9 @@ use nss_editor::app::App;
 use nss_editor::config::{Settings, load_settings, save_settings};
 use nss_editor::install::history::{self, LinkSet};
 use nss_editor::install::{
-    Elevate, Elevation, EntryState, FoundBy, Install, LinkOps, PlanError, RealLinks, RelinkPlan,
-    build_plan, build_restore_plan, entry_state, execute, relink_helper, result_path, write_plan,
+    Elevate, Elevation, EntryState, FoundBy, Install, LinkOps, Live, PlanError, RealLinks,
+    RelinkPlan, build_plan, build_restore_plan, entry_state, execute, relink_helper, result_path,
+    write_plan,
 };
 
 // The fake elevator ------------------------------------------------------------------------
@@ -544,6 +545,63 @@ fn reload_after_saving_the_active_project() {
     s.h.run();
     assert!(s.h.query_by_label("Reload Shell").is_none());
     assert_eq!(s.h.state().workspace().unwrap().dirty_files().len(), 0);
+}
+
+#[test]
+fn the_status_bar_says_whether_the_project_is_live() {
+    let td = tempfile::tempdir().unwrap();
+    std::fs::write(td.path().join("shell.nss"), "item(title='x')\n").unwrap();
+    let project = td.path().to_path_buf();
+    let mut s = setup_app(|_, _| App::new(Some(project.clone()), None));
+    let status = |s: &Setup| common::status_text(&s.h);
+    assert!(
+        status(&s).contains("Not live: Apply to use it"),
+        "{}",
+        status(&s)
+    );
+
+    let mut install = install_at(&s.inst);
+    install.config_override = Some(project.join("shell.nss"));
+    s.h.state_mut().set_install(Some(install));
+    s.h.run();
+    assert!(
+        status(&s).contains("Live: saving is enough"),
+        "{}",
+        status(&s)
+    );
+
+    let mut install = install_at(&s.inst);
+    install.config_override = Some(s.a.join("shell.nss"));
+    s.h.state_mut().set_install(Some(install));
+    s.h.run();
+    assert!(status(&s).contains("Not live"), "{}", status(&s));
+
+    s.h.state_mut().set_install(None);
+    s.h.run();
+    assert!(!status(&s).contains("ive"), "{}", status(&s));
+}
+
+/// A link changed behind the editor's back shows once its window is used again.
+#[test]
+fn live_is_read_again_when_the_window_gets_the_focus() {
+    let mut s = setup_app(|_, _| App::new(None, None));
+    // A folder of that name can stand in for the file: a junction needs no privilege.
+    let project = s.root.join("project-c");
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::write(project.join("shell.nss"), "item(title='x')\n").unwrap();
+    s.h.state_mut().open_project(&project).unwrap();
+    s.h.run();
+    assert_eq!(*s.h.state().live(), Live::No);
+    std::fs::remove_file(s.inst.join("shell.nss")).unwrap();
+    assert!(make_junction(
+        &project.join("sub"),
+        &s.inst.join("shell.nss")
+    ));
+    s.h.input_mut()
+        .events
+        .push(eframe::egui::Event::WindowFocused(true));
+    s.h.run();
+    assert!(matches!(s.h.state().live(), Live::Yes { .. }));
 }
 
 #[test]

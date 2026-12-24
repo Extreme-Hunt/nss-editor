@@ -4,6 +4,7 @@
 use eframe::egui::{self, Align, Color32, Label, Layout, RichText, TextStyle};
 
 use crate::app::App;
+use crate::install::Live;
 use crate::ui::shown_path;
 
 /// The project path keeps this share of the line when there are notes.
@@ -41,6 +42,10 @@ fn line(app: &App, ui: &mut egui::Ui) {
             if short != path {
                 label.on_hover_text(path);
             }
+            if let Some(live) = live_text(app.live()) {
+                ui.separator();
+                ui.label(live).on_hover_text(RELOADS);
+            }
         }
         None => {
             ui.weak("No project open");
@@ -60,6 +65,27 @@ fn line(app: &App, ui: &mut egui::Ui) {
             ui.add(Label::new(*note).truncate());
         });
     }
+}
+
+const RELOADS: &str = "Shell loads saved changes at its next reload: Ctrl+right-click the desktop";
+
+/// How the project relates to what Shell loads; nothing when no install is known.
+fn live_text(live: &Live) -> Option<String> {
+    let unlinked = match live {
+        Live::Unknown => return None,
+        Live::No => return Some("Not live: Apply to use it".into()),
+        Live::Yes { unlinked } => unlinked,
+    };
+    let names = match unlinked.as_slice() {
+        [] => return Some("Live: saving is enough".into()),
+        [names @ .., last] if (1..3).contains(&names.len()) => {
+            format!("{} and {last}", names.join(", "))
+        }
+        [name] => name.clone(),
+        [first @ .., _] => format!("{} and {} more", first[..3].join(", "), unlinked.len() - 3),
+    };
+    let them = if unlinked.len() == 1 { "it" } else { "them" };
+    Some(format!("Live, except {names}: Apply links {them}"))
 }
 
 /// Shows or hides the text; at the right end, always in the same place.
@@ -142,5 +168,30 @@ pub(crate) fn shorten_path(ui: &egui::Ui, path: &str, width: f32) -> String {
         path.to_string()
     } else {
         short
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_live_text_names_what_apply_would_link() {
+        let text = |names: &[&str]| {
+            let unlinked = names.iter().map(|s| s.to_string()).collect();
+            live_text(&Live::Yes { unlinked }).unwrap()
+        };
+        assert_eq!(text(&[]), "Live: saving is enough");
+        assert_eq!(text(&["a"]), "Live, except a: Apply links it");
+        assert_eq!(text(&["a", "b"]), "Live, except a and b: Apply links them");
+        assert_eq!(
+            text(&["a", "b", "c"]),
+            "Live, except a, b and c: Apply links them"
+        );
+        assert_eq!(
+            text(&["a", "b", "c", "d"]),
+            "Live, except a, b, c and 1 more: Apply links them"
+        );
+        assert_eq!(live_text(&Live::Unknown), None);
     }
 }

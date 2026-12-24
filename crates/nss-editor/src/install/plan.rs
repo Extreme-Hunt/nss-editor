@@ -153,6 +153,20 @@ impl Expect {
     }
 }
 
+/// What the install's `name` links to once `project_root` is applied: its target, and whether
+/// that is a folder. None when the project lacks it, or has a folder or other file of that name
+/// that Apply may not link.
+pub(super) fn wanted_link(project_root: &Path, name: &str) -> Option<(PathBuf, bool)> {
+    let target = project_root.join(name);
+    let dir = match entry_state(&target) {
+        EntryState::Missing => return None,
+        EntryState::RealDir => true,
+        EntryState::RealFile => false,
+        EntryState::Link { dir, .. } => dir,
+    };
+    is_linkable(name, dir).then_some((target, dir))
+}
+
 /// The plan that makes `project_root` the live config: each managed name the project has
 /// becomes a link into it (one that already is, is kept), each name in `remove` (links only)
 /// is removed, the rest is kept.
@@ -174,21 +188,12 @@ pub fn build_plan(
             }
             Action::Unlink
         } else {
-            let target = project_root.join(name);
-            match entry_state(&target) {
-                EntryState::Missing => Action::Keep,
-                EntryState::RealDir => Action::Link { target, dir: true },
-                EntryState::RealFile => Action::Link { target, dir: false },
-                EntryState::Link { dir, .. } => Action::Link { target, dir },
+            match wanted_link(project_root, name) {
+                Some((target, dir)) if !links_to(&install.dir, &state, &target, dir) => {
+                    Action::Link { target, dir }
+                }
+                _ => Action::Keep,
             }
-        };
-        // A project entry Apply may not link (a folder or other file of that name) is kept.
-        let action = match action {
-            Action::Link { dir, .. } if !is_linkable(name, dir) => Action::Keep,
-            Action::Link { target, dir } if links_to(&install.dir, &state, &target, dir) => {
-                Action::Keep
-            }
-            action => action,
         };
         steps.push(Step {
             name: name.clone(),
@@ -216,7 +221,7 @@ pub fn build_plan(
 /// Whether an install entry in `state` is a link (of the kind `dir`) to `target`, the folders
 /// compared after resolving both: a relative target or another spelling still counts. The last
 /// name is not resolved, so a link to what `target` itself links to doesn't.
-fn links_to(install_dir: &Path, state: &EntryState, target: &Path, dir: bool) -> bool {
+pub(super) fn links_to(install_dir: &Path, state: &EntryState, target: &Path, dir: bool) -> bool {
     let EntryState::Link { target: t, dir: d } = state else {
         return false;
     };
