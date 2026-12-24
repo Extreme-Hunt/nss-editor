@@ -1,5 +1,6 @@
 //! Typed, read-only views over the `.nss` syntax tree.
 
+mod about;
 pub mod aliases;
 pub mod ast;
 pub mod complete;
