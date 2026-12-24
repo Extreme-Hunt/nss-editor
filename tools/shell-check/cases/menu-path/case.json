@@ -1,0 +1,5 @@
+{
+  "question": "Which submenu do menu paths with one and two parts reach?",
+  "target": "file",
+  "keys": ["DOWN", "RIGHT", "RIGHT"]
+}

@@ -1,0 +1,5 @@
+{
+  "question": "Does a separator count in a number, and a line drawn by sep=?",
+  "target": "file",
+  "keys": ["DOWN", "RIGHT"]
+}

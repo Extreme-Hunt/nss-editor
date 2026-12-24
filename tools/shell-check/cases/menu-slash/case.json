@@ -1,0 +1,5 @@
+{
+  "question": "Is a slash in a title written as // in a menu path?",
+  "target": "file",
+  "keys": ["DOWN", "RIGHT"]
+}

@@ -1,0 +1,7 @@
+item(title='top a' pos=top cmd='x')
+item(title='one a' pos=1 cmd='x')
+item(title='zero a' pos=0 cmd='x')
+item(title='top b' pos=top cmd='x')
+item(title='one b' pos=1 cmd='x')
+item(title='zero b' pos=0 cmd='x')
+item(title='control' pos=bottom cmd='x')

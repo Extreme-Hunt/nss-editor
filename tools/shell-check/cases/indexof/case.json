@@ -1,0 +1,5 @@
+{
+  "question": "Where does indexof put an entry, with an offset and without a match?",
+  "target": "file",
+  "keys": ["DOWN", "RIGHT"]
+}

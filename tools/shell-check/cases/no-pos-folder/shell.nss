@@ -1,0 +1,6 @@
+item(title='plain 1' cmd='x')
+item(title='plain 2' cmd='x')
+item(title='top' pos=top cmd='x')
+item(title='middle' pos=middle cmd='x')
+item(title='bottom' pos=bottom cmd='x')
+item(title='control' pos=0 cmd='x')

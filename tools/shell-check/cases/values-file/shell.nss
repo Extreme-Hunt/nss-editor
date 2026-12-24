@@ -1,0 +1,8 @@
+item(title='control' pos=0 cmd='x')
+item(title='type @sel.type' pos=1 cmd='x')
+item(title='rgb @color.rgb(10,20,30)' pos=2 cmd='x')
+item(title='rgba @color.rgba(10,20,30,128)' pos=3 cmd='x')
+item(title='join @str.join(["a","b","c"], "-")' pos=4 cmd='x')
+item(title='package full @package.exists("Microsoft.WindowsNotepad")' pos=5 cmd='x')
+item(title='package part @package.exists("WindowsNotepad")' pos=6 cmd='x')
+item(title='package none @package.exists("No.Such.Package")' pos=7 cmd='x')

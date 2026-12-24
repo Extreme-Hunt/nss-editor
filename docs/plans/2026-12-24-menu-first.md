@@ -16,7 +16,7 @@ The layout is one new flag in `Panels`. The forms keep their rows and only choos
 
 - GNU toolchain, `--offline`, no new dependencies.
 - Tests never touch the real install, the registry or the user's settings.
-- The kit stops unless `Win32_ComputerSystem.Model` is `Virtual Machine`.
+- The kit stops unless the registry says the machine is Microsoft's `Virtual Machine`.
 - Every new control has a name for screen readers and works by keyboard; the window works at 1280x800.
 - No names or private paths in files, commits or pictures.
 - Each task ends with its tests, `cargo clippy --workspace --all-targets` and `cargo fmt --all --check` clean, and a commit.
@@ -37,7 +37,7 @@ Tasks 1 and 2 need the user's VM. Tasks 3 to 6 don't depend on them and can go o
 
 **Files:** Create `tools/shell-check/{run.ps1,README.md}` and `tools/shell-check/cases/<name>/{shell.nss,case.json}`
 
-`case.json` has `target` (`file`, `folder`, `desktop`), `open` (titles of submenus to open) and `question` (one sentence).
+`case.json` has `target` (`file`, `folder`), `keys` (pressed after the menu opens, a picture after each) and `question`.
 
 - [ ] One case first, `no-pos`: `run.ps1` checks for the VM, asks for Nilesoft Shell 1.9.18 to be installed, moves Shell's
       config aside, puts the case in place, reloads Shell, right-clicks the target and saves `results\no-pos.png`.
