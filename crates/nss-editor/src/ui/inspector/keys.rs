@@ -1216,7 +1216,7 @@ const SPACE: f32 = 4.0;
 
 /// Labels and links as one text: its lines are as high as that, not as a button. What doesn't fit
 /// goes to the next line whole.
-fn text_line(ui: &mut egui::Ui, parts: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn text_line(ui: &mut egui::Ui, parts: impl FnOnce(&mut egui::Ui)) {
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 0.0;
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);

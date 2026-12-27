@@ -7,6 +7,7 @@ use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
 use nss_preview::columns::RowKey;
 
+use crate::ui::files_tab::FilesState;
 use crate::ui::inspector::{InspectorState, finish_title, section_of};
 use crate::ui::keys_tab::KeysState;
 
@@ -32,6 +33,7 @@ pub(super) enum Group {
     Rules,
     Theme,
     Settings,
+    Files,
 }
 
 impl Tab {
@@ -73,10 +75,11 @@ impl Tab {
 
     pub(super) fn group(self) -> Group {
         match self {
-            Tab::Menu | Tab::Preview | Tab::Files | Tab::Text => Group::Entry,
+            Tab::Menu | Tab::Preview | Tab::Text => Group::Entry,
             Tab::Rules => Group::Rules,
             Tab::Theme => Group::Theme,
             Tab::Settings => Group::Settings,
+            Tab::Files => Group::Files,
         }
     }
 }
@@ -93,6 +96,8 @@ pub(crate) struct TabState {
     pub new_rule: Option<NewRule>,
     /// The key that is chosen in Theme or Settings.
     pub keys: KeysState,
+    /// What is shown in Files.
+    pub files: FilesState,
     /// The inspector form's drafts and chosen modes.
     pub inspector: InspectorState,
     /// The active file when the tab was left: Undo and Save act on it again. A form makes its
@@ -123,6 +128,7 @@ impl App {
 
     /// Opens the Text tab because something in the text was asked for.
     pub fn open_text(&mut self) {
+        self.text.beside = None;
         self.switch_tab(Tab::Text);
     }
 
@@ -187,7 +193,7 @@ impl App {
     }
 
     /// Whether the open tab can show the entry at `sel`: it is of the kind of its list, or in it.
-    /// Preview and Text have the form of any entry.
+    /// Preview, Files and Text have the form of any entry.
     pub(super) fn tab_shows(&mut self, sel: &Selection) -> bool {
         let Some(ws) = &self.ws else { return true };
         let o = ws.outline();
@@ -201,7 +207,7 @@ impl App {
     }
 
     /// The tab whose list has entries like the one at `sel`; Text for the others (an import, say).
-    pub(super) fn tab_of(&mut self, sel: &Selection) -> Tab {
+    pub(crate) fn tab_of(&mut self, sel: &Selection) -> Tab {
         let doc = self.ws.as_mut().and_then(|ws| ws.doc_mut(&sel.file));
         let Some(entry) = doc.and_then(|d| entry_at(&d.parsed().root, sel.range.start())) else {
             return Tab::Text;
@@ -231,7 +237,6 @@ impl App {
     /// can't be selected.
     pub(super) fn no_entries_here(&self) -> Option<String> {
         let why = match self.tab {
-            Tab::Files => Some("Files shows no entries: select one in Menu"),
             _ if self.here.new_rule.is_some() => Some("Say first what the new rule finds"),
             _ => None,
         };

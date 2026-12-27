@@ -31,7 +31,9 @@ use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::focus_ring;
 use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::over::{self, Item, Listed, Next, Over};
-use crate::ui::preview::{Picture, glyph_font_named, paint_icon_on, recolored, usable};
+use crate::ui::preview::{
+    Picture, PictureIcon, glyph_font_named, paint_icon_on, recolored, usable,
+};
 use crate::ui::style::palette;
 
 /// The most images a picker grid rasterises in one frame.
@@ -471,6 +473,7 @@ impl IconPage {
             return;
         };
         let icon = choice.and_then(|c| self.source(app, c));
+        let icon = PictureIcon::Other(icon);
         Picture::update(&mut self.picture, app, ui.ctx(), &entry, icon);
         let picture = self.picture.as_ref();
         if let Some(picture) = picture.filter(|p| p.has_entry()) {

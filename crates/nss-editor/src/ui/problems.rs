@@ -1,14 +1,24 @@
-//! The problems list: one row per diagnostic, `file:line:col  severity
-//! message`. Clicking a row selects its range.
+//! The problems: the list under the text, and what the other tabs say of a file that has some.
 
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
-use eframe::egui;
-use nss_model::diagnostics::{Diagnostic, Severity};
+use eframe::egui::{self, Align, Layout, Link, Rect, RichText, Sense, Stroke, pos2, vec2};
+use nss_model::diagnostics::{DiagCode, Diagnostic, Severity};
+use nss_model::edit::TextEdit;
+use rowan::{TextRange, TextSize};
 
-use crate::app::{App, Selection};
+use crate::app::{App, Selection, Tab};
+use crate::document::EditKind;
 use crate::highlight::{byte_to_char, char_to_byte};
-use crate::ui::style::subheading;
+use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Rows, TALL_ROW};
+use crate::ui::top_bar::{button_width, flat};
+
+const LIST: &str = "List of problems";
+/// The list with its heading and two rows.
+pub(crate) const HEIGHT_OF_TWO: f32 = COLUMN_HEADING + 2.0 * TALL_ROW;
+/// The sign before a row.
+const MARK: f32 = 14.0;
 
 /// A diagnostic's message, with its suggestion if it has one.
 pub(crate) fn describe(d: &Diagnostic) -> String {
@@ -35,50 +45,82 @@ fn line_col(text: &str, byte: usize) -> (usize, usize) {
     (line, before[line_start..].chars().count() + 1)
 }
 
-/// The diagnostics' rows: text, severity, and the range a click selects.
-fn diagnostic_rows(app: &App) -> Vec<(String, Severity, Selection)> {
-    let Some(ws) = &app.ws else {
-        return Vec::new();
-    };
-    ws.diagnostics()
-        .iter()
-        .map(|d| {
-            let rel = d.file.strip_prefix(ws.root()).unwrap_or(&d.file);
-            // Counted in the text the diagnostics were computed on.
-            let (line, col) = ws
-                .refreshed_text(&d.file)
-                .map_or((0, 0), |text| line_col(text, d.range.start().into()));
-            let text = format!(
-                "{}:{line}:{col}  {}  {}",
-                display(rel),
-                severity_name(d.severity),
-                describe(d)
-            );
-            let sel = Selection {
-                file: d.file.clone(),
-                range: d.range,
-            };
-            (text, d.severity, sel)
-        })
-        .collect()
+/// What can be done about a problem right here.
+enum Fix {
+    /// The misspelt word, and what is meant.
+    Change(Selection, String),
+    Create(PathBuf),
 }
 
-/// One line per file or folder that can't be read (it has no text to go to).
-fn unreadable_rows(app: &App) -> Vec<String> {
-    let Some(ws) = &app.ws else {
-        return Vec::new();
-    };
-    ws.unreadable()
-        .iter()
-        .map(|(path, u)| {
-            let rel = path.strip_prefix(ws.root()).unwrap_or(path);
-            let shown = match ws.doc(path) {
-                Some(_) => " (the editor still shows the text it had before)",
-                None => "",
-            };
-            format!("{}  error  can't be read: {}{shown}", display(rel), u.error)
-        })
-        .collect()
+/// A problem in the list.
+struct Row {
+    /// All of it in one line: `file:line:col  severity  message`.
+    name: String,
+    title: String,
+    /// Where it is, and how bad.
+    about: String,
+    severity: Severity,
+    /// What a click selects; `None`: there is no text to go to.
+    sel: Option<Selection>,
+}
+
+/// With a capital first letter.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + chars.as_str()
+}
+
+fn diagnostic_row(app: &App, d: &Diagnostic) -> Row {
+    let root = app.ws.as_ref().map(|ws| ws.root()).unwrap_or(Path::new(""));
+    let rel = display(d.file.strip_prefix(root).unwrap_or(&d.file));
+    // Counted in the text the diagnostics were computed on.
+    let text = app.ws.as_ref().and_then(|ws| ws.refreshed_text(&d.file));
+    let (line, col) = text.map_or((0, 0), |text| line_col(text, d.range.start().into()));
+    let severity = severity_name(d.severity);
+    let mut about = format!("{} · {rel}:{line}:{col}", sentence(severity));
+    if let Some(s) = &d.suggestion {
+        about = format!("{about} · Did you mean “{s}”?");
+    }
+    Row {
+        name: format!("{rel}:{line}:{col}  {severity}  {}", describe(d)),
+        title: sentence(&d.message),
+        about,
+        severity: d.severity,
+        sel: Some(Selection {
+            file: d.file.clone(),
+            range: d.range,
+        }),
+    }
+}
+
+/// What has no text to go to: lines of `shell.log` (of the last check; they stay until the next)
+/// and files or folders that can't be read.
+fn other_rows(app: &App) -> Vec<Row> {
+    let lines = app.shell_log.lines.iter().map(|line| Row {
+        name: format!("Shell: {line}"),
+        title: line.clone(),
+        about: "Warning · From Shell's log".into(),
+        severity: Severity::Warning,
+        sel: None,
+    });
+    let mut rows: Vec<Row> = lines.collect();
+    let Some(ws) = &app.ws else { return rows };
+    rows.extend(ws.unreadable().iter().map(|(path, u)| {
+        let rel = display(path.strip_prefix(ws.root()).unwrap_or(path));
+        let shown = match ws.doc(path) {
+            Some(_) => " (the editor still shows the text it had before)",
+            None => "",
+        };
+        Row {
+            name: format!("{rel}  error  can't be read: {}{shown}", u.error),
+            title: format!("{rel} can't be read"),
+            about: format!("Error · {}{shown}", u.error),
+            severity: Severity::Error,
+            sel: None,
+        }
+    }));
+    rows
 }
 
 /// How many problems there are, for the Text tab's name.
@@ -88,55 +130,265 @@ pub(crate) fn count(app: &App) -> usize {
     of_files + app.shell_log.lines.len()
 }
 
-/// One row per unreadable file and per diagnostic, and one per `shell.log` line of the last check ("Shell: <line>",
-/// no file location; they stay until the next check).
-pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    if app.ws.is_none() && app.shell_log.lines.is_empty() {
-        ui.weak("Problems");
+/// How many `file` has.
+pub(crate) fn count_in(app: &App, file: &Path) -> usize {
+    app.ws.as_ref().map_or(0, |ws| {
+        ws.diagnostics().iter().filter(|d| d.file == file).count()
+            + usize::from(ws.unreadable().contains_key(file))
+    })
+}
+
+/// `2 problems`
+pub(crate) fn number(count: usize) -> String {
+    match count {
+        1 => "1 problem".into(),
+        n => format!("{n} problems"),
+    }
+}
+
+/// "2 problems in imports/tools.nss", which goes to the first in the text; nothing when there are
+/// none.
+pub(crate) fn link(app: &mut App, ui: &mut egui::Ui, file: &Path) {
+    let count = count_in(app, file);
+    let Some(ws) = app.ws.as_ref().filter(|_| count > 0) else {
+        return;
+    };
+    let rel = display(file.strip_prefix(ws.root()).unwrap_or(file));
+    let mut of_file = ws.diagnostics().iter().filter(|d| d.file == file);
+    let first = of_file.next().map(|d| d.range);
+    let color = ui.visuals().warn_fg_color;
+    let text = RichText::new(format!("{} in {rel}", number(count)));
+    let link = ui.add_enabled(first.is_some(), Link::new(text.color(color).underline()));
+    if let Some(range) = first.filter(|_| link.clicked()) {
+        app.open_text();
+        let file = file.to_path_buf();
+        app.click_row(Selection { file, range }, false);
+    }
+}
+
+/// The files with syntax errors that the open tab shows something of, above what it shows: that is
+/// how they last were, or not all there. Files says it at each file, and Text has the list.
+pub(crate) fn notice(app: &mut App, ui: &mut egui::Ui) {
+    let Some(ws) = app.ws.as_ref() else { return };
+    let section = app.tab().section();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut errors = ws.diagnostics().iter();
+    while let Some(d) = errors.find(|d| d.code == DiagCode::Parse) {
+        let of_tab = |section| {
+            ws.doc(&d.file)
+                .is_some_and(|doc| doc.text().contains(section))
+        };
+        if !files.contains(&d.file) && ws.is_reachable(&d.file) && section.is_none_or(of_tab) {
+            files.push(d.file.clone());
+        }
+    }
+    if files.is_empty() || matches!(app.tab(), Tab::Files | Tab::Text) {
         return;
     }
-    let unreadable = unreadable_rows(app);
-    let rows = diagnostic_rows(app);
-    let mut clicked = None;
+    egui::Panel::top("problems_notice").show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for file in &files {
+                link(app, ui, file);
+            }
+        });
+    });
+}
+
+/// The word of `text` to change into `right`, and what to: `wrong` is what the message calls it, a
+/// key with its groups or a name.
+fn misspelt(text: &str, wrong: &str, right: &str) -> Option<(Range<usize>, String)> {
+    let is_part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    // A suggestion is for one piece of a key.
+    let is_like = |piece: &&str| nss_model::schema::suggest(piece, [right]).is_some();
+    let piece = wrong.split('.').find(is_like)?.to_lowercase();
+    let lower = text.to_lowercase();
+    // Lengths can differ where a letter has no lower case of its own size.
+    let lower = if lower.len() == text.len() {
+        lower
+    } else {
+        text.into()
+    };
+    let mut found = lower.match_indices(&piece).map(|(i, m)| i..i + m.len());
+    let word = found
+        .find(|r| !lower[..r.start].ends_with(is_part) && !lower[r.end..].starts_with(is_part))?;
+    Some((word, right.to_string()))
+}
+
+fn fix_for(app: &App, d: &Diagnostic) -> Option<Fix> {
+    let ws = app.ws.as_ref()?;
+    match d.code {
+        DiagCode::UnknownProperty | DiagCode::UnknownKey | DiagCode::BadTypeList => {
+            let wrong = d.message.split('\'').nth(1)?;
+            let text = ws.refreshed_text(&d.file)?;
+            let of = text.get(usize::from(d.range.start())..usize::from(d.range.end()))?;
+            let (word, right) = misspelt(of, wrong, d.suggestion.as_deref()?)?;
+            let at = |i: usize| Some(d.range.start() + TextSize::new(u32::try_from(i).ok()?));
+            let range = TextRange::new(at(word.start)?, at(word.end)?);
+            let file = d.file.clone();
+            Some(Fix::Change(Selection { file, range }, right))
+        }
+        DiagCode::MissingImport => {
+            let others = ws.import_places().others().iter();
+            let mut here = others.filter(|(at, _)| at.file == d.file && at.line.range == d.range);
+            let target = here.find_map(|(at, _)| at.line.target(&at.file))?;
+            let is_nss = target
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("nss"));
+            (is_nss && target.starts_with(ws.root())).then_some(Fix::Create(target))
+        }
+        _ => None,
+    }
+}
+
+fn apply(app: &mut App, fix: Fix) {
+    match fix {
+        Fix::Change(sel, right) => {
+            if !app.click_row(sel.clone(), false) {
+                return;
+            }
+            let edit = TextEdit {
+                range: sel.range,
+                insert: right,
+            };
+            if let Err(e) = app.edit_file(&sel.file, EditKind::Other, |_| vec![edit]) {
+                app.status_error = Some(format!("Could not change it: {e}"));
+            }
+        }
+        Fix::Create(path) => {
+            app.create_file(&path);
+        }
+    }
+}
+
+/// The list of all problems: a row goes to its place in the text, and what can be put right here
+/// has a button for that.
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.ws.is_none() && app.shell_log.lines.is_empty() {
+        return;
+    }
+    let others = other_rows(app);
+    let of_files = app.ws.as_ref().map_or(0, |ws| ws.diagnostics().len());
+    let count = others.len() + of_files;
+    let mut fix = None;
+    let mut go_to = None;
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Problems"),
         |ui| {
-            ui.label(subheading(format!("Problems ({})", count(app))));
-            let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-            egui::ScrollArea::vertical()
-                .id_salt("problems")
-                .min_scrolled_height(2.0 * row)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for line in &app.shell_log.lines {
-                        ui.colored_label(ui.visuals().warn_fg_color, format!("Shell: {line}"));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            over::column_heading(ui, &format!("Problems ({count})"));
+            format_button(app, ui);
+            let least = count.min(2) as f32 * TALL_ROW;
+            let (width, height) = (ui.available_width(), ui.available_height().max(least));
+            let (_, place) = ui.allocate_space(vec2(width, height));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
+            if count == 0 {
+                return;
+            }
+            let row_of = |app: &App, i: usize| match i.checked_sub(others.len()) {
+                None => None,
+                Some(i) => app.ws.as_ref()?.diagnostics().get(i).cloned(),
+            };
+            let selected = app.here.selection.as_ref();
+            let chosen = app.ws.as_ref().zip(selected).and_then(|(ws, sel)| {
+                let mut all = ws.diagnostics().iter();
+                all.position(|d| d.range == sel.range && d.file == sel.file)
+            });
+            let chosen = chosen.map(|i| i + others.len());
+            let rows = Rows {
+                name: LIST,
+                count,
+                tall: count,
+                stop: chosen.unwrap_or(0),
+                reveal: None,
+            };
+            let did = over::rows(&mut ui, &rows, |ui, mut place| {
+                let d = row_of(app, place.index);
+                let of_file;
+                let (row, can) = match &d {
+                    Some(d) => {
+                        of_file = diagnostic_row(app, d);
+                        (&of_file, fix_for(app, d))
                     }
-                    for text in &unreadable {
-                        ui.colored_label(ui.visuals().error_fg_color, text);
-                    }
-                    for (text, severity, sel) in rows {
-                        let color = match severity {
-                            Severity::Error => ui.visuals().error_fg_color,
-                            Severity::Warning => ui.visuals().warn_fg_color,
-                            Severity::Info => ui.visuals().text_color(),
-                        };
-                        let selected = app.here.selection.as_ref() == Some(&sel);
-                        let mut label = egui::RichText::new(text);
-                        // The selection's own text colour on its fill; the row names the
-                        // severity in words.
-                        if !selected {
-                            label = label.color(color);
-                        }
-                        if ui.selectable_label(selected, label).clicked() {
-                            clicked = Some(sel);
-                        }
-                    }
+                    None => (&others[place.index], None),
+                };
+                let button = can.map(|fix| {
+                    let text = match &fix {
+                        Fix::Change(_, right) => format!("Change to “{right}”"),
+                        Fix::Create(_) => "Create the file".to_string(),
+                    };
+                    let width = button_width(ui, text.as_str());
+                    let at = place.rect.right() - INSET - width;
+                    let y = place.rect.center().y;
+                    let size = vec2(width, ui.spacing().interact_size.y);
+                    let at = Rect::from_center_size(pos2(at + width / 2.0, y), size);
+                    place.rect.max.x = at.left();
+                    (fix, text, at)
                 });
+                let item = Item {
+                    title: &row.title,
+                    name: row.name.clone(),
+                    description: row.about.clone(),
+                    about: Some(&row.about),
+                    picture: MARK,
+                    ..Item::default()
+                };
+                let (index, rect) = (place.index, place.rect);
+                let r = over::row(ui, &place, &item, chosen == Some(index), Sense::CLICK);
+                mark(ui, rect, row.severity);
+                if let Some((what, text, at)) = button
+                    && ui.put(at, egui::Button::new(text)).clicked()
+                {
+                    fix = Some(what);
+                }
+                r
+            });
+            app.text.in_lists |= did.focused;
+            go_to = did
+                .chosen
+                .and_then(|i| diagnostic_row(app, &row_of(app, i)?).sel);
         },
     );
-    if let Some(sel) = clicked {
-        // Its range is from the last refresh, like an outline row's.
+    if let Some(fix) = fix {
+        apply(app, fix);
+    } else if let Some(sel) = go_to {
+        // Its range is from the last refresh, like a list row's.
         app.click_row(sel, false);
+    }
+}
+
+/// "Format" for the open file, at the end of the heading that was just drawn.
+fn format_button(app: &mut App, ui: &mut egui::Ui) {
+    if app.active().is_none() {
+        return;
+    }
+    let heading = ui.min_rect().shrink2(vec2(INSET, 0.0));
+    let right = Layout::right_to_left(Align::Center);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(heading).layout(right));
+    let button = ui.add(flat("Format")).on_hover_text("Format document");
+    if button.clicked() {
+        app.format_document();
+    }
+}
+
+/// A sign before a row: a cross, or an exclamation mark in a ring.
+fn mark(ui: &egui::Ui, row: Rect, severity: Severity) {
+    let look = ui.visuals();
+    let color = match severity {
+        Severity::Error => look.error_fg_color,
+        Severity::Warning => look.warn_fg_color,
+        Severity::Info => look.text_color(),
+    };
+    let middle = pos2(row.left() + INSET + MARGIN + MARK / 2.0, row.center().y);
+    let stroke = Stroke::new(1.5, color);
+    let p = ui.painter();
+    p.circle_stroke(middle, 6.5, stroke);
+    if severity == Severity::Error {
+        let d = 2.5;
+        p.line_segment([middle - vec2(d, d), middle + vec2(d, d)], stroke);
+        p.line_segment([middle - vec2(d, -d), middle + vec2(d, -d)], stroke);
+    } else {
+        p.line_segment([middle - vec2(0.0, 3.0), middle + vec2(0.0, 0.5)], stroke);
+        p.circle_filled(middle + vec2(0.0, 3.0), 1.0, color);
     }
 }
 
@@ -146,7 +398,25 @@ fn display(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::line_col;
+    use super::{line_col, misspelt};
+
+    #[test]
+    fn only_the_misspelt_word_is_changed() {
+        let change = |text: &str, wrong, right| {
+            let (at, to) = misspelt(text, wrong, right)?;
+            Some(format!("{}{to}{}", &text[..at.start], &text[at.end..]))
+        };
+        for (text, wrong, right, now) in [
+            ("titel='titel'", "titel", "title", "title='titel'"),
+            ("Titel = 'x'", "titel", "title", "title = 'x'"),
+            ("~drivve|file", "drivve", "drive", "~drive|file"),
+            ("border.sise = 3", "border.sise", "size", "border.size = 3"),
+            ("sise = 3", "border.sise", "size", "size = 3"),
+        ] {
+            assert_eq!(change(text, wrong, right).as_deref(), Some(now), "{text}");
+        }
+        assert_eq!(change("x = titel1", "titel", "title"), None);
+    }
 
     #[test]
     fn line_col_counts_chars_and_clamps() {

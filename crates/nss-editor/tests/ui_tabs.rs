@@ -90,7 +90,7 @@ fn each_tab_has_its_parts() {
         (Tab::Menu, "Columns", true),
         (Tab::Preview, "Menu preview", true),
         (Tab::Rules, "Behind the menu", true),
-        (Tab::Files, "Project files", false),
+        (Tab::Files, "Project", false),
         (Tab::Text, "Project files", true),
     ] {
         let (_td, h) = start(tab);
@@ -204,9 +204,9 @@ fn asking_for_text_opens_the_text_tab() {
     type Ask = fn(&mut H);
     let asks: [(&str, Tab, Ask); 7] = [
         ("a file", Tab::Files, |h| {
-            h.get_by_label("Project files")
-                .get_by_label("shell.nss")
-                .click();
+            show_file(h, "shell.nss");
+            assert_eq!(h.state().tab(), Tab::Files, "only the button opens it");
+            h.get_by_label("Open as text").click();
         }),
         ("Ctrl+F", Tab::Menu, |h| {
             h.key_press_modifiers(Modifiers::COMMAND, Key::F);
@@ -218,10 +218,12 @@ fn asking_for_text_opens_the_text_tab() {
                 Tab::Rules,
                 "only the result opens the text"
             );
-            h.get_by_role_and_label(Role::TextInput, "Find in project")
+            h.get_by_role_and_label(Role::TextInput, "Find in the whole project")
                 .type_text("two");
             h.run();
-            h.get_by_label_contains("title='two'").click();
+            for _ in 0..2 {
+                press(h, Modifiers::NONE, Key::Enter);
+            }
         }),
         ("a source link", Tab::Theme, |h| {
             show_key(h, "name");
@@ -582,7 +584,7 @@ fn what_moved_into_more_works_there() {
     // Now it is in the bar.
     h.get_by_role_and_label(Role::Tab, "Text, 1 problem");
     open_more(&mut h, &["Find"]);
-    h.get_by_role_and_label(Role::TextInput, "Find in project");
+    h.get_by_role_and_label(Role::TextInput, "Find in the whole project");
 }
 
 #[test]

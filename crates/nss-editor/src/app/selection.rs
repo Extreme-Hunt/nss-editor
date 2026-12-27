@@ -120,21 +120,28 @@ impl App {
     /// becomes the selection. Waits out a pending refresh, so the parse
     /// matches the text the cursor is in.
     pub(super) fn sync_selection(&mut self) {
-        let Some(ws) = self.ws.as_mut() else { return };
+        let Some(ws) = &self.ws else { return };
         if self.cursor == self.synced_cursor || ws.refresh_pending() {
             return;
         }
         let Some((file, byte)) = self.cursor.clone() else {
             return;
         };
-        let Some(root) = ws.parsed(&file) else { return };
+        self.select_at_caret(&file, byte);
+        self.synced_cursor = Some((file, byte));
+    }
+
+    /// The entry at `byte` of `file` as of the last refresh is the selection, or nothing is.
+    pub(crate) fn select_at_caret(&mut self, file: &Path, byte: usize) {
+        let Some(root) = self.ws.as_mut().and_then(|ws| ws.parsed(file)) else {
+            return;
+        };
         let offset = TextSize::new(u32::try_from(byte).unwrap_or(u32::MAX));
         self.here.selection = entry_at(&root, offset).map(|e| Selection {
-            file: file.clone(),
+            file: file.to_path_buf(),
             range: e.syntax().text_range(),
         });
         self.here.windows = None;
-        self.synced_cursor = Some((file, byte));
     }
 
     /// The entry the selection starts at, in the live parse (not the refresh's).

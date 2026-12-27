@@ -1,5 +1,6 @@
-//! Find: the bar above the code editor (Ctrl+F), the marks behind its matches, and the project
-//! search in the bottom panel (Ctrl+Shift+F).
+//! Find: the bar above the code editor (Ctrl+F), the marks behind its matches, and the page that
+//! searches the project (Ctrl+Shift+F). That page only shows: the entry beside a match is changed
+//! where "Open in Text" or "Show in Menu" leads.
 //!
 //! Matches are computed when the text, the query or the case option changes, not every frame.
 //! The current match is the one the editor's caret is at the start of, so it follows edits,
@@ -13,17 +14,29 @@ use eframe::egui::accesskit::Live;
 use eframe::egui::epaint::RectShape;
 use eframe::egui::text::{CCursorRange, CharIndex, LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Button, Event, EventFilter, Galley, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect,
-    Response, Shape, Stroke, StrokeKind, TextStyle, pos2,
+    self, Button, Event, Galley, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Response,
+    RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, UiBuilder, Vec2, pos2, vec2,
 };
+use nss_model::Entry;
+use nss_model::ast::PropValue;
+use nss_model::form::fields_for;
+use nss_model::literal::{LiteralValue, literal_value};
+use nss_model::locate::entry_at;
+use nss_model::outline::{as_label, entry_label};
+use nss_preview::shown_title;
+use rowan::TextSize;
 
-use crate::app::{App, Tab};
+use crate::app::{App, Selection, Tab};
 use crate::highlight::{HighlightTheme, char_to_byte};
 use crate::search::{Match, find_all};
 use crate::ui::editor;
-use crate::ui::focus_ring;
 use crate::ui::gutter::Behind;
-use crate::ui::style::subheading;
+use crate::ui::inspector;
+use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over, Rows, row_id};
+use crate::ui::preview::Picture;
+use crate::ui::shown_name;
+use crate::ui::style::{palette, subheading};
+use crate::ui::text_tab::small_menu;
 
 const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const FIND_IN_PROJECT: KeyboardShortcut =
@@ -34,6 +47,11 @@ const MAX_RESULTS: usize = 500;
 /// How much of a line a result shows: chars before the match, and in all.
 const LEAD: usize = 60;
 const SHOWN: usize = 240;
+/// The page, its field and its lists.
+pub(crate) const PAGE: &str = "Find";
+const FIELD: &str = "Find in the whole project";
+const FILES: &str = "Files with matches";
+const MATCHES: &str = "Matches";
 /// Room for "No matches", so the field keeps its width while the count changes.
 const COUNT_WIDTH: f32 = 76.0;
 
@@ -69,25 +87,75 @@ impl FindBar {
     }
 }
 
-/// The project search in the bottom panel.
+/// The search of the project. It stays when its page is closed, for the next time.
 #[derive(Default)]
 pub(crate) struct ProjectSearch {
-    pub open: bool,
     query: Query,
     /// Hash of what `files` are for: the documents' versions, query and case option.
     key: Option<u64>,
     files: Vec<FileHits>,
-    /// The result with the focus when last drawn.
-    row: Option<usize>,
     /// There are more than `MAX_RESULTS`.
     capped: bool,
+    /// The file whose matches are listed; `None`: all of them.
+    file: Option<PathBuf>,
+    /// The chosen match, by its place in the list.
+    chosen: usize,
+    /// The entry the chosen match is in, and what that was worked out for.
+    found: Option<(FoundFor, Option<Found>)>,
+    picture: Option<Picture>,
+    /// The column that shows in a narrow window.
+    step: Step,
+    /// The column whose chosen row gets the focus once it is drawn.
+    focus: Option<Step>,
+    /// Scroll to the chosen match.
+    reveal: bool,
 }
 
 impl ProjectSearch {
-    /// Whether a result has the focus.
-    pub fn in_results(&self) -> bool {
-        self.open && self.row.is_some()
+    /// Another project was opened: what was found is not of it.
+    pub fn forget(&mut self) {
+        let query = std::mem::take(&mut self.query);
+        *self = ProjectSearch {
+            query,
+            ..Default::default()
+        };
     }
+
+    /// The matches that are listed, each with its file.
+    fn listed(&self) -> impl Iterator<Item = (&FileHits, &Hit)> {
+        let of_file = |f: &&FileHits| self.file.as_ref().is_none_or(|file| *file == f.path);
+        let files = self.files.iter().filter(of_file);
+        files.flat_map(|f| f.hits.iter().map(move |hit| (f, hit)))
+    }
+}
+
+/// The search, the preview's build, and the file and place of a match.
+type FoundFor = (u64, u64, PathBuf, usize);
+
+/// The columns of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Step {
+    #[default]
+    Files,
+    Matches,
+    Entry,
+}
+
+const STEPS: [Step; 3] = [Step::Files, Step::Matches, Step::Entry];
+
+/// The entry a match is in, as the page shows it.
+struct Found {
+    sel: Selection,
+    entry: Entry,
+    name: String,
+    /// The menus around it.
+    path: Option<String>,
+    /// Its properties, by their names in the form.
+    fields: Vec<(String, String)>,
+    /// The text of one that has no properties.
+    written: Option<String>,
+    /// The tab with a list that has it; `None`: only the text.
+    tab: Option<Tab>,
 }
 
 struct FileHits {
@@ -114,9 +182,9 @@ fn search_field() -> Id {
     Id::unique("find_in_project")
 }
 
-/// Whether the focus is in a find field: its text has its own undo.
+/// Whether the focus is in the bar's field: its text has its own undo.
 pub(crate) fn field_focused(ctx: &egui::Context) -> bool {
-    ctx.memory(|m| m.has_focus(bar_field()) || m.has_focus(search_field()))
+    ctx.memory(|m| m.has_focus(bar_field()))
 }
 
 impl App {
@@ -150,9 +218,6 @@ impl App {
         if egui::Popup::is_any_open(ctx) || self.complete.is_open(ctx) {
             return;
         }
-        if self.search.open && self.search.query.focused && ctx.input_mut(escape) {
-            self.close_search(ctx);
-        }
         // From the editor too: `cursor` is set while it has the focus.
         let in_editor = self.cursor.is_some();
         if self.find.open && (self.find.query.focused || in_editor) && ctx.input_mut(escape) {
@@ -178,21 +243,32 @@ impl App {
         }
     }
 
-    /// Opens the project search (or goes back to it), with the text selected in the editor.
+    /// Opens the page that searches the project (or goes back to its field), with the text selected
+    /// in the editor.
     pub(crate) fn open_project_search(&mut self, ctx: &egui::Context) {
         if self.ws.is_none() {
             return;
         }
-        // It opens over the tab.
-        self.drop_over();
-        self.search.open = true;
         self.search.query.take_focus = true;
-        if ctx.memory(|m| m.has_focus(search_field())) {
+        self.search.step = Step::Files;
+        if matches!(self.over, Some(Over::Find)) {
             return;
         }
+        self.drop_over();
+        // From the text it was opened with a key or a button that takes the focus.
+        let editor = self.active.as_deref().map(editor::id);
+        let opener = editor.filter(|_| self.tab() == Tab::Text);
+        let opener = opener.or_else(|| ctx.memory(|m| m.focused()));
         if let Some((text, _)) = self.selected_text() {
             self.search.query.text = text;
         }
+        self.open_over(Over::Find, opener);
+        ctx.request_repaint();
+    }
+
+    /// Whether the page that searches the project is open.
+    pub(crate) fn is_finding(&self) -> bool {
+        matches!(self.over, Some(Over::Find))
     }
 
     /// The text selected in the active editor, when it is within one line, and where it starts.
@@ -231,12 +307,6 @@ impl App {
             Some(i) => self.go_to_match(i, true),
             None => self.focus_editor(ctx),
         }
-    }
-
-    fn close_search(&mut self, ctx: &egui::Context) {
-        self.search.open = false;
-        self.search.query.focused = false;
-        self.focus_editor(ctx);
     }
 
     fn focus_editor(&self, ctx: &egui::Context) {
@@ -630,27 +700,37 @@ fn refresh_results(app: &mut App) {
             break;
         }
     }
-    app.search.files = files;
-    app.search.capped = capped;
-    app.search.key = key;
+    let search = &mut app.search;
+    search.files = files;
+    search.capped = capped;
+    search.key = key;
+    let still = |file: &mut PathBuf| !search.files.iter().any(|f| f.path == *file);
+    search.file.take_if(still);
+    search.chosen = 0;
+    search.reveal = true;
 }
 
 /// What the search found, in words.
 fn summary(search: &ProjectSearch) -> String {
+    let s = |n: usize| if n == 1 { "" } else { "es" };
     if search.query.text.is_empty() {
-        return String::new();
+        return "Matches".into();
+    }
+    if let Some(of) = search
+        .files
+        .iter()
+        .find(|f| Some(&f.path) == search.file.as_ref())
+    {
+        let n = of.hits.len();
+        return format!("{n} match{} in {}", s(n), of.name);
     }
     if search.capped {
         return format!("First {MAX_RESULTS} matches");
     }
-    let (hits, files) = (
-        search.files.iter().map(|f| f.hits.len()).sum::<usize>(),
-        search.files.len(),
-    );
-    let s = |n: usize| if n == 1 { "" } else { "s" };
-    match hits {
-        0 => "No matches".to_string(),
-        n => format!("{n} in {files} file{}", s(files)),
+    match (search.listed().count(), search.files.len()) {
+        (0, _) => "No matches".to_string(),
+        (n, 1) => format!("{n} match{} in 1 file", s(n)),
+        (n, files) => format!("{n} matches in {files} files"),
     }
 }
 
@@ -662,118 +742,348 @@ fn hit_job(ui: &egui::Ui, hit: &Hit, digits: usize, theme: &HighlightTheme) -> L
         color,
         ..Default::default()
     };
-    let plain = format(ui.visuals().text_color());
+    let look = palette(ui.visuals());
+    let plain = format(look.text);
     let marked = TextFormat {
         background: theme.find_match,
         underline: Stroke::new(1.0, theme.find_current),
         ..format(ui.visuals().strong_text_color())
     };
-    let number = format(ui.visuals().weak_text_color());
     let mut job = LayoutJob::default();
-    job.append(&format!("{:>digits$}  ", hit.line), 0.0, number);
+    job.append(&format!("{:>digits$}  ", hit.line), 0.0, format(look.muted));
     job.append(&hit.text[..hit.mark.start], 0.0, plain.clone());
     job.append(&hit.text[hit.mark.clone()], 0.0, marked);
     job.append(&hit.text[hit.mark.end..], 0.0, plain);
     job
 }
 
-/// The result Enter or Down in the field, or Up and Down in the results, go to. Up from the
-/// first is back in the field.
-fn move_to(app: &mut App, ui: &egui::Ui) -> Option<usize> {
-    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-    if ui.memory(|m| m.has_focus(search_field())) {
-        return (pressed(Key::Enter) | pressed(Key::ArrowDown)).then_some(0);
-    }
-    let row = app.search.row?;
-    if pressed(Key::ArrowDown) {
-        let last = app.search.files.iter().map(|f| f.hits.len()).sum::<usize>();
-        return Some((row + 1).min(last.saturating_sub(1)));
-    }
-    if pressed(Key::ArrowUp) {
-        app.search.query.take_focus = row == 0;
-        return row.checked_sub(1);
-    }
-    None
+/// One step back: in a narrow window to the column before, else out of the page.
+pub(crate) fn back(app: &mut App, narrow: bool) -> Next {
+    let to = match app.search.step {
+        Step::Entry if narrow => Step::Matches,
+        Step::Matches if narrow => Step::Files,
+        _ => return Next::Leave,
+    };
+    app.search.step = to;
+    app.search.focus = Some(to);
+    app.search.reveal = true;
+    Next::Stay(Over::Find)
 }
 
-/// The project search: the query and its results, by file. Enter in the field goes to the first.
-pub(crate) fn search_panel(app: &mut App, ui: &mut egui::Ui) {
-    let builder = egui::UiBuilder::new().accessibility_label("Find in project");
-    ui.scope_builder(builder, |ui| {
-        let target = move_to(app, ui);
-        let mut close = false;
-        ui.horizontal(|ui| {
-            ui.label(subheading("Find in project"));
-            let count = summary(&app.search);
-            let after = row_width(ui, &["Aa", "×"])
-                + row_width(ui, &[&count]).max(COUNT_WIDTH)
-                + 2.0 * ui.spacing().item_spacing.x;
-            let query = &mut app.search.query;
-            let changed = query_field(ui, query, search_field(), "Find in project", after);
-            count_label(ui, &count);
-            if changed | case_button(ui, query) {
-                // The count beside the field is of the query before.
-                ui.ctx().request_repaint();
+/// What a frame of the page asks for.
+enum Go {
+    Text,
+    /// To the entry, in this tab.
+    Show(Tab),
+}
+
+/// The page: the search and the files, the matches, and the entry of the chosen one. Enter in the
+/// field goes to the first match, and on a match opens it in the text.
+pub(crate) fn page(app: &mut App, ui: &mut egui::Ui) -> Next {
+    if ui.input_mut(|i| i.consume_shortcut(&FIND_IN_PROJECT)) {
+        app.search.query.take_focus = true;
+        app.search.step = Step::Files;
+    }
+    keys_between(app, ui);
+    refresh_results(app);
+    let width = ui.available_width();
+    let share = |share: f32, least: f32, most: f32| (width * share).clamp(least, most);
+    let widths = [share(0.28, 230.0, 360.0), share(0.383, 340.0, 560.0)];
+    let mut go = None;
+    let step = app.search.step as usize;
+    over::columns(ui, &widths, step, |ui, i| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        match STEPS[i] {
+            Step::Files => query_and_files(app, ui),
+            Step::Matches => {
+                if matches(app, ui) {
+                    go = Some(Go::Text);
+                }
             }
-            close = sign(ui, query, Button::new("×"), "Close search", "Close (Esc)").clicked();
-        });
-        refresh_results(app);
-        let theme = HighlightTheme::of(ui.visuals());
-        let mut open = None;
-        let mut focused = None;
-        egui::ScrollArea::vertical()
-            .id_salt("find_results")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                let mut n = 0;
-                for file in &app.search.files {
-                    ui.horizontal(|ui| {
-                        ui.label(subheading(&file.name));
-                        ui.weak(format!("({})", file.hits.len()));
-                    });
-                    let last = file.hits.last().map_or(1, |h| h.line);
-                    let digits = last.ilog10() as usize + 1;
-                    for hit in &file.hits {
-                        let job = hit_job(ui, hit, digits, &theme);
-                        let row = ui.add(Button::selectable(false, job).truncate());
-                        let name = format!("{}: {}", hit.line, hit.text);
-                        ui.ctx()
-                            .accesskit_node_builder(row.id, |n| n.set_label(name));
-                        if target == Some(n) {
-                            row.request_focus();
-                        }
-                        focus_ring(ui, &row);
-                        if row.has_focus() {
-                            focused = Some(n);
-                            // Up and Down are `move_to`'s.
-                            let filter = EventFilter {
-                                vertical_arrows: true,
-                                ..Default::default()
-                            };
-                            ui.memory_mut(|m| m.set_focus_lock_filter(row.id, filter));
-                        }
-                        n += 1;
-                        if row.clicked() {
-                            open = Some((file.path.clone(), hit.bytes.clone()));
-                        }
-                    }
+            Step::Entry => {
+                if let Some(asked) = entry(app, ui) {
+                    go = Some(asked);
                 }
-                if app.search.capped {
-                    ui.weak(format!(
-                        "Only the first {MAX_RESULTS} matches are listed. A longer text finds fewer."
-                    ));
-                }
-            });
-        app.search.query.focused |= focused.is_some();
-        app.search.row = focused;
-        if let Some((path, bytes)) = open {
+            }
+        }
+    });
+    let chosen = app.search.listed().nth(app.search.chosen);
+    let Some((path, bytes)) = chosen.map(|(f, hit)| (f.path.clone(), hit.bytes.clone())) else {
+        return Next::Stay(Over::Find);
+    };
+    match go {
+        None => return Next::Stay(Over::Find),
+        Some(Go::Text) => {
             swallow_press(ui);
             app.open_text();
             app.open_file(&path);
             app.select_bytes(path, bytes, true);
-        } else if close {
-            swallow_press(ui);
-            app.close_search(ui.ctx());
+        }
+        Some(Go::Show(tab)) => {
+            if let Some(sel) = found(app).map(|f| f.sel.clone()) {
+                app.set_tab(tab);
+                app.click_row(sel, false);
+            }
+        }
+    }
+    Next::Done
+}
+
+/// Enter or Down in the field go to the matches, and Up from the first match is back in the field.
+fn keys_between(app: &mut App, ui: &egui::Ui) {
+    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+    let search = &mut app.search;
+    if ui.memory(|m| m.has_focus(search_field())) {
+        if (pressed(Key::Enter) | pressed(Key::ArrowDown)) && search.listed().next().is_some() {
+            search.chosen = 0;
+            (search.step, search.focus) = (Step::Matches, Some(Step::Matches));
+        }
+    } else if ui.memory(|m| m.has_focus(row_id(MATCHES, 0))) && pressed(Key::ArrowUp) {
+        search.query.take_focus = true;
+        search.step = Step::Files;
+    }
+}
+
+fn query_and_files(app: &mut App, ui: &mut egui::Ui) {
+    let place = egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 12));
+    place.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        over::field_label(ui, FIELD);
+        let query = &mut app.search.query;
+        let changed = query_field(ui, query, search_field(), FIELD, 0.0);
+        if changed | ui.checkbox(&mut query.match_case, "Match case").changed() {
+            // The matches are of the query before.
+            ui.ctx().request_repaint();
         }
     });
+    let search = &mut app.search;
+    if search.files.is_empty() {
+        return;
+    }
+    // One file goes without saying that it is all.
+    let all = usize::from(search.files.len() > 1);
+    let total: usize = search.files.iter().map(|f| f.hits.len()).sum();
+    let counted = |title, hits: usize| Item {
+        title,
+        name: String::from(title),
+        description: match hits {
+            1 => "1 match".into(),
+            n => format!("{n} matches"),
+        },
+        aside: Some(hits.to_string()),
+        ..Item::default()
+    };
+    let mut items = Vec::new();
+    if all == 1 {
+        items.push(counted("All files", total));
+    }
+    items.extend(search.files.iter().map(|f| counted(&f.name, f.hits.len())));
+    let chosen = search
+        .files
+        .iter()
+        .position(|f| Some(&f.path) == search.file.as_ref());
+    let chosen = chosen.map_or(0, |i| i + all);
+    let focus = search.focus.take_if(|f| *f == Step::Files).is_some();
+    let did = over::list(ui, FILES, &items, Some(chosen), focus);
+    if let Some(i) = did.chosen {
+        let file = i.checked_sub(all).map(|i| search.files[i].path.clone());
+        search.file = file;
+        (search.chosen, search.reveal) = (0, true);
+        ui.ctx().request_repaint();
+    }
+    if did.click || did.enter {
+        search.step = Step::Matches;
+        search.focus = did.enter.then_some(Step::Matches);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The matches; whether the chosen one is to be opened.
+fn matches(app: &mut App, ui: &mut egui::Ui) -> bool {
+    over::column_heading(ui, "");
+    let heading = ui.min_rect().shrink2(vec2(INSET + MARGIN, 0.0));
+    let middle = UiBuilder::new()
+        .max_rect(heading)
+        .layout(egui::Layout::left_to_right(egui::Align::Center));
+    let count = ui
+        .new_child(middle)
+        .add(egui::Label::new(subheading(summary(&app.search))).truncate());
+    ui.ctx()
+        .accesskit_node_builder(count.id, |n| n.set_live(Live::Polite));
+    let muted = palette(ui.visuals()).muted;
+    let say = |ui: &mut egui::Ui, text: &str| {
+        let place = egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 4));
+        place.show(ui, |ui| ui.label(RichText::new(text).color(muted)));
+    };
+    if app.search.capped {
+        let text =
+            format!("Only the first {MAX_RESULTS} matches are listed. A longer text finds fewer.");
+        say(ui, &text);
+    }
+    let listed: Vec<(&FileHits, &Hit)> = app.search.listed().collect();
+    if listed.is_empty() {
+        say(
+            ui,
+            match app.search.query.text.is_empty() {
+                true => {
+                    "Type what to look for. All files of the project are searched, also those that Shell doesn't read."
+                }
+                false => "No file of the project has this text.",
+            },
+        );
+        return false;
+    }
+    let chosen = app.search.chosen.min(listed.len() - 1);
+    // Of more than one file each says which.
+    let named = app.search.file.is_none() && app.search.files.len() > 1;
+    let last = listed.iter().map(|(_, hit)| hit.line).max().unwrap_or(1);
+    let digits = last.ilog10() as usize + 1;
+    let theme = HighlightTheme::of(ui.visuals());
+    let rows = Rows {
+        name: MATCHES,
+        count: listed.len(),
+        tall: if named { listed.len() } else { 0 },
+        stop: chosen,
+        reveal: app.search.reveal.then_some(chosen),
+    };
+    if app.search.focus == Some(Step::Matches) {
+        ui.memory_mut(|m| m.request_focus(row_id(MATCHES, chosen)));
+    }
+    let did = over::rows(ui, &rows, |ui, place| {
+        let (file, hit) = listed[place.index];
+        let item = Item {
+            title: &hit.text,
+            name: format!("{}: {}", hit.line, hit.text),
+            description: file.name.clone(),
+            about: named.then_some(file.name.as_str()),
+            job: Some(hit_job(ui, hit, digits, &theme)),
+            ..Item::default()
+        };
+        over::row(ui, &place, &item, chosen == place.index, Sense::CLICK)
+    });
+    app.search.focus.take_if(|f| *f == Step::Matches);
+    app.search.reveal = false;
+    app.search.chosen = did.chosen.unwrap_or(chosen);
+    if did.click {
+        app.search.step = Step::Entry;
+    }
+    if did.click || did.chosen.is_some() {
+        ui.ctx().request_repaint();
+    }
+    did.enter
+}
+
+/// The entry of the chosen match, worked out when that, a text or the preview changed.
+fn found(app: &mut App) -> Option<&Found> {
+    let (file, hit) = app.search.listed().nth(app.search.chosen)?;
+    let at = (file.path.clone(), hit.bytes.start);
+    let key = (app.search.key?, app.preview.rebuild_count(), at.0, at.1);
+    if app.search.found.as_ref().is_none_or(|(of, _)| *of != key) {
+        let found = find_entry(app, &key.2, key.3);
+        app.search.found = Some((key, found));
+    }
+    app.search.found.as_ref()?.1.as_ref()
+}
+
+fn find_entry(app: &mut App, file: &Path, byte: usize) -> Option<Found> {
+    let root = app.ws.as_mut()?.doc_mut(file)?.parsed().root.clone();
+    let entry = entry_at(&root, TextSize::new(u32::try_from(byte).ok()?))?;
+    let sel = Selection {
+        file: file.to_path_buf(),
+        range: entry.syntax().text_range(),
+    };
+    let around = entry.syntax().ancestors().skip(1).filter_map(Entry::cast);
+    let mut path: Vec<String> = around.map(|e| shown_title(&entry_label(&e))).collect();
+    path.reverse();
+    let name = match inspector::keys_of(app, file, &entry) {
+        Some((_, keys)) if keys.len() == 1 => keys[0].0.clone(),
+        _ => shown_title(&shown_name(app, file, &entry, None)),
+    };
+    let fields = fields_for(entry.kind_name())
+        .into_iter()
+        .filter_map(|spec| {
+            let text = entry.prop(spec.name)?.value_text()?;
+            let text = match entry.prop(spec.name)?.value() {
+                PropValue::Expr(n) => match literal_value(&n) {
+                    Some(LiteralValue::Str(s)) => s,
+                    _ => text,
+                },
+                _ => text,
+            };
+            Some((spec.label.to_string(), as_label(&text)))
+        });
+    let fields: Vec<_> = fields.collect();
+    let written = fields.is_empty().then(|| entry.syntax().text().to_string());
+    let reads = app.ws.as_ref()?.is_reachable(file);
+    let tab = app.tab_of(&sel);
+    Some(Found {
+        tab: Some(tab).filter(|tab| reads && *tab != Tab::Text),
+        path: (!path.is_empty()).then(|| path.join(" › ")),
+        sel,
+        name,
+        fields,
+        written,
+        entry,
+    })
+}
+
+/// The entry of the chosen match, to look at, and where it can be gone to.
+fn entry(app: &mut App, ui: &mut egui::Ui) -> Option<Go> {
+    app.search.listed().nth(app.search.chosen)?;
+    let place = ui.max_rect();
+    let label = UiBuilder::new().accessibility_label("Entry of the match");
+    ui.scope_builder(label.max_rect(place), |ui| {
+        picture(app, ui);
+        let muted = palette(ui.visuals()).muted;
+        let mut go = None;
+        let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 14));
+        frame.show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let tab = found(app).map(|f| {
+                ui.add(egui::Label::new(RichText::new(&f.name).heading()).truncate());
+                if let Some(path) = &f.path {
+                    ui.label(RichText::new(path).color(muted));
+                }
+                f.tab
+            });
+            if tab.is_none() {
+                let text = "This match is in no entry, but between them.";
+                ui.label(RichText::new(text).color(muted));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Open in Text").clicked() {
+                    go = Some(Go::Text);
+                }
+                if let Some(tab) = tab.flatten()
+                    && ui.button(format!("Show in {}", tab.name())).clicked()
+                {
+                    go = Some(Go::Show(tab));
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("match_entry")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let Some(f) = found(app) else { return };
+                    for (label, value) in &f.fields {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(label).small().color(muted));
+                        ui.add(egui::Label::new(value).wrap());
+                    }
+                    if let Some(text) = &f.written {
+                        over::source_text(ui, text);
+                    }
+                });
+        });
+        go
+    })
+    .inner
+}
+
+fn picture(app: &mut App, ui: &mut egui::Ui) {
+    let Some(found) = found(app) else { return };
+    let (file, entry) = (found.sel.file.clone(), found.entry.clone());
+    let mut picture = app.search.picture.take();
+    small_menu(app, ui, &file, &entry, &mut picture);
+    app.search.picture = picture;
 }

@@ -318,6 +318,7 @@ impl App {
         };
         self.select_focused_row(focused);
         crate::ui::keys_tab::choose_focused(self, focused);
+        crate::ui::files_tab::choose_focused(self, focused);
         if self.tab == Tab::Preview {
             self.select_focused_shown(focused);
         }

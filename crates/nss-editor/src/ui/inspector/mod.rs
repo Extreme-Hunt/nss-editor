@@ -47,7 +47,7 @@ pub(crate) use icon::IconFor;
 pub(crate) use keys::{
     KeyList, KeyRow, add_page, field as key_field, focus_editor, form as key_form, keys_of,
     list as key_list, relative, section_of, selected_statement, statement_at, target_picker,
-    winner,
+    text_line, winner,
 };
 pub(crate) use windows::{
     WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,
@@ -343,16 +343,7 @@ impl FormCx {
 
     /// The entry in the text the preview is built from now, which may be newer than `refreshed`.
     fn in_menu(&self, app: &mut App) -> InMenu {
-        if !details::is_menu_entry(&self.entry) {
-            return InMenu::No;
-        }
-        match refreshed_entry(app, &self.file, self.start()) {
-            None => InMenu::Pending,
-            Some(entry) => InMenu::At(SourceRef {
-                file: self.file.clone(),
-                range: entry.syntax().text_range(),
-            }),
-        }
+        in_menu(app, &self.file, &self.entry)
     }
 
     /// Finds the entry again in `root`, the file's text after `edits`. `false`: it isn't there,
@@ -383,12 +374,27 @@ pub(crate) enum InMenu {
     At(SourceRef),
 }
 
+/// `entry` of `file`, as the live text has it, in the text the preview is built from.
+pub(crate) fn in_menu(app: &mut App, file: &Path, entry: &Entry) -> InMenu {
+    if !details::is_menu_entry(entry) {
+        return InMenu::No;
+    }
+    match refreshed_entry(app, file, entry.syntax().text_range().start()) {
+        None => InMenu::Pending,
+        Some(entry) => InMenu::At(SourceRef {
+            file: file.to_path_buf(),
+            range: entry.syntax().text_range(),
+        }),
+    }
+}
+
 /// The entry's name in the lists.
 fn entry_name(app: &mut App, cx: &FormCx) -> String {
     shown_name(app, &cx.file, &cx.entry, cx.refreshed.as_ref())
 }
 
 const NOTHING: &str = "Select an entry to see and change it";
+const NOTHING_AT_CARET: &str = "Put the cursor in an entry to see its form";
 
 /// The form for what is selected.
 pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
@@ -458,7 +464,8 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 Some((_, e)) => key_form.is_none() && has_form(e),
                 None => windows.is_some() || app.tab() == Tab::Rules,
             };
-            if !own_heading {
+            // In Files it is in a column, which says what it is of.
+            if !own_heading && app.tab() != Tab::Files {
                 ui.horizontal(|ui| {
                     ui.label(subheading("INSPECTOR"));
                     // The columns have their own.
@@ -480,7 +487,11 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
             }
             let (Some((file, entry)), Some(at)) = (current, at) else {
                 let why = app.refused_note();
-                ui.weak(why.unwrap_or_else(|| NOTHING.into()));
+                let nothing = match app.tab() {
+                    Tab::Text => NOTHING_AT_CARET,
+                    _ => NOTHING,
+                };
+                ui.weak(why.unwrap_or_else(|| nothing.into()));
                 return;
             };
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());

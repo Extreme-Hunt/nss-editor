@@ -726,10 +726,19 @@ fn paint_menu(
     out
 }
 
-/// The menu around one entry with another icon in it, to look at only. It is laid out once per
-/// icon, on a copy of what the Preview shows.
+/// The icon that a [`Picture`]'s entry has.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PictureIcon {
+    /// The one it has in the menu.
+    Own,
+    Other(Option<IconSource>),
+}
+
+/// The menu around one entry, to look at only. It is laid out once per entry and icon, on a copy of
+/// what the Preview shows.
 pub(crate) struct Picture {
-    icon: Option<IconSource>,
+    entry: SourceRef,
+    icon: PictureIcon,
     rebuilds: u64,
     font: FontFamily,
     /// The panel, its look and which row the entry is; `None` when it isn't in the menu.
@@ -743,11 +752,13 @@ impl Picture {
         app: &mut App,
         ctx: &Context,
         entry: &SourceRef,
-        icon: Option<IconSource>,
+        icon: PictureIcon,
     ) {
         let font = resolve_fonts(ctx, &mut app.preview).text;
         let rebuilds = app.preview.rebuild_count();
-        let same = |p: &Picture| p.icon == icon && p.rebuilds == rebuilds && p.font == font;
+        let same = |p: &Picture| {
+            p.entry == *entry && p.icon == icon && p.rebuilds == rebuilds && p.font == font
+        };
         if picture.as_ref().is_some_and(same) {
             return;
         }
@@ -758,6 +769,7 @@ impl Picture {
         let shown = menu_around(&app.preview, app.system.as_ref(), entry, &icon, &measure);
         app.preview.pictures_made += 1;
         *picture = Some(Picture {
+            entry: entry.clone(),
             icon,
             rebuilds,
             font,
@@ -810,6 +822,11 @@ impl Picture {
         let id = Id::unique("icon_menu_picture");
         ui.interact(area, id, Sense::hover())
             .widget_info(|| WidgetInfo::labeled(Role::Image, true, "Picture of the menu"));
+        ctx.accesskit_node_builder(id, |node| {
+            let titles = panel.rows.iter().map(|row| row.text.as_str());
+            let titles: Vec<&str> = titles.filter(|text| !text.is_empty()).collect();
+            node.set_description(titles.join(", "));
+        });
     }
 }
 
@@ -818,7 +835,7 @@ fn menu_around(
     p: &PreviewState,
     system: &dyn System,
     entry: &SourceRef,
-    icon: &Option<IconSource>,
+    icon: &PictureIcon,
     measure: &EguiMeasure,
 ) -> Option<(Panel, ResolvedTheme, usize)> {
     let (mut tree, theme) = (p.tree.clone()?, p.theme.as_ref()?);
@@ -832,8 +849,10 @@ fn menu_around(
     if node.source.as_ref()?.range != entry.range {
         return None;
     }
-    // Any image makes room for one.
-    node.image = Some(nss_eval::Value::Null);
+    if matches!(icon, PictureIcon::Other(_)) {
+        // Any image makes room for one.
+        node.image = Some(nss_eval::Value::Null);
+    }
     let mut open = chain_to(&tree, &path);
     open.retain(|menu| *menu != path);
     let mut list = p.with_env(system, |env| {
@@ -843,7 +862,9 @@ fn menu_around(
     });
     let mut panel = list.panels.pop()?;
     let row = panel.rows.iter().position(|r| r.path == path)?;
-    panel.rows[row].icon.clone_from(icon);
+    if let PictureIcon::Other(icon) = icon {
+        panel.rows[row].icon.clone_from(icon);
+    }
     let left = panel.rect.x;
     let top = panel.rect.y;
     for r in &mut panel.rows {

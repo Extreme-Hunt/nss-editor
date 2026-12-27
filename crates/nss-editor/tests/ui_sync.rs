@@ -141,7 +141,11 @@ fn problem_click_jumps() {
     let app = harness.state();
     assert_eq!(app.active(), Some(shell.as_path()));
     assert_eq!(app.caret_byte(), Some(text.find("titel='x'").unwrap()));
-    assert!(!harness.ctx.egui_wants_keyboard_input());
+    // The keyboard stays in the list, and no key acts on the entry from there.
+    assert!(!harness.ctx.text_edit_focused());
+    harness.key_press(egui::Key::Delete);
+    harness.run();
+    assert_eq!(active_text(&harness), text);
 }
 
 /// A BOM, CRLF line ends and multi-byte characters before the entries.

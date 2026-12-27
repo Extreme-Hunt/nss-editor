@@ -127,9 +127,12 @@ impl WindowsState {
         !r.shown && !r.is_new && self.refused.is_none()
     }
 
-    /// Another tab was opened.
+    /// Another tab was opened. A title left as it was has nothing to say.
     pub(super) fn leave(&mut self) {
         self.focus = None;
+        let now = self.facts.as_ref().map(|f| f.title.as_str());
+        self.open
+            .take_if(|open| matches!(open, Open::Rename(r) if now == Some(r.text.trim())));
         if let Some(Open::Rename(r)) = &mut self.open {
             r.shown = false;
         }

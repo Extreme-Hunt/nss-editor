@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{self, Key, Modifiers, Rect, Vec2, vec2};
+use eframe::egui::{self, Rect, Vec2, vec2};
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::{App, Tab};
 use nss_editor::config::load_settings;
@@ -62,9 +62,10 @@ fn problems_top(h: &H) -> f32 {
     h.get_by_label_contains("Problems (").rect().min.y
 }
 
-fn open_search(h: &mut H) {
-    h.key_press_modifiers(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
-    h.run();
+/// The upper edge of the list of problems.
+fn problems_edge(h: &H) -> f32 {
+    // The heading is in the middle of 44 points.
+    h.get_by_label_contains("Problems (").rect().center().y - 22.0
 }
 
 #[test]
@@ -191,25 +192,25 @@ fn small_windows_keep_room_for_every_step() {
         h.get_by_label("Menu preview").get_by_label("first").click();
         h.run();
         assert!(h.state().selection().is_some(), "{size:?}");
-        for tab in [Tab::Preview, Tab::Text] {
-            open_tab(&mut h, tab);
+        let title_in_sight = |h: &H| {
             let title = h.get_by_label("title value").rect();
             assert!(
                 title.width() >= 150.0 && title.max.y < size.y - 60.0,
-                "{size:?} {tab:?}: {title:?}"
+                "{size:?} {:?}: {title:?}",
+                h.state().tab()
             );
-        }
-        // The code: beside the form, wide enough for a line, and some lines high.
+        };
+        title_in_sight(&h);
+        // The text has the width of the window; the form is behind a button.
+        open_tab(&mut h, Tab::Text);
         let left_top = h.get_by_label("Tabs").get_by_label("shell.nss").rect();
-        let form = h.get_by_label("title value").rect();
-        let code = Rect::from_min_max(
-            left_top.left_bottom(),
-            egui::pos2(form.min.x, problems_top(&h)),
-        );
+        let code = Rect::from_min_max(left_top.left_bottom(), egui::pos2(size.x, problems_top(&h)));
         assert!(
-            code.width() >= 320.0 && code.height() >= 70.0,
+            code.width() >= size.x - 40.0 && code.height() >= 70.0,
             "{size:?}: {code:?}"
         );
+        show_form(&mut h);
+        title_in_sight(&h);
     }
 }
 
@@ -222,6 +223,9 @@ fn sizes_come_back_after_a_small_window() {
     open_tab(&mut h, Tab::Text);
     let before = form_width(&h);
     h.set_size(vec2(640.0, 400.0));
+    h.run();
+    assert!(h.query_by_label("INSPECTOR").is_none());
+    h.set_size(vec2(900.0, 600.0));
     h.run();
     assert!(form_width(&h) < before);
     h.set_size(vec2(1280.0, 800.0));
@@ -261,21 +265,19 @@ fn panel_sizes_survive_a_restart() {
     drag_form(&mut h, -100.0);
     let wide = form_width(&h);
     assert!((wide - before - 100.0).abs() < 4.0, "{before} -> {wide}");
-    // The search is under it, in every tab.
-    open_search(&mut h);
-    let preview = preview_rect(&h);
-    drag(
-        &mut h,
-        egui::pos2(preview.center().x, preview.max.y),
-        vec2(0.0, -60.0),
-    );
-    let height = preview_rect(&h).height();
-    assert!((preview.height() - height - 60.0).abs() < 4.0, "{height}");
 
-    let mut h = start(&td, &cfg, Tab::Preview, BIG);
+    let mut h = start(&td, &cfg, Tab::Text, BIG);
     assert!((form_width(&h) - wide).abs() < 1.0);
-    open_search(&mut h);
-    assert!((preview_rect(&h).height() - height).abs() < 1.0);
+    // The problems are under the text.
+    let top = problems_top(&h);
+    let x = h.ctx.content_rect().center().x;
+    let edge = egui::pos2(x, problems_edge(&h));
+    drag(&mut h, edge, vec2(0.0, -60.0));
+    let higher = problems_top(&h);
+    assert!((top - higher - 60.0).abs() < 4.0, "{top} -> {higher}");
+
+    let h = start(&td, &cfg, Tab::Text, BIG);
+    assert!((problems_top(&h) - higher).abs() < 1.0);
 
     // A window too small for it caps the size, and does not forget it.
     let mut h = start(&td, &cfg, Tab::Preview, vec2(1000.0, 700.0));
@@ -291,8 +293,8 @@ fn panel_sizes_survive_a_restart() {
 #[test]
 fn a_drag_in_a_narrow_window_stays() {
     let (_td, mut h) = fixture();
-    h.set_size(vec2(760.0, 560.0));
-    // The Preview tab has no form in a narrow window.
+    // Below this the form isn't beside anything.
+    h.set_size(vec2(900.0, 560.0));
     open_tab(&mut h, Tab::Text);
     let before = form_width(&h);
     drag_form(&mut h, 80.0);

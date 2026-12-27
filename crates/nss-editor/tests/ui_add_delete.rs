@@ -264,11 +264,7 @@ fn the_details_add_below() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
     select_at(&mut harness, &f, "item(title='a')");
-    harness
-        .get_by_label("Inspector")
-        .get_by_label("Add below")
-        .click();
-    harness.run();
+    click_in_form(&mut harness, "Add below");
     harness.get_by_role_and_label(Role::Button, "Menu").click();
     harness.run();
     assert_eq!(

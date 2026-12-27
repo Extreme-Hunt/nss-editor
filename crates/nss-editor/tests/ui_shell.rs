@@ -8,7 +8,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Tab;
 
 #[test]
-fn file_tree_opens_tab() {
+fn a_file_in_the_list_opens_its_tab() {
     let (td, mut harness) = fixture();
     assert!(!has_tab(&harness, "develop.nss"));
     open_develop(&mut harness);
@@ -19,17 +19,16 @@ fn file_tree_opens_tab() {
 }
 
 #[test]
-fn tree_lists_every_project_file() {
+fn the_text_lists_every_project_file() {
     let (td, harness) = fixture();
     let ws = harness.state().workspace().unwrap();
     let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
     assert_eq!(files.len(), 12);
-    let tree = harness.get_by_label("Project files");
     for f in &files {
-        let name = f.file_name().unwrap().to_str().unwrap();
-        assert!(tree.query_by_label(name).is_some(), "{name} missing");
+        let path = f.strip_prefix(ws.root()).unwrap();
+        file_row(&harness, &path.to_str().unwrap().replace('\\', "/"));
     }
-    // The themes are only imported from comments, so they are drawn greyed.
+    // The themes are only imported from comments.
     let theme = td.path().join("themes").join("catppuccin-mocha-blue.nss");
     assert!(!ws.is_reachable(&theme));
     assert!(ws.is_reachable(&develop(&td)));

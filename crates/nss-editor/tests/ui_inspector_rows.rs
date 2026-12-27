@@ -428,7 +428,7 @@ fn rows_fit_the_narrowest_panel() {
                 view=view.compact background.opacity=50 border.enabled=true border.size=default \
                 font.size=12 font.name='x' layout.rtl=false shadow.offset=3 image.gap=2 }\n";
     let mut f = item(text, "menu(");
-    f.h.set_size(vec2(760.0, 1600.0));
+    f.h.set_size(vec2(900.0, 1600.0));
     f.h.run();
     let left = |h: &H| {
         let heading = h.query_by_label("INSPECTOR");
@@ -442,7 +442,7 @@ fn rows_fit_the_narrowest_panel() {
         h.step();
         h.drag_at(edge);
         h.step();
-        let to = pos2(740.0, 700.0);
+        let to = pos2(880.0, 700.0);
         h.hover_at(to);
         h.step();
         h.drop_at(to);

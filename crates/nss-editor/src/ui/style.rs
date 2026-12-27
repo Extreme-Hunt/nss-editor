@@ -177,7 +177,7 @@ pub(crate) fn add_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::R
 
 /// The frame of the panel with the details of what is selected.
 pub(crate) fn details_frame(style: &Style) -> Frame {
-    side_frame(style)
+    Frame::side_top_panel(style)
         // On the right, the scroll bar has room of its own.
         .inner_margin(egui::Margin {
             left: 16,
@@ -186,11 +186,6 @@ pub(crate) fn details_frame(style: &Style) -> Frame {
             bottom: 14,
         })
         .fill(palette(&style.visuals).panel)
-}
-
-/// The frame of a panel beside the middle: its content starts at the same height.
-pub(crate) fn side_frame(style: &Style) -> Frame {
-    Frame::side_top_panel(style).inner_margin(8.0)
 }
 
 fn luminance(c: Color32) -> f32 {

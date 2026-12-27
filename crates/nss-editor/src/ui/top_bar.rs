@@ -77,6 +77,9 @@ impl Part {
                 tab_name(app, ui, tab, open, &button);
                 button
             }
+            Part::Find if app.is_finding() => {
+                ui.add_enabled(enabled, Button::selectable(true, text))
+            }
             _ => ui.add_enabled(enabled, flat(text)),
         };
         let response = match self.shortcut() {

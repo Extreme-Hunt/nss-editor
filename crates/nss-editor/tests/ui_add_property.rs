@@ -72,6 +72,10 @@ impl Form {
         self.h.run();
     }
 
+    fn add(&mut self) {
+        click_in_form(&mut self.h, "Add property");
+    }
+
     fn press(&mut self, key: Key) {
         self.h.key_press(key);
         self.h.run();
@@ -124,7 +128,7 @@ impl Form {
 
     /// What the page offers for `query`.
     fn search(&mut self, query: &str) -> Vec<String> {
-        self.click("Add property");
+        self.add();
         self.type_text(query);
         let found = self.offered();
         // The first empties the search, the second closes the page.
@@ -227,7 +231,7 @@ fn search_finds_labels_names_aliases_and_explanations() {
 #[test]
 fn every_choice_says_what_it_does() {
     let mut f = entry(ITEM);
-    f.click("Add property");
+    f.add();
     let group = f.row("Basic").accesskit_node().description().unwrap();
     assert_eq!(group, format!("{} properties", f.offered().len()));
     let tip = f.row("Tip, Basic");
@@ -244,13 +248,13 @@ fn the_page_names_what_it_adds_to() {
         ("separator\n", "Add to 'separator'"),
     ] {
         let mut f = entry(text);
-        f.click("Add property");
+        f.add();
         assert!(f.says(heading), "{heading}: {:?}", f.said());
         // The tab is behind it, and the bar is not.
         assert!(!f.has("Inspector") && f.has("Top bar"));
     }
     let mut f = keys(&[("shell.nss", b"theme.font.size = 12\n")], "theme");
-    f.click("Add property");
+    f.add();
     assert!(f.says("Add to 'theme'"), "{:?}", f.said());
 }
 
@@ -286,7 +290,7 @@ fn esc_and_back_return_to_the_tab_and_focus() {
 #[test]
 fn a_filled_search_and_an_open_list_take_the_first_esc() {
     let mut f = entry(ITEM);
-    f.click("Add property");
+    f.add();
     f.type_text("window");
     f.press(Key::Escape);
     assert!(f.on_page());
@@ -326,7 +330,7 @@ fn no_key_reaches_the_entry_or_text_behind_a_page() {
     settle(&mut f.h);
     let text = f.text();
     assert_ne!(text, ITEM);
-    f.click("Add property");
+    f.add();
     let command = Modifiers::COMMAND;
     // From the search field, from a row, and with the focus nowhere.
     for place in [SEARCH, "Tip, Basic", ""] {
@@ -530,7 +534,7 @@ fn arrows_and_enter_add_without_the_mouse() {
 #[test]
 fn a_double_click_goes_to_the_value() {
     let mut f = entry(ITEM);
-    f.click("Add property");
+    f.add();
     let at = f.row("Tip, Basic").rect().center();
     double_click(&mut f.h, at);
     assert_eq!(f.focused(), "tip value");
@@ -564,7 +568,7 @@ fn a_changed_file_closes_the_page_with_a_note() {
 #[test]
 fn a_narrow_window_has_one_column_at_a_time() {
     let mut f = entry(ITEM);
-    f.click("Add property");
+    f.add();
     f.h.set_size(NARROW);
     f.h.run();
     let shown = |f: &Form| ["Groups", "Properties to add", "Add"].map(|l| f.has(l));
@@ -596,9 +600,7 @@ fn a_narrow_window_has_one_column_at_a_time() {
     assert_eq!(f.text(), ITEM);
 
     // What the search finds is below it.
-    f.h.get_by_label("Add property").scroll_to_me();
-    f.h.run();
-    f.click("Add property");
+    f.add();
     f.type_text("run as");
     assert_eq!(f.offered()[0], "Run as admin, Command");
     f.press(Key::Enter);
@@ -694,7 +696,7 @@ fn an_unapplied_draft_keeps_its_row() {
     settle(&mut f.h);
     let shown = f.h.get_by_label("where value").value();
     assert_eq!(shown.as_deref(), Some("(1"));
-    f.click("Add property");
+    f.add();
     assert!(!f.all_offered().contains(&"Where, Conditions".to_string()));
 }
 
@@ -702,7 +704,7 @@ fn an_unapplied_draft_keeps_its_row() {
 fn an_alias_or_a_repeat_is_not_offered_again() {
     let mut f = entry("item(text='x' command='y' tip='a' tip='b')\n");
     assert!(f.has("title value") && f.has("cmd value") && f.has("tip value"));
-    f.click("Add property");
+    f.add();
     let offered = f.all_offered();
     for no in ["Title, Basic", "Command, Command", "Tip, Basic"] {
         assert!(!offered.contains(&no.to_string()), "{no}");
@@ -756,7 +758,7 @@ fn a_key_set_in_another_file_shows() {
     let mut f = keys(&files, "theme");
     show_key(&mut f.h, "font.size");
     assert!(f.has("Clear Size") && f.has("look.nss:1"));
-    f.click("Add property");
+    f.add();
     assert!(!f.all_offered().contains(&"Size, Font".to_string()));
 }
 

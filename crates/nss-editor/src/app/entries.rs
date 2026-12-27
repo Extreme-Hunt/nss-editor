@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use nss_model::edit::{TextEdit, map_range};
 use nss_model::edit_entries::{Container, allowed_in, delete_entry, insert_entry};
-use nss_model::imports::{import_lines, set_import_enabled};
 use nss_model::locate::{container_holding, entry_at};
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
@@ -202,32 +201,5 @@ impl App {
             true => note,
             false => format!("{note}. Hide it takes it out of the menu"),
         })
-    }
-
-    /// Switches the import that is number `index` among the file's `import_lines` (and has
-    /// `path`) on or off, as one undo step. The import is found again in the live parse by both
-    /// its position and its path, never by a range from an earlier frame: when they disagree
-    /// (the text changed since the row was drawn) nothing is edited and the status bar says so.
-    pub fn toggle_import(&mut self, file: &Path, index: usize, path: &str, enabled: bool) {
-        let mut found = false;
-        // Not `row_is_current`: that refuses any row while the file differs from the last
-        // refresh. An import line is found again in the live parse by its place and its path, so
-        // a toggle works right after typing elsewhere (no wait for the refresh) and still never
-        // switches another import.
-        let result = self.edit_file(file, EditKind::Other, |root| {
-            let lines = import_lines(root);
-            match lines.get(index).filter(|l| l.path == path) {
-                Some(line) => {
-                    found = true;
-                    set_import_enabled(root, line, enabled)
-                }
-                None => Vec::new(),
-            }
-        });
-        if let Err(e) = result {
-            self.status_error = Some(format!("Could not switch the import: {e}"));
-        } else if !found {
-            self.status_note = Some(crate::drop::FILE_CHANGED.into());
-        }
     }
 }

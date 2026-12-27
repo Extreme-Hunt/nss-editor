@@ -62,7 +62,7 @@ pub fn region<'h>(h: &'h mut H, name: &'static str) -> Node<'h> {
         let tab = match name {
             "Columns" => Tab::Menu,
             "Menu preview" => Tab::Preview,
-            "Project files" => Tab::Files,
+            "Project files" => Tab::Text,
             _ => panic!("no tab for {name}"),
         };
         open_tab(h, tab);
@@ -109,25 +109,32 @@ pub fn show_key(h: &mut H, key: &str) {
     }
 }
 
-/// Scrolls the list of properties until its row `name` is drawn: only those in sight are.
+/// Scrolls the list of properties until its row `name` is drawn.
 pub fn reach_row(h: &mut H, name: &str) {
+    reach_in_list(h, "Properties", name);
+}
+
+/// Scrolls the list `list` until its row `name` is drawn: only those in sight are.
+pub fn reach_in_list(h: &mut H, list: &str, name: &str) {
     let there = |h: &H| {
-        let list = h.get_by_role_and_label(Role::ListBox, "Properties");
+        let list = h.get_by_role_and_label(Role::ListBox, list);
         list.query_by_role_and_label(Role::ListBoxOption, name)
             .is_some()
     };
     let at = |h: &H| {
-        let list = h.get_by_role_and_label(Role::ListBox, "Properties");
+        let list = h.get_by_role_and_label(Role::ListBox, list);
         let mut rows = list.query_all_by_role(Role::ListBoxOption);
-        rows.next().expect("a property").rect()
+        // One that is only there for the keyboard can be out of sight.
+        let seen = h.ctx.content_rect().shrink(60.0);
+        let row = rows.find_map(|n| Some(n.rect()).filter(|r| seen.contains(r.center())));
+        row.expect("a row in sight").center()
     };
     // From the top, down.
     for delta in std::iter::once(5000.0).chain(std::iter::repeat_n(-150.0, 40)) {
         if there(h) {
             return;
         }
-        let rect = at(h);
-        h.hover_at(egui::pos2(rect.center().x, 200.0));
+        h.hover_at(at(h));
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             source: egui::MouseWheelSource::Wheel,
@@ -139,7 +146,7 @@ pub fn reach_row(h: &mut H, name: &str) {
             h.step();
         }
     }
-    panic!("no property {name}");
+    panic!("no {name} in {list}");
 }
 
 /// Shows the list of the `kind` (Rules, Variables, Images) in the Rules tab.
@@ -260,10 +267,75 @@ pub fn disk(td: &tempfile::TempDir) -> String {
     text.strip_prefix('\u{feff}').unwrap().to_string()
 }
 
-/// Clicks a file in the file tree.
+/// The row of a file beside the text, by its path or only its name.
+pub fn file_row<'h>(h: &'h H, name: &'h str) -> Node<'h> {
+    let rows = h.get_by_role_and_label(Role::ListBox, "Project files");
+    let named = move |label: &str| match label.strip_suffix(name) {
+        Some(folder) => folder.is_empty() || folder.ends_with('/'),
+        None => false,
+    };
+    rows.query_all_by_role(Role::ListBoxOption)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| named(&l)))
+        .unwrap_or_else(|| panic!("no file {name}"))
+}
+
+/// Clicks a file beside the text.
 pub fn open_in_tree(harness: &mut H, name: &str) {
-    region(harness, "Project files").get_by_label(name).click();
+    region(harness, "Project files");
+    file_row(harness, name).click();
     harness.run();
+}
+
+/// Shows the file `path` ("imports/theme.nss") in the Files tab: its folder, then its row.
+pub fn show_file(h: &mut H, path: &str) {
+    if h.state().tab() != Tab::Files {
+        open_tab(h, Tab::Files);
+    }
+    let (list, name) = match path.rsplit_once('/') {
+        Some((folder, name)) => {
+            click_in_list(h, "Project", folder);
+            ("Files in folder", name)
+        }
+        None => ("Project", path),
+    };
+    click_in_list(h, list, name);
+}
+
+/// Clicks the row `name` of the list `list`.
+pub fn click_in_list(h: &mut H, list: &str, name: &str) {
+    reach_in_list(h, list, name);
+    let row = |h: &H, act: &dyn Fn(&Node)| {
+        let list = h.get_by_role_and_label(Role::ListBox, list);
+        act(&list.get_by_role_and_label(Role::ListBoxOption, name));
+    };
+    row(h, &|n| n.scroll_to_me());
+    h.run();
+    row(h, &|n| n.click());
+    h.run();
+}
+
+/// The rows of the list `name`, each with what is said of it.
+pub fn list_rows(h: &H, name: &str) -> Vec<(String, String)> {
+    let list = h.get_by_role_and_label(Role::ListBox, name);
+    list.query_all_by_role(Role::ListBoxOption)
+        .map(|n| {
+            let n = n.accesskit_node();
+            let about = n.data().description().unwrap_or_default().to_string();
+            (n.label().unwrap_or_default(), about)
+        })
+        .collect()
+}
+
+/// All the text of the part of the window called `name`, in its order.
+pub fn text_in(h: &H, name: &str) -> String {
+    let parts = h.get_by_label(name);
+    let text = parts.children_recursive().filter_map(|n| {
+        let n = n.accesskit_node();
+        n.value()
+            .filter(|_| n.role() == Role::Label)
+            .or_else(|| n.label())
+    });
+    text.collect::<Vec<_>>().join(" ")
 }
 
 pub fn open_develop(harness: &mut H) {
@@ -424,6 +496,23 @@ pub fn double_click(h: &mut H, at: egui::Pos2) {
     h.run();
 }
 
+/// Shows the form in the Text tab, which a narrow window has behind a button.
+pub fn show_form(h: &mut H) {
+    if h.query_by_label("Form of the entry").is_some() {
+        h.get_by_label("Form of the entry").click();
+        h.run();
+    }
+}
+
+/// Clicks `label` where it is scrolled into view, as a user does.
+pub fn click_in_form(h: &mut H, label: &str) {
+    show_form(h);
+    h.get_by_label(label).scroll_to_me();
+    h.run();
+    h.get_by_label(label).click();
+    h.run();
+}
+
 /// Where the status bar starts.
 pub fn status_top(h: &H) -> f32 {
     let bar = h.get_by_label("Status bar");
@@ -452,10 +541,7 @@ pub fn icon_page(h: &H) -> Option<Node<'_>> {
 
 /// Opens the page of "Add property" and chooses `name` ("Tip, Basic") there.
 pub fn choose_property(h: &mut H, name: &str) {
-    h.get_by_label("Add property").scroll_to_me();
-    h.run();
-    h.get_by_label("Add property").click();
-    h.run();
+    click_in_form(h, "Add property");
     let (_, group) = name.rsplit_once(", ").expect("a property and its group");
     for row in [group, name] {
         h.get_by_role_and_label(Role::ListBoxOption, row)

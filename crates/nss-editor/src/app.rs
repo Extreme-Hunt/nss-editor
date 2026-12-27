@@ -6,6 +6,7 @@ pub(crate) mod columns;
 mod edits;
 mod entries;
 mod files;
+mod imports;
 mod install;
 mod layout;
 pub(crate) mod lists;
@@ -182,7 +183,9 @@ pub struct App {
     pub(crate) owner_window: Option<isize>,
     pub(crate) highlighter: Highlighter,
     pub(crate) gutter: GutterCache,
-    /// The find bar above the editor, and the project search in the bottom panel.
+    /// What the Text tab shows beside the text.
+    pub(crate) text: ui::text_tab::TextState,
+    /// The find bar above the editor, and the search of the project, which has a page.
     pub(crate) find: ui::find::FindBar,
     pub(crate) search: ui::find::ProjectSearch,
     /// The completion list, while it is up.
@@ -312,6 +315,7 @@ impl App {
             highlighter: Highlighter::default(),
             gutter: GutterCache::default(),
             find: ui::find::FindBar::default(),
+            text: ui::text_tab::TextState::default(),
             search: ui::find::ProjectSearch::default(),
             complete: ui::complete::Completer::default(),
             preview_rect: None,

@@ -28,7 +28,7 @@ pub(crate) fn id(path: &Path) -> egui::Id {
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let Some(path) = app.active.clone() else {
-        ui.weak("Open a file from the project tree.");
+        ui.weak("Open a file from the list of files.");
         return;
     };
     find::bar(app, ui);

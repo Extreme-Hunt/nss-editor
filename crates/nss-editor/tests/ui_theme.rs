@@ -575,7 +575,7 @@ fn chosen_target_gets_new_keys() {
         .get_by_role_and_label(Role::ComboBox, "New keys go to")
         .click();
     harness.run();
-    // The combo's entry, not the file tree's row of the same name.
+    // The combo's entry, not the file's own row.
     harness
         .query_all_by_label("shell.nss")
         .find(|n| n.accesskit_node().role() == Role::Button)

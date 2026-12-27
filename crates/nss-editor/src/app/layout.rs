@@ -17,23 +17,21 @@ use super::{App, Tab};
 const DETAILS_WIDTH: f32 = 380.0;
 const MAX_DETAILS_SHARE: f32 = 0.45;
 
-/// The files beside the text: their width at first, and the least window width that has room
-/// for them. In a narrower one the Files tab has them.
-const FILES_WIDTH: f32 = 220.0;
-const MIN_WIDTH_WITH_FILES: f32 = 900.0;
+/// The width of the files beside the text at first, and the most they get of the window.
+const FILES_WIDTH: f32 = 284.0;
+const MAX_FILES_SHARE: f32 = 0.24;
 
-/// The least window width with room for columns and the details beside them. In a narrower one
-/// there is one column, or the details in its place.
+/// The least window width with room for columns and the details beside them, or for the text with
+/// what is beside it. In a narrower one there is one of them.
 pub(crate) const MIN_WIDTH_WITH_COLUMNS: f32 = 900.0;
 
 /// The least width a side panel can be dragged to.
 const MIN_SIDE: f32 = 200.0;
 
-const SEARCH_HEIGHT: f32 = 220.0;
-/// What a panel at the bottom leaves of the height for everything above it. In a low window it gets
-/// a share instead: enough for its heading and a few rows at 200 % zoom.
+/// What the problems leave of the height for the text above them, and what they can have in a low
+/// window all the same: their heading and two rows.
 const MIN_ABOVE: f32 = 300.0;
-const LOW_WINDOW_SHARE: f32 = 0.4;
+const LEAST_PROBLEMS: f32 = ui::problems::HEIGHT_OF_TWO;
 
 impl App {
     /// Builds the preview when the text (a refresh) or the scenario changed since the last
@@ -173,26 +171,16 @@ impl App {
     }
 
     fn show_problems(&mut self, ui: &mut egui::Ui) {
-        self.show_bottom(ui, "problems", None, ui::problems::show);
-    }
-
-    fn show_bottom(
-        &mut self,
-        ui: &mut egui::Ui,
-        name: &'static str,
-        default: Option<f32>,
-        body: impl FnOnce(&mut App, &mut egui::Ui),
-    ) {
         let height = ui.available_height();
-        let max = (height - MIN_ABOVE).max(height * LOW_WINDOW_SHARE);
+        let max = (height - MIN_ABOVE).max(LEAST_PROBLEMS);
         let panel = Sized {
-            name,
+            name: "problems",
             edge: Edge::Bottom,
-            default,
+            default: None,
             range: Rangef::new(20.0, max),
-            frame: None,
+            frame: Some(egui::Frame::new()),
         };
-        self.show_sized(ui, panel, body);
+        self.show_sized(ui, panel, ui::problems::show);
     }
 
     /// The page over the tab when one is open, which then is not drawn.
@@ -207,11 +195,9 @@ impl App {
         }
     }
 
-    /// The open tab, over the project search while that is open.
+    /// The open tab, below what is wrong with a file it shows.
     fn show_tab(&mut self, ui: &mut egui::Ui, now: Instant) {
-        if self.search.open {
-            self.show_bottom(ui, "search", Some(SEARCH_HEIGHT), ui::find::search_panel);
-        }
+        ui::problems::notice(self, ui);
         if self.tab != Tab::Text {
             self.follow_hidden_caret();
         }
@@ -219,13 +205,14 @@ impl App {
             Tab::Menu => self.show_beside_details(ui, ui::columns::show),
             Tab::Preview => self.show_beside_details(ui, ui::preview::show),
             Tab::Rules => self.show_beside_details(ui, ui::rules::show),
-            Tab::Theme | Tab::Settings => {
+            Tab::Theme | Tab::Settings | Tab::Files => {
+                let body = match self.tab {
+                    Tab::Files => ui::files_tab::show,
+                    _ => ui::keys_tab::show,
+                };
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new())
-                    .show(ui, |ui| ui::keys_tab::show(self, ui));
-            }
-            Tab::Files => {
-                egui::CentralPanel::default().show(ui, |ui| ui::file_tree::show(self, ui));
+                    .show(ui, |ui| body(self, ui));
             }
             Tab::Text => self.show_text(ui, now),
         }
@@ -272,24 +259,29 @@ impl App {
         self.escape_to_row(&ctx, details);
     }
 
-    /// The files, the editor with the problems under it, and the form.
+    /// The files, the editor with the problems under it, and the form. A narrow window has the
+    /// editor, and buttons that lead to one of the others.
     fn show_text(&mut self, ui: &mut egui::Ui, now: Instant) {
+        ui::text_tab::follow_file(self);
+        self.text.in_lists = false;
         let width = ui.available_width();
-        if width >= MIN_WIDTH_WITH_FILES {
+        if ui::over::is_narrow(ui.ctx()) {
+            if ui::text_tab::show_beside(self, ui) {
+                return;
+            }
+        } else {
+            self.text.beside = None;
             let panel = Sized {
                 name: "files",
                 edge: Edge::Left,
                 default: Some(FILES_WIDTH),
-                range: Rangef::new(MIN_SIDE, width * 0.3),
-                frame: Some(ui::style::side_frame(ui.style())),
+                range: Rangef::new(MIN_SIDE, width * MAX_FILES_SHARE),
+                frame: Some(egui::Frame::new()),
             };
-            self.show_sized(ui, panel, ui::file_tree::show);
+            self.show_sized(ui, panel, ui::text_tab::files);
+            self.show_details(ui);
         }
-        self.show_details(ui);
-        // The search is in their place.
-        if !self.search.open {
-            self.show_problems(ui);
-        }
+        self.show_problems(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             ui::tabs::show(self, ui);
             ui::editor::show(self, ui, now);
@@ -304,9 +296,16 @@ impl App {
             edge: Edge::Right,
             default: Some(DETAILS_WIDTH),
             range: Rangef::new(MIN_SIDE.min(max), max),
-            frame: Some(ui::style::details_frame(ui.style())),
+            frame: Some(match self.tab {
+                Tab::Text => ui::text_tab::form_frame(ui.style()),
+                _ => ui::style::details_frame(ui.style()),
+            }),
         };
-        self.show_sized(ui, panel, ui::inspector::details);
+        let body = match self.tab {
+            Tab::Text => ui::text_tab::form,
+            _ => ui::inspector::details,
+        };
+        self.show_sized(ui, panel, body);
     }
 
     /// At the end of the frame `to` gets the focus, when nothing else has it.

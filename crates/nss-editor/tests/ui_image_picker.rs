@@ -56,6 +56,7 @@ fn select_at(harness: &mut H, path: &Path, needle: &str) {
 
 /// Clicks the "…" of the inspector row `row`.
 fn open_picker(harness: &mut H, row: &str) {
+    show_form(harness);
     harness
         .get_by_label("Inspector")
         .get_by_label(row)
@@ -614,10 +615,7 @@ fn the_picture_of_the_menu_is_made_once_per_choice() {
 #[test]
 fn arrows_go_through_the_grid_and_enter_uses_the_icon() {
     let (_td, mut harness, path) = small("item(title='Two'");
-    harness.get_by_label("Change icon").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Change icon").click();
-    harness.run();
+    click_in_form(&mut harness, "Change icon");
     let focused = |h: &H| {
         let nodes = h.root().children_recursive();
         let label = |n: Node| {
@@ -663,10 +661,7 @@ fn arrows_go_through_the_grid_and_enter_uses_the_icon() {
 #[test]
 fn a_large_grid_draws_only_what_is_in_sight() {
     let (_td, mut harness, path) = small("item(title='Two'");
-    harness.get_by_label("Change icon").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Change icon").click();
-    harness.run();
+    click_in_form(&mut harness, "Change icon");
     harness.set_size(egui::vec2(1000.0, 460.0));
     harness.run();
     let grid = harness.get_by_label("Icons to choose from");
@@ -714,8 +709,7 @@ fn saving_with_formatting_keeps_the_page_and_the_choice() {
     let path = td.path().join("shell.nss");
     harness.state_mut().set_format_on_save(true);
     select_at(&mut harness, &path, "item(title='x'");
-    harness.get_by_label("Change icon").click();
-    harness.run();
+    click_in_form(&mut harness, "Change icon");
     click_kind(&mut harness, "Glyphs");
     type_in_picker(&mut harness, "glyph code", "E115");
     harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
@@ -729,8 +723,7 @@ fn saving_with_formatting_keeps_the_page_and_the_choice() {
     click_in_picker(&mut harness, "Cancel");
     // What opened it is of an entry that starts elsewhere now.
     assert!(harness.get_by_label("Change icon").is_focused());
-    harness.get_by_label("Change icon").click();
-    harness.run();
+    click_in_form(&mut harness, "Change icon");
     click_kind(&mut harness, "Glyphs");
     type_in_picker(&mut harness, "glyph code", "E115");
     harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
@@ -746,10 +739,7 @@ fn the_picture_waits_for_the_menu_to_be_built() {
     let (_td, mut harness, _) = small("item(title='Two'");
     hold_refresh(&mut harness);
     add_property(&mut harness, "Tip, Basic", "t");
-    harness.get_by_label("Change icon").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Change icon").click();
-    harness.run();
+    click_in_form(&mut harness, "Change icon");
     assert!(harness.query_by_label(PICTURE).is_none());
     assert!(says(&harness, "…"));
     let ws = harness.state_mut().workspace_mut().unwrap();
@@ -761,10 +751,7 @@ fn the_picture_waits_for_the_menu_to_be_built() {
 #[test]
 fn a_low_window_has_room_for_the_buttons_and_two_rows_of_icons() {
     let (_td, mut harness, _) = small("item(title='Two'");
-    harness.get_by_label("Change icon").scroll_to_me();
-    harness.run();
-    harness.get_by_label("Change icon").click();
-    harness.run();
+    click_in_form(&mut harness, "Change icon");
     harness.set_size(egui::vec2(640.0, 400.0));
     harness.run();
     click_kind(&mut harness, "Icons");

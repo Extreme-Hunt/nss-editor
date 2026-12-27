@@ -88,17 +88,14 @@ fn renamed_and_new_folders_are_followed() {
 }
 
 #[test]
-fn unreadable_file_is_in_problems_and_the_tree() {
+fn unreadable_file_is_in_problems_and_the_files() {
     let (_td, mut h) = project(&[
         ("shell.nss", b"import 'b.nss'\n"),
         ("b.nss", b"item(title='caf\xe9')\n"),
     ]);
     h.get_by_label("Problems")
         .get_by_label_contains("b.nss  error  can't be read: file is not valid UTF-8");
-    region(&mut h, "Project files")
-        .get_by_label("b.nss")
-        .click();
-    h.run();
+    open_in_tree(&mut h, "b.nss");
     assert!(h.state().active().is_none(), "nothing to open");
 }
 

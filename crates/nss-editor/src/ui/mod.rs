@@ -7,7 +7,7 @@ pub(crate) mod complete;
 pub(crate) mod conflict;
 pub(crate) mod dialog;
 pub(crate) mod editor;
-pub(crate) mod file_tree;
+pub(crate) mod files_tab;
 pub(crate) mod find;
 pub(crate) mod gutter;
 pub(crate) mod image_picker;
@@ -28,6 +28,7 @@ pub(crate) mod status;
 pub(crate) mod style;
 pub(crate) mod switch_back;
 pub(crate) mod tabs;
+pub(crate) mod text_tab;
 pub(crate) mod top_bar;
 
 use std::path::Path;

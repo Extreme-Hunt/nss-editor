@@ -1,4 +1,4 @@
-//! Which import line switches which project file, for the checkboxes in the file tree. An import
+//! Which import line switches which project file, for the checkboxes in the Files tab. An import
 //! that is off is only a comment, which the import graph leaves out, so every line is resolved
 //! here the way the graph resolves the ones that are on. Worked out once per refresh.
 

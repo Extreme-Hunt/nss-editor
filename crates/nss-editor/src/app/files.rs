@@ -101,6 +101,8 @@ impl App {
         self.column_path.clear();
         self.columns = ColumnsState::default();
         self.left_title = None;
+        self.text = Default::default();
+        self.search.forget();
         self.pending_cursor = None;
         self.pending_anchor = None;
         self.pending_focus = false;

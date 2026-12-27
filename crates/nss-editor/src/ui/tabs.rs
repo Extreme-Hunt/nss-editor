@@ -1,11 +1,25 @@
 //! The tab bar above the editor.
 
-use eframe::egui;
+use eframe::egui::{self, Align, Layout};
 
 use crate::app::App;
-use crate::ui::{file_label, file_name, shown_path};
+use crate::ui::{file_label, file_name, over, shown_path, text_tab};
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    if over::is_narrow(ui.ctx()) {
+        ui.horizontal_top(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                text_tab::beside_buttons(app, ui);
+                ui.with_layout(Layout::top_down(Align::Min), |ui| open_files(app, ui));
+            });
+        });
+    } else {
+        open_files(app, ui);
+    }
+    ui.separator();
+}
+
+fn open_files(app: &mut App, ui: &mut egui::Ui) {
     let mut activate = None;
     let mut close = None;
     ui.scope_builder(egui::UiBuilder::new().accessibility_label("Tabs"), |ui| {
@@ -34,5 +48,4 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(tab) = close {
         app.close_tab(&tab);
     }
-    ui.separator();
 }

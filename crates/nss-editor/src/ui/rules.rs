@@ -181,7 +181,7 @@ fn rows(app: &mut App, ui: &mut egui::Ui, of: RuleKind) {
     let list = Rows {
         name: of.name(),
         count,
-        tall: true,
+        tall: count,
         stop: app.list.stop().min(count - 1),
         reveal: app.list.reveal.take(),
     };

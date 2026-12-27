@@ -2,8 +2,9 @@
 //!
 //! Accessibility contract: the bar is a group "Find in file" with the field "Find", the count
 //! ("2 of 3") as a label, and the buttons "Previous match", "Next match", "Match case" and
-//! "Close find". The project search is a group "Find in project" with a field of that name,
-//! "Match case", "Close search", one label per file and one button per result, "<line>: <text>".
+//! "Close find". The project search is the page "Find" with the field "Find in the whole project",
+//! "Match case", the list "Files with matches", the list "Matches" with one row per match,
+//! "<line>: <text>", and the group "Entry of the match".
 
 mod common;
 
@@ -11,6 +12,7 @@ use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Tab;
 
 const CTRL: Modifiers = Modifiers::COMMAND;
 
@@ -65,14 +67,32 @@ fn bar_open(h: &H) -> bool {
     h.query_by_label("Find in file").is_some()
 }
 
+const FIELD: &str = "Find in the whole project";
+
+/// Opens the project search and types into its field.
+fn search(h: &mut H, text: &str) {
+    press(h, ctrl_shift(), Key::F);
+    type_keys(h, text);
+}
+
+fn field<'h>(h: &'h H) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(Role::TextInput, FIELD)
+}
+
+fn on_page(h: &H) -> bool {
+    h.query_by_role_and_label(Role::TextInput, FIELD).is_some()
+}
+
+/// The matches in sight.
 fn results(h: &H) -> Vec<String> {
-    h.query_all_by_role(Role::Button)
-        .filter_map(|n| n.accesskit_node().label())
-        .filter(|l| {
-            l.split_once(": ")
-                .is_some_and(|(n, _)| n.parse::<u32>().is_ok())
-        })
-        .collect()
+    match h.query_by_role_and_label(Role::ListBox, "Matches") {
+        Some(_) => list_rows(h, "Matches").into_iter().map(|r| r.0).collect(),
+        None => Vec::new(),
+    }
+}
+
+fn result<'h>(h: &'h H, row: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(Role::ListBoxOption, row)
 }
 
 #[test]
@@ -201,8 +221,7 @@ fn a_keyboard_press_on_a_button_never_types_into_the_editor() {
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert!(!bar_open(&h));
     assert_eq!(active_text(&h), before);
-    press(&mut h, ctrl_shift(), Key::F);
-    type_keys(&mut h, "title");
+    search(&mut h, "title");
     press(&mut h, Modifiers::NONE, Key::Enter);
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert!(editor_focused(&h));
@@ -219,14 +238,13 @@ fn edit_menu_opens_both() {
         press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
     }
     open_more(&mut h, &["Edit", "Find…"]);
-    let field = h
+    let bar = h
         .get_by_role_and_label(Role::TextInput, "Find")
         .accesskit_node();
-    assert!(field.is_focused());
-    assert_eq!(field.value().as_deref(), Some("item"));
+    assert!(bar.is_focused());
+    assert_eq!(bar.value().as_deref(), Some("item"));
     open_more(&mut h, &["Edit", "Find in project…"]);
-    let field = h.get_by_role_and_label(Role::TextInput, "Find in project");
-    assert!(field.accesskit_node().is_focused());
+    assert!(field(&h).accesskit_node().is_focused());
 }
 
 #[test]
@@ -240,11 +258,19 @@ fn project_search_lists_unsaved_text_and_opens_at_the_match() {
     ]);
     open_in_tree(&mut h, "shell.nss");
     type_in_editor(&mut h, "// needle here\n");
-    press(&mut h, ctrl_shift(), Key::F);
-    type_keys(&mut h, "NEEDLE");
-    let panel = h.get_all_by_label("Find in project").next().unwrap();
-    assert!(panel.query_by_label("3 in 2 files").is_some());
-    assert!(panel.query_by_label("imports/a.nss").is_some());
+    search(&mut h, "NEEDLE");
+    h.get_by_label("3 matches in 2 files");
+    let files = list_rows(&h, "Files with matches");
+    let files: Vec<_> = files
+        .iter()
+        .map(|(f, n)| (f.as_str(), n.as_str()))
+        .collect();
+    let expected = [
+        ("All files", "3 matches"),
+        ("imports/a.nss", "2 matches"),
+        ("shell.nss", "1 match"),
+    ];
+    assert_eq!(files, expected);
     let found = results(&h);
     assert_eq!(found.len(), 3);
     for row in ["2: item(title='Needle')", "4: item(tip='needle')"] {
@@ -252,21 +278,30 @@ fn project_search_lists_unsaved_text_and_opens_at_the_match() {
     }
     assert!(found.iter().any(|r| r.ends_with(": // needle here")));
 
-    h.get_by_label("4: item(tip='needle')").click();
+    // Choosing one opens nothing yet.
+    let before = h.state().active().map(ToOwned::to_owned);
+    let row = result(&h, "4: item(tip='needle')").rect().center();
+    result(&h, "4: item(tip='needle')").click();
     h.run();
+    assert!(on_page(&h));
+    assert_eq!(h.state().active().map(ToOwned::to_owned), before);
+    double_click(&mut h, row);
     let a = td.path().join("imports").join("a.nss");
     assert_eq!(h.state().active(), Some(a.as_path()));
+    assert!(!on_page(&h));
     assert!(editor_focused(&h));
     assert_eq!(selected(&h), "needle");
-    // The results follow the edit, and the list stays open.
     type_keys(&mut h, "x");
-    assert_eq!(results(&h).len(), 2);
 
-    h.get_by_role_and_label(Role::TextInput, "Find in project")
-        .focus();
-    h.run();
+    // The search is kept for the next time, and its results follow the edit.
+    press(&mut h, ctrl_shift(), Key::F);
+    assert_eq!(
+        field(&h).accesskit_node().value().as_deref(),
+        Some("NEEDLE")
+    );
+    assert_eq!(results(&h).len(), 2);
     press(&mut h, Modifiers::NONE, Key::Escape);
-    assert!(h.query_by_label("Find in project").is_none());
+    assert!(!on_page(&h));
     assert!(editor_focused(&h));
     assert!(h.query_by_label("Problems").is_some());
 }
@@ -275,11 +310,124 @@ fn project_search_lists_unsaved_text_and_opens_at_the_match() {
 fn a_capped_search_says_so() {
     let text = "item(title='a')\n".repeat(600);
     let (_td, mut h) = open(&text);
+    search(&mut h, "title");
+    h.get_by_label("First 500 matches");
+    h.get_by_label_contains("Only the first 500");
+    // Only the rows in sight are drawn; the last one is the 500th.
+    assert!(results(&h).len() < 50, "{}", results(&h).len());
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    press(&mut h, Modifiers::NONE, Key::End);
+    assert_eq!(results(&h).last().unwrap(), "500: item(title='a')");
+}
+
+const TOOLS: &str = "menu(title='Develop')\n{\n    menu(title='Editors')\n    {\n        item(title='Notepad' cmd='notepad.exe')\n        item(title='Neovim' cmd='nvim.exe')\n    }\n}\n";
+
+fn tools() -> (tempfile::TempDir, H) {
+    project(&[
+        (
+            "shell.nss",
+            b"import 'imports/tools.nss'\nitem(title='notepad here' cmd='a')\n",
+        ),
+        ("imports/tools.nss", TOOLS.as_bytes()),
+        ("loose.nss", b"item(title='Loose notepad' cmd='b')\n"),
+    ])
+}
+
+#[test]
+fn matches_by_file_with_the_entry_beside() {
+    let (_td, mut h) = tools();
+    search(&mut h, "notepad");
+    click_in_list(&mut h, "Files with matches", "imports/tools.nss");
+    h.get_by_label("2 matches in imports/tools.nss");
+    let row = "5: item(title='Notepad' cmd='notepad.exe')";
+    assert_eq!(results(&h), [row, row]);
+    let entry = text_in(&h, "Entry of the match");
+    for part in ["Notepad", "Develop › Editors", "Command", "notepad.exe"] {
+        assert!(entry.contains(part), "{part}: {entry}");
+    }
+    // Shell doesn't read this one: there is no menu to show it in.
+    click_in_list(&mut h, "Files with matches", "loose.nss");
+    assert!(text_in(&h, "Entry of the match").contains("Loose notepad"));
+    assert!(h.query_by_label("Show in Menu").is_none());
+
+    click_in_list(&mut h, "Files with matches", "imports/tools.nss");
+    h.get_by_label("Show in Menu").click();
+    h.run();
+    assert!(!on_page(&h));
+    assert_eq!(h.state().tab(), Tab::Menu);
+    let (_, entry) = h.state_mut().current_entry().expect("selected");
+    assert!(entry.syntax().text().to_string().contains("notepad.exe"));
+}
+
+#[test]
+fn match_case() {
+    let (_td, mut h) = tools();
+    search(&mut h, "Notepad");
+    h.get_by_label("4 matches in 3 files");
+    h.get_by_role_and_label(Role::CheckBox, "Match case")
+        .click();
+    h.run();
+    h.get_by_label("1 match in 1 file");
+    assert_eq!(list_rows(&h, "Files with matches").len(), 1);
+    // It is kept with the search.
+    press(&mut h, Modifiers::NONE, Key::Escape);
     press(&mut h, ctrl_shift(), Key::F);
-    type_keys(&mut h, "title");
-    assert!(h.query_by_label("First 500 matches").is_some());
-    assert_eq!(results(&h).len(), 500);
-    assert!(h.query_by_label_contains("Only the first 500").is_some());
+    h.get_by_label("1 match in 1 file");
+    type_keys(&mut h, "nowhere");
+    h.get_by_label("No matches");
+}
+
+#[test]
+fn enter_opens_the_match_in_the_text() {
+    let (td, mut h) = tools();
+    search(&mut h, "nvim");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(on_page(&h), "the first Enter goes to the matches");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(!on_page(&h));
+    assert_eq!(h.state().tab(), Tab::Text);
+    let tools = td.path().join("imports").join("tools.nss");
+    assert_eq!(h.state().active(), Some(tools.as_path()));
+    assert_eq!(selected(&h), "nvim");
+    assert!(editor_focused(&h));
+    assert_eq!(active_text(&h), TOOLS);
+}
+
+#[test]
+fn closing_the_search_returns_to_where_the_user_was() {
+    let (_td, mut h) = tools();
+    menu_row(&mut h, "notepad here").click();
+    h.run();
+    let selection = h.state().selection().cloned();
+    assert!(selection.is_some());
+    search(&mut h, "nvim");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!on_page(&h));
+    assert_eq!(h.state().tab(), Tab::Menu);
+    assert_eq!(h.state().selection().cloned(), selection);
+}
+
+#[test]
+fn a_narrow_search_goes_one_step_at_a_time() {
+    let (_td, mut h) = tools();
+    h.set_size(egui::vec2(640.0, 400.0));
+    h.run();
+    search(&mut h, "nvim");
+    assert!(results(&h).is_empty());
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    let row = "6: item(title='Neovim' cmd='nvim.exe')";
+    assert_eq!(results(&h), [row]);
+    assert!(!on_page(&h));
+    result(&h, row).click();
+    h.run();
+    h.get_by_label("Entry of the match");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(result(&h, row).accesskit_node().is_focused());
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(on_page(&h));
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!on_page(&h));
 }
 
 #[test]
@@ -288,7 +436,7 @@ fn nothing_opens_behind_a_dialog_or_without_a_file() {
     press(&mut h, CTRL, Key::F);
     press(&mut h, ctrl_shift(), Key::F);
     assert!(!bar_open(&h));
-    assert!(h.query_by_label("Find in project").is_none());
+    assert!(!on_page(&h));
 
     let (_td, mut h) = open("item(title='a')\n");
     type_in_editor(&mut h, " ");
@@ -303,20 +451,20 @@ fn everything_fits_a_small_window() {
     let (_td, mut h) = open("item(title='a')\n");
     h.set_size(egui::vec2(760.0, 560.0));
     h.run();
-    press(&mut h, ctrl_shift(), Key::F);
-    type_keys(&mut h, "a");
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 560.0));
+    let fits = |h: &H, role, name| {
+        let r = h.get_by_role_and_label(role, name).rect();
+        assert!(window.contains_rect(r) && r.width() > 10.0, "{name}: {r:?}");
+    };
+    search(&mut h, "a");
+    fits(&h, Role::TextInput, FIELD);
+    fits(&h, Role::CheckBox, "Match case");
+    press(&mut h, Modifiers::NONE, Key::Escape);
     press(&mut h, CTRL, Key::F);
     type_keys(&mut h, "zz");
-    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 560.0));
-    for name in [
-        "Find",
-        "Previous match",
-        "Next match",
-        "Close find",
-        "Close search",
-    ] {
-        let r = h.get_by_label(name).rect();
-        assert!(window.contains_rect(r) && r.width() > 10.0, "{name}: {r:?}");
+    fits(&h, Role::TextInput, "Find");
+    for name in ["Previous match", "Next match", "Close find"] {
+        fits(&h, Role::Button, name);
     }
     let bar: Vec<_> = [
         "Find",
@@ -334,9 +482,8 @@ fn everything_fits_a_small_window() {
 #[test]
 fn arrows_go_through_the_results() {
     let (td, mut h) = open("item(title='a')\nitem(title='b')\nitem(title='c')\n");
-    press(&mut h, ctrl_shift(), Key::F);
-    type_keys(&mut h, "title");
-    let focused = |h: &H, row: &str| h.get_by_label(row).accesskit_node().is_focused();
+    search(&mut h, "title");
+    let focused = |h: &H, row: &str| result(h, row).accesskit_node().is_focused();
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
     assert!(focused(&h, "1: item(title='a')"));
     press(&mut h, Modifiers::NONE, Key::ArrowDown);
@@ -364,6 +511,5 @@ fn arrows_go_through_the_results() {
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
-    let field = h.get_by_role_and_label(Role::TextInput, "Find in project");
-    assert!(field.accesskit_node().is_focused());
+    assert!(field(&h).accesskit_node().is_focused());
 }

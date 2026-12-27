@@ -1,0 +1,266 @@
+//! What the Text tab has beside the text: the files with their problems, the problems with what
+//! can be done about them, and the form of the entry at the caret under a picture of its menu.
+
+mod common;
+
+use common::*;
+use eframe::egui::accesskit::Role;
+use eframe::egui::{self, Key, Modifiers, vec2};
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Tab;
+
+const SHELL: &str = "import 'imports/tools.nss'\nimport 'imports/gone.nss'\nitem(title='Copy path' cmd='a')\n// The end.\n";
+const TOOLS: &str = "menu(title='Develop')\n{\n    item(title='Notepad' cmd='notepad.exe')\n    item(title='Neovim' titel='x' cmd='nvim.exe')\n}\n$used = 1\n";
+const NOTHING: &str = "Put the cursor in an entry to see its form";
+
+fn start() -> (tempfile::TempDir, H) {
+    project(&[
+        ("shell.nss", SHELL.as_bytes()),
+        ("imports/tools.nss", TOOLS.as_bytes()),
+        ("loose.nss", b"item(title='Loose' cmd='b')\n"),
+    ])
+}
+
+fn small(h: &mut H) {
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+}
+
+/// Puts the caret in the open text at the start of `needle`, as a click does.
+fn caret_at(h: &mut H, needle: &str) {
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run();
+    let at = active_text(h).find(needle).expect(needle);
+    h.state_mut().set_cursor_byte(at);
+    h.run();
+}
+
+fn title(h: &H) -> Option<String> {
+    let field = h.query_by_label("title value")?;
+    field.accesskit_node().value()
+}
+
+fn editor_focused(h: &H) -> bool {
+    let editor = h.get_by_role(Role::MultilineTextInput);
+    editor.accesskit_node().is_focused()
+}
+
+/// The names of the rows of the problems.
+fn problems(h: &H) -> Vec<String> {
+    let rows = list_rows(h, "List of problems");
+    rows.into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn the_text_tab_lists_problems_per_file() {
+    let (_td, mut h) = start();
+    let rows = list_rows(&h, "Project files");
+    let rows: Vec<_> = rows.iter().map(|(n, a)| (n.as_str(), a.as_str())).collect();
+    let expected = [
+        ("shell.nss", "1 problem"),
+        ("imports/tools.nss", "1 problem"),
+        ("loose.nss", "Shell doesn't read it"),
+    ];
+    assert_eq!(rows, expected);
+    assert_eq!(problems(&h).len(), 2);
+    // They follow the text, in which the number was.
+    open_in_tree(&mut h, "tools.nss");
+    let fixed = TOOLS.replace(" titel='x'", "");
+    let file = h.state().active().unwrap().to_path_buf();
+    let doc = h.state_mut().workspace_mut().unwrap().doc_mut(&file);
+    doc.unwrap().set_text(
+        fixed,
+        nss_editor::document::EditKind::Other,
+        std::time::Instant::now(),
+    );
+    h.state_mut()
+        .workspace_mut()
+        .unwrap()
+        .edited(std::time::Instant::now());
+    settle(&mut h);
+    let rows = list_rows(&h, "Project files");
+    assert_eq!(rows[1], ("imports/tools.nss ●".into(), String::new()));
+}
+
+#[test]
+fn a_problem_can_be_put_right_in_the_list() {
+    let (td, mut h) = start();
+    h.get_by_label("Change to “title”").click();
+    h.run();
+    settle(&mut h);
+    let tools = td.path().join("imports").join("tools.nss");
+    let text = |h: &H, file: &std::path::Path| {
+        let ws = h.state().workspace().unwrap();
+        ws.doc(file).unwrap().text().to_string()
+    };
+    assert_eq!(text(&h, &tools), TOOLS.replace("titel=", "title="));
+    // One step takes it back.
+    let doc = h.state_mut().workspace_mut().unwrap().doc_mut(&tools);
+    assert!(doc.unwrap().undo());
+    assert_eq!(text(&h, &tools), TOOLS);
+
+    h.get_by_label("Create the file").click();
+    h.run();
+    settle(&mut h);
+    let gone = td.path().join("imports").join("gone.nss");
+    assert_eq!(text(&h, &gone), "");
+    assert!(!problems(&h).iter().any(|p| p.contains("gone.nss")));
+    // Written with the others.
+    assert!(!gone.exists());
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run();
+    assert!(gone.exists());
+}
+
+#[test]
+fn the_form_follows_the_caret() {
+    let (_td, mut h) = start();
+    open_in_tree(&mut h, "tools.nss");
+    caret_at(&mut h, "'Notepad'");
+    assert_eq!(title(&h).as_deref(), Some("Notepad"));
+    assert!(editor_focused(&h));
+    // The keys go on in the text.
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(title(&h).as_deref(), Some("Neovim"));
+    assert!(editor_focused(&h));
+
+    open_in_tree(&mut h, "shell.nss");
+    caret_at(&mut h, "// The end");
+    assert_eq!(title(&h), None);
+    h.get_by_label(NOTHING);
+    // Back in the other file, it is of the caret there.
+    open_in_tree(&mut h, "tools.nss");
+    assert_eq!(title(&h).as_deref(), Some("Neovim"));
+}
+
+#[test]
+fn the_small_menu_shows_the_entrys_submenu() {
+    let picture = |h: &H| h.query_by_label("Picture of the menu").is_some();
+    let (_td, mut h) = start();
+    open_in_tree(&mut h, "tools.nss");
+    caret_at(&mut h, "'Notepad'");
+    let all = h.get_by_label("Picture of the menu");
+    let said = all.accesskit_node();
+    let said = said.data().description().unwrap_or_default().to_string();
+    assert_eq!(said, "Notepad, Neovim");
+
+    // One per build and entry: moving in the entry and more frames make none.
+    let made = h.state().pictures_made();
+    caret_at(&mut h, "cmd='notepad.exe'");
+    h.run_steps(5);
+    assert_eq!(h.state().pictures_made(), made);
+    caret_at(&mut h, "'Neovim'");
+    assert_eq!(h.state().pictures_made(), made + 1);
+
+    // A variable is no entry of the menu, nor is anything Shell doesn't read.
+    caret_at(&mut h, "$used");
+    assert!(!picture(&h));
+    open_in_tree(&mut h, "loose.nss");
+    caret_at(&mut h, "'Loose'");
+    assert_eq!(title(&h).as_deref(), Some("Loose"));
+    assert!(!picture(&h));
+}
+
+#[test]
+fn a_narrow_text_has_the_files_and_the_form_behind_buttons() {
+    let (_td, mut h) = start();
+    open_in_tree(&mut h, "tools.nss");
+    caret_at(&mut h, "'Notepad'");
+    small(&mut h);
+    let editor = |h: &H| h.query_by_role(Role::MultilineTextInput).is_some();
+    let focused = |h: &H, label: &str| h.get_by_label(label).accesskit_node().is_focused();
+    assert!(editor(&h) && title(&h).is_none());
+
+    h.get_by_label("Form of the entry").click();
+    h.run();
+    assert_eq!(title(&h).as_deref(), Some("Notepad"));
+    assert!(!editor(&h));
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(editor(&h) && focused(&h, "Form of the entry"));
+
+    h.get_by_label("Files of the text").click();
+    h.run();
+    assert!(!editor(&h));
+    h.get_by_label("Back to Text").click();
+    h.run();
+    assert!(focused(&h, "Files of the text"));
+    h.get_by_label("Files of the text").click();
+    h.run();
+    file_row(&h, "loose.nss").click();
+    h.run();
+    assert!(editor(&h));
+    assert!(h.state().active().unwrap().ends_with("loose.nss"));
+}
+
+#[test]
+fn a_low_text_keeps_the_problems_heading_and_two_rows() {
+    for (width, height) in [(640.0, 400.0), (900.0, 400.0), (1280.0, 400.0)] {
+        let (_td, mut h) = start();
+        open_in_tree(&mut h, "shell.nss");
+        h.set_size(vec2(width, height));
+        h.run();
+        let editor = h.get_by_role(Role::MultilineTextInput).rect();
+        let heading = h.get_by_label("Problems (2)").rect();
+        let above = h.get_by_label("Tabs").get_by_label("shell.nss").rect();
+        assert!(above.bottom() + 40.0 < heading.top(), "{editor} {heading}");
+        assert!(heading.height() > 10.0);
+        let bar = status_top(&h);
+        let list = h.get_by_role_and_label(Role::ListBox, "List of problems");
+        let rows: Vec<egui::Rect> = list
+            .query_all_by_role(Role::ListBoxOption)
+            .map(|n| n.rect())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].top() >= heading.bottom(), "{rows:?} {heading}");
+        assert!(rows[1].bottom() <= bar + 1.0, "{rows:?} {bar}");
+    }
+}
+
+/// What can't be read right is said where the file is used, and leads to the text.
+#[test]
+fn a_file_with_parse_errors_shows_its_problems_in_every_tab_that_uses_it() {
+    let broken = "item(title='One' cmd='a')\nmodify(find='x' vis=)\ntheme { name = }\nsettings { priority = }\n";
+    let (_td, mut h) = project(&[
+        ("shell.nss", b"import 'imports/develop.nss'\n"),
+        ("imports/develop.nss", broken.as_bytes()),
+        ("loose.nss", b"item(title=)\n"),
+    ]);
+    let count = {
+        let ws = h.state().workspace().unwrap();
+        let of = |d: &&nss_model::diagnostics::Diagnostic| d.file.ends_with("develop.nss");
+        ws.diagnostics().iter().filter(of).count()
+    };
+    assert!(count > 1);
+    let link = format!("{count} problems in imports/develop.nss");
+    for tab in [
+        Tab::Menu,
+        Tab::Preview,
+        Tab::Rules,
+        Tab::Theme,
+        Tab::Settings,
+    ] {
+        open_tab(&mut h, tab);
+        // Shell doesn't read the loose one, so nothing here comes from it.
+        assert!(h.query_by_label_contains("in loose.nss").is_none());
+        let notice = h.get_by_label(&link).rect();
+        let first = h.query_all_by_role(Role::ListBoxOption).next();
+        let below = match tab {
+            Tab::Preview => h.state().preview_rect().unwrap(),
+            _ => first.expect("a row").rect(),
+        };
+        assert!(
+            notice.bottom() <= below.top() + 1.0,
+            "{tab:?}: {notice} {below}"
+        );
+        h.get_by_label(&link).click();
+        h.run();
+        assert_eq!(h.state().tab(), Tab::Text, "{tab:?}");
+        assert!(h.state().active().unwrap().ends_with("develop.nss"));
+    }
+    show_file(&mut h, "imports/develop.nss");
+    h.get_by_label(&link);
+    show_file(&mut h, "loose.nss");
+    h.get_by_label_contains("in loose.nss");
+}

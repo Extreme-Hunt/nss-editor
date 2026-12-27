@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use eframe::egui::{
-    self, Align, EventFilter, FontSelection, Id, Key, Label, Layout, Modifiers, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo,
+    self, Align, EventFilter, FontSelection, Id, Key, Label, Layout, Modifiers, Rangef, Rect,
+    RichText, ScrollArea, Sense, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo,
     accesskit::Role,
     pos2,
     text::{LayoutJob, TextWrapping},
@@ -24,18 +24,18 @@ use nss_model::edit::{EditError, TextEdit, apply_edits};
 
 use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
 use crate::document::EditKind;
-use crate::ui::focus_ring;
 use crate::ui::image_picker::IconPage;
 use crate::ui::inspector::{AddPage, doc_version};
 use crate::ui::style::{self, palette, subheading};
 use crate::ui::top_bar::flat;
+use crate::ui::{find, focus_ring};
 
 /// The heights of a page's own heading and of that of a column.
 pub(crate) const HEADING: f32 = 52.0;
-const COLUMN_HEADING: f32 = 44.0;
+pub(crate) const COLUMN_HEADING: f32 = 44.0;
 /// The heights of a row with one line and with two.
 const ROW: f32 = 38.0;
-const TALL_ROW: f32 = 50.0;
+pub(crate) const TALL_ROW: f32 = 50.0;
 /// From the edge of a column to what is behind its rows, and from there to their text.
 pub(crate) const INSET: f32 = 8.0;
 pub(crate) const MARGIN: f32 = 10.0;
@@ -44,6 +44,8 @@ pub(crate) const MARGIN: f32 = 10.0;
 pub(crate) enum Over {
     AddProperty(Box<AddPage>),
     Icon(Box<IconPage>),
+    /// Find in the project. What is searched for stays in the app, for the next time.
+    Find,
 }
 
 /// How a page goes on after a frame.
@@ -58,12 +60,18 @@ pub(crate) enum Next {
 }
 
 impl Over {
-    /// The file it is about.
-    fn file(&self) -> &Path {
+    /// The file it is about, if it is about one.
+    fn file(&self) -> Option<&Path> {
         match self {
-            Over::AddProperty(p) => p.file(),
-            Over::Icon(p) => p.file(),
+            Over::AddProperty(p) => Some(p.file()),
+            Over::Icon(p) => Some(p.file()),
+            Over::Find => None,
         }
+    }
+
+    /// The version of the file it is about.
+    fn version(&self, app: &App) -> Option<u64> {
+        self.file().and_then(|file| doc_version(app, file))
     }
 
     /// Finds what the page is about again in `root`, its file's text after `edits`, which only
@@ -72,6 +80,7 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.follow(root, edits),
             Over::Icon(p) => p.follow(root, edits),
+            Over::Find => true,
         }
     }
 
@@ -80,6 +89,7 @@ impl Over {
         match self {
             Over::AddProperty(p) => format!("Add to '{}'", p.name()),
             Over::Icon(p) => format!("Icon for '{}'", p.name()),
+            Over::Find => find::PAGE.into(),
         }
     }
 
@@ -88,6 +98,8 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.empty_search(),
             Over::Icon(p) => p.empty_filter(),
+            // What was searched for is kept.
+            Over::Find => false,
         }
     }
 
@@ -96,6 +108,7 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.back(app, narrow),
             Over::Icon(p) => p.back(narrow),
+            Over::Find => find::back(app, narrow),
         }
     }
 
@@ -104,6 +117,7 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.forget(app),
             Over::Icon(p) => p.forget(app),
+            Over::Find => {}
         }
     }
 
@@ -111,17 +125,18 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.show(app, ui),
             Over::Icon(p) => p.show(app, ui),
+            Over::Find => find::page(app, ui),
         }
     }
 }
 
 impl App {
-    /// Opens `page`; `opener` gets the focus back when it is left.
-    pub(crate) fn open_over(&mut self, page: Over, opener: Id) {
+    /// Opens `page`; `opener` (if any) gets the focus back when it is left.
+    pub(crate) fn open_over(&mut self, page: Over, opener: impl Into<Option<Id>>) {
         self.end_typing();
-        self.over_version = doc_version(self, page.file());
+        self.over_version = page.version(self);
         self.over = Some(page);
-        self.over_opener = Some(opener);
+        self.over_opener = opener.into();
     }
 
     /// Closes the page, if one is open, and has the focus go back to what opened it. What was
@@ -151,7 +166,7 @@ impl App {
     ) -> Result<bool, EditError> {
         let doc = self.ws.as_ref().and_then(|ws| ws.doc(file));
         let about = |page: &Over| {
-            let of = self.ws.as_ref().and_then(|ws| ws.doc(page.file()));
+            let of = self.ws.as_ref().and_then(|ws| ws.doc(page.file()?));
             of.zip(doc).is_some_and(|(of, doc)| of.path() == doc.path())
         };
         // One that is stale already is about to close.
@@ -184,7 +199,7 @@ pub(crate) fn is_narrow(ctx: &egui::Context) -> bool {
 /// may be another entry now, and that would be written to. Call before anything is drawn.
 pub(crate) fn close_stale(app: &mut App) {
     let Some(page) = &app.over else { return };
-    if app.over_version == doc_version(app, page.file()) {
+    if app.over_version == page.version(app) {
         return;
     }
     app.status_note = Some(format!(
@@ -399,11 +414,15 @@ pub(crate) struct Item<'a> {
     pub picture: f32,
     /// What else its tooltip says.
     pub hint: Option<&'a str>,
+    /// The title with its own fonts and colours.
+    pub job: Option<LayoutJob>,
 }
 
 /// What a frame of a [`list`] ended with.
 #[derive(Default)]
 pub(crate) struct Listed {
+    /// The keyboard is at one of its rows.
+    pub focused: bool,
     /// The row that is chosen now, when that is another one.
     pub chosen: Option<usize>,
     /// Tab came to this row, which isn't chosen.
@@ -424,6 +443,7 @@ pub(crate) fn list(
     focus: bool,
 ) -> Listed {
     let tall = items.iter().any(|item| item.about.is_some());
+    let tall = if tall { items.len() } else { 0 };
     let stop = chosen.unwrap_or(0);
     let list = Rows {
         name,
@@ -453,8 +473,8 @@ pub(crate) struct Rows<'a> {
     /// What the list is called.
     pub name: &'a str,
     pub count: usize,
-    /// They have two lines.
-    pub tall: bool,
+    /// The first so many have two lines.
+    pub tall: usize,
     /// The row that Tab gets to.
     pub stop: usize,
     /// Scrolls to this one.
@@ -485,7 +505,7 @@ pub(crate) fn rows(
     let builder = UiBuilder::new()
         .accessibility_role(Role::ListBox)
         .accessibility_label(list.name);
-    let height = if list.tall { TALL_ROW } else { ROW };
+    let top = |i: usize| i as f32 * ROW + i.min(list.tall) as f32 * (TALL_ROW - ROW);
     let id = |i: usize| row_id(list.name, i);
     let focused = ui.memory(|m| m.focused());
     let asked = |ui: &egui::Ui, i: usize| {
@@ -498,16 +518,15 @@ pub(crate) fn rows(
             .show_viewport(ui, |ui, view| {
                 let area = ui.max_rect();
                 let rect = |i: usize| {
-                    let top = area.top() + i as f32 * height;
-                    Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), height))
+                    let y = Rangef::new(area.top() + top(i), area.top() + top(i + 1));
+                    Rect::from_x_y_ranges(area.x_range(), y)
                 };
-                ui.set_height(list.count as f32 * height + INSET);
+                ui.set_height(top(list.count) + INSET);
                 if let Some(i) = list.reveal {
                     ui.scroll_to_rect(rect(i), None);
                 }
                 for i in 0..list.count {
-                    let top = i as f32 * height;
-                    let seen = top + height >= view.top() && top <= view.bottom();
+                    let seen = top(i + 1) >= view.top() && top(i) <= view.bottom();
                     let keyboard = i == list.stop || (focused.is_some() && focused == Some(id(i)));
                     if !(seen || keyboard || asked(ui, i)) {
                         continue;
@@ -523,6 +542,7 @@ pub(crate) fn rows(
                         out.entered = Some(i);
                     }
                     if r.has_focus() {
+                        out.focused = true;
                         match list_keys(ui, r.id, i, list.count) {
                             Some(Move::Enter) => (out.chosen, out.enter) = (Some(i), true),
                             Some(Move::To(to)) => {
@@ -628,19 +648,22 @@ pub(crate) fn row(
         ui.painter().galley(at, text, look.muted);
         right -= MARGIN;
     }
-    let title = match chosen {
+    let font = match chosen {
         true => FontSelection::Style(style::subheading_style()),
         false => FontSelection::Default,
     };
     let line = |text: &str, font: FontSelection, color| {
-        let mut job = LayoutJob::simple_singleline(text.into(), font.resolve(ui.style()), color);
+        LayoutJob::simple_singleline(text.into(), font.resolve(ui.style()), color)
+    };
+    let fit = |mut job: LayoutJob| {
         job.wrap = TextWrapping::truncate_at_width((right - inner.left()).max(0.0));
         ui.painter().layout_job(job)
     };
-    let title = line(item.title, title, look.text);
+    let title = item.job.clone();
+    let title = fit(title.unwrap_or_else(|| line(item.title, font, look.text)));
     let about = item
         .about
-        .map(|t| line(t, TextStyle::Small.into(), look.muted));
+        .map(|t| fit(line(t, TextStyle::Small.into(), look.muted)));
     let height = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y);
     let at = pos2(inner.left(), back.center().y - height / 2.0);
     let below = at + vec2(0.0, title.size().y);

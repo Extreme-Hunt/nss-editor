@@ -1,4 +1,4 @@
-//! Import checkboxes in the file tree and the inspector, and every editing action on a CRLF file
+//! Import checkboxes in the Files tab and the inspector, and every editing action on a CRLF file
 //! with a BOM.
 
 mod common;
@@ -10,7 +10,7 @@ use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use nss_editor::app::Selection;
+use nss_editor::app::{Selection, Tab};
 use nss_eval::Rgba;
 use nss_model::locate::entry_at;
 use rowan::TextSize;
@@ -42,19 +42,20 @@ fn fixture_shell() -> (tempfile::TempDir, H, PathBuf) {
     (td, harness, path)
 }
 
-/// The checkbox of the file `path` names (`themes/x.nss`).
+const USED: &str = "Shell uses this file";
+
+/// Clicks the checkbox of the file `path` (`themes/x.nss`).
 fn check(harness: &mut H, path: &str) {
-    let name = path.rsplit('/').next().unwrap();
-    toggle(harness, &format!("Import {name}"));
+    show_file(harness, path);
+    toggle(harness, USED);
 }
 
 fn toggle(harness: &mut H, label: &str) {
     let checkbox = |h: &H, act: fn(&egui_kittest::Node<'_>)| {
         act(&h
-            .get_by_label("Project files")
+            .get_by_label("File")
             .get_by_role_and_label(Role::CheckBox, label));
     };
-    // The list may be longer than its share of the panel.
     checkbox(harness, |n| n.scroll_to_me());
     harness.run();
     checkbox(harness, |n| n.click());
@@ -62,14 +63,21 @@ fn toggle(harness: &mut H, label: &str) {
     settle(harness);
 }
 
-fn state(harness: &mut H, label: &str) -> Option<bool> {
-    let row = region(harness, "Project files").query_by_role_and_label(Role::CheckBox, label)?;
+/// The checkbox `label` of what is shown in Files.
+fn state(harness: &H, label: &str) -> Option<bool> {
+    let file = harness.get_by_label("File");
+    let row = file.query_by_role_and_label(Role::CheckBox, label)?;
     Some(row.accesskit_node().toggled() == Some(Toggled::True))
 }
 
 fn checked(harness: &mut H, path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap();
-    state(harness, &format!("Import {name}")).expect("a checkbox")
+    show_file(harness, path);
+    state(harness, USED).expect("a checkbox")
+}
+
+/// The row of the chosen file.
+fn row<'h>(harness: &'h H, name: &'h str) -> egui_kittest::Node<'h> {
+    harness.get_by_role_and_label(Role::ListBoxOption, name)
 }
 
 fn item_text_normal(harness: &H) -> Rgba {
@@ -123,7 +131,8 @@ fn one_undo_step_per_toggle() {
 
 /// Opens the menu of a file row with the keyboard and takes its entry.
 fn go_to_import(harness: &mut H, file: &str) {
-    region(harness, "Project files").get_by_label(file).focus();
+    show_file(harness, file);
+    row(harness, file.rsplit('/').next().unwrap()).focus();
     harness.run();
     harness.key_press_modifiers(Modifiers::SHIFT, Key::F10);
     harness.run();
@@ -135,7 +144,7 @@ fn go_to_import(harness: &mut H, file: &str) {
 #[test]
 fn a_file_row_leads_to_its_import() {
     let (_td, mut harness, shell) = fixture_shell();
-    go_to_import(&mut harness, "catppuccin-macchiato-blue.nss");
+    go_to_import(&mut harness, MACCHIATO);
     let (file, entry) = harness.state_mut().current_entry().expect("selected");
     assert_eq!(file, shell);
     assert!(entry.syntax().text().to_string().contains(MACCHIATO));
@@ -148,7 +157,7 @@ fn a_file_row_leads_to_its_import() {
 #[test]
 fn a_file_row_leads_to_its_switched_off_import() {
     let (_td, mut harness, shell) = fixture_shell();
-    go_to_import(&mut harness, "catppuccin-mocha-blue.nss");
+    go_to_import(&mut harness, MOCHA);
     assert!(harness.state().selection().is_none());
     assert_eq!(harness.state().active(), Some(shell.as_path()));
     let at = text_of(&harness, &shell).find("// import 'themes/catppuccin-mocha");
@@ -159,9 +168,8 @@ fn a_file_row_leads_to_its_switched_off_import() {
 fn escape_closes_a_file_rows_menu_and_goes_back_to_the_row() {
     let (_td, mut harness, _) = fixture_shell();
     let focused = |h: &H| h.ctx.memory(|m| m.focused());
-    region(&mut harness, "Project files")
-        .get_by_label("goto.nss")
-        .focus();
+    show_file(&mut harness, "imports/goto.nss");
+    row(&harness, "goto.nss").focus();
     harness.run();
     let row = focused(&harness);
     harness.key_press_modifiers(Modifiers::SHIFT, Key::F10);
@@ -183,19 +191,17 @@ fn shell_nss_has_no_checkbox_and_the_names_line_up() {
         ("a.nss", b"import 'shell.nss'\n"),
         ("b.nss", b""),
     ]);
-    assert_eq!(state(&mut harness, "Import a.nss"), Some(true));
-    assert_eq!(state(&mut harness, "Import shell.nss"), None);
-    assert_eq!(state(&mut harness, "Import b.nss"), None);
-    let left = |name: &str| {
-        let row = harness.get_by_label("Project files").get_by_label(name);
-        row.rect().left()
-    };
+    for (file, on) in [("a.nss", Some(true)), ("shell.nss", None), ("b.nss", None)] {
+        show_file(&mut harness, file);
+        assert_eq!(state(&harness, USED), on, "{file}");
+    }
+    let left = |name: &str| row(&harness, name).rect().left();
     assert_eq!(left("a.nss"), left("shell.nss"));
     assert_eq!(left("a.nss"), left("b.nss"));
 }
 
 #[test]
-fn imports_without_one_file_are_in_a_group() {
+fn imports_without_one_file_have_their_place() {
     let shell = "import 'a.nss'\nimport 'twice.nss'\n// import \"TWICE.nss\"\nimport app.dir\nimport 'notes.txt'\n// import 'gone.nss'\n";
     let (td, mut harness) = project(&[
         ("shell.nss", shell.as_bytes()),
@@ -204,52 +210,41 @@ fn imports_without_one_file_are_in_a_group() {
         ("notes.txt", b""),
     ]);
     let file = td.path().join("shell.nss");
-    assert_eq!(state(&mut harness, "Import a.nss"), Some(true));
-    assert_eq!(state(&mut harness, "Import twice.nss"), None);
-    // Nothing that is on is missing: closed.
-    assert_eq!(
-        state(&mut harness, "Import twice.nss (shell.nss, line 2)"),
-        None
-    );
-    harness.get_by_label("other imports (5)").click();
-    harness.run();
-    let all = [
-        ("Import twice.nss (shell.nss, line 2)", true),
-        ("Import TWICE.nss (shell.nss, line 3)", false),
-        ("Import app.dir (shell.nss, line 4)", true),
-        ("Import notes.txt (shell.nss, line 5)", true),
-        ("Import gone.nss (shell.nss, line 6)", false),
-    ];
-    for (label, on) in all {
-        assert_eq!(state(&mut harness, label), Some(on), "{label}");
+    show_file(&mut harness, "a.nss");
+    assert_eq!(state(&harness, USED), Some(true));
+    // Of the file that two lines import, each switches its own.
+    show_file(&mut harness, "twice.nss");
+    assert_eq!(state(&harness, USED), None);
+    let (second, third) = ("Imported in shell.nss:2", "Imported in shell.nss:3");
+    assert_eq!(state(&harness, second), Some(true));
+    assert_eq!(state(&harness, third), Some(false));
+    // Nothing that is on is missing.
+    click_in_list(&mut harness, "Project", "Other imports");
+    let others = list_rows(&harness, "Files in folder");
+    let others: Vec<_> = others.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(others, ["app.dir", "notes.txt", "gone.nss"]);
+    for (name, on) in [("app.dir", true), ("notes.txt", true), ("gone.nss", false)] {
+        click_in_list(&mut harness, "Files in folder", name);
+        assert_eq!(state(&harness, "Import it"), Some(on), "{name}");
     }
-    // Each switches its own line.
-    toggle(&mut harness, "Import TWICE.nss (shell.nss, line 3)");
+    show_file(&mut harness, "twice.nss");
+    toggle(&mut harness, third);
     let expected = shell.replace("// import \"TWICE", "import \"TWICE");
     assert_eq!(text_of(&harness, &file), expected);
-    // Its name leads to the entry.
-    let files = region(&mut harness, "Project files");
-    files
-        .get_by_role_and_label(Role::Button, "TWICE.nss (line 3)")
-        .click();
+    // Its place leads to the entry.
+    harness.get_by_label("shell.nss:3").click();
     harness.run();
     let (_, entry) = harness.state_mut().current_entry().expect("selected");
     assert_eq!(entry.syntax().text().to_string(), "import \"TWICE.nss\"");
 }
 
 #[test]
-fn a_missing_import_opens_the_group_and_is_marked() {
+fn a_missing_import_is_marked_in_its_folder() {
     let (_td, mut harness) = project(&[("shell.nss", b"import 'gone.nss'\n")]);
-    harness
-        .get_by_label("Project files")
-        .get_by_label("other imports (1, 1 missing)");
-    assert_eq!(
-        state(&mut harness, "Import gone.nss (shell.nss, line 1)"),
-        Some(true)
-    );
-    harness
-        .get_by_label("Project files")
-        .get_by_label("gone.nss (missing)");
+    show_file(&mut harness, "gone.nss");
+    let rows = list_rows(&harness, "Project");
+    assert!(rows[1].1.starts_with("Missing"), "{rows:?}");
+    assert_eq!(state(&harness, "Import it"), Some(true));
 }
 
 /// What a switched-off file imports keeps its checkbox, and a stray copy of `shell.nss` takes
@@ -262,14 +257,14 @@ fn imports_of_files_shell_does_not_reach() {
         ("b.nss", b""),
         ("copy.nss", b"import 'a.nss'\nimport 'gone.nss'\n"),
     ]);
-    toggle(&mut harness, "Import a.nss");
+    check(&mut harness, "a.nss");
     assert_eq!(
         text_of(&harness, &td.path().join("shell.nss")),
         "// import 'a.nss'\n"
     );
-    assert_eq!(state(&mut harness, "Import a.nss"), Some(false));
-    assert_eq!(state(&mut harness, "Import b.nss"), Some(true));
-    assert!(harness.query_by_label_contains("other imports").is_none());
+    assert!(!checked(&mut harness, "a.nss"));
+    assert!(checked(&mut harness, "b.nss"));
+    assert!(harness.query_by_label("Other imports").is_none());
 }
 
 #[test]
@@ -277,17 +272,20 @@ fn the_menus_and_the_files_show_in_a_small_window() {
     let (_td, mut harness, _) = fixture_shell();
     harness.set_size(vec2(760.0, 560.0));
     harness.run();
-    for (part, rows) in [
-        ("Columns", &["Open, Windows", "Open with, Windows"][..]),
-        ("Project files", &["develop.nss"][..]),
-    ] {
-        for label in rows {
-            let row = region(&mut harness, part).get_by_label(label).rect();
-            let status = harness.get_by_label("Status bar");
-            let status = status.get_by_role(Role::Label).rect();
-            assert!(row.bottom() <= status.top(), "{label}: {row:?} {status:?}");
-        }
+    for label in ["Open, Windows", "Open with, Windows"] {
+        region(&mut harness, "Columns");
+        above_status(&harness, label);
     }
+    open_tab(&mut harness, Tab::Files);
+    click_in_list(&mut harness, "Project", "imports");
+    above_status(&harness, "develop.nss");
+}
+
+fn above_status(harness: &H, label: &str) {
+    let row = harness.get_by_label(label).rect();
+    let status = harness.get_by_label("Status bar");
+    let status = status.get_by_role(Role::Label).rect();
+    assert!(row.bottom() <= status.top(), "{label}: {row:?} {status:?}");
 }
 
 #[test]
@@ -418,11 +416,7 @@ fn crlf_bom_actions_keep_encoding() {
     harness.step();
     // An import toggle.
     settle(&mut harness);
-    region(&mut harness, "Project files")
-        .get_by_role_and_label(Role::CheckBox, "Import x.nss")
-        .click();
-    harness.run();
-    settle(&mut harness);
+    check(&mut harness, "x.nss");
 
     let doc = text_of(&harness, &f);
     assert_eq!(

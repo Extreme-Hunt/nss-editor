@@ -983,3 +983,162 @@ item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
         shot(&mut h, &format!("theme-in-text-{name}"));
     }
 }
+
+const FILES_SHELL: &str = "import 'imports/theme.nss'\nimport 'imports/tools.nss'\n\
+import 'imports/taskbar.nss'\n// import 'imports/off.nss'\nitem(title='Copy path' cmd='a.exe')\n";
+const DEVELOP: &str = "menu(title='&Develop' image=icon.copy)\n{\n\titem(title='Open with VS Code' \
+image=icon.copy cmd='code.exe' args='\"@sel.path\"')\n\n\t// Default editors\n\tmenu(title='Editors')\n\t{\n\
+\t\titem(title='Notepad' image=icon.edit cmd='notepad.exe' args='\"@sel.path\"')\n\
+\t\titem(title='Neovim' titel='x' cmd='nvim.exe')\n\t\tseparator\n\t\titem(title='Windows notepad' cmd='notepad.exe')\n\t}\n}\n";
+
+/// The project of the Files, Text and Find pictures.
+fn open_files(look: Look) -> (tempfile::TempDir, H) {
+    open_with(look, |app| {
+        let root = app.workspace().unwrap().root().to_path_buf();
+        for (rel, text) in [
+            ("shell.nss", FILES_SHELL),
+            ("imports/tools.nss", DEVELOP),
+            ("imports/off.nss", "remove(find='Cut')\n"),
+            ("imports/loose.nss", "item(title='Loose' cmd='a')\n"),
+        ] {
+            std::fs::write(root.join(rel), text).unwrap();
+        }
+        App::new(Some(root), None)
+    })
+}
+
+/// Files: one that is imported, one that isn't, one that is missing, an entry's form and a new
+/// file.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn files() {
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open_files(look);
+        for size in SIZES {
+            let width = size.x;
+            h.set_size(size);
+            open_tab(&mut h, Tab::Files);
+            let back = |h: &mut H| {
+                while h.query_by_label_contains("Back to").is_some() {
+                    h.get_by_label_contains("Back to").click();
+                    h.run();
+                }
+            };
+            let look_at = |h: &mut H, what: &str| {
+                settle(h);
+                shot(h, &format!("files-{what}-{width}-{name}"));
+            };
+            back(&mut h);
+            look_at(&mut h, "start");
+            for (what, file) in [
+                ("imported", "imports/tools.nss"),
+                ("loose", "imports/loose.nss"),
+                ("missing", "imports/taskbar.nss"),
+            ] {
+                back(&mut h);
+                show_file(&mut h, file);
+                look_at(&mut h, what);
+            }
+            back(&mut h);
+            click_in_list(&mut h, "Project", "imports");
+            look_at(&mut h, "folder");
+            click_in_list(&mut h, "Files in folder", "tools.nss");
+            click_in_list(&mut h, "In this file", "Neovim");
+            look_at(&mut h, "entry");
+            back(&mut h);
+            h.get_by_label("Add to the project").click();
+            h.run();
+            h.get_by_label("New file…").click();
+            h.run();
+            look_at(&mut h, "new");
+            h.key_press(Key::Escape);
+            h.run();
+            h.key_press(Key::Escape);
+            h.run();
+        }
+    }
+}
+
+/// Text: with problems, with the find bar, without an entry at the caret, and what a narrow window
+/// has buttons for.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn text() {
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open_files(look);
+        open_tab(&mut h, Tab::Text);
+        open_in_tree(&mut h, "tools.nss");
+        for size in SIZES {
+            let width = size.x;
+            h.set_size(size);
+            let look_at = |h: &mut H, what: &str| {
+                settle(h);
+                shot(h, &format!("text-{what}-{width}-{name}"));
+            };
+            h.state_mut()
+                .set_cursor_byte(DEVELOP.find("title='Notepad'").unwrap());
+            h.run();
+            look_at(&mut h, "problem");
+            if width < 900.0 {
+                for (button, what) in [
+                    ("Files of the text", "files"),
+                    ("Form of the entry", "form"),
+                ] {
+                    h.get_by_label(button).click();
+                    h.run();
+                    look_at(&mut h, what);
+                    h.get_by_label("Back to Text").click();
+                    h.run();
+                }
+            }
+            h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+            h.run();
+            h.get_by_role_and_label(Role::TextInput, "Find")
+                .type_text("notepad");
+            h.run();
+            look_at(&mut h, "find");
+            h.key_press(Key::Escape);
+            h.run();
+            h.state_mut().set_cursor_byte(DEVELOP.len());
+            h.run();
+            look_at(&mut h, "nothing");
+        }
+    }
+}
+
+/// Find: matches in one file and in more, and none.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn find() {
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open_files(look);
+        for size in SIZES {
+            let width = size.x;
+            h.set_size(size);
+            for (what, text) in [("one", "notepad"), ("more", "item"), ("none", "nowhere")] {
+                h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+                h.run();
+                h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+                h.run();
+                h.get_by_role_and_label(Role::TextInput, "Find in the whole project")
+                    .type_text(text);
+                h.run();
+                settle(&mut h);
+                shot(&mut h, &format!("find-{what}-{width}-{name}"));
+                if width < 900.0 && what == "one" {
+                    h.key_press(Key::Enter);
+                    h.run();
+                    shot(&mut h, &format!("find-matches-{width}-{name}"));
+                    h.get_by_role_and_label(Role::ListBox, "Matches")
+                        .get_all_by_role(Role::ListBoxOption)
+                        .next()
+                        .unwrap()
+                        .click();
+                    h.run();
+                    settle(&mut h);
+                    shot(&mut h, &format!("find-entry-{width}-{name}"));
+                }
+            }
+        }
+    }
+}
