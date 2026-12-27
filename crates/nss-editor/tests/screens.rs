@@ -1563,3 +1563,63 @@ fn find() {
         }
     }
 }
+
+/// The pictures of the README, of a copy of the user fixture. The folder it is in shows in them, so
+/// `NSS_DEMO` names one that says nothing of this machine: `C:\Users\Public\nss-demo\My menu`.
+#[test]
+#[ignore = "writes the pictures of the README"]
+fn readme() {
+    let Some(root) = std::env::var_os("NSS_DEMO").map(PathBuf::from) else {
+        return;
+    };
+    let open = |look| {
+        let mut h = harness_with_icons(App::new(Some(root.clone()), None));
+        h.set_pixels_per_point(1.25);
+        h.step();
+        h.set_size(vec2(1280.0, 800.0));
+        h.step();
+        h.state_mut().set_look(look);
+        h.state_mut().set_scenario("File");
+        h.run();
+        h
+    };
+    let develop = root.join("imports/develop.nss");
+    let at = |text: &str| {
+        let all = std::fs::read_to_string(&develop).unwrap();
+        all.find(text).unwrap()
+    };
+
+    let mut h = open(Look::Light);
+    select_at(&mut h, &develop, at("item(title='commit'"));
+    shot(&mut h, "readme-menu");
+    column_row(&h, "Copy, Windows").click();
+    h.run();
+    h.get_by_label("Move it").click();
+    h.run();
+    shot(&mut h, "readme-windows");
+
+    let mut h = open(Look::Light);
+    select_at(&mut h, &develop, at("item(title='commit'"));
+    open_tab(&mut h, Tab::Preview);
+    shot(&mut h, "readme-preview");
+    h.get_by_label("Change icon").click();
+    h.run();
+    shot(&mut h, "readme-icons");
+
+    let mut h = open(Look::Dark);
+    open_tab(&mut h, Tab::Theme);
+    show_key(&mut h, "item.text.normal");
+    shot(&mut h, "readme-theme");
+
+    let mut h = open(Look::Light);
+    open_tab(&mut h, Tab::Text);
+    select_at(&mut h, &develop, at("item(title='commit'"));
+    shot(&mut h, "readme-text");
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Find in the whole project")
+        .type_text("notepad");
+    h.run();
+    settle(&mut h);
+    shot(&mut h, "readme-find");
+}

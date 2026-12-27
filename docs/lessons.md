@@ -15,3 +15,20 @@ taskbar items with duplicates on Windows 11, and no way to judge translucency.
 - Model OS-version differences explicitly (Windows 10 vs 11) instead of one table.
 - When a program ships its own resources (fonts, icons), use them (read-only) instead of the closest
   system substitute.
+
+## 2026-12-27: a wall-clock limit made tests fail under load
+
+**What happened:** tests of the preview failed now and then with many running at once, in hovering, scrolling and
+rebuilding, which looked like timing in the tests. The theme had a time limit of its own that the tests didn't switch
+off; when it ran out, the menu had other sizes and a click missed its row.
+
+**Rules:**
+- Print what the failing test sees before changing how long it waits. Raise the load until it fails every time.
+- One switch turns off every wall-clock limit of a build. A new limit goes through it.
+
+## 2026-12-27: numbers from a setup that wasn't the same
+
+**What happened:** the first comparison said an edit had become 60 % slower. The new version had one of Windows' entries
+selected at that point, which the old one can't.
+
+**Rule:** before looking for a cause in the code, check that both versions are measured in the same state.

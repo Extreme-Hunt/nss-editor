@@ -1,52 +1,74 @@
 # NSS Editor
 
-A Windows app for editing your [Nilesoft Shell](https://nilesoft.org) right-click menu. Click an item in a live preview
-and change it in a form, or show the `.nss` text and edit that. Your comments and spacing stay exactly as you wrote them.
+A Windows app for editing your [Nilesoft Shell](https://nilesoft.org) right-click menu. Click your way through the menu,
+select an entry and change it in a form, or edit the `.nss` text. Your comments and spacing stay exactly as you wrote them.
 
-![The editor: a live preview of the menu with its submenus open, the outline on its left, and a form for the selected item on its right](docs/images/editor.png)
+![The Menu tab: a column for the right-click menu, one for the submenu "Develop" and one for "git" in it, and the form of the selected item "commit" on the right](docs/images/menu.png)
 
 ## What it does
 
-- **Shows the menu as you edit.** The preview uses your theme, fonts and icons, for a file, a folder, the desktop, the
-  taskbar and more. Nothing in it is ever run.
-- **Forms instead of syntax.** Set an item's title, icon, command, conditions and placement, and the theme and settings.
-  A form shows what is set. **Add property** finds the rest by name or by what it does.
-- **Rearranges by dragging.** Move, copy, paste and duplicate entries in the outline; their comments go along.
-- **A real text editor**, in the **Text** tab (Ctrl+E). Highlighting, completion, formatting, and a list of problems with typo suggestions.
+- **Shows the real menu in columns.** Your entries and those of Windows, in the order they show. What is hidden is there
+  too, marked "Not shown", and a half circle marks what only shows under a condition.
+- **Forms instead of syntax.** Set an entry's title, icon and command, the places it shows on and when. **Add property**
+  finds the rest by name or by what it does.
+- **Changes Windows' entries too.** Hide, rename or move them; the editor writes the rule.
+- **Rearranges by dragging.** Move, copy, paste and duplicate entries; their comments go along.
+- **Previews what you edit**, with your theme, fonts and icons. Nothing in the menu is ever run.
 - **Keeps your config safe.** Unsaved text survives a crash, and applying a project can be switched back.
+- **Light or dark**, as Windows is or as you choose, and usable without a mouse.
 
-### Forms
+Ctrl+1 to Ctrl+7 open the tabs: **Menu**, **Preview**, **Rules**, **Theme**, **Settings**, **Files** and **Text**.
 
-Look for a property by its name, or by what it does.
+### Windows' entries
 
-![The list of Add property, showing "Run as admin" for the search "admin"](docs/images/add-property.png)
+Select one to hide it, rename it or move it to another place or submenu. **Rules** lists every rule by what it does,
+with your variables and images.
+
+![The form of Windows' own entry "Copy", with Hide it, Rename it and Move it, and the submenu and place to move it to](docs/images/windows.png)
+
+### Preview and situation
+
+The menu as Shell would draw it for a file, a folder, a drive, the desktop or the taskbar. **Right-click on** in the top
+bar sets what is right-clicked everywhere in the editor: also how many are selected, which keys are held and the version
+of Windows. You can save such a situation under a name.
+
+![The Preview tab: the menu with the submenus Develop and git open and "commit" outlined, beside its form](docs/images/preview.png)
 
 ### Theme
 
 Change colours, spacing and fonts and see the menu change. Each value shows which file sets it, and what it overrides.
+**Settings** has the same for Shell's settings.
 
-![The theme form beside the preview, with each value's file and line](docs/images/theme.png)
+![The Theme tab in the dark look: the groups, the properties of an item, the color of its text with the file and line that set it, and the menu](docs/images/theme.png)
 
 ### Icons
 
 Pick from Shell's own icons and glyphs, a file, an SVG or a colour.
 
-![The image picker, showing the glyphs of Shell's font](docs/images/image-picker.png)
+![The page for an icon, showing the glyphs of Windows' icon font, the chosen one in the menu, and the text it is written as](docs/images/icons.png)
 
-### Search
+### Text and files
+
+A real text editor (Ctrl+E): highlighting, completion, formatting, and a list of problems with typo suggestions. The form
+follows the cursor. Tab indents, so Esc leaves the editor for the rest of the window. **Files** shows which files Shell
+reads, and turns an import on or off.
+
+![The Text tab: the project's files, develop.nss in the editor with the cursor at "commit", and the menu and form of that item](docs/images/text.png)
+
+### Find
 
 Find text in the open file (Ctrl+F) or in the whole project (Ctrl+Shift+F).
 
-![Search results for "notepad" below the editor](docs/images/search.png)
+![The Find page: five matches for "notepad", and the item the first one is in](docs/images/find.png)
 
 ## Get started
 
 There is no download yet: [build it](#build) first. You need Windows x64, and Nilesoft Shell to use the result.
 
-1. Start NSS Editor and choose **Open active project** to open the config Shell uses now, or **New project**.
+1. Start NSS Editor and choose **Active project** to open the config Shell uses now, or **New project**.
    A project is a folder with a `shell.nss` in it.
 2. To try things out safely, use **More > File > Copy project** and work in the copy.
-3. Click an item in the preview or the outline, change it, and save with Ctrl+S.
+3. Select an entry in the columns, change it, and save with Ctrl+S.
 4. The top bar says whether your project is **Live**. If it isn't, choose **Apply**. It lists what will
    change, then asks for administrator rights. Once it is live, saving is enough.
 5. Ctrl+right-click on the desktop makes Shell load the changes. **More > Shell > Switch back** undoes an Apply.
@@ -61,7 +83,7 @@ There is no download yet: [build it](#build) first. You need Windows x64, and Ni
 - **Changes from outside are respected.** A file changed by another program is reloaded; if you have unsaved edits in
   it, the editor asks first.
 - **You decide when Shell reloads.** After Apply, Ctrl+right-click, or let the editor restart Explorer.
-- **The editor's own data stays apart.** Saved scenarios go in `.nss-editor` in the project.
+- **The editor's own data stays apart.** Saved situations go in `.nss-editor` in the project.
 - **Paths in your config stay as written**, also those that point into Shell's install folder.
 
 ## Build

@@ -3,13 +3,13 @@
 Spec: [docs/superpowers/specs/2026-12-07-nss-editor-design.md](superpowers/specs/2026-12-07-nss-editor-design.md)
 Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
 
-**Next:** [columns](plans/2026-12-27-columns.md) ([design](superpowers/specs/2026-12-27-columns-design.md)), approved, being built on branch `columns`.
+**Now:** [columns](plans/2026-12-27-columns.md) ([design](superpowers/specs/2026-12-27-columns-design.md)), built on branch `columns`; see [its review](#review-columns-of-2026-12-27).
   - [x] Stage 1: two looks, top bar and tabs (tasks 1-2)
   - [x] Stage 2: columns, details, Windows' entries, Preview tab (tasks 3-8)
   - [x] Stage 3: the other tabs and pages (tasks 9-14)
-  - [ ] Stage 4: check everything, README (task 15)
+  - [x] Stage 4: check everything, README (task 15)
 
-**Now:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), built, on a branch.
+**Before that:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), built; the columns replaced its window.
   - [x] The preview fills the middle; the text opens with Show text, Ctrl+E, or when something asks for it.
   - [x] The status bar says whether the project is live.
   - [x] Forms show what is set; Add property finds the rest, each with a line of explanation.
@@ -103,10 +103,8 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
 - **Panels:** the sizes you drag are kept in `settings.json`; a small window does not overwrite them.
 - **Editor (Plan 8):** the editor always shows line numbers, highlights the current line and the
   bracket matching the one at the caret, and marks lines with an error or warning in the gutter
-  (click a marker to select the problem). View → "Preview position" docks the preview above,
-  below, left or right of the editor (default above); the choice is saved in `settings.json`.
-  Edit → "Format document" (Shift+Alt+F) formats the open file as one undo step; Edit → "Format
-  all project files" formats every `.nss` file of the project: files with unsaved changes are
+  (click a marker to select the problem). More > Edit > "Format document" (Shift+Alt+F) formats the
+  open file as one undo step; "Format all project files" formats every `.nss` file of the project: files with unsaved changes are
   formatted in the editor and stay unsaved, the others are formatted and saved. A file with
   parse errors is never formatted (the status bar says how many errors to fix). The Edit menu
   also has "Format on save" (off by default) and "Indent": Detect (the file's own), Tabs, 2
@@ -134,53 +132,48 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
     files that changed on disk since the editor read them, and files that would be written
     through a link out of the project. **Format on save** with parse errors still saves, just
     unformatted, and the status bar says why.
-  - The preview stays above the editor by default; the chosen position is remembered (D3).
 - **Preview fidelity (Plan 7):** the preview uses the font face for `font.weight`, Shell's own
   glyph font from the install's `shell.dll`, icons from `inherit`, commands and packages, the
-  Windows 11 item tables, and Shift-only items. The scenario bar has the scenario, Shift and
-  "Backdrop ▾" / "Image…"; "Edit scenario" unfolds the target, path, held keys and mouse buttons,
-  the Windows version and theme, and "Save scenario as…". The menu is drawn over Dark (default), Light,
+  Windows 11 item tables, and Shift-only items. The page behind "Right-click on" has the situation, what is selected, held keys and
+  mouse buttons, the Windows version and theme, and what is behind the menu. The menu is drawn over Dark (default), Light,
   Checkered, an image file (png, jpg, bmp) or your desktop wallpaper, with its real
   `background.opacity`. An acrylic or mica menu (`background.effect` 3, 4 or 5) shows a blurred
   copy of the backdrop under it, tinted by `effect = [3, tint, opacity]`; Windows' noise texture
   and the live blur of other windows are not reproduced. The choice is saved in `settings.json`.
   A missing or unreadable image (or no wallpaper image) falls back to Checkered with a note
   beside the selector.
-- **Using the preview:** the preview panel shows the menu for the scenario picked in the scenario bar
-  (File, Folder, Desktop, Taskbar, or your own via "Save scenario as…", stored in
-  `.nss-editor/scenarios.toml`). Hover a submenu to open it; click a row to jump to its source.
-  The outline greys entries the scenario hides (tooltip: the reason) and marks undetermined ones
-  with `?`. The inspector's "In the preview" section says why the selected entry is shown or hidden.
-  Toggle the panel under the View menu ("Preview").
-- **Editing:** select an entry and the inspector shows its form.
+- **The window:** the tabs Menu, Preview, Rules, Theme, Settings, Files and Text (Ctrl+1 to Ctrl+7), and pages over
+  them for the situation, Find, Add property, an icon, Apply and the start.
+  - **Menu** has a column for each open submenu and the form of the selected entry. A row says whether it is
+    Windows' own, whether it doesn't show now ("Not shown") and whether it has a condition (a half circle).
+  - **Preview** shows the menu for the situation chosen there or under "Right-click on" (File, Folder, Desktop,
+    Taskbar, or your own, stored in `.nss-editor/scenarios.toml`). Hover a submenu to open it; click a row to
+    select its entry. "In the preview" in the form says why the entry is shown or hidden.
+- **Editing:** select an entry and its form shows beside it.
   - **Forms:** an unset field is one line: "Set" opens its editor, "▾" has the other ways to write it
     (a bare word, an expression). A set field has ƒx (value or expression) and × (clear), with what
-    it evaluates to when the editor does not say it. A closed group says how many are set. Nothing is rewritten until you change that field, and
+    it evaluates to when the editor does not say it. Nothing is rewritten until you change that field, and
     undo covers every edit.
-  - **Add and delete:** "Add ▾" in the outline and inspector headers, or right-click a row for
+  - **Add and delete:** "Add" in the heading of a column, "Add below" in the form, or right-click a row for
     Add after / Add inside / Delete. The Del key deletes the selected entry unless a text field
-    has keyboard focus. Clicking an outline, preview or problems row moves the text caret to the
-    entry without focusing the editor, so Del right after a row click deletes that entry.
+    has keyboard focus. Clicking a row moves the text caret to the entry
+    without focusing the editor, so Del right after a row click deletes that entry.
   - **Copy, paste and move:** Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D (duplicate) act on the selected entry,
-    Alt+Up and Alt+Down move it; all are in the row menus and the Edit menu too. In the code,
+    Alt+Up and Alt+Down move it; all are in the row menus and under More > Edit too. In the code,
     C, X and V are for text. Only whole, valid entries can be pasted; a variable or image whose
     name is taken gets a new one.
-  - **Outline names:** the title as the menu shows it in the scenario; the tooltip has the expression.
+  - **Names of rows:** the title as the menu shows it in the situation; the tooltip has the expression.
     An entry without a title shows its image or command as written.
-  - **Drag and drop:** drag a row in the outline or the preview. The tooltip says what will
+  - **Drag and drop:** drag a row in the columns or the preview. The tooltip says what will
     change. A drop into a menu you don't control edits `menu=`/`pos=`, or adds a `modify` rule in
     the file that holds your modify rules. A preview drop is first tried on a copy of the project
-    and only offered when the rebuilt menu shows exactly that move in the current scenario;
+    and only offered when the rebuilt menu shows exactly that move in the current situation;
     otherwise the tooltip says why not.
   - **Values that can't be written** (an unfinished ƒx, say) stay in the field with "not applied:
     <reason>", and the file keeps its last good value. Such a draft does not count as unsaved.
-  - **Imports:** an imported file has its checkbox in the file tree; so does the inspector. Imports
-    that match no single file are under "other imports" there. Right-click a file for its import line.
-    Toggling comments or uncomments the `import` line (adds or removes `// `).
-  - **Theme and settings:** click "theme" or "settings" in the outline (or View > Theme /
-    Settings) for the section's form, a row per key, grouped.
-    - Each key shows its sources as links: the winning one, then a dim "overrides" label and
-      the ones it overrides.
+  - **Imports:** the Files tab has "Shell uses this file" for an imported file. Toggling comments or uncomments the `import` line (adds or removes `// `).
+  - **Theme and settings:** a tab each: the groups, their keys, and the chosen key's value.
+    - Each key shows its sources as links: the winning one, then the ones it overrides ("instead of").
     - Editing a key changes the winning source, never an overridden one.
     - A key set nowhere is added to the file under "New keys go to" (by default the file with
       the last write of that section, here `imports/theme.nss`). The combo changes it for the
@@ -189,22 +182,20 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
   - **Gradients:** `background.gradient.stop` has a stop editor (colour, offset, opacity).
     Dragging a stop past another one does not reorder the stops in the text. The focus point
     (`fx`, `fy`) is ignored in the preview.
-  - **Image picker:** the "…" next to an image field (items, menus and `@` declarations) has tabs
-    for built-in icons and the project's `@` images, font glyphs, files, inline SVG and colour
-    swatches. OK writes the value; Cancel, Escape and a click outside write nothing.
-  - **Lists:** click "variables" or "images" in the outline (or View > Variables / Images).
-    They cover top-level declarations only; for one inside a menu, use the outline.
-    - Variables: a table of name, value (edit in place, ƒx), evaluated value and `file:line`
-      (click to select).
-    - Images: a grid of every `@` declaration at 32 px with its names; click a cell to select
-      it. At most 16 new images are drawn per frame; a broken SVG shows a placeholder.
-    - Both have a filter box and "Add", which appends to the file holding the last declaration
-      of that kind (else `shell.nss`).
-- **Projects and Apply:** the Project menu has New project, Copy project, Open active project,
-  Export to folder or zip, Apply, Switch back, Reload Shell, Check shell.log and Install folder.
+  - **Icons:** "Change icon" and the "…" next to an image field open a page with built-in icons and the
+    project's `@` images, font glyphs, files, inline SVG and colour swatches. "Use this icon" writes the
+    value; Cancel, Back and Escape write nothing.
+  - **Lists:** the Rules tab has the rules, variables and images, those inside a menu too.
+    - A rule is told by what it does ("Hide", "Move to More options") and where it is; a variable or
+      image by its name. The chosen one has its form beside the list.
+    - "Add" puts a new one after the last of its kind (else in `shell.nss`). At most 16 new images are
+      drawn per frame; a broken SVG shows a placeholder.
+- **Projects and Apply:** More > File has New project, Copy project, Open active project and Export to
+  folder or zip; More > Shell has Switch back, Reload Shell, Check shell.log and Install folder. Apply is in the
+  top bar.
   - **The first real Apply is yours.** No test or build run ever clicked Apply, Switch back or
     Restart Explorer on this machine; the tests use tempdir installs and a fake elevator.
-  - **What Apply changes:** only the Shell install folder, and only after you confirm the table
+  - **What Apply changes:** only the Shell install folder, and only after you confirm the page
     and the UAC prompt.
     - Each top-level `.nss` file and folder of the project (plus `shell.nss`, `imports`,
       `themes`, `scripts`) becomes a symlink into the project. Other files, folders ending in
@@ -214,26 +205,26 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
     - Real files and folders that a link replaces are first moved to the backup.
     - `shell.exe`, `shell.dll`, `shell.log`, `LICENSE`, `readme.txt`, any `.exe` or `.dll`,
       `.nss-editor` and `.git` are never touched. Only links are ever removed, never their targets.
-    - If any step fails, everything done so far is undone and the dialog says so.
+    - If any step fails, everything done so far is undone and the page says so.
   - **Where things live:** `%LOCALAPPDATA%\nss-editor`.
     - `link-history.json`: the install's links before each Apply or Restore (the newest 50),
       written before anything changes.
     - `backups\<YYYYMMDD-HHMMSS>\`: the real files Apply moved out of the install (UTC time).
       The backup must be on the install's drive. "Open the backup as a project" opens it.
     - `plans\`: each plan the elevated helper ran, with its `.result.json`.
-  - **Switch back:** Project → Switch back… lists the history, newest first, with the project
+  - **Switch back:** More > Shell > Switch back… lists the history, newest first, with the project
     each set pointed at and the entries that differ from now. "Restore" shows the same table
     and runs the same way as Apply, and records the current links first, so it can be undone
     too. A set whose link target no longer exists is refused, naming the entry and the path.
     Real files that Apply moved to a backup are moved back too.
   - **Reload Shell** opens after a successful Apply or Restore, after saving the active
-    project (tick "Don't ask again after saving" to stop that for the session), and from the
-    Project menu. "I'll Ctrl+right-click myself" only closes it; "Restart Explorer" runs
+    project (tick "Don't ask again after saving" to stop that for the session), and from
+    More > Shell. "I'll Ctrl+right-click myself" only closes it; "Restart Explorer" runs
     `shell.exe -restart` as administrator (not for a hand-picked install folder that isn't
     the detected one). "Check shell.log" shows what Shell wrote since the prompt opened as
     "Shell: …" rows in the problems list (automatically 3 s after Restart Explorer); they stay
     until the next check.
-  - **Install folder:** Project → Install folder… shows the install and how it was found
+  - **Install folder:** More > Shell > Install folder… shows the install and how it was found
     (registry, default folder, or set by you), lets you pick one (saved in `settings.json` under
     `%APPDATA%\nss-editor`), and Reset goes back to detection. The elevated helper only accepts
     the install found in the registry (HKLM) or the default folder, so a hand-picked folder
@@ -682,3 +673,57 @@ Installer's validation and the policy checks; the exe from the zip runs and open
 - The MSI was never installed: install, update, uninstall and "Open with" still need a try in a VM.
 - The packages are unsigned, so SmartScreen warns about a downloaded copy.
 - No release workflow and no web links in the installer.
+
+## Review: columns of 2026-12-27
+
+[Plan](plans/2026-12-27-columns.md), [design](superpowers/specs/2026-12-27-columns-design.md).
+
+**What was built**
+- A new window: seven tabs in place of the panels, the menu in columns with a form beside it, light and dark.
+- Windows' own entries can be hidden, renamed and moved from their form; the rule is written in the user's files and only
+  offered when a trial build shows exactly that change.
+- "Shows on" and "Only when" say in words where and when an entry shows, what the submenus around it leave out included.
+- Rules, Theme, Settings, Files, Text, Find, Add property, the icon, the situation, Start and Apply in the same columns.
+- Everything also in a window of 640x400 points, which is what 200 % zoom leaves of a small screen.
+- By keyboard alone, tested in `ui_keyboard.rs`: the focus always shows, and what takes it has a name. Esc leaves the text
+  editor, where Tab indents. A splitter moves with the arrow keys.
+
+**Speed:** the user fixture (its `images.nss` has 110 KB), release build, 1280x800, the version before this one against
+this one. In ms, the median of five runs in turn, with the least and the most of them. A selection, typing and an edit are
+the time for the four frames after it. The old window has everything in one, so Menu and Preview are compared with it as it
+opens, Text with its text shown. `tests/speed.rs` measures it.
+
+| | Menu: before | now | Preview: before | now | Text: before | now |
+|---|---|---|---|---|---|---|
+| A frame with nothing new | 0.49 (0.28-0.50) | 0.21 (0.21-0.23) | 0.48 (0.27-0.48) | 0.10 (0.10-0.18) | 0.90 (0.88-0.91) | 0.61 (0.60-0.64) |
+| A frame of a scroll | 0.50 (0.50-0.52) | 0.22 (0.22-0.23) | 0.50 (0.49-0.50) | 0.19 (0.10-0.19) | 0.91 (0.88-0.92) | 0.64 (0.62-0.65) |
+| A selection | 4.65 (4.61-4.74) | 4.50 (4.46-4.52) | 4.04 (3.94-4.09) | 3.49 (3.36-3.49) | 4.38 (4.36-4.42) | 4.33 (4.26-4.39) |
+| Typing | 4.34 (4.15-4.66) | 3.90 (3.73-4.26) | 3.73 (3.68-3.88) | 3.01 (2.98-3.04) | 6.24 (6.16-6.42) | 3.49 (3.44-3.71) |
+| An edit, with the new menu | 29.86 (29.59-31.16) | 29.78 (29.53-32.04) | 29.71 (28.98-30.11) | 29.22 (28.82-29.62) | 31.16 (30.96-31.53) | 28.43 (28.19-28.68) |
+
+- The first measurement had a selection 19 % slower on Menu: "Shows on" was worked out in every frame.
+- Selecting one of Windows' entries takes 1.2 ms. Once it stays selected, trying what a rule would do takes about 22 ms, once
+  per build.
+- Hidden entries with a plain `menu=` no longer cost a copy of all variables each: 400 of them with 120 KB of variables
+  took 58 ms to build, now 7 ms.
+
+**Tests under load:** the preview tests that failed now and then had the theme's time limit of half a second run out,
+so the menu had other sizes. Without a limit for the build there is none for its theme now: 160 runs, 16 at once, passed.
+
+**Checked:** 1730 tests pass (35 ignored: links, pictures and measurements), clippy and fmt are clean. Every tab, page and dialog was looked at in pictures drawn off-screen: at
+1280x800 light and dark, and at 900x700, 640x400 at 200 % and 1920x1080 in one look or the other.
+
+**Not checked**
+- The kit in the VM: its new cases `type-desktop` and `mode-multiple`, and how the kit selects two files or clicks the
+  desktop, have never run.
+- A real Apply, Switch back or restart of Explorer.
+- A real screen reader. The names and roles are tested, but the color picker of egui has three fields without a name
+  that only the mouse can use; the numbers beside them do the same.
+- Windows' own dialogs for choosing a folder or a file.
+- The window on a real screen, with its GPU: the numbers above are without drawing.
+
+**Known gaps**
+- Hiding a Windows entry is refused when that would shift another one, and says which. "Hide it anyway" could be added.
+- "Inside hidden menu" doesn't say why that menu is hidden when `where` or `find` does it.
+- Adding to a list written as `scenario = [...]` writes the whole file of situations anew.
+- A rule that finds nothing because an earlier one took its entry doesn't name that entry.
