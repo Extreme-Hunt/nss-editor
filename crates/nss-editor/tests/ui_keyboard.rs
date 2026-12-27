@@ -11,6 +11,7 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Key, Modifiers, Rect, Shape, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
+use nss_editor::install::history::{self, LinkSet};
 use nss_editor::install::{Elevate, Elevation, FoundBy, Install};
 
 const COMMAND: Modifiers = Modifiers::COMMAND;
@@ -416,8 +417,8 @@ impl Elevate for Never {
     }
 }
 
-#[test]
-fn apply_is_reached_and_cancelled() {
+/// A project beside an install that Apply could change, and an earlier link to restore.
+fn beside_an_install() -> (tempfile::TempDir, H) {
     let td = tempfile::tempdir().unwrap();
     let at = |name: &str| td.path().join(name);
     write(&at("project"), &[("shell.nss", SHELL)]);
@@ -427,6 +428,13 @@ fn apply_is_reached_and_cancelled() {
         found_by: FoundBy::Registry,
         config_override: None,
     };
+    let set = LinkSet {
+        time: "20261209-143000".into(),
+        install_dir: at("shell"),
+        links: [("shell.nss".into(), Some(at("project/shell.nss")))].into(),
+        real: None,
+    };
+    history::record(&at("data"), set).unwrap();
     let found = install.clone();
     let app = App::new(Some(at("project")), None)
         .with_helper_detector(move || Some(found.clone()))
@@ -436,6 +444,12 @@ fn apply_is_reached_and_cancelled() {
     let mut h = harness_as_started(app);
     h.set_size(vec2(1280.0, 800.0));
     h.run();
+    (td, h)
+}
+
+#[test]
+fn apply_is_reached_and_cancelled() {
+    let (td, mut h) = beside_an_install();
     tab_to(&mut h, Role::Button, "Apply…");
     press(&mut h, Key::Enter);
     let all: Vec<String> = round(&mut h).into_iter().map(|(_, name)| name).collect();
@@ -446,12 +460,12 @@ fn apply_is_reached_and_cancelled() {
     tab_to(&mut h, Role::Button, "Cancel");
     press(&mut h, Key::Enter);
     assert_eq!(focused(&h).unwrap().1, "Apply…");
-    let real = std::fs::symlink_metadata(at("shell").join("shell.nss")).unwrap();
+    let real = std::fs::symlink_metadata(td.path().join("shell/shell.nss")).unwrap();
     assert!(real.is_file());
 }
 
-/// Every screen, by the ways that lead there. The states of each are looked at in `screens.rs`,
-/// which checks the names, too.
+/// Every screen, by the ways that lead there; the dialogs are in `ui_shell.rs`. The states of each
+/// are looked at in `screens.rs`, which checks the names, too.
 #[test]
 fn every_widget_that_takes_the_focus_has_a_name() {
     let check = |h: &H, screen: &str| {
@@ -500,5 +514,38 @@ fn every_widget_that_takes_the_focus_has_a_name() {
         click_in_form(&mut h, "Change icon");
         assert!(icon_page(&h).is_some());
         check(&h, "Change icon");
+
+        let (_td, mut h) = beside_an_install();
+        h.set_size(size);
+        h.run();
+        h.get_by_label("Apply…").click();
+        h.run();
+        h.get_by_label("Apply (administrator)");
+        check(&h, "Apply");
+        h.get_by_label("Cancel").click();
+        // In a small window the submenu lies over the bar, where `open_more` doesn't look.
+        h.set_size(vec2(1280.0, 800.0));
+        h.run();
+        open_more(&mut h, &["Shell", "Switch back…"]);
+        h.set_size(size);
+        h.run();
+        h.get_by_label("Restore").click();
+        h.run();
+        h.get_by_label("Restore (administrator)");
+        check(&h, "Restore");
+
+        for recent in [false, true] {
+            let td = tempfile::tempdir().unwrap();
+            let (project, cfg) = (td.path().join("project"), td.path().join("cfg"));
+            write(&project, &[("shell.nss", SHELL)]);
+            if recent {
+                nss_editor::config::push_recent(&cfg, &project).unwrap();
+            }
+            let app = App::new(None, Some(cfg)).with_install(None);
+            let mut h = harness_as_started(app);
+            h.set_size(size);
+            h.run();
+            check(&h, &format!("Start, recent: {recent}"));
+        }
     }
 }

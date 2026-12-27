@@ -179,7 +179,10 @@ fn entries_inside_a_hidden_menu_are_explained_by_it() {
     assert!(!explained("menu(").shown);
     let child = explained("item(title='c')");
     assert!(!child.shown);
-    assert_eq!(child.reasons, ["inside hidden menu 'm'"]);
+    assert_eq!(
+        child.reasons,
+        ["the submenu 'm' is left out by its `where`"]
+    );
     let other = explained("item(title='d')");
     assert!(other.shown);
     assert_eq!(other.reasons, [""; 0]);

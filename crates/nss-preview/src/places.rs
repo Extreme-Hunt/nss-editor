@@ -435,10 +435,21 @@ pub(crate) fn mode_reason(mode: &str, scenario: &Scenario, does: Does) -> String
 
 /// Why an entry doesn't show that is in the submenu `menu`, which is left out for `reason`.
 pub fn inside_hidden(menu: &str, reason: &str) -> String {
-    match reason.strip_prefix("it ") {
-        Some(why) => format!("the submenu '{menu}' {why}"),
-        None => format!("inside hidden menu '{menu}'"),
-    }
+    let rule = |start: &str| Some(reason.strip_prefix(start)?.trim_start());
+    let why = if let Some(why) = reason.strip_prefix("it ") {
+        why.to_string()
+    } else if reason.starts_with("where: ") {
+        "is left out by its `where`".into()
+    } else if reason.starts_with("vis: ") {
+        "is left out by its `vis`".into()
+    } else if let Some(place) = rule("removed by `remove`") {
+        format!("isn't shown: a rule removes it {place}")
+    } else if let Some(place) = rule("hidden by modify") {
+        format!("isn't shown: a rule hides it {place}")
+    } else {
+        format!("isn't shown: {reason}")
+    };
+    format!("the submenu '{menu}' {why}")
 }
 
 /// The part of a place that `set` is, in words.

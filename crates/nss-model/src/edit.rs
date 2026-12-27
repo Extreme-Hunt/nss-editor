@@ -53,6 +53,8 @@ pub enum EditError {
     SameFile,
     /// The editor has no such document open.
     UnknownFile,
+    /// More than two files in one step.
+    TooManyFiles,
 }
 
 impl std::fmt::Display for EditError {
@@ -74,6 +76,7 @@ impl std::fmt::Display for EditError {
             }
             EditError::SameFile => write!(f, "the entry and the target are in the same file"),
             EditError::UnknownFile => write!(f, "the file is not part of the project"),
+            EditError::TooManyFiles => write!(f, "it would change more than two files at once"),
         }
     }
 }

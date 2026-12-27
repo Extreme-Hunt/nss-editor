@@ -283,6 +283,37 @@ fn the_open_project_is_known_by_its_folder() {
     }
 }
 
+/// What was copied is said once the question about unsaved changes is answered, not beside it.
+#[test]
+fn a_copy_is_told_after_the_question() {
+    let t = two();
+    for (answer, opened) in [
+        (None, true),
+        (Some("Cancel"), false),
+        (Some("Discard changes"), true),
+    ] {
+        let to = tempfile::tempdir().unwrap();
+        let mut h = harness_as_started(App::new(Some(t.two.clone()), Some(t.cfg.clone())));
+        if answer.is_some() {
+            insert_at_start(&mut h, &t.two.join("shell.nss"), "//");
+        }
+        h.state_mut().copy_and_open(to.path());
+        h.run();
+        if let Some(answer) = answer {
+            h.get_by_label("Unsaved changes");
+            assert!(!status_text(&h).contains("Copied"), "{answer}");
+            h.get_by_label(answer).click();
+            h.run();
+        }
+        let status = status_text(&h);
+        assert!(
+            status.contains("to the new project"),
+            "{answer:?}: {status}"
+        );
+        assert_eq!(root(&h) != Some(t.two.clone()), opened, "{answer:?}");
+    }
+}
+
 #[test]
 fn opening_asks_about_unsaved_changes() {
     let t = two();

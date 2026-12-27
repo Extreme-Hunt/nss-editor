@@ -497,12 +497,14 @@ impl App {
         files: Vec<(PathBuf, Vec<TextEdit>)>,
     ) -> Result<(), EditError> {
         let mut files = files.into_iter();
-        match (files.next(), files.next()) {
-            (Some((from, source)), Some((to, target))) => {
+        match (files.next(), files.next(), files.next()) {
+            (Some((from, source)), Some((to, target)), None) => {
                 self.edit_two_files(FileMove { source, target }, &from, &to)
             }
-            (Some((file, edits)), None) => self.edit_file(&file, EditKind::Other, |_| edits),
-            _ => Err(EditError::UnknownFile),
+            (Some((file, edits)), None, _) => self.edit_file(&file, EditKind::Other, |_| edits),
+            (None, ..) => Err(EditError::UnknownFile),
+            // They could not be undone together.
+            (.., Some(_)) => Err(EditError::TooManyFiles),
         }
     }
 }
@@ -534,7 +536,12 @@ mod tests {
         assert!(app.edit_files(beyond).is_err());
         assert_eq!(text(&app, "shell.nss"), "item(title='a')\n");
         let good = vec![(file("shell.nss"), add(0)), (file("x.nss"), add(0))];
-        app.edit_files(good).unwrap();
+        app.edit_files(good.clone()).unwrap();
+        // A third would not be undone with them.
+        let before = ["shell.nss", "x.nss"].map(|name| text(&app, name));
+        let three = [good, vec![(file("shell.nss"), add(0))]].concat();
+        assert!(app.edit_files(three).is_err());
+        assert_eq!(["shell.nss", "x.nss"].map(|name| text(&app, name)), before);
         for name in ["shell.nss", "x.nss"] {
             assert!(text(&app, name).starts_with("// b\n"), "{name}");
         }

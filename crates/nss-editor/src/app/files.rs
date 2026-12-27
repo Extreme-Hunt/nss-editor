@@ -60,7 +60,7 @@ impl App {
             return Ok(());
         }
         if self.dirty_count() > 0 {
-            self.dialogs.unsaved = Some(Pending::Open(root.to_path_buf()));
+            self.dialogs.unsaved = Some(Pending::Open(root.to_path_buf(), None));
             return Ok(());
         }
         self.open_project_now(root)

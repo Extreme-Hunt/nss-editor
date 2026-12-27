@@ -48,7 +48,7 @@ fn rules_say_what_they_do() {
         (
             "modify(find='a' menu=title.more_options pos=1)",
             "a",
-            "Move to More options, at position 1",
+            "Move to More options, at place 1",
         ),
         (
             "modify(find='a' menu='/')",

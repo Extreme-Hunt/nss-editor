@@ -3,12 +3,12 @@
 //! What does something calls `ui.close()`: egui closes a menu on a mouse click only, not when Enter
 //! or assistive technology presses the button.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui;
 
-use crate::app::App;
+use crate::app::{App, Pending};
 use crate::config::{IndentSetting, Look};
 use crate::document::History;
 use crate::install::active_project;
@@ -171,24 +171,9 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     let copy = egui::Button::new("Copy project…");
     if ui.add_enabled(has_project, copy).clicked()
         && let Some(dir) = rfd::FileDialog::new().pick_folder()
-        && let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf())
     {
         ui.close();
-        // Copied from disk: asked before the open, which may leave the unsaved edits behind.
-        let unsaved = app.dirty_count() > 0;
-        match copy_project(&root, &dir) {
-            Ok(report) => {
-                let _ = app.open_project(&dir);
-                // After the open, which clears the note.
-                app.status_note = Some(report_note(
-                    "Copied",
-                    "to the new project",
-                    &report,
-                    unsaved,
-                ));
-            }
-            Err(e) => app.status_error = Some(format!("Could not copy the project: {e}")),
-        }
+        app.copy_and_open(&dir);
     }
     if ui.button("Open active project").clicked() {
         ui.close();
@@ -371,6 +356,29 @@ fn export(
 }
 
 /// The status note for a finished copy or export: what was done, what was left out.
+impl App {
+    /// Copies the project into `dir` and opens the copy.
+    pub fn copy_and_open(&mut self, dir: &Path) {
+        let Some(root) = self.ws.as_ref().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        // Copied from disk: asked before the open, which may leave the unsaved edits behind.
+        let unsaved = self.dirty_count() > 0;
+        match copy_project(&root, dir) {
+            Ok(report) => {
+                let note = report_note("Copied", "to the new project", &report, unsaved);
+                let _ = self.open_project(dir);
+                // After the open, which clears the note, and what is asked before it.
+                match &mut self.dialogs.unsaved {
+                    Some(Pending::Open(_, after)) => *after = Some(note),
+                    _ => self.status_note = Some(note),
+                }
+            }
+            Err(e) => self.status_error = Some(format!("Could not copy the project: {e}")),
+        }
+    }
+}
+
 fn report_note(verb: &str, to: &str, report: &CopyReport, unsaved: bool) -> String {
     let mut note = format!("{verb} {} files {to}", report.files.len());
     if !report.skipped.is_empty() {

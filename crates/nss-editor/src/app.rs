@@ -60,8 +60,8 @@ pub struct Selection {
 pub(crate) enum Pending {
     /// Closing the window.
     Close,
-    /// Opening another project folder.
-    Open(PathBuf),
+    /// Opening another project folder, and what to say once this is answered.
+    Open(PathBuf, Option<String>),
 }
 
 #[derive(Default)]
@@ -454,7 +454,7 @@ impl App {
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Pending::Open(root) => {
+            Pending::Open(root, _) => {
                 // A failure is shown in the status bar.
                 let _ = self.open_project_now(&root);
             }

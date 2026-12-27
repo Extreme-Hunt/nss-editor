@@ -34,6 +34,10 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
             }
         })
     });
+    let after = match &pending {
+        Pending::Open(_, after) => after.clone(),
+        Pending::Close => None,
+    };
     match choice {
         Some(Choice::Save) => {
             if app.save_all() {
@@ -51,6 +55,9 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         Some(Choice::Cancel) => app.dialogs.unsaved = None,
         None if dismissed => app.dialogs.unsaved = None,
         None => {}
+    }
+    if app.dialogs.unsaved.is_none() && after.is_some() {
+        app.status_note = after;
     }
 }
 
@@ -72,7 +79,7 @@ fn about(app: &App, pending: &Pending, ui: &mut egui::Ui) {
         ui.monospace(file);
     }
     ui.label(match pending {
-        Pending::Open(root) => format!("Save before opening {}?", shown_path(root)),
+        Pending::Open(root, _) => format!("Save before opening {}?", shown_path(root)),
         Pending::Close => "Save before closing?".to_string(),
     });
 }

@@ -772,6 +772,15 @@ fn every_dialog() -> Vec<Asked> {
     out
 }
 
+/// The other screens are in `ui_keyboard.rs`.
+#[test]
+fn every_widget_of_the_dialogs_has_a_name() {
+    for a in every_dialog() {
+        let unnamed = unnamed_widgets(&a.h);
+        assert!(unnamed.is_empty(), "{}: {unnamed:#?}", a.heading);
+    }
+}
+
 #[test]
 fn the_dialogs_fit_640x400() {
     for mut a in every_dialog() {

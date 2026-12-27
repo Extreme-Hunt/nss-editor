@@ -321,7 +321,7 @@ fn place(pos: &Property, words: &mut dyn Words) -> Option<String> {
         Some("bottom" | "-1") => "last".into(),
         Some("middle" | "-3") => "in the middle".into(),
         Some("auto" | "" | "-4" | "-5") => return None,
-        Some(n) if n.parse::<u32>().is_ok() => format!("at position {n}"),
+        Some(n) if n.parse::<u32>().is_ok() => format!("at place {n}"),
         _ => beside(pos).unwrap_or_else(|| "at a set place".into()),
     })
 }

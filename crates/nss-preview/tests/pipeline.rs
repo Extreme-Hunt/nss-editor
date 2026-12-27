@@ -1198,7 +1198,15 @@ fn type_and_mode_say_in_words_why_not() {
         ),
         (
             "menu(title='M' where=false) { item(title='x') }",
-            "inside hidden menu 'M'",
+            "the submenu 'M' is left out by its `where`",
+        ),
+        (
+            "menu(title='M' vis=key.shift()) { item(title='x') }",
+            "the submenu 'M' is left out by its `vis`",
+        ),
+        (
+            "menu(title='M' menu='Nowhere') { item(title='x') }",
+            "the submenu 'M' isn't shown: its menu= names 'Nowhere', which isn't in this menu",
         ),
     ] {
         let t = build_with(text, &file);

@@ -222,11 +222,17 @@ fn a_hidden_menu_opens_with_all_its_entries() {
     assert_eq!(m.column(&["M"]), ["(a)"]);
 
     // Windows' own as well.
-    let m = menu("Folder background", "remove(find='sort by')", &[]);
-    let inside = m.rows(&m.path(&["Sort by"]));
-    assert!(inside.len() > 2, "{:?}", shown(&inside));
-    for r in inside {
-        assert_eq!(r.hidden.as_deref(), Some("inside hidden menu 'Sort by'"));
+    for (rule, does) in [
+        ("remove(find='sort by')", "removes"),
+        ("modify(find='sort by' vis=hidden)", "hides"),
+    ] {
+        let m = menu("Folder background", rule, &[]);
+        let inside = m.rows(&m.path(&["Sort by"]));
+        assert!(inside.len() > 2, "{:?}", shown(&inside));
+        for r in inside {
+            let why = format!("the submenu 'Sort by' isn't shown: a rule {does} it (shell.nss:1)");
+            assert_eq!(r.hidden, Some(why));
+        }
     }
 }
 
