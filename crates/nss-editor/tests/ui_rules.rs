@@ -334,7 +334,7 @@ fn the_form_of_a_rule() {
     for set in ["mode", "type", "find", "menu", "pos", "tip", "where"] {
         assert!(form.query_by_label(set).is_some(), "{set}");
     }
-    for gone in ["INSPECTOR", "Basic", "title", "image", "Shows on"] {
+    for gone in ["Details", "Basic", "title", "image", "Shows on"] {
         assert!(form.query_by_label(gone).is_none(), "{gone}");
     }
     h.get_by_label("shell.nss:2").click_accesskit();

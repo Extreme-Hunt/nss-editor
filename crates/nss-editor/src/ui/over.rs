@@ -24,6 +24,7 @@ use nss_model::edit::{EditError, TextEdit, apply_edits};
 
 use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
 use crate::document::EditKind;
+use crate::ui::apply::ApplyPage;
 use crate::ui::image_picker::IconPage;
 use crate::ui::inspector::{AddPage, doc_version};
 use crate::ui::situation::{self, SituationPage};
@@ -43,6 +44,8 @@ pub(crate) const MARGIN: f32 = 10.0;
 
 /// The page that is open.
 pub(crate) enum Over {
+    /// Apply, and Switch back's Restore. It can't be left while its plan runs.
+    Apply(Box<ApplyPage>),
     AddProperty(Box<AddPage>),
     Icon(Box<IconPage>),
     /// Find in the project. What is searched for stays in the app, for the next time.
@@ -69,7 +72,7 @@ impl Over {
         match self {
             Over::AddProperty(p) => Some(p.file()),
             Over::Icon(p) => Some(p.file()),
-            Over::Find | Over::Situation(_) | Over::Start => None,
+            Over::Apply(_) | Over::Find | Over::Situation(_) | Over::Start => None,
         }
     }
 
@@ -84,13 +87,14 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.follow(root, edits),
             Over::Icon(p) => p.follow(root, edits),
-            Over::Find | Over::Situation(_) | Over::Start => true,
+            Over::Apply(_) | Over::Find | Over::Situation(_) | Over::Start => true,
         }
     }
 
     /// What the page is called: its heading, and its name for assistive technology.
     fn name(&self) -> String {
         match self {
+            Over::Apply(p) => p.name().into(),
             Over::AddProperty(p) => format!("Add to '{}'", p.name()),
             Over::Icon(p) => format!("Icon for '{}'", p.name()),
             Over::Find => find::PAGE.into(),
@@ -105,7 +109,7 @@ impl Over {
             Over::AddProperty(p) => p.empty_search(),
             Over::Icon(p) => p.empty_filter(),
             // What was searched for is kept.
-            Over::Find | Over::Start => false,
+            Over::Apply(_) | Over::Find | Over::Start => false,
             Over::Situation(p) => p.stop_saving(),
         }
     }
@@ -113,6 +117,7 @@ impl Over {
     /// One step back: a narrow window's column before this one, else out of the page.
     fn back(self, app: &mut App, narrow: bool) -> Next {
         match self {
+            Over::Apply(p) => p.back(app, narrow),
             Over::AddProperty(p) => p.back(app, narrow),
             Over::Icon(p) => p.back(narrow),
             Over::Find => find::back(app, narrow),
@@ -124,6 +129,7 @@ impl Over {
     /// Drops what it keeps in the app's own state.
     fn forget(&mut self, app: &mut App) {
         match self {
+            Over::Apply(p) => p.forget(app),
             Over::AddProperty(p) => p.forget(app),
             Over::Icon(p) => p.forget(app),
             Over::Find | Over::Start => {}
@@ -131,8 +137,14 @@ impl Over {
         }
     }
 
+    /// Whether it has to stay: there is no way out of it then.
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(self, Over::Apply(p) if p.is_running())
+    }
+
     fn show(self, app: &mut App, ui: &mut egui::Ui) -> Next {
         match self {
+            Over::Apply(p) => p.show(app, ui),
             Over::AddProperty(p) => p.show(app, ui),
             Over::Icon(p) => p.show(app, ui),
             Over::Find => find::page(app, ui),
@@ -143,8 +155,16 @@ impl Over {
 }
 
 impl App {
+    /// Whether an Apply or Restore runs: its page can't be left then, and the window not closed.
+    pub(crate) fn is_applying(&self) -> bool {
+        self.over.as_ref().is_some_and(Over::is_busy)
+    }
+
     /// Opens `page`; `opener` (if any) gets the focus back when it is left.
     pub(crate) fn open_over(&mut self, page: Over, opener: impl Into<Option<Id>>) {
+        if self.is_applying() {
+            return;
+        }
         self.end_typing();
         self.over_version = page.version(self);
         self.over = Some(page);
@@ -161,6 +181,9 @@ impl App {
 
     /// [`Self::close_over`] when the page's opener is out of sight; whether one was open.
     pub(crate) fn drop_over(&mut self) -> bool {
+        if self.is_applying() {
+            return false;
+        }
         let mut page = self.over.take();
         if let Some(page) = &mut page {
             page.forget(self);
@@ -274,7 +297,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         .scope_builder(label, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let (top, rest) = all.split_top_bottom_at_y(all.top() + HEADING);
-            let back = heading(ui, top, &page.name());
+            let back = heading(ui, top, &page.name(), !page.is_busy());
             if back {
                 return page.back(app, is_narrow(&ctx));
             }
@@ -286,8 +309,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     go_on(app, &ctx, next);
 }
 
-/// "Back" and what the page is about; whether Back was pressed.
-pub(crate) fn heading(ui: &mut egui::Ui, rect: Rect, text: &str) -> bool {
+/// "Back", when there is a way back, and what the page is about; whether Back was pressed.
+pub(crate) fn heading(ui: &mut egui::Ui, rect: Rect, text: &str, has_back: bool) -> bool {
     let line = Stroke::new(1.0, palette(ui.visuals()).hairline);
     ui.painter()
         .hline(rect.x_range(), rect.bottom() - 0.5, line);
@@ -295,11 +318,15 @@ pub(crate) fn heading(ui: &mut egui::Ui, rect: Rect, text: &str) -> bool {
         .max_rect(rect.shrink2(vec2(INSET, 0.0)))
         .layout(Layout::left_to_right(Align::Center));
     let mut ui = ui.new_child(place);
-    let back = ui.add(flat("← Back"));
-    back.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Back"));
-    ui.add_space(INSET);
+    let mut back = false;
+    if has_back {
+        let button = ui.add(flat("← Back"));
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Back"));
+        back = button.clicked();
+    }
+    ui.add_space(if has_back { INSET } else { MARGIN });
     ui.add(Label::new(subheading(text)).truncate());
-    back.clicked()
+    back
 }
 
 /// Columns beside each other, the first ones with the given widths and the last with the rest, on
@@ -393,22 +420,26 @@ pub(crate) fn above_buttons<R>(
 pub(crate) fn end_buttons(ui: &mut egui::Ui, text: &str, why_not: Option<&str>) -> (bool, bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = INSET;
-        let done = ui
-            .scope(|ui| {
-                if why_not.is_none() {
-                    style::primary(ui.style_mut());
-                }
-                ui.add_enabled(why_not.is_none(), egui::Button::new(subheading(text)))
-            })
-            .inner;
-        if let Some(why) = why_not {
-            ui.ctx()
-                .accesskit_node_builder(done.id, |n| n.set_description(why));
-        }
-        let done = done.on_disabled_hover_text(why_not.unwrap_or_default());
+        let done = main_button(ui, text, why_not);
         (done.clicked(), ui.add(flat("Cancel")).clicked())
     })
     .inner
+}
+
+/// The button that does what a page or dialog is for. `why_not`: why it can't be yet.
+pub(crate) fn main_button(ui: &mut egui::Ui, text: &str, why_not: Option<&str>) -> egui::Response {
+    let button = ui.scope(|ui| {
+        if why_not.is_none() {
+            style::primary(ui.style_mut());
+        }
+        ui.add_enabled(why_not.is_none(), egui::Button::new(subheading(text)))
+    });
+    let button = button.inner;
+    if let Some(why) = why_not {
+        ui.ctx()
+            .accesskit_node_builder(button.id, |n| n.set_description(why));
+    }
+    button.on_disabled_hover_text(why_not.unwrap_or_default())
 }
 
 /// A row of a [`list`].
@@ -455,23 +486,35 @@ pub(crate) fn list(
     focus: bool,
 ) -> Listed {
     let tall = items.iter().any(|item| item.about.is_some());
-    let tall = if tall { items.len() } else { 0 };
+    list_of(ui, name, items.len(), tall, chosen, focus, |ui, place| {
+        let i = place.index;
+        row(ui, place, &items[i], chosen == Some(i), Sense::CLICK)
+    })
+}
+
+/// [`list`] of `count` rows that `draw` makes: only those in sight are.
+pub(crate) fn list_of(
+    ui: &mut egui::Ui,
+    name: &str,
+    count: usize,
+    tall: bool,
+    chosen: Option<usize>,
+    focus: bool,
+    mut draw: impl FnMut(&mut egui::Ui, &Place) -> egui::Response,
+) -> Listed {
     let stop = chosen.unwrap_or(0);
     let list = Rows {
         name,
-        count: items.len(),
-        tall,
+        count,
+        tall: if tall { count } else { 0 },
         stop,
         reveal: focus.then_some(stop),
     };
-    let first = focus && !items.is_empty();
+    let first = focus && count > 0;
     if first {
         ui.memory_mut(|m| m.request_focus(row_id(name, stop)));
     }
-    let mut out = rows(ui, &list, |ui, place| {
-        let i = place.index;
-        row(ui, &place, &items[i], chosen == Some(i), Sense::CLICK)
-    });
+    let mut out = rows(ui, &list, |ui, place| draw(ui, &place));
     if first {
         out.chosen = out.chosen.or(Some(stop));
     }

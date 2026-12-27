@@ -215,7 +215,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("top_bar").frame(frame).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         ui.scope_builder(UiBuilder::new().accessibility_label("Top bar"), |ui| {
-            ui.horizontal(|ui| parts(app, ui));
+            // While Apply runs, nothing leaves its page or saves.
+            let can = !app.is_applying();
+            ui.add_enabled_ui(can, |ui| ui.horizontal(|ui| parts(app, ui)));
         });
     });
 }
@@ -392,8 +394,7 @@ fn apply_button(app: &mut App, ui: &mut egui::Ui) {
     ui.ctx()
         .accesskit_node_builder(apply.id, |n| n.set_label("Apply…"));
     if apply.clicked() {
-        app.refresh_install_state();
-        apply::open(app);
+        apply::toggle(app, apply.id);
     }
 }
 

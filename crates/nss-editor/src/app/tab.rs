@@ -143,6 +143,10 @@ impl App {
     }
 
     fn switch_tab(&mut self, tab: Tab) {
+        // The page that is over it has to stay, and with it what is behind.
+        if self.is_applying() {
+            return;
+        }
         if tab == self.tab {
             self.close_over();
             return;

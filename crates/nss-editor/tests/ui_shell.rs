@@ -3,9 +3,13 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
+use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::{NodeT, Queryable};
-use nss_editor::app::Tab;
+use nss_editor::app::{App, Tab};
+use nss_editor::install::history::{self, LinkSet};
+use nss_editor::install::{FoundBy, Install};
+use nss_editor::workspace::FsChange;
 
 #[test]
 fn a_file_in_the_list_opens_its_tab() {
@@ -616,4 +620,232 @@ fn unsaved_prompt_names_the_files_and_stays_when_saving_fails() {
     harness.get_by_label("Save all").click();
     harness.step();
     assert!(sent_commands(&harness).contains(&ViewportCommand::Close));
+}
+
+// The dialogs --------------------------------------------------------------------------------
+
+/// A window with one dialog open, and what it is about.
+struct Asked {
+    heading: String,
+    /// Its buttons, in their order.
+    buttons: Vec<&'static str>,
+    /// The one Enter presses.
+    default: &'static str,
+    h: H,
+    _td: tempfile::TempDir,
+}
+
+/// Each of the app's dialogs, with much to say.
+fn every_dialog() -> Vec<Asked> {
+    let start = || {
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path().join("a-project-with-quite-a-long-name");
+        let (inst, data) = (td.path().join("inst"), td.path().join("data"));
+        for dir in [&root, &inst] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(inst.join("shell.dll"), "dll").unwrap();
+        for i in 0..30 {
+            std::fs::write(root.join(format!("file{i}.nss")), "// x\n").unwrap();
+        }
+        std::fs::write(root.join("shell.nss"), "item(title='a')\n").unwrap();
+        (td, root, inst, data)
+    };
+    let open = |root: &Path, inst: &Path, data: &Path| {
+        let install = Install {
+            dir: inst.to_path_buf(),
+            found_by: FoundBy::Registry,
+            config_override: None,
+        };
+        let found = install.clone();
+        let app = App::new(Some(root.to_path_buf()), None)
+            .with_helper_detector(move || Some(found.clone()))
+            .with_install(Some(install))
+            .with_data_dir(data.to_path_buf());
+        harness_for(app)
+    };
+    let edit_all = |h: &mut H| {
+        let ws = h.state_mut().workspace_mut().unwrap();
+        let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
+        for file in files {
+            insert_at_start(h, &file, "// edited\n");
+        }
+        h.run();
+    };
+    let mut out = Vec::new();
+    let mut add = |heading: &str, buttons: &[&'static str], default, h, td| {
+        out.push(Asked {
+            heading: heading.into(),
+            buttons: buttons.to_vec(),
+            default,
+            h,
+            _td: td,
+        });
+    };
+
+    let (td, root, inst, data) = start();
+    let mut h = open(&root, &inst, &data);
+    edit_all(&mut h);
+    request_close(&mut h);
+    h.run();
+    let buttons = ["Save all", "Cancel", "Discard changes"];
+    add("Unsaved changes", &buttons, "Save all", h, td);
+
+    let (td, root, inst, data) = start();
+    let mut h = open(&root, &inst, &data);
+    edit_all(&mut h);
+    let file = root.join("shell.nss");
+    change_on_disk(&mut h, &file, &"// other\n".repeat(60));
+    h.get_by_label("View diff").click();
+    h.run();
+    let buttons = ["Keep mine", "Reload", "View diff"];
+    add("shell.nss changed on disk", &buttons, "View diff", h, td);
+
+    let (td, root, inst, data) = start();
+    let mut h = open(&root, &inst, &data);
+    edit_all(&mut h);
+    let file = root.join("file1.nss");
+    std::fs::remove_file(&file).unwrap();
+    let ws = h.state_mut().workspace_mut().unwrap();
+    ws.handle_fs_change(FsChange::Removed(file));
+    h.run();
+    let buttons = ["Keep mine", "Reload"];
+    add("file1.nss was deleted", &buttons, "Keep mine", h, td);
+
+    let (td, root, inst, data) = start();
+    let mut ws = nss_editor::workspace::Workspace::open(&root).unwrap();
+    let now = std::time::Instant::now();
+    let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
+    for file in files {
+        let doc = ws.doc_mut(&file).unwrap();
+        doc.set_text(
+            "// mine\n".into(),
+            nss_editor::document::EditKind::Other,
+            now,
+        );
+    }
+    let mut kept = nss_editor::recovery::Recovery::new(&data);
+    kept.write(Some(&ws), now).unwrap();
+    drop(kept);
+    let h = open(&root, &inst, &data);
+    let buttons = ["Restore", "Not now", "Discard"];
+    add("Restore unsaved changes?", &buttons, "Restore", h, td);
+
+    for (item, heading, buttons, default) in [
+        (
+            "Reload Shell…",
+            "Reload Shell",
+            vec![
+                "I'll Ctrl+right-click myself",
+                "Restart Explorer",
+                "Check shell.log",
+            ],
+            "I'll Ctrl+right-click myself",
+        ),
+        (
+            "Install folder…",
+            "Install folder",
+            vec!["Choose folder…", "Reset", "Close"],
+            "Close",
+        ),
+        (
+            "Switch back…",
+            "Switch back",
+            vec!["Restore", "Close"],
+            "Close",
+        ),
+    ] {
+        let (td, root, inst, data) = start();
+        for i in 0..20 {
+            let set = LinkSet {
+                time: format!("20261209-1430{i:02}"),
+                install_dir: inst.clone(),
+                links: [(format!("name{i}.nss"), None)].into(),
+                real: None,
+            };
+            history::record(&data, set).unwrap();
+        }
+        let mut h = open(&root, &inst, &data);
+        open_more(&mut h, &["Shell", item]);
+        add(heading, &buttons, default, h, td);
+    }
+    out
+}
+
+#[test]
+fn the_dialogs_fit_640x400() {
+    for mut a in every_dialog() {
+        let what = a.heading.clone();
+        for size in [egui::vec2(640.0, 400.0), egui::vec2(507.0, 373.0)] {
+            a.h.set_size(size);
+            a.h.run();
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let dialog = a.h.get_by_role(Role::Dialog);
+            assert_eq!(dialog.accesskit_node().label().as_deref(), Some(&*what));
+            assert!(window.contains_rect(dialog.rect()), "{what}: {size:?}");
+            let place = |name: &str| dialog.get_by_role_and_label(Role::Button, name).rect();
+            let mut before: Option<egui::Rect> = None;
+            for name in &a.buttons {
+                let at = place(name);
+                assert!(dialog.rect().contains_rect(at), "{what}: {name} {at:?}");
+                assert!(before.is_none_or(|b| b.min.x < at.min.x || b.max.y < at.max.y));
+                before = Some(at);
+            }
+        }
+        // Nothing but the dialog's own buttons can get at anything.
+        let dialog = a.h.get_by_role(Role::Dialog);
+        let button = dialog.get_by_role_and_label(Role::Button, a.default);
+        assert!(button.accesskit_node().is_focused(), "{what}");
+    }
+}
+
+/// Esc changes nothing; a conflict stays until it is settled.
+#[test]
+fn escape_is_the_harmless_choice() {
+    for mut a in every_dialog() {
+        let dirty = |h: &H| h.state().workspace().unwrap().dirty_files().len();
+        let before = dirty(&a.h);
+        a.h.key_press(Key::Escape);
+        a.h.run();
+        let open = a.h.query_by_role(Role::Dialog).is_some();
+        let is_conflict = a.buttons.contains(&"Keep mine");
+        assert_eq!(open, is_conflict, "{}", a.heading);
+        assert_eq!(dirty(&a.h), before, "{}", a.heading);
+        assert!(!sent_commands(&a.h).contains(&ViewportCommand::Close));
+    }
+}
+
+/// The card, and what is behind it, in both looks.
+#[test]
+fn a_dialog_is_a_card_on_a_veil() {
+    for look in [
+        nss_editor::config::Look::Light,
+        nss_editor::config::Look::Dark,
+    ] {
+        let (_td, mut h) = fixture();
+        h.state_mut().set_look(look);
+        open_develop(&mut h);
+        type_in_editor(&mut h, "x");
+        request_close(&mut h);
+        h.run();
+        let v = h.ctx.global_style().visuals.clone();
+        let window = h.ctx.content_rect();
+        let dialog = h.get_by_role(Role::Dialog).rect();
+        let rects: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
+        let veil = rects.iter().rposition(|r| r.rect == window).unwrap();
+        assert!(!rects[veil].fill.is_opaque() && rects[veil].fill.a() > 100);
+        let card = &rects[veil + 1];
+        assert!(card.rect.contains_rect(dialog));
+        // The colour of the details.
+        assert_eq!(card.fill, v.faint_bg_color);
+        assert_eq!(card.stroke.color, v.window_stroke.color);
+    }
 }

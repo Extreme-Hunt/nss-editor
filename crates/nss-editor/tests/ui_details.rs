@@ -230,7 +230,7 @@ fn the_order_is_the_specs() {
     ] {
         assert!(left(a) < left(b), "{a}, {b}");
     }
-    for gone in ["INSPECTOR", "Basic", "Conditions", "Command as expression "] {
+    for gone in ["Details", "Basic", "Conditions", "Command as expression "] {
         assert!(!d.has(gone), "{gone}");
     }
     // Each only once: the rows for `type` and `where` are these two.

@@ -52,6 +52,10 @@ impl App {
     /// Errors also go to the status bar. A title typed for one of Windows' entries is written
     /// first; one that is refused is said there, and nothing is opened.
     pub fn open_project(&mut self, root: &Path) -> io::Result<()> {
+        if self.is_applying() {
+            // Nothing in the window asks for it then.
+            return Ok(());
+        }
         if !ui::inspector::finish_title(self) {
             return Ok(());
         }

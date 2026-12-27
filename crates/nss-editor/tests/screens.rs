@@ -3,7 +3,9 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use common::raster::shot;
 use common::*;
@@ -12,7 +14,8 @@ use eframe::egui::{self, Key, Modifiers, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Selection, Tab};
 use nss_editor::config::Look;
-use nss_editor::install::{FoundBy, Install};
+use nss_editor::install::history::LinkSet;
+use nss_editor::install::{Elevate, Elevation, ExecReport, FoundBy, Install, RelinkPlan};
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
@@ -370,17 +373,298 @@ fn the_start() {
     }
 }
 
+/// Runs nothing: says what the picture is to show, or nothing while there is a sender.
+struct Told(Mutex<Receiver<Elevation>>);
+
+impl Elevate for Told {
+    fn relink(&self, plan: &Path, _: Option<isize>) -> Elevation {
+        // The real file is in the backup, however it ends.
+        let plan: RelinkPlan =
+            serde_json::from_str(&std::fs::read_to_string(plan).unwrap()).unwrap();
+        std::fs::create_dir_all(&plan.backup_dir).unwrap();
+        std::fs::write(plan.backup_dir.join("shell.nss"), "// x\n").unwrap();
+        let told = self.0.lock().unwrap().recv();
+        told.unwrap_or(Elevation::Cancelled)
+    }
+
+    fn restart_explorer(&self, _: &Path, _: Option<isize>) -> std::io::Result<()> {
+        unreachable!("nothing here restarts Explorer")
+    }
+}
+
+/// A made-up project and install beside each other in `target`, whose path has no name in it.
+struct Stage {
+    root: PathBuf,
+    inst: PathBuf,
+    data: PathBuf,
+    td: tempfile::TempDir,
+}
+
+impl Stage {
+    fn new() -> Stage {
+        let td = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let at = |name: &str| td.path().join(name);
+        let (root, inst, data) = (at("My menu"), at("Nilesoft Shell"), at("nss-editor"));
+        for (rel, text) in FILES {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        std::fs::create_dir_all(inst.join("imports")).unwrap();
+        for file in ["shell.dll", "shell.nss"] {
+            std::fs::write(inst.join(file), "x").unwrap();
+        }
+        Stage {
+            root,
+            inst,
+            data,
+            td,
+        }
+    }
+
+    /// Takes the misspelt line out, so that there is no problem.
+    fn clean(&self) {
+        let file = self.root.join("imports/tools.nss");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("titel", "title")).unwrap();
+    }
+
+    fn app(&self, look: Look, found_by: FoundBy) -> (H, Sender<Elevation>) {
+        let (tx, rx) = channel();
+        let install = Install {
+            dir: self.inst.clone(),
+            found_by,
+            config_override: None,
+        };
+        let found = install.clone();
+        let app = App::new(Some(self.root.clone()), None)
+            .with_helper_detector(move || Some(found.clone()))
+            .with_install(Some(install))
+            .with_elevator(Box::new(Told(Mutex::new(rx))))
+            .with_data_dir(self.data.clone());
+        let mut h = harness_with_icons(app);
+        h.set_size(vec2(1280.0, 800.0));
+        h.state_mut().set_look(look);
+        h.run();
+        (h, tx)
+    }
+
+    /// Earlier links of the install, for Switch back.
+    fn earlier(&self) {
+        let old = |project: &str| self.td.path().join(project);
+        for (time, project) in [
+            ("20261209-143005", "Everyday menu"),
+            ("20261214-091240", "Old laptop menu"),
+            ("20261221-201511", "My menu"),
+        ] {
+            let link = |name: &str| (name.to_string(), Some(old(project).join(name)));
+            let set = LinkSet {
+                time: time.into(),
+                install_dir: self.inst.clone(),
+                links: [link("imports"), link("shell.nss")].into(),
+                real: None,
+            };
+            nss_editor::install::history::record(&self.data, set).unwrap();
+        }
+    }
+}
+
+/// A picture at each size: in a narrow window of each column up to that with the details.
+fn apply_shots(h: &mut H, what: &str, list: &str, name: &str) {
+    for size in SIZES {
+        h.set_size(size);
+        h.run();
+        shot(h, &format!("apply-{what}-{}-{name}", size.x));
+        if size.x >= 900.0 {
+            continue;
+        }
+        let part = match list {
+            "Checks" => "Check",
+            "Entries" => "Changes",
+            _ => "After",
+        };
+        click_in_list(h, "Parts", part);
+        shot(h, &format!("apply-{what}-list-{}-{name}", size.x));
+        let first = list_rows(h, list).remove(0).0;
+        click_in_list(h, list, &first);
+        shot(h, &format!("apply-{what}-details-{}-{name}", size.x));
+    }
+}
+
+/// Apply before, while and after it runs. Nothing is run: a fake says how it went.
 #[test]
 #[ignore = "writes pictures to look at"]
-fn a_dialog() {
+fn applying() {
     for (look, name) in LOOKS {
-        let (_td, mut h) = open(look);
-        open_tab(&mut h, Tab::Text);
-        open_in_tree(&mut h, "tools.nss");
-        type_in_editor(&mut h, "x");
+        let open = |stage: &Stage, found_by| {
+            let (mut h, tx) = stage.app(look, found_by);
+            h.get_by_label("Apply…").click();
+            h.run();
+            (h, tx)
+        };
+        let stage = Stage::new();
+        stage.clean();
+        let (mut h, _tx) = open(&stage, FoundBy::Registry);
+        apply_shots(&mut h, "changes", "Entries", name);
+
+        let (mut h, _tx) = open(&stage, FoundBy::Registry);
+        click_in_list(&mut h, "Parts", "After");
+        shot(&mut h, &format!("apply-after-1280-{name}"));
+
+        let stage = Stage::new();
+        std::fs::write(stage.root.join("notes.txt"), "x").unwrap();
+        let (mut h, _tx) = open(&stage, FoundBy::Default);
+        apply_shots(&mut h, "warnings", "Checks", name);
+
+        let stage = Stage::new();
+        std::fs::write(stage.root.join("unused.nss"), "item(title='x'\n").unwrap();
+        let (mut h, _tx) = stage.app(look, FoundBy::Registry);
+        insert_at_start(&mut h, &stage.root.join("shell.nss"), "// x\n");
+        h.get_by_label("Apply…").click();
+        h.run();
+        apply_shots(&mut h, "errors", "Checks", name);
+        h.set_size(vec2(1280.0, 800.0));
+        h.run();
+        click_in_list(&mut h, "Checks", "Errors and warnings");
+        shot(&mut h, &format!("apply-errors-counted-1280-{name}"));
+
+        let stage = Stage::new();
+        stage.clean();
+        std::fs::remove_file(stage.inst.join("shell.nss")).unwrap();
+        std::fs::remove_file(stage.root.join("unused.nss")).unwrap();
+        std::fs::remove_dir(stage.inst.join("imports")).unwrap();
+        assert!(make_junction(
+            &stage.root.join("imports"),
+            &stage.inst.join("imports")
+        ));
+        let (mut h, _tx) = stage.app(look, FoundBy::Registry);
+        // To link it, too, takes a right that not every machine gives.
+        std::fs::remove_file(stage.root.join("shell.nss")).unwrap();
+        h.get_by_label("Apply…").click();
+        h.run();
+        apply_shots(&mut h, "live", "Entries", name);
+
+        for (what, says) in [
+            ("running", None),
+            (
+                "done",
+                Some(Elevation::Done(ExecReport {
+                    ok: true,
+                    done: vec!["imports".into(), "shell.nss".into()],
+                    failed: None,
+                    rolled_back: false,
+                    rollback_errors: Vec::new(),
+                })),
+            ),
+            (
+                "failed",
+                Some(Elevation::Failed("the helper stopped midway".into())),
+            ),
+        ] {
+            let stage = Stage::new();
+            stage.clean();
+            let (mut h, tx) = open(&stage, FoundBy::Registry);
+            h.get_by_label("Apply (administrator)").click();
+            h.step();
+            h.step();
+            let waits = says.is_none();
+            if let Some(says) = says {
+                tx.send(says).unwrap();
+            }
+            for _ in 0..200 {
+                if waits || h.query_by_label("Close").is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                h.step();
+            }
+            for size in SIZES {
+                h.set_size(size);
+                for _ in 0..3 {
+                    h.step();
+                }
+                shot(&mut h, &format!("apply-{what}-{}-{name}", size.x));
+            }
+        }
+    }
+}
+
+/// Every dialog, and Restore, which Switch back leads to.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn dialogs() {
+    for (look, name) in LOOKS {
+        let at_sizes = |h: &mut H, what: &str| {
+            for size in SIZES {
+                h.set_size(size);
+                h.run();
+                h.run();
+                shot(h, &format!("dialog-{what}-{}-{name}", size.x));
+            }
+            h.set_size(vec2(1280.0, 800.0));
+            h.run();
+        };
+        let stage = Stage::new();
+        stage.earlier();
+        let (mut h, _tx) = stage.app(look, FoundBy::Registry);
+        for (item, what) in [
+            ("Reload Shell…", "reload"),
+            ("Install folder…", "install"),
+            ("Switch back…", "switch-back"),
+        ] {
+            open_more(&mut h, &["Shell", item]);
+            at_sizes(&mut h, what);
+            if what == "switch-back" {
+                h.get_by_label("Restore").click();
+                h.run();
+                at_sizes(&mut h, "then-restore");
+            }
+            h.key_press(Key::Escape);
+            h.run();
+        }
+
+        let (mut h, _tx) = stage.app(look, FoundBy::Registry);
+        for file in ["shell.nss", "imports/tools.nss"] {
+            insert_at_start(&mut h, &stage.root.join(file), "// mine\n");
+        }
+        h.run();
         request_close(&mut h);
         h.run();
-        shot(&mut h, &format!("dialog-{name}"));
+        at_sizes(&mut h, "unsaved");
+        h.key_press(Key::Escape);
+        h.run();
+        let file = stage.root.join("imports/tools.nss");
+        let text = std::fs::read_to_string(&file).unwrap();
+        change_on_disk(&mut h, &file, &text.replace("Tools", "My tools"));
+        at_sizes(&mut h, "conflict");
+        h.get_by_label("View diff").click();
+        h.run();
+        at_sizes(&mut h, "conflict-diff");
+        // Another project: the watcher tells of the first change once more.
+        let stage = Stage::new();
+        let (mut h, _tx) = stage.app(look, FoundBy::Registry);
+        let file = stage.root.join("shell.nss");
+        insert_at_start(&mut h, &file, "// mine\n");
+        std::fs::remove_file(&file).unwrap();
+        let ws = h.state_mut().workspace_mut().unwrap();
+        ws.handle_fs_change(nss_editor::workspace::FsChange::Removed(file));
+        h.run();
+        at_sizes(&mut h, "deleted");
+        drop(h);
+
+        let stage = Stage::new();
+        let mut ws = nss_editor::workspace::Workspace::open(&stage.root).unwrap();
+        let now = std::time::Instant::now();
+        for file in ["shell.nss", "imports/tools.nss"] {
+            let doc = ws.doc_mut(&stage.root.join(file)).unwrap();
+            let text = "// mine\n".to_string();
+            doc.set_text(text, nss_editor::document::EditKind::Other, now);
+        }
+        let mut kept = nss_editor::recovery::Recovery::new(&stage.data);
+        kept.write(Some(&ws), now).unwrap();
+        drop(kept);
+        let (mut h, _tx) = stage.app(look, FoundBy::Registry);
+        at_sizes(&mut h, "recover");
     }
 }
 

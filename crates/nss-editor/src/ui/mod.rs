@@ -32,6 +32,7 @@ pub(crate) mod switch_back;
 pub(crate) mod tabs;
 pub(crate) mod text_tab;
 pub(crate) mod top_bar;
+pub(crate) mod unsaved;
 
 use std::path::Path;
 
@@ -45,7 +46,7 @@ use nss_preview::DropTarget;
 
 use crate::app::clipboard::{EntryAction, EntryBlocks};
 use crate::app::lists::RuleKind;
-use crate::app::{App, Pending, Placement, Selection, Tab};
+use crate::app::{App, Placement, Selection, Tab};
 use crate::drop::{DragPayload, FILE_CHANGED};
 
 /// What a row's right-click menu can ask for.
@@ -407,18 +408,6 @@ impl egui::Widget for WholeNumber<'_> {
     }
 }
 
-/// Focuses `button` while nothing has the focus: a dialog's starting point for the keyboard.
-pub(crate) fn focus_first(button: &egui::Response) {
-    if button.ctx.memory(|m| m.focused().is_none()) {
-        button.request_focus();
-    }
-}
-
-/// A dialog's width: `wanted`, or what the window has room for.
-pub(crate) fn dialog_width(ctx: &egui::Context, wanted: f32) -> f32 {
-    wanted.min(ctx.content_rect().width() - 48.0)
-}
-
 /// A path as the user reads it: one kind of separator (`root.join("imports/x.nss")` has two).
 pub(crate) fn shown_path(path: &Path) -> String {
     let shown = path.display().to_string();
@@ -446,68 +435,4 @@ pub(crate) fn file_label(app: &App, path: &Path) -> String {
         .and_then(|ws| ws.doc(path))
         .is_some_and(|d| d.is_dirty());
     if dirty { format!("{name} ●") } else { name }
-}
-
-/// The "unsaved changes" prompt, raised by a window close request or by
-/// opening another project: Save all, Discard changes or Cancel. It stays, with the errors, when
-/// a save fails.
-pub(crate) fn unsaved_prompt(app: &mut App, ctx: &egui::Context) {
-    let Some(pending) = app.dialogs.unsaved.clone() else {
-        return;
-    };
-    let files: Vec<String> = app.ws.as_ref().map_or_else(Vec::new, |ws| {
-        let dirty = ws.dirty_files();
-        let relative = dirty.iter().map(|f| f.strip_prefix(ws.root()).unwrap_or(f));
-        relative.map(shown_path).collect()
-    });
-    let modal = egui::Modal::new(egui::Id::unique("unsaved_prompt")).show(ctx, |ui| {
-        ui.set_max_width(dialog_width(ctx, 480.0));
-        ui.heading("Unsaved changes");
-        ui.label(match files.len() {
-            1 => "1 file has unsaved changes:".to_string(),
-            n => format!("{n} files have unsaved changes:"),
-        });
-        egui::ScrollArea::vertical()
-            .max_height(120.0)
-            .show(ui, |ui| {
-                for file in &files {
-                    ui.monospace(file);
-                }
-            });
-        ui.label(match &pending {
-            Pending::Open(root) => format!("Save before opening {}?", shown_path(root)),
-            Pending::Close => "Save before closing?".to_string(),
-        });
-        if let Some(e) = app.save_error() {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let save = ui.button("Save all");
-            focus_first(&save);
-            if save.clicked() {
-                if app.save_all() {
-                    app.dialogs.unsaved = None;
-                    app.proceed(ctx, pending.clone());
-                } else if app.ws.as_ref().is_some_and(|w| !w.conflicts().is_empty()) {
-                    // A file changed on disk too: its own prompt comes first, and says so.
-                    app.dialogs.unsaved = None;
-                }
-            }
-            if ui
-                .button("Discard changes")
-                .on_hover_text("The changes are lost")
-                .clicked()
-            {
-                app.dialogs.unsaved = None;
-                app.proceed(ctx, pending.clone());
-            }
-            if ui.button("Cancel").clicked() {
-                app.dialogs.unsaved = None;
-            }
-        });
-    });
-    if modal.should_close() {
-        app.dialogs.unsaved = None;
-    }
 }

@@ -63,12 +63,11 @@ pub(super) fn consume_shortcut_and_text(i: &mut InputState, shortcut: &KeyboardS
 }
 
 impl App {
-    /// Whether a modal dialog (unsaved changes, Restore, Apply, Switch back, Reload, Install
-    /// folder or a conflict) is up. A page over the tab is none (see `handle_shortcuts`).
+    /// Whether a modal dialog (unsaved changes, Restore, Switch back, Reload, Install folder
+    /// or a conflict) is up. A page over the tab is none (see `handle_shortcuts`).
     pub(crate) fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
             || self.dialogs.recover.is_some()
-            || self.dialogs.apply.is_some()
             || self.dialogs.switch_back.is_some()
             || self.dialogs.reload
             || self.dialogs.install_folder.is_some()
@@ -81,6 +80,10 @@ impl App {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, now: Instant) {
         // No key acts on what is behind a page: undo, the clipboard and the rest are its own text
         // fields'. Saving is not about what is in sight.
+        if self.is_applying() {
+            // What is applied is what was saved.
+            return;
+        }
         if self.over.is_some() && !self.modal_open() {
             let pressed = |keys| ctx.input_mut(|i| i.consume_shortcut(keys));
             if pressed(&SAVE_ALL) {

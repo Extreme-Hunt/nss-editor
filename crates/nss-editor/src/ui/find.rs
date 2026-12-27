@@ -417,7 +417,7 @@ impl App {
         }
     }
 
-    fn select_bytes(&mut self, path: PathBuf, bytes: Range<usize>, focus: bool) {
+    pub(crate) fn select_bytes(&mut self, path: PathBuf, bytes: Range<usize>, focus: bool) {
         self.pending_cursor = Some((path.clone(), bytes.start));
         self.pending_anchor = Some((path, bytes.end));
         self.pending_focus = focus;
@@ -426,7 +426,7 @@ impl App {
 
 /// Takes the key press that clicked a button away, before the editor gets the focus and would
 /// type it.
-fn swallow_press(ui: &egui::Ui) {
+pub(crate) fn swallow_press(ui: &egui::Ui) {
     ui.input_mut(|i| {
         i.events.retain(|e| {
             !matches!(

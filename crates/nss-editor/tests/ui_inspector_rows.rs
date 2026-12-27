@@ -431,7 +431,7 @@ fn rows_fit_the_narrowest_panel() {
     f.h.set_size(vec2(900.0, 1600.0));
     f.h.run();
     let left = |h: &H| {
-        let heading = h.query_by_label("INSPECTOR");
+        let heading = h.query_by_label("Details");
         let first = heading.unwrap_or_else(|| h.get_by_label("title value"));
         first.rect().min.x
     };

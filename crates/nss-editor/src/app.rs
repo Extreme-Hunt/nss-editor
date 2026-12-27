@@ -72,8 +72,6 @@ pub(crate) struct Dialogs {
     pub closing: bool,
     /// The conflict prompt's "View diff", while shown.
     pub diff: Option<DiffView>,
-    /// The Apply dialog, while shown (and while its Apply runs).
-    pub apply: Option<ui::apply::ApplyDialog>,
     /// The Switch back list, while shown.
     pub switch_back: Option<ui::switch_back::SwitchBack>,
     /// The Reload Shell prompt is shown.
@@ -459,12 +457,7 @@ impl App {
             return;
         }
         // The elevated helper may be changing the install: its outcome must be seen.
-        if self
-            .dialogs
-            .apply
-            .as_ref()
-            .is_some_and(ui::apply::ApplyDialog::is_running)
-        {
+        if self.is_applying() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.status_note = Some("Apply is still running; close once it has finished".into());
             return;

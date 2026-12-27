@@ -8,6 +8,7 @@ use crate::fonts::ShellFont;
 use crate::install::{Elevate, Install, Live, active_project, live};
 use crate::projects::same_folder;
 use crate::recovery::Recovery;
+use crate::ui;
 use crate::workspace::Workspace;
 
 use super::App;
@@ -91,6 +92,7 @@ impl App {
         self.shell_log.forget_mark();
         self.refresh_install_detected();
         self.refresh_active();
+        ui::apply::install_changed(self);
     }
 
     /// Reads the install's state again: the registry's `config` override (through the

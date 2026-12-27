@@ -11,7 +11,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
 use crate::highlight::{byte_to_char, char_to_byte};
-use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Rows, TALL_ROW};
+use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Place, Rows, TALL_ROW};
 use crate::ui::top_bar::{button_width, flat};
 
 const LIST: &str = "List of problems";
@@ -64,6 +64,52 @@ struct Row {
     whole: Option<String>,
     /// What a click selects; `None`: there is no text to go to.
     sel: Option<Selection>,
+}
+
+impl Row {
+    fn show(&self, ui: &mut egui::Ui, place: &Place, chosen: bool) -> egui::Response {
+        let item = Item {
+            title: &self.title,
+            name: self.name.clone(),
+            description: self.about.clone(),
+            about: Some(&self.about),
+            picture: MARK,
+            hint: self.whole.as_deref(),
+            ..Item::default()
+        };
+        let r = over::row(ui, place, &item, chosen, Sense::CLICK);
+        mark(ui, place.rect, self.severity);
+        r
+    }
+}
+
+/// `d` as a row of another list than that of the problems.
+pub(crate) fn row(
+    app: &App,
+    ui: &mut egui::Ui,
+    place: &Place,
+    d: &Diagnostic,
+    chosen: bool,
+) -> egui::Response {
+    diagnostic_row(app, d).show(ui, place, chosen)
+}
+
+/// What `d` says and where it is, as its row has them.
+pub(crate) fn said(app: &App, d: &Diagnostic) -> (String, String) {
+    let row = diagnostic_row(app, d);
+    (row.title, row.about)
+}
+
+/// Goes to the place of `d` in the text, unless that changed since.
+pub(crate) fn show_in_text(app: &mut App, d: &Diagnostic) {
+    app.open_text();
+    if let Some(why) = app.row_refusal(&d.file, false) {
+        app.status_note = Some(why);
+        return;
+    }
+    app.open_file(&d.file);
+    let range = usize::from(d.range.start())..usize::from(d.range.end());
+    app.select_bytes(d.file.clone(), range, true);
 }
 
 /// With a capital first letter.
@@ -344,18 +390,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                     place.rect.max.x = at.left();
                     (fix, text, at)
                 });
-                let item = Item {
-                    title: &row.title,
-                    name: row.name.clone(),
-                    description: row.about.clone(),
-                    about: Some(&row.about),
-                    picture: MARK,
-                    hint: row.whole.as_deref(),
-                    ..Item::default()
-                };
-                let (index, rect) = (place.index, place.rect);
-                let r = over::row(ui, &place, &item, chosen == Some(index), Sense::CLICK);
-                mark(ui, rect, row.severity);
+                let r = row.show(ui, &place, chosen == Some(place.index));
                 if let Some((what, text, at)) = button
                     && ui.put(at, egui::Button::new(text)).clicked()
                 {

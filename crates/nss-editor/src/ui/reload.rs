@@ -12,6 +12,7 @@ use eframe::egui;
 
 use crate::app::App;
 use crate::install::new_log_lines;
+use crate::ui::over::main_button;
 use crate::ui::{apply, dialog};
 
 /// How long after Explorer's restart started the log is checked.
@@ -154,50 +155,46 @@ enum Choice {
     Check,
 }
 
+fn buttons(app: &App, ui: &mut egui::Ui) -> Option<Choice> {
+    let myself = main_button(ui, "I'll Ctrl+right-click myself", None);
+    dialog::focus_safe(ui, &myself);
+    let running = app.shell_log.restarting.is_some();
+    let restart = ui
+        .add_enabled(
+            !running && can_restart(app),
+            egui::Button::new("Restart Explorer"),
+        )
+        .on_hover_text("Runs shell.exe -restart as administrator")
+        .on_disabled_hover_text(if running {
+            "Explorer is being restarted"
+        } else {
+            apply::NOT_DETECTED
+        });
+    let check = ui
+        .button("Check shell.log")
+        .on_hover_text("Shows the lines Shell wrote since this prompt opened");
+    match () {
+        () if myself.clicked() => Some(Choice::Myself),
+        () if restart.clicked() => Some(Choice::Restart),
+        () if check.clicked() => Some(Choice::Check),
+        () => None,
+    }
+}
+
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     if !app.dialogs.reload {
         return;
     }
-    let mut choice = None;
     let mut dont_ask = app.shell_log.dont_ask_after_save;
-    let modal = egui::Modal::new(egui::Id::unique("reload_shell")).show(ctx, |ui| {
-        dialog::fit(ui, 520.0);
-        ui.heading("Reload Shell");
-        ui.label(
-            "Shell reads the config when it loads. Ctrl+right-click to reload it, or restart \
-             Explorer.",
-        );
-        ui.add_space(4.0);
-        let myself = ui.button("I'll Ctrl+right-click myself");
-        dialog::focus_safe(ui, &myself);
-        if myself.clicked() {
-            choice = Some(Choice::Myself);
-        }
-        let running = app.shell_log.restarting.is_some();
-        if ui
-            .add_enabled(
-                !running && can_restart(app),
-                egui::Button::new("Restart Explorer"),
-            )
-            .on_hover_text("Runs shell.exe -restart as administrator")
-            .on_disabled_hover_text(if running {
-                "Explorer is being restarted"
-            } else {
-                apply::NOT_DETECTED
-            })
-            .clicked()
-        {
-            choice = Some(Choice::Restart);
-        }
-        if ui
-            .button("Check shell.log")
-            .on_hover_text("Shows the lines Shell wrote since this prompt opened")
-            .clicked()
-        {
-            choice = Some(Choice::Check);
-        }
-        ui.separator();
-        ui.checkbox(&mut dont_ask, "Don't ask again after saving (this session)");
+    let (choice, dismissed) = dialog::show(ctx, "reload_shell", "Reload Shell", 480.0, |ui| {
+        dialog::scroll(ui, |ui| {
+            ui.label(
+                "Shell reads the config when it loads. Ctrl+right-click to reload it, or restart \
+                 Explorer.",
+            );
+            ui.checkbox(&mut dont_ask, "Don't ask again after saving (this session)");
+        });
+        dialog::footer(ui, |ui| buttons(app, ui))
     });
     app.shell_log.dont_ask_after_save = dont_ask;
     match choice {
@@ -211,7 +208,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
             app.dialogs.reload = false;
             check(app);
         }
-        None if modal.should_close() => app.dialogs.reload = false,
+        None if dismissed => app.dialogs.reload = false,
         None => {}
     }
 }

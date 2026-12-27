@@ -36,7 +36,6 @@ pub(crate) struct Palette {
     /// Warnings, and what only shows sometimes.
     pub sometimes: Color32,
     pub windows_entry: Color32,
-    #[allow(dead_code, reason = "the dialogs of the columns window use it")]
     pub behind_dialogs: Color32,
     pub string: Color32,
     pub keyword: Color32,

@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use common::{H, harness_for, make_junction};
+use common::{H, click_in_list, harness_for, list_rows, make_junction};
+use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::App;
 use nss_editor::config::{Settings, load_settings, save_settings};
@@ -235,6 +236,26 @@ fn texts(h: &H) -> Vec<String> {
         .collect()
 }
 
+/// What the list of Switch back says of each entry.
+fn links(h: &H) -> Vec<String> {
+    let rows = list_rows(h, "Earlier links").into_iter();
+    rows.map(|(_, about)| about).collect()
+}
+
+/// Chooses the last entry of Switch back; two of the same second have the same name.
+fn choose_oldest(h: &mut H) {
+    let list = h.get_by_role_and_label(Role::ListBox, "Earlier links");
+    let rows = list.query_all_by_role(Role::ListBoxOption);
+    rows.last().unwrap().click();
+    h.run();
+}
+
+/// What the open page says of the install's entries.
+fn entries(h: &mut H) -> Vec<(String, String)> {
+    click_in_list(h, "Parts", "Changes");
+    list_rows(h, "Entries")
+}
+
 fn append(path: &Path, text: &str) {
     std::fs::OpenOptions::new()
         .append(true)
@@ -263,26 +284,28 @@ fn restore_builds_inverse_plan() {
 
     // The list, newest first, names the project each set pointed at and how it differs.
     menu_item(&mut s.h, "Switch back…");
-    let mut rows: Vec<String> = texts(&s.h)
-        .into_iter()
-        .filter(|t| t.starts_with("Links into "))
-        .collect();
-    // A label's node and its text run both carry the text.
-    rows.dedup();
+    let rows = links(&s.h);
     assert_eq!(rows.len(), 2, "{rows:?}");
-    assert!(rows[0].ends_with("project-a"), "{rows:?}");
+    assert!(rows[0].starts_with("Links into ") && rows[0].contains("project-a"));
     assert!(!rows[1].contains("project-"), "{rows:?}");
-    assert_eq!(
-        s.h.query_all_by_label("Differs from now: imports, themes")
-            .count(),
-        2
-    );
+    for row in &rows {
+        assert!(
+            row.ends_with("Differs from now: imports, themes"),
+            "{rows:?}"
+        );
+    }
+    // The chosen one, the newest at first, in full.
+    s.h.get_by_label("Differs from now: imports, themes");
+    s.h.get_by_label_contains("project-a");
 
     // Restore the newest: the confirm table, then the elevator.
     s.h.get_all_by_label("Restore").next().unwrap().click();
     s.h.run();
-    s.h.get_by_label("Restore links");
-    assert!(s.h.query_all_by_label("link removed").next().is_none());
+    assert!(s.h.query_all_by_label("Restore links").next().is_some());
+    for (name, _) in entries(&mut s.h) {
+        click_in_list(&mut s.h, "Entries", &name);
+        assert!(s.h.query_all_by_label("link removed").next().is_none());
+    }
     s.h.get_by_label("Restore (administrator)").click();
     wait_for(&mut s.h, "applied:");
     assert!(links_into(&s.inst, "imports", &s.a) && links_into(&s.inst, "themes", &s.a));
@@ -922,6 +945,8 @@ fn restore_brings_real_folders_back() {
     s.h.get_by_label("Differs from now: imports, themes");
     s.h.get_by_label("Restore").click();
     s.h.run();
+    entries(&mut s.h);
+    click_in_list(&mut s.h, "Entries", "imports");
     let from = s.data.join("backups").join(&set.time).join("imports");
     s.h.get_by_label(&format!("real folder, moved back from {}", from.display()));
     s.h.key_press(eframe::egui::Key::Escape);
@@ -938,8 +963,9 @@ fn restore_brings_real_folders_back() {
     s.h.run();
 
     menu_item(&mut s.h, "Switch back…");
-    s.h.get_by_label("Same as now");
-    let oldest = s.h.get_all_by_label("Restore").last().unwrap();
+    assert!(links(&s.h).iter().any(|l| l.ends_with("Same as now")));
+    choose_oldest(&mut s.h);
+    let oldest = s.h.get_by_label("Restore");
     assert!(oldest.accesskit_node().is_disabled());
 }
 
@@ -953,6 +979,7 @@ fn restore_warns_when_a_backup_is_gone() {
     menu_item(&mut s.h, "Switch back…");
     s.h.get_by_label("Restore").click();
     s.h.run();
+    click_in_list(&mut s.h, "Checks", "imports will be missing");
     s.h.get_by_label(
         "imports was a real entry then, but no backup of it was found: it will be missing.",
     );
@@ -1005,4 +1032,45 @@ fn the_other_dialogs_fit_small_windows() {
         s.h.key_press(eframe::egui::Key::Escape);
         s.h.run();
     }
+}
+
+// The page of a restore ---------------------------------------------------------------------
+
+/// Without a project, too: the page is about the install.
+#[test]
+fn cancelling_a_restore_leads_back_to_the_list() {
+    let mut s = setup();
+    apply(&s, &s.a);
+    menu_item(&mut s.h, "Switch back…");
+    s.h.get_by_role_and_label(Role::Dialog, "Switch back");
+    s.h.get_by_label("Restore").click();
+    s.h.run();
+    assert!(s.h.query_by_role(Role::Dialog).is_none());
+    // Not from here: it is what the list is for.
+    assert!(s.h.query_by_label("Switch back…").is_none());
+    s.h.get_by_label("Cancel").click();
+    s.h.run();
+    s.h.get_by_role_and_label(Role::Dialog, "Switch back");
+    s.h.get_by_label("Close").click();
+    s.h.run();
+    assert!(s.h.query_by_role(Role::Dialog).is_none());
+    assert!(s.h.query_all_by_label("Restore links").next().is_none());
+    assert_eq!(s.seen.lock().unwrap().relinks, 1);
+}
+
+/// The one that is chosen is restored, not the newest.
+#[test]
+fn an_older_entry_can_be_chosen() {
+    let mut s = setup();
+    apply(&s, &s.a);
+    apply(&s, &s.b);
+    menu_item(&mut s.h, "Switch back…");
+    choose_oldest(&mut s.h);
+    s.h.get_by_label("Restore").click();
+    s.h.run();
+    let all = entries(&mut s.h);
+    let themes = all.iter().find(|e| e.0 == "themes").unwrap();
+    assert_eq!(themes.1, "Link, then nothing");
+    let imports = all.iter().find(|e| e.0 == "imports").unwrap();
+    assert_eq!(imports.1, "Link, then another link");
 }

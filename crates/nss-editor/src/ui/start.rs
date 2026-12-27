@@ -140,7 +140,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if steps_back {
         let top;
         (top, rest) = rest.split_top_bottom_at_y(rest.top() + over::HEADING);
-        if over::heading(ui, top, PAGE) {
+        if over::heading(ui, top, PAGE, true) {
             app.start.back();
             ui.ctx().request_repaint();
         }

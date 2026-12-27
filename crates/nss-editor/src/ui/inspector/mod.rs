@@ -467,7 +467,7 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
             // In Files it is in a column, which says what it is of.
             if !own_heading && app.tab() != Tab::Files {
                 ui.horizontal(|ui| {
-                    ui.label(subheading("INSPECTOR"));
+                    ui.label(subheading("Details"));
                     // The columns have their own.
                     if app.tab() != Tab::Menu {
                         crate::ui::add_button(app, ui);

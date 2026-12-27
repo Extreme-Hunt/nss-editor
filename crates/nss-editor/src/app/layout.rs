@@ -138,7 +138,7 @@ impl App {
         ui::top_bar::show(self, ui);
         ui::status::show(self, ui);
         self.preview_rect = None;
-        if self.ws.is_none() {
+        if self.ws.is_none() && self.over.is_none() {
             // The tabs would be empty, but for what "Check shell.log" found.
             if !self.shell_log.lines.is_empty() {
                 self.show_problems(ui);
@@ -150,20 +150,18 @@ impl App {
             self.show_page_or_tab(ui, now);
         }
         ui::inspector::write_left_title(self);
-        // One modal at a time; a queued conflict waits for the unsaved prompt.
+        // One modal at a time; a queued conflict waits for the others, and for a running Apply.
         if self.dialogs.unsaved.is_some() {
-            ui::unsaved_prompt(self, &ctx);
+            ui::unsaved::show(self, &ctx);
         } else if self.dialogs.recover.is_some() {
             ui::recover::show(self, &ctx);
-        } else if self.dialogs.apply.is_some() {
-            ui::apply::show(self, &ctx);
         } else if self.dialogs.switch_back.is_some() {
             ui::switch_back::show(self, &ctx);
         } else if self.dialogs.reload {
             ui::reload::show(self, &ctx);
         } else if self.dialogs.install_folder.is_some() {
             ui::install_folder::show(self, &ctx);
-        } else {
+        } else if !self.is_applying() {
             ui::conflict::show(self, &ctx);
         }
         self.restore_focus |= dialog;
@@ -343,6 +341,12 @@ impl App {
         self.focus_before_dialog = to;
         self.restore_focus = true;
         self.focus_is_gone = true;
+    }
+
+    /// What had the focus before the dialog that is open, which then doesn't get it back: it goes to
+    /// what opens now.
+    pub(crate) fn take_focus_before_dialog(&mut self) -> Option<egui::Id> {
+        self.focus_before_dialog.take()
     }
 
     /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog

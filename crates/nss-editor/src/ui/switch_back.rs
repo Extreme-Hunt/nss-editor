@@ -1,5 +1,6 @@
 //! Switch back: the link history of this install, newest first, each with the project it
-//! pointed at and what restoring it would change. "Restore" opens the Apply dialog for it.
+//! pointed at and what restoring it would change. "Restore" opens the page of Apply for the chosen
+//! one.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -12,19 +13,23 @@ use crate::install::plan::is_timestamp;
 use crate::install::state::shown;
 use crate::install::{Action, build_restore_plan};
 use crate::projects::same_folder;
-use crate::ui::style::subheading;
-use crate::ui::{apply, dialog};
+use crate::ui::over::{self, INSET, Item, TALL_ROW, main_button};
+use crate::ui::top_bar::flat;
+use crate::ui::{apply, dialog, file_name};
 
 /// The history as the dialog lists it.
 pub(crate) struct SwitchBack {
     /// This install's sets, newest first, with each one's description; or why the history can't
     /// be read.
     rows: Result<Vec<(LinkSet, Summary)>, String>,
+    chosen: usize,
 }
 
 struct Summary {
     time: String,
     project: String,
+    /// The project's folder without the way to it, and the difference.
+    short: String,
     diff: String,
     /// Restoring it would change nothing.
     same: bool,
@@ -33,7 +38,7 @@ struct Summary {
 /// Whether Switch back can open: the install the helper applies to (see
 /// `App::install_is_detected`) and a folder for the history.
 pub(crate) fn can_open(app: &App) -> bool {
-    app.install_is_detected() && app.data_dir.is_some() && app.dialogs.apply.is_none()
+    app.install_is_detected() && app.data_dir.is_some() && !app.is_applying()
 }
 
 /// Opens the list, reading the history and the install's entries now.
@@ -59,10 +64,15 @@ pub(crate) fn open(app: &mut App) {
             }
             Err(e) => format!("Can't be restored: {e}"),
         };
+        let project = project_of(&install.dir, set).map(|dir| shown(&dir).to_path_buf());
         Summary {
+            short: match &project {
+                Some(dir) => format!("{} · {diff}", file_name(dir)),
+                None => format!("No links · {diff}"),
+            },
             time: time_text(&set.time),
-            project: match project_of(&install.dir, set) {
-                Some(dir) => format!("Links into {}", shown(&dir).display()),
+            project: match project {
+                Some(dir) => format!("Links into {}", dir.display()),
                 None => "No links".into(),
             },
             diff,
@@ -84,59 +94,88 @@ pub(crate) fn open(app: &mut App) {
             history::path(data_dir).display()
         )),
     };
-    app.dialogs.switch_back = Some(SwitchBack { rows });
+    app.dialogs.switch_back = Some(SwitchBack { rows, chosen: 0 });
+}
+
+enum Choice {
+    Restore(Box<LinkSet>),
+    Close,
+}
+
+/// The list, and all of the chosen one; whether Enter or a double click asks for that.
+fn earlier(d: &mut SwitchBack, ui: &mut egui::Ui) -> bool {
+    let rows = match &d.rows {
+        Err(e) => {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+            ui.label("The file is left as it is.");
+            return false;
+        }
+        Ok(rows) if rows.is_empty() => {
+            ui.label("No earlier links are recorded for this install.");
+            return false;
+        }
+        Ok(rows) => rows,
+    };
+    let items: Vec<Item> = rows
+        .iter()
+        .map(|(_, s)| Item {
+            title: &s.time,
+            name: s.time.clone(),
+            description: format!("{} · {}", s.project, s.diff),
+            about: Some(&s.short),
+            ..Item::default()
+        })
+        .collect();
+    // What it leaves for the chosen one below it, and for the heading and the buttons.
+    let most = (ui.ctx().content_rect().height() - 280.0).max(2.0 * TALL_ROW);
+    let height = (rows.len() as f32 * TALL_ROW + 3.0 * INSET).min(most);
+    let size = egui::vec2(ui.available_width(), height);
+    let (_, place) = ui.allocate_space(size);
+    let field = egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(4.0)
+        .paint(place.shrink(1.0));
+    ui.painter().add(field);
+    let mut place =
+        ui.new_child(egui::UiBuilder::new().max_rect(place.shrink2(egui::vec2(0.0, INSET))));
+    let did = over::list(&mut place, "Earlier links", &items, Some(d.chosen), false);
+    d.chosen = did.chosen.unwrap_or(d.chosen);
+    if let Some((_, s)) = rows.get(d.chosen) {
+        ui.label(&s.project);
+        ui.weak(&s.diff);
+    }
+    did.enter
+}
+
+fn buttons(d: &SwitchBack, entered: bool, ui: &mut egui::Ui) -> Option<Choice> {
+    let chosen = d.rows.as_ref().ok().and_then(|rows| rows.get(d.chosen));
+    let restore = chosen.and_then(|(set, s)| {
+        let why_not = s.same.then_some("The install is already as it was then");
+        let button = main_button(ui, "Restore", why_not);
+        (button.clicked() || (entered && !s.same)).then(|| set.clone())
+    });
+    let close = ui.add(flat("Close"));
+    dialog::focus_safe(ui, &close);
+    match restore {
+        Some(set) => Some(Choice::Restore(Box::new(set))),
+        None => close.clicked().then_some(Choice::Close),
+    }
 }
 
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
-    let Some(d) = app.dialogs.switch_back.take() else {
+    let Some(mut d) = app.dialogs.switch_back.take() else {
         return;
     };
-    let mut restore = None;
-    let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("switch_back")).show(ctx, |ui| {
-        dialog::fit(ui, 760.0);
-        ui.heading("Switch back");
-        dialog::scroll(ui, |ui| match &d.rows {
-            Err(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, e);
-                ui.label("The file is left as it is.");
-            }
-            Ok(rows) if rows.is_empty() => {
-                ui.label("No earlier links are recorded for this install.");
-            }
-            Ok(rows) => {
-                for (i, (set, s)) in rows.iter().enumerate() {
-                    if i > 0 {
-                        ui.separator();
-                    }
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!s.same, egui::Button::new("Restore"))
-                            .clicked()
-                        {
-                            restore = Some(set.clone());
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(subheading(&s.time));
-                            ui.label(&s.project);
-                            ui.weak(&s.diff);
-                        });
-                    });
-                }
-            }
-        });
-        dialog::footer(ui, |ui| {
-            let button = ui.button("Close");
-            dialog::focus_safe(ui, &button);
-            close = button.clicked();
-        });
+    let (choice, dismissed) = dialog::show(ctx, "switch_back", "Switch back", 560.0, |ui| {
+        let entered = dialog::scroll(ui, |ui| earlier(&mut d, ui));
+        dialog::footer(ui, |ui| buttons(&d, entered, ui))
     });
-    if let Some(set) = restore {
-        apply::open_restore(app, set);
-        return;
-    }
-    if close || modal.should_close() {
-        return;
+    match choice {
+        Some(Choice::Restore(set)) => return apply::open_restore(app, *set),
+        Some(Choice::Close) => return,
+        None if dismissed => return,
+        None => {}
     }
     app.dialogs.switch_back = Some(d);
 }

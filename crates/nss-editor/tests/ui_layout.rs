@@ -22,7 +22,7 @@ fn form_width(h: &H) -> f32 {
 
 /// Where the form starts, with its margin.
 fn form_edge(h: &H) -> f32 {
-    h.get_by_label("INSPECTOR").rect().min.x - 16.0
+    h.get_by_label("Details").rect().min.x - 16.0
 }
 
 /// The user fixture with settings in `cfg`, in a window of `size`.
@@ -95,7 +95,7 @@ fn both_sides_keep_a_minimum_in_a_narrow_window() {
         assert!(r.width() >= 239.0, "{r:?}");
         if width < 900.0 {
             // The form takes its place instead of being beside it.
-            assert!(h.query_by_label("INSPECTOR").is_none());
+            assert!(h.query_by_label("Details").is_none());
             // The harness leaves 8 on each side.
             assert!(r.width() >= width - 16.0, "{r:?}");
         } else {
@@ -224,7 +224,7 @@ fn sizes_come_back_after_a_small_window() {
     let before = form_width(&h);
     h.set_size(vec2(640.0, 400.0));
     h.run();
-    assert!(h.query_by_label("INSPECTOR").is_none());
+    assert!(h.query_by_label("Details").is_none());
     h.set_size(vec2(900.0, 600.0));
     h.run();
     assert!(form_width(&h) < before);

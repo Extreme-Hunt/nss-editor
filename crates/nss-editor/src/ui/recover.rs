@@ -8,6 +8,8 @@ use eframe::egui;
 
 use crate::app::App;
 use crate::recovery;
+use crate::ui::dialog;
+use crate::ui::over::main_button;
 
 /// How long ago `time` (seconds since 1970) was.
 fn ago(time: u64) -> String {
@@ -28,40 +30,41 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     let file = file.clone();
-    let (mut restore, mut discard, mut later) = (false, false, false);
-    let modal = egui::Modal::new(egui::Id::unique("recover_prompt")).show(ctx, |ui| {
-        ui.set_max_width(640.0);
-        ui.heading("Restore unsaved changes?");
-        ui.label(format!(
-            "NSS Editor ended before these changes in {} were saved ({}):",
-            kept.root.display(),
-            ago(kept.time)
-        ));
-        egui::ScrollArea::vertical()
-            .id_salt("recover_files")
-            .max_height(160.0)
-            .show(ui, |ui| {
+    let ((restore, later, discard), dismissed) = dialog::show(
+        ctx,
+        "recover_prompt",
+        "Restore unsaved changes?",
+        520.0,
+        |ui| {
+            dialog::scroll(ui, |ui| {
+                ui.label(format!(
+                    "NSS Editor ended before these changes in {} were saved ({}):",
+                    kept.root.display(),
+                    ago(kept.time)
+                ));
                 for f in &kept.files {
                     let rel = f.path.strip_prefix(&kept.root).unwrap_or(&f.path);
-                    ui.label(rel.display().to_string());
+                    ui.monospace(rel.display().to_string());
                 }
+                ui.weak("Restore opens the project with them as unsaved changes; no file is written until you save. If a file has changed since, you are asked which version to keep. Discard can't be undone.");
             });
-        ui.label("Restore opens the project with them as unsaved changes; no file is written until you save. If a file has changed since, you are asked which version to keep. Discard can't be undone.");
-        ui.horizontal(|ui| {
-            restore = ui.button("Restore").clicked();
-            discard = ui.button("Discard").clicked();
-            later = ui
-                .button("Not now")
-                .on_hover_text("Asks again at the next start")
-                .clicked();
-        });
-    });
+            dialog::footer(ui, |ui| {
+                let restore = main_button(ui, "Restore", None);
+                dialog::focus_safe(ui, &restore);
+                let later = ui
+                    .button("Not now")
+                    .on_hover_text("Asks again at the next start");
+                let discard = dialog::danger(ui, "Discard");
+                (restore.clicked(), later.clicked(), discard.clicked())
+            })
+        },
+    );
     if restore {
         restore_kept(app, &file);
     } else if discard {
         recovery::discard(&file);
     }
-    if restore || discard || later || modal.should_close() {
+    if restore || discard || later || dismissed {
         app.dialogs.recover = None;
     }
 }
