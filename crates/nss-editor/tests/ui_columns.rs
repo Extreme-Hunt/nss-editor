@@ -1,0 +1,808 @@
+//! The Menu tab: the right-click menu and each opened submenu as columns side by side.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use eframe::egui::accesskit::Role;
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
+use egui_kittest::Node;
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::{App, Selection, Tab};
+use nss_model::locate::entry_at;
+use nss_preview::columns::RowKey;
+use rowan::TextSize;
+
+const NESTED: &str = "menu(title='m') {\n\tmenu(title='n') {\n\t\titem(title='x')\n\t\titem(title='y')\n\t}\n\titem(title='b')\n}\nitem(title='a')\n";
+
+fn start(text: &str) -> (tempfile::TempDir, H) {
+    start_with(&[("shell.nss", text)])
+}
+
+/// In the Menu tab, for the taskbar's menu when the text says so: Windows has no entries in it.
+fn start_with(files: &[(&str, &str)]) -> (tempfile::TempDir, H) {
+    let td = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        std::fs::write(td.path().join(name), text).unwrap();
+    }
+    let app = App::new(Some(td.path().to_path_buf()), None);
+    let mut h = harness_as_started(app);
+    h.set_size(vec2(1280.0, 800.0));
+    h.run();
+    (td, h)
+}
+
+fn shell(td: &tempfile::TempDir) -> PathBuf {
+    td.path().join("shell.nss")
+}
+
+fn text(h: &H) -> String {
+    let ws = h.state().workspace().unwrap();
+    ws.doc(&ws.root().join("shell.nss"))
+        .unwrap()
+        .text()
+        .to_string()
+}
+
+/// The names of the columns, from the left.
+fn columns(h: &H) -> Vec<String> {
+    let lists = h.get_by_label("Columns").query_all_by_role(Role::ListBox);
+    lists.map(|n| n.accesskit_node().label().unwrap()).collect()
+}
+
+/// The names of the rows in the column `name` that are in sight, separators left out.
+fn rows(h: &H, name: &str) -> Vec<String> {
+    let list = h.get_by_role_and_label(Role::ListBox, name);
+    list.query_all_by_role(Role::ListBoxOption)
+        .map(|n| n.accesskit_node().label().unwrap())
+        .filter(|l| !l.starts_with("separator"))
+        .collect()
+}
+
+/// The user's own rows in the right-click menu's column.
+fn own_rows(h: &H) -> Vec<String> {
+    let mut rows = rows(h, ROOT);
+    rows.retain(|r| !r.contains("Windows"));
+    rows
+}
+
+const ROOT: &str = "Entries of Right-click menu";
+
+fn click(h: &mut H, label: &str) {
+    column_row(h, label).click();
+    h.run();
+}
+
+fn press(h: &mut H, key: Key) {
+    h.key_press(key);
+    h.run();
+}
+
+fn is_selected(h: &H, label: &str) -> bool {
+    column_row(h, label).accesskit_node().is_selected() == Some(true)
+}
+
+/// Where the details begin: up to there are the columns.
+fn details_left(h: &H) -> f32 {
+    h.get_by_label("INSPECTOR").rect().left() - 9.0
+}
+
+fn has_focus(node: &Node) -> bool {
+    node.accesskit_node().is_focused()
+}
+
+/// The text of the selected entry.
+fn selected(h: &mut H) -> Option<String> {
+    let (_, entry) = h.state_mut().current_entry()?;
+    Some(entry.syntax().text().to_string())
+}
+
+/// Selects the entry at `needle` as another part of the window does.
+fn select_at(h: &mut H, file: &Path, needle: &str) {
+    let app = h.state_mut();
+    let doc = app.workspace_mut().unwrap().doc_mut(file).unwrap();
+    let at = TextSize::new(u32::try_from(doc.text().find(needle).unwrap()).unwrap());
+    let entry = entry_at(&doc.parsed().root, at).unwrap();
+    let range = entry.syntax().text_range();
+    app.select(Selection {
+        file: file.to_path_buf(),
+        range,
+    });
+    h.run();
+}
+
+/// Adds through the button in the heading of the column `name`.
+fn add(h: &mut H, name: &str, kind: &str) {
+    h.get_by_label(&format!("Add to {name}")).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, kind).click();
+    h.run();
+}
+
+#[test]
+fn selecting_a_submenu_opens_its_column() {
+    let (_td, mut h) = start(NESTED);
+    assert_eq!(columns(&h), [ROOT]);
+    assert_eq!(own_rows(&h), ["m", "a"]);
+    click(&mut h, "m");
+    assert_eq!(columns(&h), [ROOT, "Entries of m"]);
+    assert_eq!(rows(&h, "Entries of m"), ["n", "b"]);
+    assert!(is_selected(&h, "m"));
+    click(&mut h, "n");
+    assert_eq!(columns(&h), [ROOT, "Entries of m", "Entries of n"]);
+    assert_eq!(h.state().column_path.len(), 2);
+    // An entry has none: those right of its column close.
+    click(&mut h, "b");
+    assert_eq!(columns(&h), [ROOT, "Entries of m"]);
+    click(&mut h, "a");
+    assert_eq!(columns(&h), [ROOT]);
+    let expanded = |h: &H, l: &str| column_row(h, l).accesskit_node().data().is_expanded();
+    assert_eq!(expanded(&h, "m"), Some(false));
+    assert_eq!(expanded(&h, "a"), None);
+    click(&mut h, "m");
+    assert_eq!(expanded(&h, "m"), Some(true));
+}
+
+/// A submenu of Windows' own is one, too.
+#[test]
+fn a_windows_submenu_opens() {
+    let (_td, mut h) = start("item(title='a')\n");
+    click(&mut h, "Open with, Windows");
+    assert_eq!(columns(&h), [ROOT, "Entries of Open with"]);
+    assert!(is_selected(&h, "Open with, Windows"));
+    assert!(h.state().selection().is_none());
+}
+
+#[test]
+fn selecting_in_the_text_or_preview_opens_the_path() {
+    let (td, mut h) = start(NESTED);
+    let x = text(&h).find("'x'").unwrap();
+    open_tab(&mut h, Tab::Text);
+    h.state_mut().set_cursor_byte(x);
+    h.run();
+    open_tab(&mut h, Tab::Menu);
+    assert_eq!(columns(&h), [ROOT, "Entries of m", "Entries of n"]);
+    assert!(is_selected(&h, "x"));
+    // The caret in something else than an entry: what was open stays.
+    select_at(&mut h, &shell(&td), "item(title='a')");
+    assert_eq!(columns(&h), [ROOT]);
+
+    open_tab(&mut h, Tab::Preview);
+    region(&mut h, "Menu preview").get_by_label("m").click();
+    h.run();
+    region(&mut h, "Menu preview").get_by_label("b").click();
+    h.run();
+    open_tab(&mut h, Tab::Menu);
+    assert_eq!(columns(&h), [ROOT, "Entries of m"]);
+    assert!(is_selected(&h, "b"));
+
+    // One of Windows' own, too.
+    open_tab(&mut h, Tab::Preview);
+    h.get_by_role_and_label(Role::MenuItem, "Cut").click();
+    h.run();
+    open_tab(&mut h, Tab::Menu);
+    assert!(is_selected(&h, "Cut, Windows"));
+    assert_eq!(selected(&mut h), None);
+}
+
+#[test]
+fn a_hidden_entry_is_listed_with_its_reason() {
+    let (_td, mut h) = start(
+        "item(title='a')\nitem(title='gone' type='taskbar')\nitem(title='c')\nmodify(find='Cut' vis=remove)\n",
+    );
+    assert_eq!(own_rows(&h), ["a", "gone, not shown here", "c"]);
+    let count = |h: &H, what: &str| h.query_all_by_label_contains(what).count();
+    assert_eq!(count(&h, "Not shown here: "), 0);
+    column_row(&h, "gone, not shown here").hover();
+    h.run();
+    assert_eq!(count(&h, "Not shown here: "), 1);
+    assert!(count(&h, "type") > 0, "the reason");
+    // It is an entry like the others.
+    click(&mut h, "gone, not shown here");
+    assert!(selected(&mut h).unwrap().contains("'gone'"));
+    column_row(&h, "Cut, Windows, not shown here");
+}
+
+#[test]
+fn a_condition_has_a_mark_and_a_name() {
+    let (_td, mut h) = start("item(title='always')\nitem(title='rare' where=sel.count>0)\n");
+    column_row(&h, "always");
+    let row = column_row(&h, "rare, only sometimes").rect();
+    // The half that is filled: half a circle at the right end.
+    let marks = |h: &H, row: Rect| {
+        let shapes = &h.output().shapes;
+        let circles = shapes.iter().filter(
+            |s| matches!(&s.shape, eframe::egui::Shape::Circle(c) if row.contains(c.center)),
+        );
+        circles.count()
+    };
+    assert_eq!(marks(&h, row), 1);
+    let plain = column_row(&h, "always").rect();
+    assert_eq!(marks(&h, plain), 0);
+    click(&mut h, "rare, only sometimes");
+    let row = column_row(&h, "rare, only sometimes").rect();
+    assert_eq!(marks(&h, row), 1, "on the accent colour too");
+}
+
+#[test]
+fn a_title_that_is_too_long_is_cut_off_and_said_in_full() {
+    let long = "A title that goes on for much longer than a column could ever be wide enough for";
+    let (_td, mut h) = start(&format!("item(title='{long}')\nitem(title='short')\n"));
+    let count = |h: &H| h.query_all_by_label(long).count();
+    assert_eq!(count(&h), 1, "the row's name is the whole title");
+    column_row(&h, long).hover();
+    h.run();
+    assert_eq!(count(&h), 2);
+}
+
+#[test]
+fn an_entry_without_a_title_shows_its_command() {
+    let (_td, h) = start("item(cmd='calc.exe')\n");
+    assert_eq!(own_rows(&h), ["calc.exe, not shown here"]);
+}
+
+#[test]
+fn add_goes_below_the_selected_entry_of_that_column() {
+    let (_td, mut h) = start(NESTED);
+    click(&mut h, "m");
+    click(&mut h, "n");
+    // In the first column `m` is on the open path: it is the one below which it goes.
+    add(&mut h, "Right-click menu", "Entry");
+    let added = "\titem(title='b')\n}\nitem(title='New item')\nitem(title='a')\n";
+    assert!(text(&h).ends_with(added), "{}", text(&h));
+    settle(&mut h);
+    assert!(is_selected(&h, "New item"));
+    assert_eq!(own_rows(&h), ["m", "New item", "a"]);
+
+    click(&mut h, "m");
+    click(&mut h, "n");
+    add(&mut h, "m", "Separator");
+    assert!(text(&h).contains("\t}\n\tseparator\n\titem(title='b')\n"));
+    settle(&mut h);
+    click(&mut h, "n");
+    click(&mut h, "x");
+    add(&mut h, "n", "Submenu");
+    settle(&mut h);
+    let added = "\t\titem(title='x')\n\t\tmenu(title='New menu') {}\n\t\titem(title='y')\n";
+    assert!(text(&h).contains(added), "{}", text(&h));
+    // Nothing of a column is selected: at its end.
+    click(&mut h, "n");
+    add(&mut h, "n", "Entry");
+    assert!(text(&h).contains("\t\titem(title='y')\n\t\titem(title='New item')\n\t}\n"));
+}
+
+/// Its neighbour is where it is through `pos=`; the new one would be somewhere else without.
+#[test]
+fn add_goes_below_an_entry_that_was_moved() {
+    let (_td, mut h) = start("item(title='a')\nitem(title='top' pos=top)\nitem(title='b')\n");
+    assert_eq!(rows(&h, ROOT)[0], "top");
+    click(&mut h, "top");
+    add(&mut h, "Right-click menu", "Entry");
+    settle(&mut h);
+    assert_eq!(rows(&h, ROOT)[..2], ["top", "New item"], "{}", text(&h));
+    // One step to undo.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(!text(&h).contains("New item"));
+}
+
+/// Shell leaves an empty submenu out.
+#[test]
+fn add_works_in_an_empty_menu() {
+    let (_td, mut h) = start("menu(title='m') {}\n");
+    click(&mut h, "m, not shown here");
+    assert!(rows(&h, "Entries of m").is_empty());
+    assert!(h.query_by_label_contains("This submenu is empty").is_some());
+    add(&mut h, "m", "Entry");
+    assert!(
+        text(&h).contains("item(title='New item')\n}"),
+        "{}",
+        text(&h)
+    );
+    settle(&mut h);
+    assert_eq!(rows(&h, "Entries of m"), ["New item"]);
+    assert!(h.query_by_label_contains("This submenu is empty").is_none());
+}
+
+#[test]
+fn an_empty_project_explains_add() {
+    let (_td, mut h) = start("");
+    assert!(
+        h.query_by_label_contains("Nothing of yours is here")
+            .is_some()
+    );
+    h.get_by_label("Select an entry to see and change it");
+    add(&mut h, "Right-click menu", "Entry");
+    settle(&mut h);
+    assert_eq!(text(&h).trim(), "item(title='New item')");
+    assert_eq!(own_rows(&h), ["New item"]);
+    assert!(
+        h.query_by_label_contains("Nothing of yours is here")
+            .is_none()
+    );
+}
+
+#[test]
+fn arrows_enter_and_escape_move_through_the_columns() {
+    let (_td, mut h) = start(NESTED);
+    column_row(&h, "m").click();
+    h.run();
+    assert!(has_focus(&column_row(&h, "m")));
+    press(&mut h, Key::ArrowRight);
+    assert!(is_selected(&h, "n") && has_focus(&column_row(&h, "n")));
+    press(&mut h, Key::ArrowDown);
+    assert!(is_selected(&h, "b"));
+    // The last one: it stays.
+    press(&mut h, Key::ArrowDown);
+    assert!(is_selected(&h, "b") && has_focus(&column_row(&h, "b")));
+    // An entry has no column.
+    press(&mut h, Key::ArrowRight);
+    assert!(is_selected(&h, "b"));
+    press(&mut h, Key::ArrowUp);
+    press(&mut h, Key::ArrowRight);
+    assert!(is_selected(&h, "x"));
+    assert_eq!(columns(&h).len(), 3);
+    press(&mut h, Key::End);
+    assert!(is_selected(&h, "y"));
+    press(&mut h, Key::Home);
+    assert!(is_selected(&h, "x"));
+    press(&mut h, Key::ArrowLeft);
+    assert!(is_selected(&h, "n") && has_focus(&column_row(&h, "n")));
+
+    press(&mut h, Key::Enter);
+    assert!(has_focus(&h.get_by_label("title value")));
+    press(&mut h, Key::Escape);
+    assert!(has_focus(&column_row(&h, "n")));
+    // Alt+arrows are for the text, as before.
+    h.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    h.run();
+    settle(&mut h);
+    assert_eq!(rows(&h, "Entries of m"), ["b", "n"]);
+    assert!(is_selected(&h, "n") && has_focus(&column_row(&h, "n")));
+}
+
+/// One stop per column, then the details.
+#[test]
+fn tab_goes_from_column_to_column_to_the_details() {
+    let (_td, mut h) = start(NESTED);
+    click(&mut h, "m");
+    click(&mut h, "b");
+    column_row(&h, "m").focus();
+    h.run();
+    let mut stops = Vec::new();
+    for _ in 0..8 {
+        press(&mut h, Key::Tab);
+        let focused = h.ctx.memory(|m| m.focused()).unwrap();
+        let place = h.ctx.read_response(focused).unwrap().rect;
+        let details = details_left(&h);
+        let what = match () {
+            () if has_focus(&h.get_by_label("Add to m")) => "add",
+            () if has_focus(&column_row(&h, "b")) => "b",
+            () if place.left() >= details => "details",
+            () => "other",
+        };
+        stops.push(what);
+        if what == "details" {
+            break;
+        }
+    }
+    assert_eq!(stops, ["add", "b", "details"]);
+}
+
+#[test]
+fn the_newest_column_is_in_view() {
+    let mut deep = String::from("item(title='leaf')");
+    for i in (1..=6).rev() {
+        deep = format!("menu(title='m{i}') {{ {deep} }}");
+    }
+    let (_td, mut h) = start(&deep);
+    let inside = |h: &H, label: &str| {
+        let row = column_row(h, label).rect();
+        row.left() >= 0.0 && row.right() <= details_left(h)
+    };
+    for i in 1..=6 {
+        click(&mut h, &format!("m{i}"));
+    }
+    click(&mut h, "leaf");
+    assert!(inside(&h, "leaf"));
+    assert!(!inside(&h, "m1"), "seven columns don't fit");
+    // Back to the first with the keyboard.
+    for _ in 0..6 {
+        press(&mut h, Key::ArrowLeft);
+    }
+    assert!(is_selected(&h, "m1") && inside(&h, "m1"));
+}
+
+#[test]
+fn a_row_far_down_is_brought_into_view() {
+    let many: String = (0..200).map(|i| format!("item(title='i{i}')\n")).collect();
+    let (td, mut h) = start(&many);
+    // Only what is in sight is drawn.
+    assert!(rows(&h, ROOT).len() < 40);
+    select_at(&mut h, &shell(&td), "item(title='i150')");
+    assert!(is_selected(&h, "i150"));
+    let row = column_row(&h, "i150").rect();
+    let heading = h.get_by_label("Add to Right-click menu").rect();
+    let status = h.get_by_label("Status bar").get_by_role(Role::Label).rect();
+    assert!(row.top() > heading.bottom() && row.bottom() < status.top());
+    column_row(&h, "i150").focus();
+    h.run();
+    press(&mut h, Key::ArrowDown);
+    assert!(is_selected(&h, "i151"));
+}
+
+#[test]
+fn add_below_a_windows_entry_lands_there() {
+    let (_td, mut h) = start("item(title='a')\n");
+    click(&mut h, "Cut, Windows");
+    h.get_by_label("Inspector")
+        .get_by_label_contains("Cut is an item of Windows");
+    add(&mut h, "Right-click menu", "Entry");
+    settle(&mut h);
+    let all = rows(&h, ROOT);
+    let cut = all.iter().position(|r| r == "Cut, Windows").unwrap();
+    assert_eq!(all[cut + 1], "New item", "{all:?}\n{}", text(&h));
+    assert!(text(&h).contains("pos="), "{}", text(&h));
+    assert!(is_selected(&h, "New item"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(text(&h), "item(title='a')\n", "one step");
+
+    // In a submenu of Windows'.
+    settle(&mut h);
+    click(&mut h, "Open with, Windows");
+    add(&mut h, "Open with", "Entry");
+    settle(&mut h);
+    assert!(
+        rows(&h, "Entries of Open with").contains(&"New item".to_string()),
+        "{}",
+        text(&h)
+    );
+}
+
+/// What can't be there is not added, and the status line says why.
+#[test]
+fn an_add_that_cannot_land_says_why() {
+    let (_td, mut h) = start("item(title='a')\n");
+    // A second line beside one of Windows' would not show.
+    let line = "separator, Windows";
+    let first = h.query_all_by_label(line).next().unwrap();
+    first.click();
+    h.run();
+    add(&mut h, "Right-click menu", "Separator");
+    assert_eq!(text(&h), "item(title='a')\n");
+    assert!(status_text(&h).contains("Can't add here: "), "{}", {
+        status_text(&h)
+    });
+}
+
+fn pointer_to(h: &mut H, pos: Pos2) {
+    h.event(Event::PointerMoved(pos));
+    h.step();
+    h.step();
+}
+
+fn button(h: &mut H, pos: Pos2, pressed: bool) {
+    h.event(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// Drags `from` to the point `part` (0: top, 1: bottom) of the row `to`; what the tooltip said.
+fn drag(h: &mut H, from: &str, to: &str, part: f32) -> String {
+    let (from, to) = (column_row(h, from).rect(), column_row(h, to).rect());
+    pointer_to(h, from.center());
+    button(h, from.center(), true);
+    pointer_to(h, from.center() + vec2(12.0, 0.0));
+    let at = Pos2::new(to.center().x, to.top() + part * to.height());
+    pointer_to(h, at);
+    let said = |h: &H| {
+        let hints = ["Move '", "Can't drop here", "Set ", "Add ", "Change "];
+        let mut found = hints.iter().filter_map(|p| {
+            let mut all = h.query_all_by_label_contains(p);
+            all.find_map(|n| n.accesskit_node().value())
+        });
+        found.next().unwrap_or_default()
+    };
+    let hint = said(h);
+    button(h, at, false);
+    h.run();
+    settle(h);
+    hint
+}
+
+#[test]
+fn dragging_moves_before_after_and_into() {
+    let src = "item(title='a')\nmenu(title='m') {\n\titem(title='x')\n}\nitem(title='c')\n";
+    let (_td, mut h) = start(src);
+    drag(&mut h, "c", "a", 0.2);
+    assert_eq!(own_rows(&h), ["c", "a", "m"]);
+    drag(&mut h, "c", "a", 0.8);
+    assert_eq!(own_rows(&h), ["a", "c", "m"]);
+    // After a submenu, and into it.
+    drag(&mut h, "a", "m", 0.95);
+    assert_eq!(own_rows(&h), ["c", "m", "a"]);
+    drag(&mut h, "a", "m", 0.5);
+    assert_eq!(own_rows(&h), ["c", "m"]);
+    assert!(text(&h).contains("\titem(title='x')\n\titem(title='a')\n}"));
+    // Out of a column into the one beside it.
+    assert!(is_selected(&h, "a"));
+    let said = drag(&mut h, "a", "c", 0.2);
+    assert_eq!(own_rows(&h), ["a", "c", "m"], "{said} {}", text(&h));
+    // Onto itself: refused, with the reason.
+    let before = text(&h);
+    let said = drag(&mut h, "m", "m", 0.5);
+    assert!(said.contains("Can't drop here"), "{said}");
+    assert_eq!(text(&h), before);
+}
+
+/// An empty menu's column takes a drop, too.
+#[test]
+fn dragging_into_an_empty_column() {
+    let (_td, mut h) = start("item(title='a')\nmenu(title='m') {}\n");
+    click(&mut h, "m, not shown here");
+    let from = column_row(&h, "a").rect().center();
+    let add = h.get_by_label("Add to m").rect();
+    let to = add.center() + vec2(0.0, 300.0);
+    pointer_to(&mut h, from);
+    button(&mut h, from, true);
+    pointer_to(&mut h, from + vec2(12.0, 0.0));
+    pointer_to(&mut h, to);
+    button(&mut h, to, false);
+    settle(&mut h);
+    assert_eq!(rows(&h, "Entries of m"), ["a"], "{}", text(&h));
+}
+
+#[test]
+fn a_shown_row_drags_as_in_the_preview_and_a_hidden_one_as_in_the_text() {
+    let src = "item(title='a')\nitem(title='b')\nitem(title='gone' type='taskbar')\n";
+    let (_td, mut h) = start(src);
+    // As in the preview: beside one of Windows' it gets a place.
+    drag(&mut h, "b", "Cut, Windows", 0.8);
+    let all = rows(&h, ROOT);
+    let cut = all.iter().position(|r| r == "Cut, Windows").unwrap();
+    assert_eq!(all[cut + 1], "b", "{}", text(&h));
+    assert!(text(&h).contains("item(title='b' pos="), "{}", text(&h));
+    // As in the text: it only changes places there.
+    drag(&mut h, "gone, not shown here", "a", 0.2);
+    assert!(
+        text(&h).starts_with("item(title='gone' type='taskbar')\nitem(title='a')\n"),
+        "{}",
+        text(&h)
+    );
+    // Windows' entries are not in the text.
+    let before = text(&h);
+    let said = drag(&mut h, "gone, not shown here", "Cut, Windows", 0.8);
+    assert!(said.contains("Can't drop here"), "{said}");
+    assert_eq!(text(&h), before);
+    // One of Windows' moves with a rule.
+    drag(&mut h, "Copy, Windows", "a", 0.2);
+    let ws = h.state().workspace().unwrap();
+    let texts: Vec<_> = ws.files().map(|f| ws.doc(f).unwrap().text()).collect();
+    assert!(texts.iter().any(|t| t.contains("modify(")), "{texts:?}");
+}
+
+/// An entry of an `expanded` menu with its own `pos=` is among the rows of the menu around it.
+#[test]
+fn dragging_beside_an_entry_that_is_drawn_elsewhere() {
+    let src = "item(title='a' pos=top)\nmenu(title='m' expanded=true) {\n\titem(title='x' pos=bottom)\n\titem(title='y')\n}\n";
+    let (_td, mut h) = start(src);
+    click(&mut h, "m");
+    let was = rows(&h, "Entries of m");
+    assert!(was.contains(&"x".to_string()));
+    let said = drag(&mut h, "a", "x", 0.8);
+    assert!(!said.is_empty());
+    // It is after `x` where that shows, wherever that is.
+    let list = h.state().preview().tree.as_ref().unwrap();
+    let titles: Vec<_> = list.root.iter().map(|n| n.title.as_str()).collect();
+    if let Some(x) = titles.iter().position(|t| *t == "x") {
+        assert_eq!(titles.get(x + 1), Some(&"a"), "{titles:?} {}", text(&h));
+    }
+}
+
+#[test]
+fn the_row_menu_has_every_action() {
+    let (_td, mut h) = start(NESTED);
+    column_row(&h, "m").click_secondary();
+    h.run();
+    assert!(is_selected(&h, "m"));
+    for name in [
+        "Cut Ctrl+X",
+        "Copy Ctrl+C",
+        "Paste Ctrl+V",
+        "Duplicate Ctrl+D",
+        "Move up Alt+Up",
+        "Move down Alt+Down",
+        "Delete Del",
+    ] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    let has = |h: &H, what: &str| h.query_by_label_contains(what).is_some();
+    assert!(has(&h, "Add after") && has(&h, "Add inside"));
+    h.get_by_label("Duplicate Ctrl+D").click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(own_rows(&h), ["m", "m", "a"]);
+    column_row(&h, "a").click_secondary();
+    h.run();
+    assert!(has(&h, "Add after") && !has(&h, "Add inside"));
+    h.get_by_label("Delete Del").click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(own_rows(&h), ["m", "m"]);
+}
+
+#[test]
+fn a_rebuild_keeps_the_path_or_closes_it_at_the_missing_entry() {
+    let (td, mut h) = start(NESTED);
+    for label in ["m", "n", "y"] {
+        click(&mut h, label);
+    }
+    // Text above moves every place.
+    let f = shell(&td);
+    change_on_disk(&mut h, &f, &format!("// above\nitem(title='z')\n{NESTED}"));
+    settle(&mut h);
+    assert_eq!(columns(&h), [ROOT, "Entries of m", "Entries of n"]);
+    assert!(is_selected(&h, "y"));
+
+    // Another situation changes no place.
+    let (_td, mut h2) = start("menu(title='m' type='*') { item(title='x') }\n");
+    click(&mut h2, "m");
+    click(&mut h2, "x");
+    h2.state_mut().set_scenario("Folder");
+    h2.run();
+    assert_eq!(columns(&h2), [ROOT, "Entries of m"]);
+    assert!(is_selected(&h2, "x"));
+
+    // `n` goes, and `y` with it.
+    let without =
+        "// above\nitem(title='z')\nmenu(title='m') {\n\titem(title='b')\n}\nitem(title='a')\n";
+    change_on_disk(&mut h, &f, without);
+    settle(&mut h);
+    let open = columns(&h);
+    assert_eq!(open[..2], [ROOT, "Entries of m"]);
+    assert_eq!(open.len(), 2);
+    let now = selected(&mut h);
+    assert!(now.is_none_or(|e| !e.contains("'y'")));
+}
+
+/// With nothing of the columns selected the path follows the edits by itself.
+#[test]
+fn a_path_without_a_selected_row_follows_the_text() {
+    let (td, mut h) = start("menu(title='m') {\n\titem(title='x')\n\tmodify(find='q')\n}\n");
+    let f = shell(&td);
+    click(&mut h, "m");
+    select_at(&mut h, &f, "modify(");
+    assert_eq!(h.state().tab(), Tab::Menu);
+    let start = |h: &H| match &h.state().column_path[..] {
+        [RowKey::Own { source, .. }] => u32::from(source.range.start()),
+        path => panic!("{path:?}"),
+    };
+    assert_eq!(start(&h), 0);
+    let above = "item(title='z')\n";
+    let grown = format!("{above}{}", text(&h));
+    change_on_disk(&mut h, &f, &grown);
+    settle(&mut h);
+    assert_eq!(columns(&h), [ROOT, "Entries of m"]);
+    assert_eq!(start(&h), above.len() as u32);
+}
+
+/// Windows' entry is not in the other menu: nothing else is selected for it.
+#[test]
+fn a_windows_entry_that_is_gone_is_not_selected() {
+    let (_td, mut h) = start("item(title='a' type='*')\n");
+    click(&mut h, "Cut, Windows");
+    h.state_mut().set_scenario("Taskbar");
+    h.run();
+    h.get_by_label("Select an entry to see and change it");
+    assert!(!is_selected(&h, "a"));
+}
+
+#[test]
+fn a_narrow_window_shows_one_column_with_back() {
+    let (_td, mut h) = start(NESTED);
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+    assert_eq!(columns(&h), [ROOT]);
+    assert!(h.query_by_label("Inspector").is_none());
+    click(&mut h, "m");
+    assert_eq!(columns(&h), ["Entries of m"]);
+    click(&mut h, "n");
+    assert_eq!(columns(&h), ["Entries of n"]);
+    // Its details take the place of the list.
+    click(&mut h, "x");
+    assert!(h.query_by_label("Columns").is_none());
+    assert_eq!(h.get_by_label("title value").value().as_deref(), Some("x"));
+    h.get_by_label("Back to n").click();
+    h.run();
+    assert_eq!(columns(&h), ["Entries of n"]);
+    assert!(is_selected(&h, "x") && has_focus(&column_row(&h, "x")));
+    // The submenu's own details.
+    h.get_by_label("Details of n").click();
+    h.run();
+    assert_eq!(h.get_by_label("title value").value().as_deref(), Some("n"));
+    press(&mut h, Key::Escape);
+    assert_eq!(columns(&h), ["Entries of n"]);
+    h.get_by_label("Back to m").click();
+    h.run();
+    assert_eq!(columns(&h), ["Entries of m"]);
+    assert!(is_selected(&h, "n"));
+    h.get_by_label("Back to Right-click menu").click();
+    h.run();
+    assert_eq!(columns(&h), [ROOT]);
+    assert!(h.query_by_label_contains("Back to").is_none());
+
+    // With the keyboard: the arrows only pass over a submenu.
+    press(&mut h, Key::ArrowDown);
+    press(&mut h, Key::ArrowUp);
+    assert_eq!(columns(&h), [ROOT]);
+    assert!(is_selected(&h, "m"));
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(columns(&h), ["Entries of m"]);
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(columns(&h), [ROOT]);
+    press(&mut h, Key::Enter);
+    assert_eq!(h.get_by_label("title value").value().as_deref(), Some("m"));
+
+    // Wide again: the column of what is selected is beside it.
+    h.set_size(vec2(1280.0, 800.0));
+    h.run();
+    assert_eq!(columns(&h), [ROOT, "Entries of m"]);
+}
+
+/// 200 % zoom of the size the window opens in.
+#[test]
+fn everything_fits_in_a_small_window() {
+    let (_td, mut h) = start(NESTED);
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+    click(&mut h, "m");
+    let window = h.ctx.content_rect();
+    for label in ["Back to Right-click menu", "Details of m", "Add to m"] {
+        let at = h.get_by_label(label).rect();
+        assert!(window.contains_rect(at), "{label}: {at:?}");
+    }
+    assert!(window.contains_rect(column_row(&h, "b").rect()));
+}
+
+/// The same file twice gives its entries twice: the one that was clicked is the selected one.
+#[test]
+fn a_file_imported_twice_has_two_rows() {
+    let (_td, mut h) = start_with(&[
+        ("shell.nss", "import 'x.nss'\nimport 'x.nss'\n"),
+        ("x.nss", "item(title='x')\n"),
+    ]);
+    let on = |h: &H| -> Vec<bool> {
+        let rows = h.get_by_label("Columns").query_all_by_label("x");
+        rows.map(|r| r.accesskit_node().is_selected() == Some(true))
+            .collect()
+    };
+    h.get_by_label("Columns")
+        .query_all_by_label("x")
+        .next_back()
+        .unwrap()
+        .click();
+    h.run();
+    assert_eq!(on(&h), [false, true]);
+    h.state_mut().set_scenario("Folder");
+    h.run();
+    assert_eq!(on(&h), [false, true]);
+}
+
+/// A file with errors is listed as it last was; its rows can't be told apart in the text now.
+#[test]
+fn a_file_with_errors_says_so() {
+    let (td, mut h) = start("item(title='a')\nitem(title='b')\n");
+    change_on_disk(&mut h, &shell(&td), "item(title='q'\nitem(title='b')\n");
+    settle(&mut h);
+    assert_eq!(own_rows(&h), ["a", "b"]);
+    column_row(&h, "a").click();
+    h.run();
+    assert!(status_text(&h).contains("has errors"));
+    assert!(h.state().selection().is_none());
+}

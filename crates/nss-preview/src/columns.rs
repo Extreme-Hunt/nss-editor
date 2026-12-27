@@ -89,7 +89,8 @@ impl Listing {
 }
 
 impl MenuNode {
-    pub(crate) fn key(&self) -> Option<RowKey> {
+    /// The row it is in the columns; `None` for a separator Shell draws itself.
+    pub fn key(&self) -> Option<RowKey> {
         let own = self.source.as_ref().map(|source| RowKey::Own {
             source: source.clone(),
             nth: self.nth,
@@ -189,10 +190,24 @@ impl Columns {
         };
         let mut found = self.list.iter().filter(is_source);
         let first = found.next()?;
-        let mut e = match first.row.node {
+        let e = match first.row.node {
             Some(_) => first,
             None => found.find(|e| e.row.node.is_some()).unwrap_or(first),
         };
+        Some(self.path(e))
+    }
+
+    /// The path to the row `key` is, as [`Self::path_to`] gives it; `None` when it is gone.
+    pub fn path_of(&self, key: &RowKey) -> Option<Vec<RowKey>> {
+        self.by_key.get(key).map(|&i| self.path(&self.list[i]))
+    }
+
+    /// The row `key` is, in whichever column.
+    pub fn row(&self, key: &RowKey) -> Option<&Row> {
+        self.by_key.get(key).map(|&i| &self.list[i].row)
+    }
+
+    fn path<'a>(&'a self, mut e: &'a Listed) -> Vec<RowKey> {
         let mut path = Vec::new();
         loop {
             path.extend(e.row.key.clone());
@@ -202,7 +217,7 @@ impl Columns {
             }
         }
         path.reverse();
-        Some(path)
+        path
     }
 
     fn add(

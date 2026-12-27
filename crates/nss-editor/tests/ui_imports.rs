@@ -278,7 +278,7 @@ fn the_menus_and_the_files_show_in_a_small_window() {
     harness.set_size(vec2(760.0, 560.0));
     harness.run();
     for (part, rows) in [
-        ("Outline", &["menus", "Pin/Unpin", "More options"][..]),
+        ("Columns", &["Open, Windows", "Open with, Windows"][..]),
         ("Project files", &["develop.nss"][..]),
     ] {
         for label in rows {
@@ -354,8 +354,8 @@ fn select_at(harness: &mut H, file: &Path, needle: &str) {
     harness.run();
 }
 
-fn outline_row(harness: &mut H, label: &str) -> Rect {
-    region(harness, "Outline").get_by_label(label).rect()
+fn column_rect(harness: &mut H, label: &str) -> Rect {
+    menu_row(harness, label).rect()
 }
 
 fn pointer_to(harness: &mut H, pos: Pos2) {
@@ -407,8 +407,8 @@ fn crlf_bom_actions_keep_encoding() {
     harness.run();
     settle(&mut harness);
     // A move: drag p below q2 (the text is p, q2, New item, then the menu).
-    let p = outline_row(&mut harness, "p");
-    let q = outline_row(&mut harness, "q2");
+    let p = column_rect(&mut harness, "p");
+    let q = column_rect(&mut harness, "q2");
     pointer_to(&mut harness, p.center());
     button(&mut harness, p.center(), true);
     pointer_to(&mut harness, p.center() + vec2(12.0, 0.0));

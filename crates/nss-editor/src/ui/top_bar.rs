@@ -137,7 +137,7 @@ fn tab_name(app: &App, ui: &egui::Ui, tab: Tab, open: bool, button: &Response) {
 }
 
 /// A button without a frame until it is pointed at.
-fn flat(text: impl Into<WidgetText>) -> Button<'static> {
+pub(crate) fn flat(text: impl Into<WidgetText>) -> Button<'static> {
     Button::new(text.into()).frame_when_inactive(false)
 }
 

@@ -1,22 +1,33 @@
-//! Drag and drop of entries in the outline and the preview: the payload, what a drop would do
-//! (for the tooltip), and applying it as minimal text edits. Planning is `nss_preview`'s
-//! `plan_drop` and what a plan changes its `drop_edits`; this applies them to the documents.
+//! Drag and drop of entries in the columns, the outline and the preview: the payload, what a drop
+//! would do (for the tooltip), and applying it as minimal text edits. Planning is `nss_preview`'s
+//! `plan_drop` and what a plan changes its `drop_edits`; this applies them to the documents. A new
+//! entry gets its place the same way.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use eframe::egui;
-use nss_model::edit::EditError;
-use nss_model::edit_entries::FileMove;
-use nss_model::project::key_of;
-use nss_preview::{Dragged, DropPlan, DropTarget, MenuTree, describe, drop_edits, plan_drop};
+use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit, map_range};
+use nss_model::edit_entries::{FileMove, insert_entry};
+use nss_model::locate::{container_holding, entry_starting_at};
+use nss_model::project::{Project, key_of};
+use nss_model::templates::{NewEntry, entry_template};
+use nss_model::{Entry, Root};
+use nss_preview::columns::{Columns, Row, RowKey};
+use nss_preview::{
+    Dragged, DropPlan, DropTarget, MenuTree, NodePath, PreviewEnv, SourceRef,
+    build_menu_with_budget, describe, drop_edits, plan_drop,
+};
 use rowan::TextSize;
 
 pub(crate) use nss_preview::inserted_entry_start;
 
-use crate::app::App;
+use crate::app::{App, Placement, Selection, placement_point};
 use crate::document::EditKind;
+use crate::preview_cache::node_at;
+use crate::preview_state::same_file;
 
-/// What the outline and the preview carry while an entry is dragged.
+/// What the lists and the preview carry while an entry is dragged.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DragPayload {
     pub dragged: Dragged,
@@ -83,10 +94,237 @@ fn uses_preview(payload: &DragPayload, target: &DropTarget) -> bool {
     payload.from_preview || matches!(target, DropTarget::Preview { .. })
 }
 
+/// Where a slot is, next to a row's entry or in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotPlace {
+    Before,
+    After,
+    /// Into a menu, at the end.
+    Into,
+}
+
+/// The slot beside (or in) the node at `path` of `tree`.
+pub(crate) fn preview_slot(
+    tree: &MenuTree,
+    path: &NodePath,
+    place: SlotPlace,
+) -> Option<DropTarget> {
+    let (parent, index) = match place {
+        SlotPlace::Into => (path.clone(), node_at(tree, path)?.children.len()),
+        SlotPlace::Before | SlotPlace::After => {
+            let (own, parent) = path.0.split_last()?;
+            let index = own + usize::from(place == SlotPlace::After);
+            (NodePath(parent.to_vec()), index)
+        }
+    };
+    Some(DropTarget::Preview { parent, index })
+}
+
+/// What adding an entry changes.
+pub(crate) struct Added {
+    pub files: Vec<(PathBuf, Vec<TextEdit>)>,
+    /// Where the new entry starts afterwards.
+    pub entry: (PathBuf, TextSize),
+    /// Why it is not where it was asked for.
+    pub note: Option<String>,
+}
+
+/// A project with a new entry in its text, and the menu it gives.
+struct Trial {
+    project: Project,
+    tree: MenuTree,
+    columns: Columns,
+    /// The new entry.
+    new: SourceRef,
+    /// The edit that put it into its file.
+    edits: Vec<TextEdit>,
+}
+
+impl Trial {
+    /// `key` in the text with the new entry.
+    fn moved(&self, key: &RowKey) -> Option<RowKey> {
+        let mut key = key.clone();
+        if let RowKey::Own { source, .. } = &mut key
+            && same_file(&source.file, &self.new.file)
+        {
+            source.range = map_range(source.range, &self.edits)?;
+        }
+        Some(key)
+    }
+
+    /// Whether the new entry is in the column of `menu`: right below `below`, or anywhere.
+    fn is_there(&self, menu: &[RowKey], below: Option<&RowKey>) -> bool {
+        let menu: Option<Vec<RowKey>> = menu.iter().map(|k| self.moved(k)).collect();
+        let below = below.and_then(|k| self.moved(k));
+        let Some(rows) = menu.and_then(|m| self.columns.rows(&m)) else {
+            return false;
+        };
+        let is_new =
+            |r: &&Row| matches!(&r.key, Some(RowKey::Own { source, .. }) if *source == self.new);
+        let Some(below) = below else {
+            return rows.iter().any(|r| is_new(&r));
+        };
+        // What doesn't show is between them by the text only, a line of Shell's by either.
+        let from = rows.iter().skip_while(|r| r.key.as_ref() != Some(&below));
+        let mut next = from
+            .skip(1)
+            .filter(|r| r.key.is_some() && (r.hidden.is_none() || is_new(r)));
+        next.next().is_some_and(|r| is_new(&r))
+    }
+}
+
+/// Puts a new entry of `kind` into the text: after the entry `below`, else at the end of `menu`
+/// or, when that is none of the user's, of the main file.
+fn try_add(
+    project: &Project,
+    (env, budget): (&PreviewEnv, Option<Duration>),
+    menu: Option<&RowKey>,
+    below: Option<&RowKey>,
+    kind: NewEntry,
+) -> Result<Trial, String> {
+    let (file, at, placement) = match (below, menu) {
+        (Some(RowKey::Own { source, .. }), _) => (&source.file, Some(source), Placement::After),
+        (_, Some(RowKey::Own { source, .. })) => (&source.file, Some(source), Placement::Inside),
+        _ => (&project.root.join("shell.nss"), None, Placement::Auto),
+    };
+    let file = project.file(file).ok_or("its file is gone")?;
+    let root = Root::parse(&file.text).0;
+    let at = at.map(|s| s.range.start());
+    let (container, index) = placement_point(&root, at, kind, placement);
+    let edits = insert_entry(&container, index, &entry_template(kind, &root));
+    let edits = edits.map_err(|e| e.to_string())?;
+    let start = inserted_entry_start(&edits).ok_or("there is nothing to add")?;
+    let text = apply_edits(&file.text, &edits).map_err(|e| e.to_string())?;
+    let entry = entry_starting_at(&Root::parse(&text).0, start).ok_or("there is nothing to add")?;
+    let new = SourceRef {
+        file: file.path.clone(),
+        range: entry.syntax().text_range(),
+    };
+    let mut project = project.clone();
+    project.set_text(&new.file, text);
+    let tree = build_menu_with_budget(&project, env, budget);
+    let columns = Columns::of(&project, &tree);
+    Ok(Trial {
+        project,
+        tree,
+        columns,
+        new,
+        edits,
+    })
+}
+
+/// Plans adding an entry of `kind` to the column of `menu`, below the row `below` or at the end.
+/// In the text it goes after its neighbour; when the menu then has it somewhere else, it is
+/// dropped where it was asked for.
+fn plan_new(
+    project: &Project,
+    (env, budget): (&PreviewEnv, Option<Duration>),
+    menu: &[RowKey],
+    below: Option<&RowKey>,
+    kind: NewEntry,
+) -> Result<Added, String> {
+    let trial = try_add(project, (env, budget), menu.last(), below, kind)?;
+    let as_written = |note| Added {
+        files: vec![(trial.new.file.clone(), trial.edits.clone())],
+        entry: (trial.new.file.clone(), trial.new.range.start()),
+        note,
+    };
+    if trial.is_there(menu, below) {
+        return Ok(as_written(None));
+    }
+    let node = |key: Option<&RowKey>| {
+        let key = trial.moved(key?)?;
+        trial.columns.row(&key)?.node.clone()
+    };
+    let slot = match below {
+        Some(_) => node(below).and_then(|n| preview_slot(&trial.tree, &n, SlotPlace::After)),
+        None => node(menu.last()).and_then(|n| preview_slot(&trial.tree, &n, SlotPlace::Into)),
+    };
+    let plan = slot.map(|slot| {
+        let dragged = Dragged::Entry(trial.new.clone());
+        plan_drop(&trial.project, &trial.tree, env, &dragged, &slot)
+    });
+    let why = match &plan {
+        None => "this menu doesn't show now",
+        Some(DropPlan::Refused(why)) => why.split_once(": ").map_or(why.as_str(), |(_, w)| w),
+        Some(plan) => {
+            let mut done = trial.project.clone();
+            let drop = drop_edits(&trial.project, plan)?;
+            for (file, edits) in &drop.files {
+                let text = done.file(file).map(|f| f.text.clone()).unwrap_or_default();
+                let text = apply_edits(&text, edits).map_err(|e| e.to_string())?;
+                done.set_text(file, text);
+            }
+            // Both as one step: from the text there is to the last one.
+            let files = done.files.values().filter_map(|new| {
+                let old = project.file(&new.path)?;
+                Some((new.path.clone(), vec![diff_edit(&old.text, &new.text)?]))
+            });
+            return Ok(Added {
+                files: files.collect(),
+                entry: drop.entry,
+                note: None,
+            });
+        }
+    };
+    // Below one of the user's own it is at least in the text.
+    match below.or(menu.last()) {
+        Some(RowKey::Own { .. }) => Ok(as_written(Some(format!("Added in the text only: {why}")))),
+        _ => Err(why.to_string()),
+    }
+}
+
 impl App {
+    /// Plans adding an entry of `kind` to a column (see [`plan_new`]). `None` while the preview is
+    /// not of the live text.
+    pub(crate) fn plan_add(
+        &self,
+        menu: &[RowKey],
+        below: Option<&RowKey>,
+        kind: NewEntry,
+    ) -> Result<Option<Added>, String> {
+        let Some(ws) = self.ws.as_ref() else {
+            return Ok(None);
+        };
+        if self.preview.built_for != ws.generation() || self.preview.needs_rebuild(ws) {
+            return Ok(None);
+        }
+        let budget = self.preview.build_budget();
+        let planned = self.preview.with_env(self.system.as_ref(), |env| {
+            plan_new(&ws.preview_project(), (env, budget), menu, below, kind)
+        })?;
+        let files: Vec<PathBuf> = planned.files.iter().map(|(f, _)| f.clone()).collect();
+        if let Some(broken) = ws.stale_files().iter().find(|f| files.contains(f)) {
+            let name = broken.strip_prefix(ws.root()).unwrap_or(broken);
+            return Err(format!("{} has errors", name.display()));
+        }
+        Ok(self.files_current(&files, true).then_some(planned))
+    }
+
+    /// The slot in the text next to (or in) the entry of `row`, counted as `move_entry` does.
+    pub(crate) fn text_slot(&mut self, row: &Selection, place: SlotPlace) -> Option<DropTarget> {
+        let root = self.ws.as_mut()?.parsed(&row.file)?;
+        let entry = entry_starting_at(&root, row.range.start())
+            .filter(|e| e.syntax().text_range() == row.range)?;
+        let (menu_start, index) = match (place, &entry) {
+            (SlotPlace::Into, Entry::Menu(m)) => (Some(row.range.start()), m.body().len()),
+            (SlotPlace::Into, _) => return None,
+            (SlotPlace::Before | SlotPlace::After, _) => {
+                let (container, own) = container_holding(&entry)?;
+                let index = own + usize::from(place == SlotPlace::After);
+                (container.menu_start(), index)
+            }
+        };
+        Some(DropTarget::Source {
+            file: row.file.clone(),
+            menu_start,
+            index,
+        })
+    }
+
     /// Whether `files` all still are what their rows describe (see `row_is_current`); with
     /// `preview`, also not shown from a last good version.
-    fn files_current(&self, files: &[PathBuf], preview: bool) -> bool {
+    pub(crate) fn files_current(&self, files: &[PathBuf], preview: bool) -> bool {
         let Some(ws) = self.ws.as_ref() else {
             return false;
         };

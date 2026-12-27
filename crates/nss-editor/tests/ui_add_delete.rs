@@ -199,10 +199,10 @@ fn delete_only_child_selects_the_parent_then_nothing() {
 fn delete_key_after_a_row_click_deletes_the_entry() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    // A row click moves the editor's caret, not the keyboard focus.
-    region(&mut harness, "Outline").get_by_label("a").click();
+    // A row click moves the editor's caret; the text doesn't get the keyboard focus.
+    region(&mut harness, "Columns").get_by_label("a").click();
     harness.run();
-    assert!(!harness.ctx.egui_wants_keyboard_input());
+    assert!(!harness.ctx.text_edit_focused());
     harness.key_press(Key::Delete);
     harness.run();
     assert_eq!(text(&harness, &f), "item(title='b')\n");
@@ -225,7 +225,7 @@ fn delete_key_after_a_row_click_deletes_the_entry() {
 fn delete_key_in_text_editor_is_text_delete() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    region(&mut harness, "Outline").get_by_label("a").click();
+    region(&mut harness, "Columns").get_by_label("a").click();
     harness.run();
     open_tab(&mut harness, Tab::Text);
     // Focused by hand (as a click in the text would): Del is the editor's.
@@ -251,7 +251,7 @@ fn edit_menu_delete_entry_follows_the_selection() {
             .is_disabled()
     );
     close_menus(&mut harness);
-    region(&mut harness, "Outline").get_by_label("a").click();
+    region(&mut harness, "Columns").get_by_label("a").click();
     harness.run();
     open_more(&mut harness, &["Edit"]);
     harness.get_by_label("Delete entry Del").click();
@@ -278,10 +278,10 @@ fn inspector_add_button_adds() {
 }
 
 #[test]
-fn outline_context_menu_adds_after_and_deletes() {
+fn column_context_menu_adds_after_and_deletes() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    region(&mut harness, "Outline")
+    region(&mut harness, "Columns")
         .get_by_label("a")
         .click_secondary();
     harness.run();
@@ -294,7 +294,7 @@ fn outline_context_menu_adds_after_and_deletes() {
         "item(title='a')\nseparator\nitem(title='b')\n"
     );
     settle(&mut harness);
-    region(&mut harness, "Outline")
+    region(&mut harness, "Columns")
         .get_by_label("b")
         .click_secondary();
     harness.run();
@@ -337,7 +337,7 @@ fn preview_context_menu_acts_on_its_own_row() {
 fn stale_row_never_deletes_another_entry() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    // Text typed above the entries, with no refresh yet: the outline's ranges are out of date.
+    // Text typed above the entries, with no refresh yet: the rows' ranges are out of date.
     hold_refresh(&mut harness);
     harness
         .state_mut()
@@ -350,7 +350,7 @@ fn stale_row_never_deletes_another_entry() {
         .unwrap();
     let edited = text(&harness, &f);
     harness.step();
-    region(&mut harness, "Outline")
+    region(&mut harness, "Columns")
         .get_by_label("b")
         .click_secondary();
     harness.step();
@@ -369,7 +369,7 @@ fn stale_row_never_deletes_another_entry() {
 fn delete_key_in_a_form_field_is_a_text_delete() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    region(&mut harness, "Outline").get_by_label("a").click();
+    region(&mut harness, "Columns").get_by_label("a").click();
     harness.run();
     harness
         .get_by_label("Inspector")
@@ -424,7 +424,7 @@ fn typing_above_the_selection_then_delete_deletes_it() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
     // The caret goes to `b`'s start; typing there puts the text above `b`.
-    region(&mut harness, "Outline").get_by_label("b").click();
+    region(&mut harness, "Columns").get_by_label("b").click();
     harness.run();
     type_in_editor(&mut harness, "// x\n");
     assert_eq!(
@@ -461,7 +461,7 @@ fn stale_row_left_click_changes_nothing() {
     let mapped = harness.state().selection().cloned();
     assert_ne!(mapped, before, "the selection moved with the text");
     harness.step();
-    for part in ["Outline", "Menu preview"] {
+    for part in ["Columns", "Menu preview"] {
         region(&mut harness, part).get_by_label("b").click();
         harness.step();
         harness.step();
@@ -475,7 +475,7 @@ fn stale_row_left_click_changes_nothing() {
 fn reload_from_disk_keeps_the_selection_on_its_entry() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    region(&mut harness, "Outline").get_by_label("b").click();
+    region(&mut harness, "Columns").get_by_label("b").click();
     harness.run();
     // Another program adds an entry above both; the clean file reloads. `b`'s old offset is
     // now `a`'s.
@@ -500,11 +500,14 @@ fn reload_from_disk_keeps_the_selection_on_its_entry() {
 fn delete_key_after_selecting_with_the_keyboard() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    region(&mut harness, "Outline").get_by_label("a").focus();
+    region(&mut harness, "Columns").get_by_label("b").focus();
     harness.run();
-    harness.key_press(Key::Enter);
+    harness.key_press(Key::ArrowUp);
     harness.run();
-    assert!(harness.state().selection().is_some());
+    assert_eq!(
+        selected_text(&mut harness).as_deref(),
+        Some("item(title='a')")
+    );
     harness.key_press(Key::Delete);
     harness.run();
     assert_eq!(text(&harness, &f), "item(title='b')\n");
@@ -513,8 +516,8 @@ fn delete_key_after_selecting_with_the_keyboard() {
 #[test]
 fn row_menu_opens_and_works_with_the_keyboard() {
     for (part, modifiers, key) in [
-        ("Outline", Modifiers::SHIFT, Key::F10),
-        ("Outline", Modifiers::NONE, Key::Menu),
+        ("Columns", Modifiers::SHIFT, Key::F10),
+        ("Columns", Modifiers::NONE, Key::Menu),
         ("Menu preview", Modifiers::SHIFT, Key::F10),
     ] {
         let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);

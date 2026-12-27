@@ -2,6 +2,7 @@
 //! runs one frame of input handling, external-change syncing and drawing.
 
 pub(crate) mod clipboard;
+pub(crate) mod columns;
 mod edits;
 mod entries;
 mod files;
@@ -14,6 +15,7 @@ mod shortcuts;
 mod tab;
 mod watch;
 
+pub(crate) use entries::placement_point;
 pub use tab::Tab;
 use tab::{Group, TabState};
 
@@ -24,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, ViewportCommand};
 use nss_eval::System;
+use nss_preview::columns::RowKey;
 use rowan::TextRange;
 
 use crate::config::{IndentSetting, Look, Settings, load_recent, read_settings};
@@ -87,13 +90,6 @@ pub(crate) struct DiffView {
     pub text: String,
 }
 
-/// What the outline shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OutlineMode {
-    Project,
-    File,
-}
-
 /// A save that failed.
 pub(crate) struct SaveError {
     file: PathBuf,
@@ -147,7 +143,10 @@ pub struct App {
     /// Where new keys of a section go, when the user chose another file than the default; kept
     /// for the project's session.
     pub(crate) key_targets: HashMap<&'static str, PathBuf>,
-    pub(crate) outline_mode: OutlineMode,
+    /// The open submenus of the Menu tab, outermost first, as the last build of the preview has
+    /// them. It follows the selection and edits (see `columns`).
+    pub column_path: Vec<RowKey>,
+    pub(crate) columns: columns::ColumnsState,
     pub(crate) dialogs: Dialogs,
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) config_dir: Option<PathBuf>,
@@ -278,7 +277,8 @@ impl App {
             cursor_fix: None,
             typing_target: None,
             key_targets: HashMap::new(),
-            outline_mode: OutlineMode::Project,
+            column_path: Vec::new(),
+            columns: columns::ColumnsState::default(),
             dialogs: Dialogs::default(),
             recent,
             config_dir,

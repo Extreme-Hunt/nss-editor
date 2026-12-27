@@ -6,7 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use eframe::egui::accesskit::{Role, Toggled};
+use eframe::egui::accesskit::Role;
 use eframe::egui::{Event, Key, Modifiers, OutputCommand, ViewportCommand};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Tab;
@@ -29,7 +29,7 @@ fn text(harness: &H, file: &Path) -> String {
 }
 
 fn click_row(harness: &mut H, label: &str) {
-    region(harness, "Outline").get_by_label(label).click();
+    menu_row(harness, label).click();
     harness.run();
 }
 
@@ -92,7 +92,7 @@ fn copy_and_paste() {
     assert!(status_text(&harness).contains("Copied the item"));
     // Into an empty menu; the window turns the line ends into plain ones.
     let clip = clip.replace("\r\n", "\n");
-    click_row(&mut harness, "e");
+    click_row(&mut harness, "e, not shown here");
     clipboard(&mut harness, Event::Paste(clip));
     let want = SRC.replace(
         "menu(title='e') {}",
@@ -178,12 +178,12 @@ fn alt_arrows_move_and_stop_at_the_ends() {
     assert_eq!(text(&harness, &f), moved);
     assert_eq!(selected(&mut harness), "item(title='a')");
     settle(&mut harness);
-    let row = region(&mut harness, "Outline").get_by_label("a");
-    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True));
+    let row = menu_row(&mut harness, "a").accesskit_node().is_selected();
+    assert_eq!(row, Some(true));
     undo(&mut harness);
     assert_eq!(text(&harness, &f), SRC);
     settle(&mut harness);
-    click_row(&mut harness, "e");
+    click_row(&mut harness, "e, not shown here");
     press(&mut harness, Modifiers::ALT, Key::ArrowDown);
     assert!(status_text(&harness).contains("It is already the last entry here"));
 }
@@ -339,7 +339,7 @@ fn a_duplicated_variable_gets_a_name_no_file_has() {
 
 #[test]
 fn row_menus_have_the_actions() {
-    for part in ["Outline", "Menu preview"] {
+    for part in ["Columns", "Menu preview"] {
         let (_td, mut harness, f) = open("item(title='a')\nitem(title='b')\n");
         let menu = |h: &mut H, row: &str| {
             region(h, part).get_by_label(row).scroll_to_me();
@@ -432,7 +432,7 @@ fn menus_close_when_used_without_the_mouse() {
     settle(&mut harness);
     // A row's menu.
     let row_menu = |h: &mut H| {
-        h.get_by_label("Outline").get_by_label("a").focus();
+        h.get_by_label("Columns").get_by_label("a").focus();
         h.run();
         press(h, Modifiers::SHIFT, Key::F10);
         assert!(is_open(h));

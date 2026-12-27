@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use nss_model::Entry;
 use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
+use nss_preview::columns::RowKey;
 
 use crate::ui::inspector::{InspectorState, section_of};
 
-use super::{App, OutlineMode, Selection};
+use super::{App, Selection};
 
 /// The window's tabs, in the order of the top bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,7 @@ impl Tab {
         }
     }
 
-    fn group(self) -> Group {
+    pub(super) fn group(self) -> Group {
         match self {
             Tab::Menu | Tab::Preview | Tab::Files | Tab::Text => Group::Entry,
             Tab::Rules => Group::Rules,
@@ -69,9 +70,9 @@ impl Tab {
 pub(crate) struct TabState {
     /// The selected entry: the lists, the form and the caret follow it.
     pub selection: Option<Selection>,
-    /// The Windows item that was clicked last in the preview, while no entry was selected since:
-    /// it has no entry to act on (`selection` stays what it was).
-    pub windows_item: Option<String>,
+    /// The selected entry when it is one of Windows' own: there is nothing in the files to act on,
+    /// and `selection` is `None`.
+    pub windows: Option<RowKey>,
     /// The list (`variables` or `images`) or section form chosen by its outline group, while no
     /// entry is selected; see [`App::form_section`].
     pub key_form: Option<&'static str>,
@@ -178,7 +179,6 @@ impl App {
         let o = ws.outline();
         let lists: &[&Vec<OutlineNode>] = match self.tab {
             Tab::Preview | Tab::Files | Tab::Text => return true,
-            Tab::Menu if self.outline_mode == OutlineMode::File => return true,
             Tab::Menu => &[&o.menus],
             Tab::Rules => &[&o.rules, &o.variables, &o.images],
             Tab::Theme => &[&o.theme],

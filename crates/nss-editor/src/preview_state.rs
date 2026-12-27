@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenario};
@@ -99,7 +100,7 @@ pub struct PreviewState {
     /// The columns of the last build, and the rows of those looked at since, by the path of
     /// their menu.
     columns: Option<Columns>,
-    rows: HashMap<Vec<RowKey>, Option<Vec<Row>>>,
+    rows: HashMap<Vec<RowKey>, Option<Arc<[Row]>>>,
 }
 
 /// An entry's title as the menu shows it in the current scenario.
@@ -289,6 +290,13 @@ impl PreviewState {
         cache.icon(build.as_ref(), system, key, &source, decl)
     }
 
+    /// The icon of the menu's node at `path`, one of Windows' own included. Cached like
+    /// [`Self::field_value`].
+    pub(crate) fn node_icon(&mut self, system: &dyn System, path: &NodePath) -> Option<IconSource> {
+        let (build, cache) = self.build_and_cache();
+        cache.node_icon(build.as_ref(), system, path)
+    }
+
     /// Runs `f` in the environment the current tree was built in.
     pub(crate) fn with_env<R>(&self, system: &dyn System, f: impl FnOnce(&PreviewEnv) -> R) -> R {
         const NO_COLOR: nss_eval::Rgba = nss_eval::Rgba {
@@ -339,17 +347,33 @@ impl PreviewState {
 
     /// The rows of the menu at `path` in the current build (empty: the right-click menu), worked
     /// out once per build. `None` when the menu isn't there any more, or before the first build.
-    pub fn column(&mut self, path: &[RowKey]) -> Option<&[Row]> {
+    pub fn column(&mut self, path: &[RowKey]) -> Option<&Arc<[Row]>> {
         let columns = self.columns.as_ref()?;
         if !self.rows.contains_key(path) {
-            self.rows.insert(path.to_vec(), columns.rows(path));
+            let rows = columns.rows(path).map(Arc::from);
+            self.rows.insert(path.to_vec(), rows);
         }
-        self.rows.get(path)?.as_deref()
+        self.rows.get(path)?.as_ref()
     }
 
     /// The path to the entry at `source` in the current build, as [`Columns::path_to`] gives it.
     pub fn path_to(&self, source: &SourceRef) -> Option<Vec<RowKey>> {
         self.columns.as_ref()?.path_to(source)
+    }
+
+    /// [`Self::column`] of a menu that is not open yet.
+    pub(crate) fn rows_of(&self, path: &[RowKey]) -> Option<Vec<Row>> {
+        self.columns.as_ref()?.rows(path)
+    }
+
+    /// The path to the row `key` is in the current build, itself included; `None` when it is gone.
+    pub(crate) fn path_of(&self, key: &RowKey) -> Option<Vec<RowKey>> {
+        self.columns.as_ref()?.path_of(key)
+    }
+
+    /// The row `key` is in the current build.
+    pub(crate) fn row(&self, key: &RowKey) -> Option<&Row> {
+        self.columns.as_ref()?.row(key)
     }
 
     /// The submenu hover delay: the effective `settings.showdelay` of the last build.

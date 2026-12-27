@@ -2,6 +2,7 @@
 
 pub(crate) mod apply;
 pub(crate) mod backdrop;
+pub(crate) mod columns;
 pub(crate) mod complete;
 pub(crate) mod conflict;
 pub(crate) mod dialog;
@@ -209,14 +210,16 @@ impl App {
 
     /// A left click on a row selects its entry and moves the text caret there (without focusing
     /// the editor, so Del deletes the entry). A row that no longer matches the text does nothing
-    /// but say so: its range could point at another entry.
-    pub(crate) fn click_row(&mut self, sel: Selection, preview: bool) {
-        if self.row_is_current(&sel.file, preview) {
+    /// but say so: its range could point at another entry. Whether it did.
+    pub(crate) fn click_row(&mut self, sel: Selection, preview: bool) -> bool {
+        let current = self.row_is_current(&sel.file, preview);
+        if current {
             self.select(sel);
             self.status_note = None;
         } else {
             self.status_note = Some(FILE_CHANGED.into());
         }
+        current
     }
 
     /// A right-click on a row selects its entry, unless the row is out of date.

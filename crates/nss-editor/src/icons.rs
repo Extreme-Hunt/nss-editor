@@ -47,20 +47,31 @@ impl IconCache {
     /// The texture for `src` at `size_px`. `None` when the painter draws it as text (glyphs and
     /// built-in ids that have a glyph) and when it cannot be drawn at all.
     pub fn get(&mut self, ctx: &Context, src: &IconSource, size_px: u32) -> Option<TextureHandle> {
+        self.get_in(ctx, src, size_px, self.image_colors)
+    }
+
+    /// [`Self::get`] with other colours for `@image.color1`..`3` in SVG files than the theme's.
+    pub fn get_in(
+        &mut self,
+        ctx: &Context,
+        src: &IconSource,
+        size_px: u32,
+        colors: Option<[Rgba; 3]>,
+    ) -> Option<TextureHandle> {
         match src {
             IconSource::Glyph { .. } => return None,
             IconSource::Builtin(name) if builtin_glyph(name).is_some() => return None,
             _ => {}
         }
         let size = size_px.clamp(1, MAX_SIZE);
-        let key = self.key(src, size);
+        let key = self.key(src, size, colors);
         if let Some(hit) = self.textures.get_mut(&key) {
             hit.used = self.build;
             return hit.texture.clone();
         }
         self.attempts += 1;
         let tex = self
-            .rasterise(src, size)
+            .rasterise_in(src, size, colors)
             .map(|img| ctx.load_texture("nss-icon", img, TextureOptions::LINEAR));
         let cached = Cached {
             texture: tex.clone(),
@@ -77,13 +88,13 @@ impl IconCache {
             IconSource::Glyph { .. } => true,
             IconSource::Builtin(name) if builtin_glyph(name).is_some() => true,
             _ => {
-                let key = self.key(src, size_px.clamp(1, MAX_SIZE));
+                let key = self.key(src, size_px.clamp(1, MAX_SIZE), self.image_colors);
                 self.textures.contains_key(&key)
             }
         }
     }
 
-    fn key(&mut self, src: &IconSource, size: u32) -> u64 {
+    fn key(&mut self, src: &IconSource, size: u32, colors: Option<[Rgba; 3]>) -> u64 {
         let stamp = match src {
             IconSource::File { path, .. } => match self.stamps.get(path) {
                 Some(stamp) => *stamp,
@@ -95,7 +106,7 @@ impl IconCache {
             },
             _ => None,
         };
-        cache_key(src, size, stamp)
+        cache_key(src, size, stamp, colors)
     }
 
     /// After a build of the preview: forgets what was not drawn since the previous one, so edited
@@ -133,10 +144,19 @@ impl IconCache {
 
     /// The pixels of `src` at `size_px` x `size_px`, without touching the cache. Never panics.
     pub fn rasterise(&self, src: &IconSource, size_px: u32) -> Option<ColorImage> {
+        self.rasterise_in(src, size_px, self.image_colors)
+    }
+
+    fn rasterise_in(
+        &self,
+        src: &IconSource,
+        size_px: u32,
+        colors: Option<[Rgba; 3]>,
+    ) -> Option<ColorImage> {
         let size = size_px.clamp(1, MAX_SIZE);
         catch_unwind(AssertUnwindSafe(|| match src {
             IconSource::Svg(text) => svg_image(text, size),
-            IconSource::File { path, index } => file_image(path, *index, size, self.image_colors),
+            IconSource::File { path, index } => file_image(path, *index, size, colors),
             IconSource::Swatch(c) => Some(ColorImage::filled(
                 [size as usize; 2],
                 Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a),
@@ -157,8 +177,9 @@ fn file_stamp(path: &str) -> Stamp {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// Hashes the source's `Debug` text, the size and the file's state without building the string.
-fn cache_key(src: &IconSource, size: u32, stamp: Stamp) -> u64 {
+/// Hashes the source's `Debug` text, the size, the file's state and, for a file, the colours it may
+/// take, without building the string.
+fn cache_key(src: &IconSource, size: u32, stamp: Stamp, colors: Option<[Rgba; 3]>) -> u64 {
     struct Feed(DefaultHasher);
     impl fmt::Write for Feed {
         fn write_str(&mut self, s: &str) -> fmt::Result {
@@ -170,6 +191,11 @@ fn cache_key(src: &IconSource, size: u32, stamp: Stamp) -> u64 {
     let _ = write!(feed, "{src:?}");
     feed.0.write_u32(size);
     stamp.hash(&mut feed.0);
+    if matches!(src, IconSource::File { .. }) {
+        for c in colors.iter().flatten() {
+            feed.0.write(&[c.r, c.g, c.b, c.a]);
+        }
+    }
     feed.0.finish()
 }
 

@@ -639,6 +639,12 @@ pub(super) fn picked(current: String, choice: ImageChoice) -> Change {
     }
 }
 
+/// In the menu's colours, as far as they show on the form.
+fn paint_icon(app: &mut App, ui: &egui::Ui, rect: egui::Rect, icon: &nss_preview::IconSource) {
+    let look = crate::ui::style::palette(ui.visuals());
+    preview::paint_icon_on(app, ui, rect, icon, look.panel, look.text);
+}
+
 /// The icon the selected item or menu shows in the preview.
 /// Its slot is taken while the preview catches up too, so the row never reflows when it shows.
 pub(super) fn entry_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
@@ -646,7 +652,7 @@ pub(super) fn entry_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let Some(entry) = &cx.refreshed else { return };
     let range = entry.syntax().text_range();
     if let Some(icon) = app.preview.icon(app.system.as_ref(), &cx.file, range, None) {
-        preview::paint_icon_at(app, ui, rect, &icon);
+        paint_icon(app, ui, rect, &icon);
     }
 }
 
@@ -660,6 +666,6 @@ pub(super) fn decl_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, name: &st
         .preview
         .icon(app.system.as_ref(), &cx.file, range, Some(name))
     {
-        preview::paint_icon_at(app, ui, rect, &icon);
+        paint_icon(app, ui, rect, &icon);
     }
 }

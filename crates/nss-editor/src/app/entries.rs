@@ -16,7 +16,7 @@ use super::{App, Placement};
 
 /// The container and index for a new entry of `kind` under `placement`; where the placement
 /// does not fit, the way `Auto` would do it.
-pub(super) fn placement_point(
+pub(crate) fn placement_point(
     root: &Root,
     at: Option<TextSize>,
     kind: NewEntry,

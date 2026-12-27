@@ -60,7 +60,8 @@ pub fn open_tab(h: &mut H, tab: Tab) {
 pub fn region<'h>(h: &'h mut H, name: &'static str) -> Node<'h> {
     if h.query_by_label(name).is_none() {
         let tab = match name {
-            "Outline" => Tab::Menu,
+            "Columns" => Tab::Menu,
+            "Outline" => Tab::Rules,
             "Menu preview" => Tab::Preview,
             "Project files" => Tab::Files,
             _ => panic!("no tab for {name}"),
@@ -68,6 +69,19 @@ pub fn region<'h>(h: &'h mut H, name: &'static str) -> Node<'h> {
         open_tab(h, tab);
     }
     h.get_by_label(name)
+}
+
+/// A row of the columns by its name; the Menu tab has to be open. A menu's heading has its title,
+/// too, but is no row.
+pub fn column_row<'h>(h: &'h H, name: &'h str) -> Node<'h> {
+    h.get_by_label("Columns")
+        .get_by_role_and_label(Role::ListBoxOption, name)
+}
+
+/// [`column_row`], with the Menu tab opened when it is not.
+pub fn menu_row<'h>(h: &'h mut H, name: &'h str) -> Node<'h> {
+    region(h, "Columns");
+    column_row(h, name)
 }
 
 /// Opens More and presses its entries on the way to the last one: a submenu, or a command.
@@ -94,13 +108,27 @@ pub fn close_menus(h: &mut H) {
     }
 }
 
-pub fn harness_as_started(mut app: App) -> H {
+pub fn harness_as_started(app: App) -> H {
+    build_harness(app, |builder| builder)
+}
+
+/// [`harness_as_started`] for pictures with the menu's icons: those that only Shell's own font has
+/// are boxes.
+pub fn harness_with_icons(app: App) -> H {
+    nss_editor::fonts::FontIndex::scan();
+    build_harness(app, |builder| builder.allow_missing_glyphs())
+}
+
+fn build_harness(
+    mut app: App,
+    setup: impl FnOnce(egui_kittest::HarnessBuilder<App>) -> egui_kittest::HarnessBuilder<App>,
+) -> H {
     app.set_system(Box::new(FakeSystem::new()));
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);
     let textures = raster::Textures::default();
     let shared = textures.clone();
-    let mut harness = Harness::builder()
+    let builder = Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
         // A refresh now also rebuilds the preview (~100 ms in a debug build), so the frame
         // after one can outlast the refresh debounce and `run` needs a few more steps to settle.
@@ -112,8 +140,8 @@ pub fn harness_as_started(mut app: App) -> H {
             ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
             // Tooltips show at once, so a hover can be checked in one step.
             ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-        })
-        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        });
+    let mut harness = setup(builder).build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
     harness
 }

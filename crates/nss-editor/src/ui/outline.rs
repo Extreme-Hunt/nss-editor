@@ -1,21 +1,22 @@
-//! The outline: the project's entries grouped by kind, each tab with its own groups, or in Menu
-//! the active file's. Clicking a row selects its entry; the selected entry's row is highlighted
-//! and its parents are opened when the selection changes.
+//! The outline: the project's rules, variables, images, theme and settings, each tab with its own
+//! groups. Clicking a row selects its entry; the selected entry's row is highlighted and its
+//! parents are opened when the selection changes.
 //!
-//! Rows are drag sources. While an entry is dragged, the upper half of a row means "before it",
-//! the lower half "after it", or for a menu "into it, at the end".
+//! Rows are drag sources. While an entry is dragged, the upper half of a row means "before it" and
+//! the lower half "after it".
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Pos2, Sense, accesskit::Role, collapsing_header::CollapsingState};
 use nss_eval::System;
-use nss_model::locate::{container_holding, entry_starting_at};
+use nss_model::locate::entry_starting_at;
 use nss_model::outline::{OutlineKind, OutlineNode};
 use nss_model::templates::NewEntry;
 use nss_model::{Entry, Root};
-use nss_preview::{Dragged, DropTarget, SourceRef};
+use nss_preview::{Dragged, SourceRef};
 
-use crate::app::{App, OutlineMode, Selection, Tab};
+use crate::app::{App, Selection, Tab};
+use crate::drop::SlotPlace;
 use crate::preview_state::{PreviewState, ShownTitle};
 use crate::ui::style::subheading;
 use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu};
@@ -46,7 +47,7 @@ struct Rows<'a> {
 impl Rows<'_> {
     /// The title of `n`'s entry in the menu.
     fn title(&mut self, n: &OutlineNode) -> Option<ShownTitle> {
-        if !has_title(n.kind) || self.outdated.as_ref()?.contains(&n.file) {
+        if n.kind != OutlineKind::Modify || self.outdated.as_ref()?.contains(&n.file) {
             return None;
         }
         let roots = &self.roots;
@@ -55,11 +56,6 @@ impl Rows<'_> {
             entry_starting_at(root, n.range.start())
         })
     }
-}
-
-fn has_title(kind: OutlineKind) -> bool {
-    use OutlineKind::{Item, Menu, Modify};
-    matches!(kind, Item | Menu | Modify)
 }
 
 /// `title` as the name of a row or heading: a rule's says what it is.
@@ -82,15 +78,7 @@ pub(crate) fn shown_name(app: &mut App, file: &Path, entry: Option<&Entry>) -> O
     Some(named(&title, matches!(entry, Entry::Modify(_))))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlotPlace {
-    Before,
-    After,
-    /// Into a menu, at the end.
-    Into,
-}
-
-/// A drop slot next to (or in) a row's entry.
+/// A drop slot next to a row's entry.
 struct Slot {
     row: Selection,
     place: SlotPlace,
@@ -129,18 +117,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut add: Option<NewEntry> = None;
     let mut group_clicked: Option<&'static str> = None;
     app.here.revealed = sel.clone();
-    let active = app.active.clone();
-    let mode = &mut app.outline_mode;
     let ws = app.ws.as_mut();
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Outline"),
         |ui| {
             ui.horizontal(|ui| {
                 ui.label(subheading("OUTLINE"));
-                if tab == Tab::Menu {
-                    ui.selectable_value(mode, OutlineMode::Project, "Project");
-                    ui.selectable_value(mode, OutlineMode::File, "File");
-                }
                 add = add_menu(ui, ws.is_some());
             });
             let Some(ws) = ws else { return };
@@ -154,64 +136,53 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical()
                 .id_salt("outline")
                 .auto_shrink(false)
-                .show(ui, |ui| match *mode {
-                    OutlineMode::File if tab == Tab::Menu => {
-                        match active.as_deref().and_then(|p| ws.file_outline(p)) {
-                            Some(nodes) => node_rows(ui, nodes, &mut rows),
-                            None => {
-                                ui.weak("No file open.");
-                            }
+                .show(ui, |ui| {
+                    let o = ws.outline();
+                    let groups = [
+                        (
+                            "rules",
+                            format!("modify rules ({})", o.rules.len()),
+                            &o.rules,
+                        ),
+                        (
+                            "vars",
+                            format!("variables ({})", o.variables.len()),
+                            &o.variables,
+                        ),
+                        ("images", format!("images ({})", o.images.len()), &o.images),
+                        ("theme", "theme".to_string(), &o.theme),
+                        ("settings", "settings".to_string(), &o.settings),
+                    ];
+                    for (salt, title, nodes) in groups {
+                        if tab_of_group(salt) != tab {
+                            continue;
                         }
-                    }
-                    _ => {
-                        let o = ws.outline();
-                        let groups = [
-                            ("menus", "menus".to_string(), &o.menus),
-                            (
-                                "rules",
-                                format!("modify rules ({})", o.rules.len()),
-                                &o.rules,
-                            ),
-                            (
-                                "vars",
-                                format!("variables ({})", o.variables.len()),
-                                &o.variables,
-                            ),
-                            ("images", format!("images ({})", o.images.len()), &o.images),
-                            ("theme", "theme".to_string(), &o.theme),
-                            ("settings", "settings".to_string(), &o.settings),
-                        ];
-                        for (salt, title, nodes) in groups {
-                            if tab_of_group(salt) != tab {
-                                continue;
+                        let open = !matches!(salt, "vars" | "images");
+                        let reveal = rows.reveal && contains(nodes, rows.sel);
+                        if let Some(section) = form_section(salt) {
+                            // The header itself is a row: it shows the section's form.
+                            let id = ui.make_persistent_id(("outline_group", salt));
+                            let mut state =
+                                CollapsingState::load_with_default_open(ui.ctx(), id, open);
+                            if reveal {
+                                state.set_open(true);
                             }
-                            let open = !matches!(salt, "vars" | "images");
-                            let reveal = rows.reveal && contains(nodes, rows.sel);
-                            if let Some(section) = form_section(salt) {
-                                // The header itself is a row: it shows the section's form.
-                                let id = ui.make_persistent_id(("outline_group", salt));
-                                let mut state =
-                                    CollapsingState::load_with_default_open(ui.ctx(), id, open);
-                                if reveal {
-                                    state.set_open(true);
-                                }
-                                let selected = rows.sel.is_none() && key_form == Some(section);
-                                let (arrow, ..) = state
-                                    .show_header(ui, |ui| {
-                                        if ui.selectable_label(selected, &title).clicked() {
-                                            group_clicked = Some(section);
-                                        }
-                                    })
-                                    .body(|ui| node_rows(ui, nodes, &mut rows));
-                                expander(ui, &arrow, &title);
-                                continue;
-                            }
-                            egui::CollapsingHeader::new(title)
-                                .id_salt(("outline_group", salt))
-                                .default_open(open)
-                                .open(reveal.then_some(true))
-                                .show(ui, |ui| node_rows(ui, nodes, &mut rows));
+                            let selected = rows.sel.is_none() && key_form == Some(section);
+                            let (arrow, ..) = state
+                                .show_header(ui, |ui| {
+                                    if ui.selectable_label(selected, &title).clicked() {
+                                        group_clicked = Some(section);
+                                    }
+                                })
+                                .body(|ui| node_rows(ui, nodes, &mut rows));
+                            expander(ui, &arrow, &title);
+                            continue;
                         }
+                        egui::CollapsingHeader::new(title)
+                            .id_salt(("outline_group", salt))
+                            .default_open(open)
+                            .open(reveal.then_some(true))
+                            .show(ui, |ui| node_rows(ui, nodes, &mut rows));
                     }
                 });
         },
@@ -246,7 +217,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         app.show_key_form(section);
     }
     if let (Some(payload), Some(slot)) = (payload, slot)
-        && let Some(target) = drop_target(app, &slot.row, slot.place)
+        && let Some(target) = app.text_slot(&slot.row, slot.place)
     {
         drop_feedback(app, ui, &payload, target, slot.mark);
     }
@@ -254,7 +225,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 
 fn tab_of_group(group: &str) -> Tab {
     match group {
-        "menus" => Tab::Menu,
         "theme" => Tab::Theme,
         "settings" => Tab::Settings,
         _ => Tab::Rules,
@@ -271,29 +241,6 @@ fn form_section(group: &str) -> Option<&'static str> {
         "images" => Some("images"),
         _ => None,
     }
-}
-
-/// The outline slot as `move_entry` counts it, from the parse the outline was made from.
-fn drop_target(app: &mut App, row: &Selection, place: SlotPlace) -> Option<DropTarget> {
-    let root = app.ws.as_mut()?.parsed(&row.file)?;
-    let entry = entry_starting_at(&root, row.range.start())
-        .filter(|e| e.syntax().text_range() == row.range)?;
-    let (menu_start, index) = match (place, &entry) {
-        (SlotPlace::Into, Entry::Menu(m)) => (Some(row.range.start()), m.body().len()),
-        (SlotPlace::Into, _) => return None,
-        (SlotPlace::Before | SlotPlace::After, _) => {
-            let (container, own) = container_holding(&entry)?;
-            (
-                container.menu_start(),
-                own + usize::from(place == SlotPlace::After),
-            )
-        }
-    };
-    Some(DropTarget::Source {
-        file: row.file.clone(),
-        menu_start,
-        index,
-    })
 }
 
 fn node_rows(ui: &mut egui::Ui, nodes: &[OutlineNode], rows: &mut Rows) {
@@ -338,26 +285,8 @@ fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) -> String {
         }
         tip = format!("{tip}\nTitle: {}", t.written);
     }
-    let mut label = egui::RichText::new(&name);
-    if let Some(reason) = rows.preview.hidden_reason(&n.file, n.range) {
-        // Left out of the preview in this scenario.
-        if !selected {
-            label = label.weak();
-        }
-        tip = format!(
-            "{tip}
-Hidden: {reason}"
-        );
-    } else if let reasons @ [_, ..] = rows.preview.undetermined_reasons(&n.file, n.range) {
-        label = egui::RichText::new(format!("{name} ?"));
-        tip = format!(
-            "{tip}
-Can't tell: {}",
-            reasons.join("; ")
-        );
-    }
     let response = ui
-        .selectable_label(selected, label)
+        .selectable_label(selected, &name)
         .interact(Sense::drag())
         .on_hover_text(tip);
     if selected && rows.reveal {
@@ -371,7 +300,7 @@ Can't tell: {}",
         rows.drag_started = Some(sel.clone());
     }
     if let Some(p) = rows.drag_pointer {
-        rows.slot = slot_at(ui, &response.rect, p, n.kind == OutlineKind::Menu)
+        rows.slot = slot_at(ui, &response.rect, p)
             .map(|(place, mark)| Slot {
                 row: sel.clone(),
                 place,
@@ -383,7 +312,7 @@ Can't tell: {}",
     if response.clicked() {
         rows.clicked = Some(sel.clone());
     }
-    let menu = row_menu(ui, &response, n.kind == OutlineKind::Menu);
+    let menu = row_menu(ui, &response, false);
     if menu.opened {
         rows.right_clicked = Some(sel.clone());
     }
@@ -405,7 +334,7 @@ fn expander(ui: &egui::Ui, arrow: &egui::Response, name: &str) {
 }
 
 /// The slot of the row at `rect` under `p`: its band reaches halfway into the gaps around it.
-fn slot_at(ui: &egui::Ui, rect: &egui::Rect, p: Pos2, menu: bool) -> Option<(SlotPlace, DropMark)> {
+fn slot_at(ui: &egui::Ui, rect: &egui::Rect, p: Pos2) -> Option<(SlotPlace, DropMark)> {
     let clip = ui.clip_rect();
     let half_gap = ui.spacing().item_spacing.y / 2.0;
     let (top, bottom) = (rect.top() - half_gap, rect.bottom() + half_gap);
@@ -413,9 +342,9 @@ fn slot_at(ui: &egui::Ui, rect: &egui::Rect, p: Pos2, menu: bool) -> Option<(Slo
         return None;
     }
     let x = clip.x_range();
-    Some(match (p.y >= rect.center().y, menu) {
-        (false, _) => (SlotPlace::Before, DropMark::Line { x, y: top }),
-        (true, false) => (SlotPlace::After, DropMark::Line { x, y: bottom }),
-        (true, true) => (SlotPlace::Into, DropMark::Into(*rect)),
+    Some(if p.y >= rect.center().y {
+        (SlotPlace::After, DropMark::Line { x, y: bottom })
+    } else {
+        (SlotPlace::Before, DropMark::Line { x, y: top })
     })
 }

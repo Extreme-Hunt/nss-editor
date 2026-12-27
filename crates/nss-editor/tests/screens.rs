@@ -38,6 +38,22 @@ menu(title='Tools' type='file|dir' image=\\uE0F6)\n{\n\
     ("unused.nss", b"item(title='Not imported' cmd='a.exe')\n"),
 ];
 
+/// A menu with submenus in submenus, conditions, what is left out, and icons of every kind.
+const DEEP: &str = "import 'imports/theme.nss'\n\n\
+menu(title='File manage' image=\\uE8B7)\n{\n\
+\tmenu(title='Copy path' image=\\uE8C8)\n\t{\n\
+\t\titem(title='Copy several paths' where=sel.count>0 image=\\uE8C8 cmd=command.copy(sel))\n\
+\t\titem(title='Path' image=[\\uE8C8, image.color1] cmd=command.copy(sel.path))\n\
+\t\titem(title='File extension' where=sel.count>3 cmd=command.copy(sel.file.ext))\n\
+\t\tseparator\n\
+\t\titem(title='A title that is much too long for the column it is in' cmd='a.exe')\n\t}\n\
+\titem(title='Take ownership' image=[\\uE7EF, image.color2] cmd='a.exe')\n\
+\tmenu(title='Show or hide' image=icon.settings) { item(title='Hidden files' cmd='a.exe') }\n\
+\tmenu(title='Empty') {}\n}\n\
+menu(title='Develop' image='<svg viewBox=\"0 0 16 16\"><path fill=\"@image.color1\" d=\"M1 1h14v3H1z\"/><path fill=\"@image.color2\" d=\"M1 6h14v9H1z\"/></svg>') { item(title='Editor' cmd='a.exe') }\n\
+item(title='Only on the taskbar' type='taskbar' cmd='a.exe')\n\
+item(title='Open in editor' where=sel.count>0 image=#d05a2b cmd='a.exe')\n";
+
 /// The project in the given look at 1280x800, the size the window opens in. Its folder is in
 /// `target`, not in the user's temp folder: the window shows the path, which has a name in it.
 fn open(look: Look) -> (tempfile::TempDir, H) {
@@ -53,7 +69,7 @@ fn open_with(look: Look, setup: impl FnOnce(App) -> App) -> (tempfile::TempDir, 
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let mut h = harness_as_started(setup(App::new(Some(root), None)));
+    let mut h = harness_with_icons(setup(App::new(Some(root), None)));
     h.set_size(vec2(1280.0, 800.0));
     h.state_mut().set_look(look);
     h.run();
@@ -69,7 +85,7 @@ const LOOKS: [(Look, &str); 2] = [(Look::Light, "light"), (Look::Dark, "dark")];
 fn every_tab() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
-        h.get_by_label("Outline").get_by_label("New").click();
+        menu_row(&mut h, "New").click();
         h.run();
         open_tab(&mut h, Tab::Rules);
         h.get_by_label("Outline")
@@ -174,7 +190,7 @@ fn menus() {
         h.run();
         shot(&mut h, &format!("menu-situation-{name}"));
         let (_td, mut h) = open(look);
-        h.get_by_label("Outline").get_by_label("Copy path").focus();
+        menu_row(&mut h, "Copy path").focus();
         h.run();
         h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
         h.run();
@@ -227,5 +243,84 @@ fn a_gradient() {
         h.get_by_label("gradient stop 1").scroll_to_me();
         h.run();
         shot(&mut h, &format!("gradient-{name}"));
+    }
+}
+
+/// The columns: a path of three, a Windows entry, a drag, an empty submenu and an empty project.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn columns() {
+    for (look, name) in LOOKS {
+        let (td, mut h) = open(look);
+        change_on_disk(&mut h, &td.path().join("My menu/shell.nss"), DEEP);
+        settle(&mut h);
+        let click = |h: &mut H, label: &str| {
+            column_row(h, label).click();
+            h.run();
+        };
+        for (width, height) in [(1280.0, 800.0), (900.0, 700.0), (640.0, 400.0)] {
+            let look_at = |h: &mut H, what: &str| {
+                // Icon fonts come a frame late.
+                settle(h);
+                shot(h, &format!("columns-{what}-{width}-{name}"));
+            };
+            h.set_size(vec2(width, height));
+            open_tab(&mut h, Tab::Preview);
+            open_tab(&mut h, Tab::Menu);
+            while h.query_by_label_contains("Back to").is_some() {
+                h.get_by_label_contains("Back to").click();
+                h.run();
+            }
+            click(&mut h, "Open, Windows");
+            look_at(&mut h, "windows");
+            if width < 900.0 {
+                h.get_by_label_contains("Back to").click();
+                h.run();
+            }
+            click(&mut h, "File manage");
+            look_at(&mut h, "submenu");
+            click(&mut h, "Copy path");
+            click(&mut h, "Copy several paths, only sometimes");
+            look_at(&mut h, "path");
+            while h.query_by_label_contains("Back to").is_some() {
+                h.get_by_label_contains("Back to").click();
+                h.run();
+            }
+            click(&mut h, "File manage");
+            click(&mut h, "Empty, not shown here");
+            look_at(&mut h, "empty");
+        }
+        h.set_size(vec2(1280.0, 800.0));
+        h.run();
+        click(&mut h, "File manage");
+        let (from, to) = (
+            column_row(&h, "Develop").rect().center(),
+            column_row(&h, "Take ownership").rect(),
+        );
+        h.hover_at(from);
+        h.step();
+        h.drag_at(from);
+        h.step();
+        for (what, at) in [
+            ("after", to.center_bottom() - vec2(0.0, 4.0)),
+            ("into", column_row(&h, "Copy path").rect().center()),
+            ("refused", column_row(&h, "Develop").rect().center()),
+        ] {
+            h.hover_at(at);
+            for _ in 0..4 {
+                h.step();
+            }
+            shot(&mut h, &format!("columns-drag-{what}-{name}"));
+        }
+        let (td, mut h) = open(look);
+        change_on_disk(
+            &mut h,
+            &td.path().join("My menu/shell.nss"),
+            "// Nothing yet\n",
+        );
+        settle(&mut h);
+        h.get_by_label("Add to Right-click menu").click();
+        settle(&mut h);
+        shot(&mut h, &format!("columns-nothing-{name}"));
     }
 }

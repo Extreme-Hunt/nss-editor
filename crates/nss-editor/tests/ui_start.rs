@@ -25,13 +25,13 @@ fn recent_projects_open_with_a_click_or_the_keyboard() {
 
     let mut h = harness_as_started(App::new(None, Some(cfg.clone())));
     // Nothing that needs a project is in the way.
-    for panel in ["Outline", "Inspector"] {
+    for panel in ["Columns", "Inspector"] {
         assert!(h.query_by_label(panel).is_none(), "{panel}");
     }
     h.get_by_label("Open one").click();
     h.run();
     assert_eq!(h.state().workspace().unwrap().root(), one);
-    assert!(h.query_by_label("Outline").is_some());
+    assert!(h.query_by_label("Columns").is_some());
     assert!(h.query_by_label("Open two").is_none());
 
     let mut h = harness_for(App::new(None, Some(cfg)));

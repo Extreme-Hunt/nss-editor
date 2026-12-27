@@ -26,6 +26,9 @@ fn start_with(text: &str) -> T {
     }
 }
 
+/// The row of `TEXT`'s entry with a condition.
+const TWO: &str = "two, only sometimes";
+
 fn start() -> T {
     start_with(TEXT)
 }
@@ -43,9 +46,8 @@ impl T {
         self.h.run();
     }
 
-    fn outline(&mut self, label: &str) {
-        let outline = self.h.get_by_label("Outline");
-        outline.get_by_role_and_label(Role::Button, label).click();
+    fn row(&mut self, label: &str) {
+        menu_row(&mut self.h, label).click();
         self.h.run();
     }
 
@@ -85,7 +87,7 @@ fn the_tab_opens_a_file_when_none_was_open() {
 fn edit_in_text_opens_the_text_at_the_value() {
     // A form can't edit a block of commands.
     let mut t = start_with("item(title='x') { cmd='a' args='b', cmd='c' }\n");
-    t.outline("x");
+    t.row("x");
     assert!(!t.editor());
     t.h.get_all_by_label("Edit in text").next().unwrap().click();
     t.h.run();
@@ -96,7 +98,7 @@ fn edit_in_text_opens_the_text_at_the_value() {
 #[test]
 fn selecting_an_entry_stays_in_the_tab() {
     let mut t = start();
-    t.outline("two");
+    t.row(TWO);
     assert!(!t.editor());
     assert!(t.h.state().selection().is_some());
     // Shown later, the text is at the entry.
@@ -109,7 +111,7 @@ fn selecting_an_entry_stays_in_the_tab() {
 #[test]
 fn undo_works_without_the_text() {
     let mut t = start_with("item(title='one')\nitem(title='two')\n");
-    t.outline("two");
+    t.row("two");
     t.press(Modifiers::NONE, Key::Delete);
     assert!(!t.text().contains("two"));
     t.press(Modifiers::COMMAND, Key::Z);
@@ -119,7 +121,7 @@ fn undo_works_without_the_text() {
 #[test]
 fn conflicts_and_save_errors_show_without_the_text() {
     let mut t = start();
-    t.outline("two");
+    t.row(TWO);
     t.press(Modifiers::COMMAND, Key::D);
     let file = t.dir.path().join("shell.nss");
     std::fs::write(&file, "item(title='other')\n").unwrap();
@@ -129,7 +131,7 @@ fn conflicts_and_save_errors_show_without_the_text() {
     assert!(t.h.query_by_label_contains("changed on disk").is_some());
 
     let mut t = start();
-    t.outline("two");
+    t.row(TWO);
     t.press(Modifiers::COMMAND, Key::D);
     let file = t.dir.path().join("shell.nss");
     std::fs::remove_file(&file).unwrap();

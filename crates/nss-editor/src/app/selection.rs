@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use nss_model::Entry;
 use nss_model::locate::entry_at;
+use nss_preview::columns::RowKey;
 use rowan::TextSize;
 
 use super::{App, Selection, Tab};
@@ -54,7 +55,7 @@ impl App {
         // The cursor arriving there must not re-derive the selection.
         self.synced_cursor = Some((file, byte));
         self.here.selection = Some(sel);
-        self.here.windows_item = None;
+        self.here.windows = None;
         self.here.key_form = None;
     }
 
@@ -67,8 +68,15 @@ impl App {
             _ => Tab::Rules,
         });
         self.here.selection = None;
-        self.here.windows_item = None;
+        self.here.windows = None;
         self.here.key_form = Some(section);
+    }
+
+    /// Selects one of Windows' own entries.
+    pub fn select_windows(&mut self, key: RowKey) {
+        self.here.selection = None;
+        self.here.key_form = None;
+        self.here.windows = Some(key);
     }
 
     /// [`Self::select`], and the range is also selected in the text (the caret at its start)
@@ -125,7 +133,7 @@ impl App {
             file: file.clone(),
             range: e.syntax().text_range(),
         });
-        self.here.windows_item = None;
+        self.here.windows = None;
         self.here.key_form = None;
         self.synced_cursor = Some((file, byte));
     }

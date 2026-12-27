@@ -38,8 +38,12 @@ fn click(h: &mut H, label: &str) {
 }
 
 fn row(h: &mut H, label: &str) {
-    let outline = h.get_by_label("Outline");
-    outline.get_by_role_and_label(Role::Button, label).click();
+    if h.state().tab() == Tab::Menu {
+        column_row(h, label).click();
+    } else {
+        let outline = h.get_by_label("Outline");
+        outline.get_by_role_and_label(Role::Button, label).click();
+    }
     h.run();
 }
 
@@ -84,7 +88,7 @@ fn it_starts_in_menu_and_a_click_opens_a_tab() {
 #[test]
 fn each_tab_has_its_parts() {
     for (tab, list, form) in [
-        (Tab::Menu, "Outline", true),
+        (Tab::Menu, "Columns", true),
         (Tab::Preview, "Menu preview", true),
         (Tab::Rules, "Outline", true),
         (Tab::Theme, "Outline", true),
@@ -106,7 +110,6 @@ fn each_tab_has_its_parts() {
 fn each_list_has_its_groups() {
     let (_td, mut h) = start(Tab::Menu);
     let groups = [
-        "menus",
         "modify rules (1)",
         "variables (1)",
         "images (0)",
@@ -114,10 +117,9 @@ fn each_list_has_its_groups() {
         "settings",
     ];
     for (tab, has) in [
-        (Tab::Menu, 0..1),
-        (Tab::Rules, 1..4),
-        (Tab::Theme, 4..5),
-        (Tab::Settings, 5..6),
+        (Tab::Rules, 0..3),
+        (Tab::Theme, 3..4),
+        (Tab::Settings, 4..5),
     ] {
         open_tab(&mut h, tab);
         for (i, group) in groups.iter().enumerate() {
@@ -384,7 +386,8 @@ fn install_at(dir: &Path, config_override: Option<&Path>) -> Install {
 fn live_and_apply_are_in_the_top_bar() {
     let (td, mut h) = start(Tab::Menu);
     let inst = tempfile::tempdir().unwrap();
-    assert!(h.query_by_label_contains("ive").is_none(), "no install");
+    let bar = h.get_by_label("Top bar");
+    assert!(bar.query_by_label_contains("ive").is_none(), "no install");
     let not_live = install_at(inst.path(), None);
     let live = install_at(inst.path(), Some(&td.path().join("shell.nss")));
     #[cfg_attr(not(windows), allow(unused_mut))]
@@ -590,7 +593,7 @@ fn what_moved_into_more_works_there() {
 #[test]
 fn each_tab_keeps_its_selection() {
     let (_td, mut h) = start(Tab::Menu);
-    row(&mut h, "two");
+    row(&mut h, "two, only sometimes");
     assert!(selected(&h).contains("'two'"));
     open_tab(&mut h, Tab::Rules);
     assert_eq!(selected(&h), "");
@@ -727,7 +730,7 @@ fn the_situation_can_be_changed_from_every_tab() {
 #[test]
 fn half_typed_text_survives_a_tab_switch() {
     let (_td, mut h) = start(Tab::Menu);
-    row(&mut h, "two");
+    row(&mut h, "two, only sometimes");
     let field = |h: &H| h.get_by_label("where value").accesskit_node().value();
     h.get_by_label("where value").focus();
     h.run();

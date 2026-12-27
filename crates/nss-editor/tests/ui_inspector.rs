@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_model::ast::{HasProps, PropValue};
@@ -424,8 +424,11 @@ fn undo(harness: &mut H, path: &Path) -> bool {
 }
 
 #[test]
-fn outline_click_never_flickers_back_to_the_caret() {
+fn row_click_never_flickers_back_to_the_caret() {
+    const VS_CODE: &str = "Open with VS Code";
     let (td, mut harness) = file_scenario();
+    // Its row is far down, and only those in sight are drawn.
+    harness.set_size(vec2(1200.0, 1600.0));
     let path = develop(&td);
     open_develop(&mut harness);
     // The caret sits in the Develop menu (X), which becomes the selection.
@@ -439,13 +442,13 @@ fn outline_click_never_flickers_back_to_the_caret() {
     )
     .syntax()
     .text_range();
-    region(&mut harness, "Outline")
-        .get_by_label("Open with VS Code")
+    region(&mut harness, "Columns")
+        .get_by_label(VS_CODE)
         .scroll_to_me();
     harness.run();
     assert_eq!(selected_range(&harness), Some(x));
-    region(&mut harness, "Outline")
-        .get_by_label("Open with VS Code")
+    region(&mut harness, "Columns")
+        .get_by_label(VS_CODE)
         .click();
     let mut seen = Vec::new();
     for _ in 0..10 {

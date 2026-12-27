@@ -655,3 +655,27 @@ fn time_of_a_column() {
     }
     println!("build: {:?}", start.elapsed() / RUNS);
 }
+
+#[test]
+fn every_row_can_be_found_by_its_key() {
+    let m = drive("menu(title='m') { menu(title='n' where=false) { item(title='x') } }");
+    let columns = Columns::of(&m.project, &m.tree);
+    let mut seen = 0;
+    let mut open = vec![Vec::new()];
+    while let Some(path) = open.pop() {
+        for row in m.rows(&path) {
+            let Some(key) = row.key else { continue };
+            let mut own = path.clone();
+            own.push(key.clone());
+            assert_eq!(columns.path_of(&key).as_ref(), Some(&own), "{}", row.title);
+            // What is clicked in the preview is the same row.
+            let node = row.node.map(|n| node(&m.tree, &n).key());
+            assert!(node.is_none_or(|k| k == Some(key)), "{}", row.title);
+            if row.kind == NodeKind::Menu {
+                open.push(own);
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 8, "Windows' entries and three of the user's: {seen}");
+}

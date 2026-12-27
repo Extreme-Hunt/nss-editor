@@ -26,6 +26,10 @@ const MAX_DETAILS_SHARE: f32 = 0.45;
 const FILES_WIDTH: f32 = 220.0;
 const MIN_WIDTH_WITH_FILES: f32 = 900.0;
 
+/// The least window width with room for columns and the details beside them. In a narrower one
+/// there is one column, or the details in its place.
+const MIN_WIDTH_WITH_COLUMNS: f32 = 900.0;
+
 /// The least width a side panel can be dragged to.
 const MIN_SIDE: f32 = 200.0;
 
@@ -108,6 +112,7 @@ impl App {
         set_shell_font(&ctx, self.shell_font.as_ref());
         self.update_preview(&ctx);
         self.preview.sync_selection(self.here.selection.as_ref());
+        self.sync_columns(&ctx);
 
         let title = self.window_title();
         if title != self.sent_title {
@@ -195,7 +200,8 @@ impl App {
             self.follow_hidden_caret();
         }
         match self.tab {
-            Tab::Menu | Tab::Rules => {
+            Tab::Menu => self.show_menu(ui),
+            Tab::Rules => {
                 self.show_details(ui);
                 egui::CentralPanel::default().show(ui, |ui| ui::outline::show(self, ui));
             }
@@ -216,6 +222,43 @@ impl App {
             }
             Tab::Text => self.show_text(ui, now),
         }
+    }
+
+    /// The columns with the details beside them, or one of the two in a narrow window.
+    fn show_menu(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let all = ui.available_rect_before_wrap();
+        self.columns.narrow = ctx.content_rect().width() < MIN_WIDTH_WITH_COLUMNS;
+        let mut details = egui::Rect::NOTHING;
+        if !self.columns.narrow {
+            self.columns.details = false;
+            self.open_selected_menu();
+            // Drawn before the details, which come after them for the Tab key. Those say how much
+            // room there is: when that changed, this pass is done again.
+            let width = self.columns.width.filter(|w| *w <= all.width());
+            let width = width.unwrap_or(all.width() - DETAILS_WIDTH);
+            let place = egui::Rect::from_min_size(all.min, egui::vec2(width, all.height()));
+            let place = egui::UiBuilder::new().id_salt("columns").max_rect(place);
+            ui::columns::show(self, &mut ui.new_child(place));
+            self.show_details(ui);
+            details = all;
+            details.min.x = ui.available_rect_before_wrap().max.x;
+            let now = details.min.x - all.min.x;
+            if width != now {
+                ctx.request_discard("the width of the details");
+            }
+            self.columns.width = Some(now);
+        } else if self.columns.details {
+            details = all;
+            egui::CentralPanel::default()
+                .frame(ui::style::details_frame(ui.style()))
+                .show(ui, |ui| ui::columns::show_details(self, ui));
+        } else {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new())
+                .show(ui, |ui| ui::columns::show(self, ui));
+        }
+        self.escape_to_row(&ctx, details);
     }
 
     /// The files, the editor with the problems under it, and the form.

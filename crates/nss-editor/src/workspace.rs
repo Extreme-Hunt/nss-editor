@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use nss_model::Root;
 use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
-use nss_model::outline::{OutlineNode, ProjectOutline, file_outline, project_outline};
+use nss_model::outline::{ProjectOutline, project_outline};
 use nss_model::project::{Encoding, Project, SourceFile, read_files, remove_stale_temps};
 
 use crate::document::{DiskChange, Document, EditKind, History, MoveHalf, next_version};
@@ -48,12 +48,6 @@ pub enum Resolution {
 /// [`key_of`](nss_model::project::key_of) as a string, for map keys.
 pub(crate) fn norm(p: &Path) -> String {
     nss_model::project::key_of(p).to_string_lossy().into_owned()
-}
-
-/// One file's parse and outline, cached until its project text changes.
-struct Parsed {
-    root: Root,
-    outline: Vec<OutlineNode>,
 }
 
 /// A file or folder that could not be read.
@@ -101,7 +95,7 @@ pub struct Workspace {
     refresh_delay: Duration,
     conflicts: Vec<(PathBuf, ConflictKind)>,
     /// Parses of the project's text, made on demand and dropped when it changes.
-    parsed: BTreeMap<PathBuf, Parsed>,
+    parsed: BTreeMap<PathBuf, Root>,
     /// Per file, its last text without parse errors (as of a refresh).
     last_good: BTreeMap<PathBuf, String>,
     /// Files whose current text has parse errors and that have a last good text.
@@ -360,28 +354,18 @@ impl Workspace {
     /// diagnostics and outline describe. It equals the document's text
     /// unless `refresh_pending()`.
     pub fn parsed(&mut self, path: &Path) -> Option<Root> {
-        self.parsed_entry(path).map(|p| p.root.clone())
+        let key = self.key(path)?;
+        if !self.parsed.contains_key(&key) {
+            let root = Root::parse(&self.project.file(&key)?.text).0;
+            self.parsed.insert(key.clone(), root);
+        }
+        self.parsed.get(&key).cloned()
     }
 
     /// A file's text as of the last refresh: the text `parsed`, the
     /// diagnostics and the outline describe.
     pub fn refreshed_text(&self, path: &Path) -> Option<&str> {
         self.project.file(path).map(|sf| sf.text.as_str())
-    }
-
-    /// `file_outline` of the same text as `parsed`.
-    pub fn file_outline(&mut self, path: &Path) -> Option<&[OutlineNode]> {
-        self.parsed_entry(path).map(|p| p.outline.as_slice())
-    }
-
-    fn parsed_entry(&mut self, path: &Path) -> Option<&Parsed> {
-        let key = self.key(path)?;
-        if !self.parsed.contains_key(&key) {
-            let root = Root::parse(&self.project.file(&key)?.text).0;
-            let outline = file_outline(&key, &root);
-            self.parsed.insert(key.clone(), Parsed { root, outline });
-        }
-        self.parsed.get(&key)
     }
 
     /// The files saving `path` writes, in order: first the ones an unsaved move put an entry

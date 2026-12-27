@@ -209,7 +209,7 @@ fn select_entry(harness: &mut H, label: &str) -> OutlineNode {
 }
 
 #[test]
-fn hidden_items_grey_in_outline_with_reason() {
+fn hidden_items_are_marked_in_columns_with_reason() {
     let (_td, mut harness) = fixture();
     // `open file location` is `type='file'`, so a folder scenario leaves it out.
     harness.state_mut().set_scenario("Folder");
@@ -242,8 +242,8 @@ fn hidden_items_grey_in_outline_with_reason() {
     // The row's tooltip shows the reason (the inspector shows it too, hence the count).
     let count = |h: &H| h.query_all_by_label_contains(&reason).count();
     let before = count(&harness);
-    region(&mut harness, "Outline")
-        .get_by_label("open file location")
+    region(&mut harness, "Columns")
+        .get_by_label("open file location, only sometimes, not shown here")
         .hover();
     harness.run();
     assert!(count(&harness) > before, "no tooltip with {reason}");
@@ -269,7 +269,9 @@ fn inspector_explains_only_from_the_live_text() {
         b"item(title='aa' where=true)\nitem(title='b' where=false)\n",
     )]);
     let f = td.path().join("shell.nss");
-    region(&mut harness, "Outline").get_by_label("b").click();
+    region(&mut harness, "Columns")
+        .get_by_label("b, only sometimes, not shown here")
+        .click();
     harness.run();
     let explains = |h: &H, what: &str| {
         h.get_by_label("Inspector")
@@ -588,7 +590,7 @@ fn stale_file_rows_do_not_select() {
     assert_eq!(harness.state().selection().cloned(), before);
     let status = status_text(&harness);
     assert!(
-        status.contains("develop.nss has errors; the preview shows its last good version"),
+        status.contains("develop.nss has errors; the menu shows its last good version"),
         "{status}"
     );
 }

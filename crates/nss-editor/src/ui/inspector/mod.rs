@@ -27,7 +27,7 @@ use nss_model::{Entry, Root};
 use nss_preview::Explain;
 use rowan::{TextRange, TextSize};
 
-use crate::app::{App, Selection};
+use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
 use crate::ui::image_picker::ImagePicker;
 use crate::ui::style::subheading;
@@ -333,6 +333,8 @@ impl FormCx {
     }
 }
 
+const NOTHING: &str = "Select an entry to see and change it";
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     // The entry at the selection's start in the live text: the selected entry itself, or for a
     // problem's range the entry the problem is in.
@@ -364,12 +366,31 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             app.status_note = Some(note);
         }
     }
+    // Enter on its row, which has the focus still.
+    if std::mem::take(&mut app.columns.to_title)
+        && let (Some((file, start)), _) = &app.here.inspector.entry
+    {
+        let key = FieldKey {
+            file: file.clone(),
+            start: Some(*start),
+            name: "title",
+        };
+        app.here.inspector.focus_next = Some((key, rows::Part::Editor));
+        ui.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
             ui.horizontal(|ui| {
                 ui.label(subheading("INSPECTOR"));
-                crate::ui::add_button(app, ui);
+                // The columns have their own.
+                if app.tab() != Tab::Menu {
+                    crate::ui::add_button(app, ui);
+                }
             });
             ui.separator();
             if let Some(group @ (lists::VARIABLES | lists::IMAGES)) = key_form {
@@ -387,7 +408,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 return;
             }
             let (Some((file, entry)), Some(at)) = (current, at) else {
-                ui.weak("Nothing selected.");
+                ui.weak(app.windows_item_note().unwrap_or_else(|| NOTHING.into()));
                 return;
             };
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());

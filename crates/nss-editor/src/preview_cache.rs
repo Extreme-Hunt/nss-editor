@@ -43,6 +43,22 @@ impl BuildView<'_> {
         };
         f(self.tree, &env)
     }
+
+    /// The icon that the image `value` finds is, if any.
+    fn icon(
+        &self,
+        system: &dyn System,
+        value: impl FnOnce(&MenuTree, &PreviewEnv) -> Option<Value>,
+    ) -> Option<IconSource> {
+        self.with_env(system, |tree, env| {
+            catch_unwind(AssertUnwindSafe(|| match value(tree, env) {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(icon_source(&v, &mut |n| tree.image_decl(n, env))),
+            }))
+            .ok()
+            .flatten()
+        })
+    }
 }
 
 /// The inspector's evaluated fields and icons, for the current build only.
@@ -50,6 +66,8 @@ impl BuildView<'_> {
 pub(crate) struct PreviewCache {
     fields: HashMap<FieldKey, Option<FieldValue>>,
     icons: HashMap<FieldKey, Option<IconSource>>,
+    /// The icons of the menu's nodes, by their path.
+    node_icons: HashMap<Vec<usize>, Option<IconSource>>,
     /// How many fields and icons were evaluated (cache misses).
     evaluations: u64,
 }
@@ -59,6 +77,7 @@ impl PreviewCache {
     pub fn clear(&mut self) {
         self.fields.clear();
         self.icons.clear();
+        self.node_icons.clear();
     }
 
     pub fn evaluations(&self) -> u64 {
@@ -106,23 +125,29 @@ impl PreviewCache {
             return hit.clone();
         }
         let icon = build.and_then(|b| {
-            b.with_env(system, |tree, env| {
-                catch_unwind(AssertUnwindSafe(|| {
-                    let value = match decl {
-                        Some(name) => tree.image_decl(name, env),
-                        None => shown_node(&tree.root, source).and_then(|n| n.image.clone()),
-                    };
-                    match value {
-                        None | Some(Value::Null) => None,
-                        Some(v) => Some(icon_source(&v, &mut |n| tree.image_decl(n, env))),
-                    }
-                }))
-                .ok()
-                .flatten()
+            b.icon(system, |tree, env| match decl {
+                Some(name) => tree.image_decl(name, env),
+                None => shown_node(&tree.root, source).and_then(|n| n.image.clone()),
             })
         });
         self.evaluations += 1;
         self.icons.insert(key, icon.clone());
+        icon
+    }
+
+    /// The icon of the node at `path`. Cached like [`Self::field_value`].
+    pub fn node_icon(
+        &mut self,
+        build: Option<&BuildView>,
+        system: &dyn System,
+        path: &NodePath,
+    ) -> Option<IconSource> {
+        if let Some(hit) = self.node_icons.get(&path.0) {
+            return hit.clone();
+        }
+        let icon = build.and_then(|b| b.icon(system, |tree, _| node_at(tree, path)?.image.clone()));
+        self.evaluations += 1;
+        self.node_icons.insert(path.0.clone(), icon.clone());
         icon
     }
 }

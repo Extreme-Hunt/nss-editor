@@ -13,6 +13,7 @@ use nss_model::edit_entries::actions::{
 };
 use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
+use nss_preview::{columns::RowKey, shown_title};
 use rowan::TextSize;
 
 use crate::document::EditKind;
@@ -180,16 +181,21 @@ impl App {
             file: file.clone(),
             range: e.syntax().text_range(),
         });
-        self.here.windows_item = None;
+        self.here.windows = None;
         self.here.key_form = None;
         self.synced_cursor = Some((file, byte));
     }
 
-    /// Why nothing can be done to the item last clicked, when it is one of Windows: the
-    /// selection is still the entry clicked before it.
+    /// Why nothing can be done to the selected entry, when it is one of Windows' own.
     pub(crate) fn windows_item_note(&self) -> Option<String> {
         // With the focus in the code the caret says what is meant, not the last click.
-        let name = self.here.windows_item.as_ref()?;
+        let RowKey::Windows { origin, .. } = self.here.windows.as_ref()? else {
+            return None;
+        };
+        let name = match shown_title(&origin.title) {
+            title if title.trim().is_empty() => "This separator".to_string(),
+            title => title,
+        };
         self.cursor_byte()
             .is_none()
             .then(|| format!("{name} is an item of Windows, not an entry in these files"))

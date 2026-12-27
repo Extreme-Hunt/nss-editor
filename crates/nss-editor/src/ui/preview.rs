@@ -36,7 +36,7 @@ use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::scenario_bar;
-use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING};
+use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
 use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu};
 
 /// Space around the root panel inside the preview area.
@@ -202,7 +202,7 @@ fn right_clicked(app: &mut App, path: &NodePath) {
 }
 
 /// Click-to-select: an entry selects its source; a system item selects the last rule that
-/// modified it, or names itself in the status bar.
+/// modified it, or itself, with its name in the status bar.
 fn clicked(app: &mut App, path: &NodePath) {
     let Some(tree) = &app.preview.tree else {
         return;
@@ -216,33 +216,13 @@ fn clicked(app: &mut App, path: &NodePath) {
         .or_else(|| node.modified_by.last().cloned());
     match target {
         Some(src) => {
-            // The row comes from the file's last good text, which the editor no longer shows
-            // the same way: its range would point into the wrong place.
-            if let Some(ws) = &app.ws
-                && ws
-                    .stale_files()
-                    .iter()
-                    .any(|f| nss_model::project::key_of(f) == nss_model::project::key_of(&src.file))
-            {
-                let shown = src.file.strip_prefix(ws.root()).unwrap_or(&src.file);
-                app.status_note = Some(format!(
-                    "{} has errors; the preview shows its last good version",
-                    shown.display()
-                ));
-                return;
-            }
-            app.status_note = None;
-            app.click_row(
-                Selection {
-                    file: src.file,
-                    range: src.range,
-                },
-                true,
-            );
+            app.click_shown(&src);
         }
         None => {
             let id = node.sys_id.clone().unwrap_or_else(|| node.title.clone());
-            app.here.windows_item = Some(id.clone());
+            if let Some(key) = node.key() {
+                app.select_windows(key);
+            }
             app.status_note = Some(format!("system item: {id}"));
         }
     }
@@ -912,6 +892,7 @@ fn paint_row(
             s,
             icons,
             color(pick(&t.symbol)),
+            None,
         );
     }
     if row.check != 0 {
@@ -1027,9 +1008,60 @@ pub(crate) fn paint_icon_at(app: &mut App, ui: &egui::Ui, rect: Rect, icon: &Ico
         selected: false,
     };
     let symbol = color(theme.symbol.normal);
-    paint_icon(ui.painter(), rect, icon, &style, &mut app.icons, symbol);
+    paint_icon(
+        ui.painter(),
+        rect,
+        icon,
+        &style,
+        &mut app.icons,
+        symbol,
+        None,
+    );
 }
 
+/// [`paint_icon_at`] for a row on `back` with text in `text`, colours of the window's look: what
+/// the icon has in the menu's own colours is drawn in the row's where it would hardly show.
+pub(crate) fn paint_icon_on(
+    app: &mut App,
+    ui: &egui::Ui,
+    rect: Rect,
+    icon: &IconSource,
+    back: Color32,
+    text: Color32,
+) {
+    let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
+    let Some(theme) = app.preview.theme.as_ref() else {
+        return;
+    };
+    let shown = |c: Rgba| {
+        let [r, g, b, a] = legible_mark(color(c), back, text).to_array();
+        Rgba { r, g, b, a }
+    };
+    let colors = theme.image_colors.map(shown);
+    let mut icon = icon.clone();
+    match &mut icon {
+        IconSource::Glyph { color: Some(c), .. } => *c = shown(*c),
+        IconSource::Svg(svg) => {
+            for (old, new) in theme.image_colors.iter().zip(&colors) {
+                if old != new {
+                    *svg = svg.replace(&old.to_hex(), &new.to_hex());
+                }
+            }
+        }
+        _ => {}
+    }
+    let style = RowStyle {
+        theme,
+        fonts: &fonts,
+        font_size: rect.height(),
+        active: false,
+        selected: false,
+    };
+    let icons = &mut app.icons;
+    paint_icon(ui.painter(), rect, &icon, &style, icons, text, Some(colors));
+}
+
+/// `colors`: for an SVG file's `@image.color1`..`3`, when not the theme's.
 fn paint_icon(
     painter: &Painter,
     ir: Rect,
@@ -1037,6 +1069,7 @@ fn paint_icon(
     s: &RowStyle,
     icons: &mut IconCache,
     symbol: Color32,
+    colors: Option<[Rgba; 3]>,
 ) {
     let glyph = match icon {
         IconSource::Glyph {
@@ -1080,7 +1113,11 @@ fn paint_icon(
     }
     let ppp = painter.ctx().pixels_per_point();
     let px = (ir.width() * ppp).round().clamp(1.0, 256.0) as u32;
-    if let Some(tex) = icons.get(painter.ctx(), icon, px) {
+    let texture = match colors {
+        None => icons.get(painter.ctx(), icon, px),
+        _ => icons.get_in(painter.ctx(), icon, px, colors),
+    };
+    if let Some(tex) = texture {
         painter.image(
             tex.id(),
             ir,

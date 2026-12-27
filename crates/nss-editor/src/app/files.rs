@@ -12,6 +12,7 @@ use crate::recovery::{self};
 use crate::ui;
 use crate::workspace::Workspace;
 
+use super::columns::ColumnsState;
 use super::{App, Pending, SaveError, Tab, TabState};
 
 /// The nearest folder above `file` that holds a `shell.nss`.
@@ -92,6 +93,8 @@ impl App {
         self.active = None;
         self.here = TabState::default();
         self.away.clear();
+        self.column_path.clear();
+        self.columns = ColumnsState::default();
         self.pending_cursor = None;
         self.pending_anchor = None;
         self.pending_focus = false;

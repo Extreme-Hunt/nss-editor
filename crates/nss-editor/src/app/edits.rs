@@ -143,6 +143,7 @@ impl App {
         if edits.is_empty() {
             return;
         }
+        self.columns.follow(file, edits);
         // The tabs that are not open remember an entry and half-typed text, too.
         for state in std::iter::once(&mut self.here).chain(self.away.values_mut()) {
             if let Some(note) = state.inspector.follow(file, edits) {

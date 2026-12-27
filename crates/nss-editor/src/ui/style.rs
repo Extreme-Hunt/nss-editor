@@ -34,7 +34,6 @@ pub(crate) struct Palette {
     pub danger: Color32,
     /// Warnings, and what only shows sometimes.
     pub sometimes: Color32,
-    #[allow(dead_code, reason = "the rows of the columns window use it")]
     pub windows_entry: Color32,
     #[allow(dead_code, reason = "the dialogs of the columns window use it")]
     pub behind_dialogs: Color32,
@@ -174,6 +173,33 @@ pub(crate) fn side_frame(style: &Style) -> Frame {
     Frame::side_top_panel(style).inner_margin(8.0)
 }
 
+fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// How much two colours differ, from 1 to 21.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `color` for a mark on `back`, or `instead` where it would hardly show.
+pub(crate) fn legible_mark(color: Color32, back: Color32, instead: Color32) -> Color32 {
+    if contrast(color, back) >= 3.0 {
+        color
+    } else {
+        instead
+    }
+}
+
 /// Sets the fonts and both looks; which one shows is egui's theme preference.
 pub(crate) fn apply(ctx: &Context) {
     let semibold = fonts::set_ui_fonts(ctx);
@@ -243,21 +269,25 @@ mod tests {
     use super::*;
     use crate::highlight::HighlightTheme;
 
-    fn luminance(c: Color32) -> f32 {
-        let f = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.040_45 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
+    /// Icons in the menu's colours are made for its own background.
+    #[test]
+    fn a_menus_colours_show_on_the_window() {
+        let (white, black) = (hex(0xffffff), hex(0x000000));
+        for look in [&LIGHT, &DARK] {
+            for (back, text) in [
+                (look.background, look.text),
+                (look.soft_accent, look.text),
+                (look.accent, look.on_accent),
+                (look.panel, look.text),
+            ] {
+                for color in [white, black, hex(0x0a53a0), hex(0x60cdff)] {
+                    let shown = legible_mark(color, back, text);
+                    assert!(contrast(shown, back) >= 3.0, "{color:?} on {back:?}");
+                    assert!(shown == color || shown == text);
+                }
             }
-        };
-        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-    }
-
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        assert_eq!(legible_mark(black, white, LIGHT.text), black);
     }
 
     const PALETTES: [(&str, &Palette); 2] = [("light", &LIGHT), ("dark", &DARK)];

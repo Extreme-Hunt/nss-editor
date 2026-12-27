@@ -411,7 +411,7 @@ fn widgets_that_draw_themselves_show_the_focus() {
     open_tab(&mut harness, Tab::Preview);
     check(&mut harness, "Menu preview", "m");
     open_tab(&mut harness, Tab::Menu);
-    check(&mut harness, "Outline", "Expand m");
+    check(&mut harness, "Columns", "m");
     harness.state_mut().show_key_form("images");
     harness.run();
     check(&mut harness, "Inspector", "@pic");
@@ -437,12 +437,17 @@ fn rows_and_tabs_tell_their_state_and_name() {
         .click();
     harness.run();
     assert_eq!(row(&harness, "m"), (Some(True), Some(true)));
-    // The arrow in the outline.
-    region(&mut harness, "Outline")
-        .get_by_label("Expand m")
-        .click();
+    // The row in the columns, where the menu is not open yet.
+    let row = |h: &mut H| {
+        let row = menu_row(h, "m").accesskit_node();
+        (row.is_selected(), row.data().is_expanded())
+    };
+    menu_row(&mut harness, "b").click();
     harness.run();
-    region(&mut harness, "Outline").get_by_label("Collapse m");
+    assert_eq!(row(&mut harness), (Some(false), Some(false)));
+    menu_row(&mut harness, "m").click();
+    harness.run();
+    assert_eq!(row(&mut harness), (Some(true), Some(true)));
     open_tab(&mut harness, Tab::Text);
     // Each tab's close button says which file, and is as high as the tab.
     let tabs = harness.get_by_label("Tabs");
@@ -564,7 +569,7 @@ fn messages_clear_when_something_succeeds() {
     };
     // A form or outline edit.
     fail(&mut harness);
-    region(&mut harness, "Outline").get_by_label("a").click();
+    region(&mut harness, "Columns").get_by_label("a").click();
     harness.run();
     harness.key_press(Key::Delete);
     harness.run();

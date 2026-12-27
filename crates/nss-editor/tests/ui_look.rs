@@ -93,7 +93,7 @@ fn the_look_leaves_the_menus_theme() {
 fn buttons_and_fields_are_36_high() {
     let (_td, mut h) = project(&[("shell.nss", b"item(title='a' cmd='b')\n")]);
     open_tab(&mut h, Tab::Menu);
-    h.get_by_label("Outline").get_by_label("a").click();
+    column_row(&h, "a").click();
     h.run();
     assert_eq!(h.get_by_label("title value").rect().height(), 36.0);
     for label in ["Menu", "Find", "Apply…", "More"] {
@@ -162,7 +162,7 @@ fn menus_show_the_keyboard_focus() {
     close_menus(&mut h);
     // A row's menu.
     open_tab(&mut h, Tab::Menu);
-    h.get_by_label("Outline").get_by_label("a").focus();
+    column_row(&h, "a").focus();
     h.run();
     h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
     h.run();
