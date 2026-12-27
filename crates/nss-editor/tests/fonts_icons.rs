@@ -457,9 +457,14 @@ fn reads_real_fonticon() {
 fn icons_outlive_a_build_until_their_file_changes_or_they_are_unused() {
     let td = tempfile::tempdir().unwrap();
     let file = td.path().join("i.svg");
+    // Each save a second later: saves in the same tick of the clock look alike.
+    let clock = std::cell::Cell::new(std::time::SystemTime::now());
     let save = |w: u32| {
         let svg = format!("<svg viewBox='0 0 16 16'><rect width='{w}' height='16'/></svg>");
         std::fs::write(&file, svg).unwrap();
+        let written = std::fs::File::options().write(true).open(&file).unwrap();
+        clock.set(clock.get() + std::time::Duration::from_secs(1));
+        written.set_modified(clock.get()).unwrap();
     };
     save(4);
     let ctx = egui::Context::default();
