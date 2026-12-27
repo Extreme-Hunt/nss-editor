@@ -1,5 +1,6 @@
-//! The theme and settings forms: the keys that are set anywhere, grouped, each as a row like an
-//! entry's fields (see `rows`), with its effective value, the line that sets it and the lines it overrides.
+//! The theme and settings keys: which there are, and the form of one: its effective value, the
+//! line that sets it and the lines it overrides. The Theme and Settings tabs show one key at a
+//! time (see `ui::keys_tab`), the form of a statement in the text those it sets.
 //!
 //! Where a key comes from is the preview build's answer (`key_values`), so it can lag the text
 //! by a refresh. An edit therefore re-finds the winning assignment in the live text of its file
@@ -10,38 +11,46 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry as MapEntry;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use eframe::egui::{self, Align, ComboBox, UiBuilder};
+use eframe::egui::{self, ComboBox, Label, RichText, UiBuilder, vec2};
 use nss_model::ast::{Assign, AstNode, Section};
 use nss_model::edit::{EditError, TextEdit, map_range};
-use nss_model::form::{ChoiceStyle, FieldState, Literal, Widget, key_edits, value_state};
+use nss_model::form::{
+    BoolStyle, ChoiceStyle, FieldState, Literal, Widget, key_edits, value_state,
+};
 use nss_model::keys::{KeyField, canonical_key, key_fields};
 use nss_model::locate::entry_starting_at;
+use nss_model::schema::{KeyLookup, section_key};
 use nss_model::section_edit::{KeySite, key_sites};
 use nss_model::{Entry, Root};
 use nss_preview::{KeySource, KeyValue};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::{TextRange, TextSize};
 
-use super::add::{self, AddPage, AddTo, Trial, no_value};
-use super::fields::{Mode, Shown, default_literal, expr_field, value_id};
+use super::add::{AddPage, AddTo, Trial, no_value};
+use super::fields::{Mode, Shown, default_literal, expr_field, first_way, value_id, value_label};
 use super::icon::IconFor;
-use super::rows::{self, Switch};
+use super::rows::{self, Part, Switch};
 use super::widgets::{self, Numbers};
 use super::{FieldKey, edit, keep_draft, settle_draft, trial as try_edits, unapplied};
 use crate::app::{App, Selection};
 use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
-use crate::ui::over::Over;
+use crate::ui::columns::named;
+use crate::ui::over::field_label;
+use crate::ui::property_search::Choice;
+use crate::ui::style::{palette, subheading};
 use crate::workspace::Workspace;
 
 /// How deep partial imports are followed back to the section they sit in.
 const MAX_PARTIAL_DEPTH: usize = 16;
 
-/// The section (`theme` or `settings`) a theme or settings entry of `file` belongs to: the keys
-/// of its enclosing sections, after those of the section a partial import of the file sits in.
-pub(crate) fn section_of(app: &mut App, file: &Path, entry: &Entry) -> Option<&'static str> {
+/// The section (`theme` or `settings`) a theme or settings entry of `file` belongs to, and its key
+/// path in it: the keys of its enclosing sections, after those of the section a partial import of
+/// the file sits in.
+fn path_of(app: &mut App, file: &Path, entry: &Entry) -> Option<(&'static str, Vec<String>)> {
     let node = match entry {
         Entry::Section(s) => s.syntax().clone(),
         Entry::Assign(a) => a.syntax().clone(),
@@ -50,9 +59,198 @@ pub(crate) fn section_of(app: &mut App, file: &Path, entry: &Entry) -> Option<&'
     let mut path = partial_prefix(app.ws.as_mut()?, file, 0)?;
     path.extend(local_path(&node)?);
     let first = path.first()?;
-    ["theme", "settings"]
+    let section = ["theme", "settings"]
         .into_iter()
-        .find(|s| first.eq_ignore_ascii_case(s))
+        .find(|s| first.eq_ignore_ascii_case(s))?;
+    path.remove(0);
+    Some((section, path))
+}
+
+pub(crate) fn section_of(app: &mut App, file: &Path, entry: &Entry) -> Option<&'static str> {
+    path_of(app, file, entry).map(|(section, _)| section)
+}
+
+/// The keys (canonical) that a theme or settings entry of `file` sets, in the order written, and
+/// their section.
+pub(crate) fn keys_of(
+    app: &mut App,
+    file: &Path,
+    entry: &Entry,
+) -> Option<(&'static str, Vec<String>)> {
+    let (section, path) = path_of(app, file, entry)?;
+    let mut keys = Vec::new();
+    match entry {
+        Entry::Section(s) => {
+            let inner = s.syntax().descendants().filter_map(Assign::cast);
+            for (_, path) in inner
+                .filter_map(|a| path_of(app, file, &Entry::Assign(a)))
+                .collect::<Vec<_>>()
+            {
+                let key = canonical_key(&path);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        _ => keys.push(canonical_key(&path)),
+    }
+    Some((section, keys))
+}
+
+/// The keys written that the reference doesn't have, as [`field`] made them. Fields are handed
+/// around for good, and there are only as many of these as are typed.
+static UNLISTED: Mutex<Vec<(&str, &KeyField)>> = Mutex::new(Vec::new());
+
+/// The field of the key `name` (canonical) of `section`. One that the reference doesn't have is
+/// in the group its first word is of, and is only an expression.
+pub(crate) fn field(section: &'static str, name: &str) -> &'static KeyField {
+    let all = key_fields(section);
+    if let Some(known) = all.iter().find(|f| f.key == name) {
+        return known;
+    }
+    let mut unlisted = UNLISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, made)) = unlisted
+        .iter()
+        .find(|(s, f)| *s == section && f.key == name)
+    {
+        return made;
+    }
+    let first = |key: &str| key.split('.').next().map(str::to_string);
+    let alike = all.iter().find(|f| first(f.key) == first(name));
+    let key: &'static str = Box::leak(name.to_string().into_boxed_str());
+    let made: &'static KeyField = Box::leak(Box::new(KeyField {
+        key,
+        write_as: key,
+        label: key,
+        group: alike.or(all.first()).map_or("", |f| f.group),
+        widget: Widget::ExprOnly,
+        default_word: false,
+    }));
+    unlisted.push((section, made));
+    made
+}
+
+/// A key of a list.
+pub(crate) struct KeyRow {
+    pub field: &'static KeyField,
+    pub choice: Choice,
+    /// Its value as written; `None` while it is not set.
+    pub text: Option<String>,
+}
+
+/// The keys of a section, group by group, as of a build of the preview.
+pub(crate) struct KeyList {
+    pub rows: Vec<KeyRow>,
+    /// Each with how many of its keys are set.
+    pub groups: Vec<(&'static str, usize)>,
+}
+
+/// Whether Shell doesn't know the key that `source` sets, which is what the problems say of it.
+fn is_unknown(app: &mut App, section: &str, source: &KeySource) -> bool {
+    let path = app
+        .built_root(&source.file)
+        .and_then(|root| entry_starting_at(&root, source.site_start))
+        .and_then(|entry| path_of(app, &source.file, &entry));
+    path.is_some_and(|(_, path)| matches!(section_key(section, &path), KeyLookup::Unknown { .. }))
+}
+
+/// What `source` sets its key to, as written.
+fn written(app: &mut App, source: &KeySource) -> Option<String> {
+    let root = app.built_root(&source.file)?;
+    match entry_starting_at(&root, source.site_start)? {
+        Entry::Assign(a) => Some(super::value_text(a.value())),
+        _ => None,
+    }
+}
+
+const UNKNOWN: &str = "Shell doesn't know this key";
+
+/// What `field` does.
+fn about(
+    app: &mut App,
+    section: &str,
+    field: &KeyField,
+    winner: Option<&KeySource>,
+) -> &'static str {
+    if key_fields(section).iter().any(|f| f.key == field.key) {
+        return field.about(section);
+    }
+    match winner.is_some_and(|w| is_unknown(app, section, w)) {
+        true => UNKNOWN,
+        false => "",
+    }
+}
+
+/// All keys of `section`: those of the reference in its order, and after those of each group the
+/// others that are written. `None` before the first build.
+pub(crate) fn list(app: &mut App, section: &'static str) -> Option<KeyList> {
+    let keys = app.preview.keys(section)?.values.clone();
+    let mut fields: Vec<_> = key_fields(section).iter().collect();
+    for name in keys.keys() {
+        let field = field(section, name);
+        if !fields.iter().any(|f| f.key == field.key) {
+            let last = fields.iter().rposition(|f| f.group == field.group);
+            fields.insert(last.map_or(fields.len(), |i| i + 1), field);
+        }
+    }
+    let mut list = KeyList {
+        rows: Vec::new(),
+        groups: Vec::new(),
+    };
+    for field in fields {
+        let winner = keys.get(field.key).and_then(|kv| kv.sources.last());
+        match list.groups.last_mut().filter(|(g, _)| *g == field.group) {
+            Some((_, set)) => *set += usize::from(winner.is_some()),
+            None => list
+                .groups
+                .push((field.group, usize::from(winner.is_some()))),
+        }
+        let about = about(app, section, field, winner);
+        list.rows.push(KeyRow {
+            field,
+            choice: Choice::key(field, about),
+            text: winner.map(|w| written(app, w).unwrap_or_default()),
+        });
+    }
+    Some(list)
+}
+
+/// The assignment that sets the key `name`, as of the last build.
+pub(crate) fn winner(app: &App, section: &str, name: &str) -> Option<Selection> {
+    let keys = app.preview.keys(section)?;
+    let source = keys.values.get(name)?.sources.last()?;
+    Some(Selection {
+        file: source.file.clone(),
+        range: source.range,
+    })
+}
+
+/// The page to add one of the keys of `section` that are not set to; `None` when all are.
+pub(crate) fn add_page(app: &mut App, section: &'static str) -> Option<AddPage> {
+    let target = target_file(app, section)?;
+    let keys = app.preview.keys(section)?.values.clone();
+    let mut files = FrameFiles::default();
+    let mut unset = Vec::new();
+    for field in key_fields(section) {
+        let kv = keys.get(field.key);
+        let row = Row::new(app, section, field, kv, &target, &mut files);
+        if kv.is_none() && row.site.is_none() {
+            unset.push((field, row));
+        }
+    }
+    if unset.is_empty() {
+        return None;
+    }
+    let to = AddTo::Section(section, unset);
+    Some(AddPage::new(to, section.to_string()))
+}
+
+/// The file that keys of `section` go to which are not set yet.
+fn target_file(app: &App, section: &str) -> Option<PathBuf> {
+    let chosen = app.key_targets.get(section);
+    chosen
+        .or_else(|| app.preview.keys(section).map(|k| &k.target))
+        .cloned()
 }
 
 /// The key path of a section or assignment from its file's top level: the enclosing sections'
@@ -327,94 +525,52 @@ impl Row {
     }
 }
 
-/// The form of `section`. `selected` is the selected assignment (file, start), if any: its row
-/// is highlighted, and its group opened and scrolled to once.
-pub(super) fn form(
+/// The form of a statement in the text: what each of the keys `names` that it sets has.
+pub(super) fn statement(app: &mut App, ui: &mut egui::Ui, section: &'static str, names: &[String]) {
+    ui.heading(section);
+    ui.separator();
+    super::scrolled(ui, |ui| {
+        if names.is_empty() {
+            ui.weak("Nothing is set.");
+        }
+        let mut files = FrameFiles::default();
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
+            let field = field(section, name);
+            ui.label(subheading(field.label));
+            key_form(app, ui, section, field, &mut files);
+        }
+    });
+}
+
+/// The form of the key `field` alone, below its heading.
+pub(crate) fn form(
     app: &mut App,
     ui: &mut egui::Ui,
     section: &'static str,
-    selected: Option<(PathBuf, TextSize)>,
+    field: &'static KeyField,
 ) {
-    ui.heading(section);
-    let Some(keys) = app.preview.keys(section).cloned() else {
-        ui.weak("Reading the project…");
-        return;
-    };
-    let target = app
-        .key_targets
-        .get(section)
-        .cloned()
-        .unwrap_or_else(|| keys.target.clone());
-    target_picker(app, ui, section, &target);
-    let highlight = selected.and_then(|(file, start)| {
-        keys.values
-            .values()
-            .find(|kv| {
-                kv.sources
-                    .iter()
-                    .any(|s| s.site_start == start && same_file(&s.file, &file))
-            })
-            .map(|kv| kv.canonical.clone())
-    });
-    // Once per selected key, and only once the build knows the assignment (one just added is
-    // revealed when the build catches up). Remembered by key, not by place: an edit above the
-    // assignment moves it, and must not scroll back to it.
-    let reveal = highlight.is_some() && app.here.inspector.key_revealed != highlight;
-    if reveal {
-        app.here.inspector.key_revealed.clone_from(&highlight);
-    }
-    let fields = key_fields(section);
-    let mut files = FrameFiles::default();
-    let (mut shown, mut unset) = (Vec::new(), Vec::new());
-    for field in fields {
-        let kv = keys.values.get(field.key);
-        let row = Row::new(app, section, field, kv, &target, &mut files);
-        if kv.is_some() || row.site.is_some() || app.here.inspector.in_use(&row.key(field)) {
-            shown.push((field, kv, row));
-        } else {
-            unset.push((field, row));
-        }
-    }
-    // In view however long the form is.
-    let offers = |name: &str| unset.iter().any(|(f, _)| f.key == name);
-    if let Some(opener) = add::button(app, ui, !unset.is_empty(), offers) {
-        let page = AddPage::new(AddTo::Section(section, unset), section.to_string());
-        app.open_over(Over::AddProperty(Box::new(page)), opener);
-    }
-    ui.separator();
-    egui::ScrollArea::vertical()
-        .id_salt("inspector_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            super::clear_scroll_bar(ui);
-            if shown.is_empty() {
-                ui.weak("Nothing is set.");
-            }
-            for rows in shown.chunk_by(|a, b| a.0.group == b.0.group) {
-                let group = rows[0].0.group;
-                let set = rows.iter().filter(|(_, kv, _)| kv.is_some()).count();
-                let lit = |field: &KeyField| highlight.as_deref() == Some(field.key);
-                let open_now = rows
-                    .iter()
-                    .any(|(f, _, row)| (reveal && lit(f)) || app.here.inspector.opens(&row.key(f)));
-                let label = format!("{group} group");
-                ui.scope_builder(UiBuilder::new().accessibility_label(label), |ui| {
-                    let id = egui::Id::unique(("inspector_key_group", section, group));
-                    rows::group(ui, id, group, set, true, open_now, |ui| {
-                        for (field, kv, row) in rows {
-                            let response = key_row(app, ui, section, field, *kv, row, lit(field));
-                            if lit(field) && reveal {
-                                response.scroll_to_me(Some(Align::Center));
-                            }
-                        }
-                    });
-                });
-            }
-        });
+    key_form(app, ui, section, field, &mut FrameFiles::default());
 }
 
-/// "New keys go to: [file ▾]": the reachable files not imported inside a section.
-fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static str, target: &Path) {
+/// The editor of `name` gets the focus once it is drawn.
+pub(crate) fn focus_editor(app: &mut App, section: &str, field: &KeyField) {
+    let file = winner(app, section, field.key).map(|s| s.file);
+    let key = FieldKey {
+        file: file.unwrap_or_default(),
+        start: None,
+        name: field.key,
+    };
+    app.here.inspector.focus_next = Some((key, Part::Editor));
+}
+
+/// "New keys go to" and the reachable files not imported inside a section.
+pub(crate) fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static str) {
+    let Some(target) = target_file(app, section) else {
+        return;
+    };
     let Some(ws) = app.ws.as_mut() else { return };
     let root = ws.root().to_path_buf();
     let files: Vec<PathBuf> = ws
@@ -427,23 +583,23 @@ fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static str, target
         .filter(|f| partial_prefix(ws, f, 0).is_some_and(|p| p.is_empty()))
         .collect();
     let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.label("New keys go to:");
-        ui.name_inputs("new keys target", |ui| {
-            ComboBox::from_id_salt(("inspector_key_target", section))
-                .selected_text(relative(&root, target))
-                .show_ui(ui, |ui| {
-                    for f in &files {
-                        if ui
-                            .selectable_label(same_file(f, target), relative(&root, f))
-                            .clicked()
-                        {
-                            picked = Some(f.clone());
-                        }
-                    }
-                });
-        });
-    });
+    let label = field_label(ui, "New keys go to");
+    ComboBox::from_id_salt(("key_target", section))
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(relative(&root, &target))
+        .show_ui(ui, |ui| {
+            for f in &files {
+                if ui
+                    .selectable_label(same_file(f, &target), relative(&root, f))
+                    .clicked()
+                {
+                    picked = Some(f.clone());
+                }
+            }
+        })
+        .response
+        .labelled_by(label);
     if let Some(f) = picked {
         app.key_targets.insert(section, f);
     }
@@ -458,64 +614,97 @@ pub(crate) fn relative(root: &Path, file: &Path) -> String {
         .join("/")
 }
 
-/// One key: its row, then where it is set.
-fn key_row(
+/// One key: its value and what that comes to, what it does and where it is set.
+fn key_form(
     app: &mut App,
     ui: &mut egui::Ui,
     section: &'static str,
     field: &'static KeyField,
-    kv: Option<&KeyValue>,
-    row: &Row,
-    highlighted: bool,
-) -> egui::Response {
-    let key = row.key(field);
-    let state = row.state(field);
-    if state.is_some() {
-        let written = row.site.as_ref().map(KeySite::value_text);
-        keep_draft(app, ui, &key, written);
-    }
-    let shown = kv.map(|kv| {
-        let current = kv
-            .sources
-            .last()
-            .is_some_and(|w| app.row_is_current(&w.file, true));
-        if current {
-            Shown::Value(kv.value.clone())
+    files: &mut FrameFiles,
+) {
+    let Some(target) = target_file(app, section) else {
+        ui.weak("Reading the project…");
+        return;
+    };
+    let keys = app.preview.keys(section);
+    let kv = keys.and_then(|k| k.values.get(field.key)).cloned();
+    let kv = kv.as_ref();
+    let row = Row::new(app, section, field, kv, &target, files);
+    let winner = kv.and_then(|kv| kv.sources.last());
+    let label = UiBuilder::new().accessibility_label(field.key);
+    ui.scope_builder(label.id_salt(field.key), |ui| {
+        // What is shown of a file with errors is its last good version.
+        let errors = app.errors_note(&row.file);
+        if let Some(why) = &errors {
+            if let Some(value) = winner.and_then(|w| written(app, w)) {
+                ui.add(Label::new(RichText::new(value).monospace()).wrap());
+            }
+            ui.label(RichText::new(why).color(palette(ui.visuals()).danger));
         } else {
-            Shown::Pending
+            key_value(app, ui, section, field, &row, kv);
+        }
+        let about = about(app, section, field, winner);
+        if !about.is_empty() {
+            let text = format!("{}.", about.trim_end_matches('.'));
+            ui.label(RichText::new(text).color(palette(ui.visuals()).muted));
+        }
+        if let Some(kv) = kv {
+            sources_line(app, ui, &kv.sources);
+        }
+        if errors.is_none() && row.site.is_some() {
+            ui.add_space(4.0);
+            let clear = named(ui.button("Clear"), format!("Clear {}", field.label));
+            if clear.clicked()
+                && let Some(state) = row.state(field)
+            {
+                let to = Switch {
+                    to: Mode::Unset,
+                    focus: Some(Part::Editor),
+                };
+                switch(app, ui, section, field, &row, to, &state);
+            }
         }
     });
-    let shown = unapplied(app, &key).or(shown);
-    let mut frame = egui::Frame::new().inner_margin(2.0);
-    if highlighted {
-        let v = ui.visuals();
-        // The fill alone is too faint to see. The line takes its room from the margin.
-        frame = frame
-            .fill(v.selection.bg_fill.gamma_multiply(0.35))
-            .stroke(v.widgets.inactive.bg_stroke)
-            .inner_margin(1.0);
-    }
-    let inner = ui.scope_builder(UiBuilder::new().accessibility_label(field.key), |ui| {
-        frame
-            .show(ui, |ui| {
-                match &state {
-                    Some(state) => key_value(app, ui, section, field, row, state, shown),
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.label(field.label);
-                            ui.weak("…")
-                                .on_hover_text("waiting for the preview to catch up with the text");
-                        });
-                    }
-                }
-                if let Some(kv) = kv {
-                    sources_line(app, ui, &kv.sources);
-                }
-            })
-            .response
+}
+
+/// The key's value: its editor, and below it what an expression comes to.
+fn key_value(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    section: &'static str,
+    field: &'static KeyField,
+    row: &Row,
+    kv: Option<&KeyValue>,
+) {
+    const WAITING: &str = "waiting for the preview to catch up with the text";
+    let Some(state) = row.state(field) else {
+        ui.weak("…").on_hover_text(WAITING);
+        return;
+    };
+    let key = row.key(field);
+    let written = row.site.as_ref().map(KeySite::value_text);
+    keep_draft(app, ui, &key, written);
+    let shown = kv.map(|kv| {
+        let winner = kv.sources.last();
+        match winner.is_some_and(|w| app.row_is_current(&w.file, true)) {
+            true => Shown::Value(kv.value.clone()),
+            false => Shown::Pending,
+        }
     });
-    ui.add_space(2.0);
-    inner.inner
+    let is_expr = app.here.inspector.mode_of(&key, &state) == Mode::Expr;
+    let (now, shown) = match shown {
+        Some(shown) if is_expr => (Some(shown), None),
+        shown => (None, shown),
+    };
+    let shown = unapplied(app, &key).or(shown);
+    editor_row(app, ui, section, field, row, &state, shown);
+    if let Some(now) = now {
+        text_line(ui, |ui| {
+            ui.weak("Now:");
+            ui.add_space(SPACE);
+            value_label(ui, Some(now));
+        });
+    }
 }
 
 /// Shows the key as `to` asks, and writes it when that is more than another view of it: a value
@@ -530,7 +719,9 @@ fn switch(
     state: &FieldState,
 ) {
     let key = row.key(field);
-    if !app.here.inspector.switch(ui, &key, field.widget, state, to) {
+    let writes = app.here.inspector.switch(ui, &key, field.widget, state, to);
+    // Without a value yet, only the editor changes.
+    if !writes || (*state == FieldState::Unset && to.to == Mode::Value) {
         return;
     }
     let new = match to.to {
@@ -544,8 +735,18 @@ fn switch(
     commit(app, ui, section, field, row, EditKind::Other, |_| new);
 }
 
-/// The key's row and editor.
-fn key_value(
+/// What the editor of a key that is not set starts with. A box to tick starts empty: ticking it is
+/// what sets it.
+fn start_literal(field: &KeyField) -> Option<Literal> {
+    match field.widget {
+        Widget::Bool => Some(Literal::Bool(false, BoolStyle::Word)),
+        widget => default_literal(widget, || ChoiceStyle::Ident),
+    }
+}
+
+/// The key's editor with the other ways to write it. One that is not set has its editor too, and
+/// a button for what that starts with.
+fn editor_row(
     app: &mut App,
     ui: &mut egui::Ui,
     section: &'static str,
@@ -555,27 +756,51 @@ fn key_value(
     shown: Option<Shown>,
 ) {
     let key = row.key(field);
-    let mode = app.here.inspector.mode_of(&key, state);
+    let mode = match app.here.inspector.mode_of(&key, state) {
+        Mode::Unset => first_way(field.widget).to,
+        mode => mode,
+    };
+    let start = (*state == FieldState::Unset && mode == Mode::Value)
+        .then(|| start_literal(field))
+        .flatten();
+    // What is typed needs no button.
+    let settable = start
+        .clone()
+        .filter(|_| !matches!(field.widget, Widget::Text | Widget::Image));
+    let drawn = start.map_or_else(|| state.clone(), FieldState::Literal);
     let line = rows::Row {
         key: &key,
         label: field.label,
-        stacked: false,
-        always: false,
-        unwritten: false,
+        caption: Some("Value"),
+        stacked: true,
+        always: true,
+        unwritten: true,
         alias: None,
         word: field.default_word.then_some((Mode::Default, "default")),
         widget: field.widget,
         numbers: Numbers::Live,
         mode,
-        state,
+        state: &drawn,
     };
     let mut word = None;
     let switched = line.show(app, ui, shown, |app, ui| {
         if mode == Mode::Default {
             word = line.word_menu(app, ui);
         }
-        key_editor(app, ui, section, field, row, mode, state);
+        key_editor(app, ui, section, field, row, mode, &drawn);
     });
+    if *state == FieldState::Unset {
+        ui.horizontal(|ui| {
+            if let Some(start) = settable {
+                let set = named(ui.button("Set"), format!("Set {}", field.label));
+                if set.on_hover_text("Write what is shown").clicked() {
+                    let new = FieldState::Literal(start);
+                    commit(app, ui, section, field, row, EditKind::Other, |_| Some(new));
+                }
+            }
+            ui.weak("Not set: Shell's default counts");
+        });
+    }
     if let Some(to) = switched.or(word) {
         switch(app, ui, section, field, row, to, state);
     }
@@ -732,35 +957,73 @@ pub(super) fn commit(
     settle_draft(app, ui, &key, result);
 }
 
-/// "imports/theme.nss:7", and when it overrides others, "overrides themes/…:5": each a link
-/// that selects its assignment.
+/// "Set in imports/theme.nss:7, instead of themes/…:5": each a link that selects its assignment.
+/// When the selected one is overridden, that is said first.
 fn sources_line(app: &mut App, ui: &mut egui::Ui, sources: &[KeySource]) {
     let Some((winner, overridden)) = sources.split_last() else {
         return;
     };
-    ui.horizontal_wrapped(|ui| {
-        // A link moves to the next line whole, never split across two.
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    let is_selected = |s: &&KeySource| {
+        app.here
+            .selection
+            .as_ref()
+            .is_some_and(|sel| sel.range == s.range && same_file(&sel.file, &s.file))
+    };
+    if let Some(selected) = overridden.iter().find(is_selected) {
+        let [selected, winner] = [selected, winner].map(|s| place(app, s).unwrap_or_default());
+        ui.label(format!("{selected} sets nothing: {winner} wins"));
+    }
+    text_line(ui, |ui| {
+        ui.weak("Set in");
+        ui.add_space(SPACE);
         source_link(app, ui, winner);
-        if !overridden.is_empty() {
-            ui.weak("overrides");
-            for s in overridden.iter().rev() {
-                source_link(app, ui, s);
+        for (i, s) in overridden.iter().rev().enumerate() {
+            if i == 0 {
+                ui.weak(",");
             }
+            ui.add_space(SPACE);
+            ui.weak(if i == 0 { "instead of" } else { "and" });
+            ui.add_space(SPACE);
+            source_link(app, ui, s);
         }
     });
 }
 
-fn source_link(app: &mut App, ui: &mut egui::Ui, source: &KeySource) {
-    let Some(ws) = app.ws.as_ref() else { return };
+/// The room between two words of a [`text_line`]. Not part of the words, so that no line starts
+/// with it.
+const SPACE: f32 = 4.0;
+
+/// Labels and links as one text: its lines are as high as that, not as a button. What doesn't fit
+/// goes to the next line whole.
+fn text_line(ui: &mut egui::Ui, parts: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            parts(ui);
+        });
+    });
+}
+
+/// `source` as it is said: its file and line.
+fn place(app: &App, source: &KeySource) -> Option<String> {
+    let ws = app.ws.as_ref()?;
     let line = ws
         .refreshed_text(&source.file)
         .and_then(|t| t.get(..usize::from(source.site_start)))
         .map(|before| before.matches('\n').count() + 1);
-    let mut text = relative(ws.root(), &source.file);
-    if let Some(line) = line {
-        text = format!("{text}:{line}");
-    }
+    let file = relative(ws.root(), &source.file);
+    Some(match line {
+        Some(line) => format!("{file}:{line}"),
+        None => file,
+    })
+}
+
+fn source_link(app: &mut App, ui: &mut egui::Ui, source: &KeySource) {
+    let Some(text) = place(app, source) else {
+        return;
+    };
     if ui.link(text).clicked() {
         app.open_text();
         app.click_row(

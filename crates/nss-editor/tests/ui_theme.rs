@@ -43,20 +43,15 @@ fn file_scenario(harness: &mut H) {
     harness.run();
 }
 
-/// Waits out the workspace refresh (and the preview rebuild after it).
-fn settle(harness: &mut H) {
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
-}
-
 /// Opens the form of `entry` ("Theme" or "Settings"), which its tab shows.
 fn open_form(harness: &mut H, entry: &str) {
     harness.get_by_role_and_label(Role::Tab, entry).click();
     harness.run();
 }
 
-/// Scrolls the control `label` of the key row `row` into view, then clicks it.
+/// Shows the key `row` and clicks its control `label`.
 fn click_in_row(harness: &mut H, row: &str, label: &str) {
+    show_key(harness, row);
     harness
         .get_by_label("Inspector")
         .get_by_label(row)
@@ -72,6 +67,7 @@ fn click_in_row(harness: &mut H, row: &str, label: &str) {
 }
 
 fn type_in_row(harness: &mut H, row: &str, field: &str, text: &str) {
+    show_key(harness, row);
     harness
         .get_by_label("Inspector")
         .get_by_label(row)
@@ -152,11 +148,11 @@ fn inspecting_theme_never_edits() {
             range: n.range,
         });
         harness.run();
-        // The section's form, not the read-only grid.
+        // Its key, not the read-only grid.
         assert!(
             harness
                 .get_by_label("Inspector")
-                .query_by_label("New keys go to:")
+                .query_by_role_and_label(Role::ComboBox, "New keys go to")
                 .is_some(),
             "{}",
             n.label
@@ -199,6 +195,7 @@ fn edits_the_winning_source() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
+    show_key(&mut harness, "background.opacity");
     let inspector = harness.get_by_label("Inspector");
     let row = inspector.get_by_label("background.opacity");
     assert_eq!(
@@ -214,13 +211,15 @@ fn edits_the_winning_source() {
         Some("sys.is11 ? default : 65")
     );
     assert!(row.query_by_label("imports/theme.nss:6").is_some());
-    assert!(row.query_by_label("overrides").is_some());
+    assert!(row.query_by_label("instead of").is_some());
     assert!(
         row.query_by_label("themes/catppuccin-macchiato-blue.nss:6")
             .is_some()
     );
 
     // `normal-disabled` and `normal.disabled` are one row, sourced from the theme file.
+    show_key(&mut harness, "item.text.normal.disabled");
+    let inspector = harness.get_by_label("Inspector");
     assert_eq!(
         inspector
             .query_all_by_label("item.text.normal.disabled")
@@ -286,6 +285,7 @@ fn color_edit_changes_one_token() {
     let mut harness = harness(td.path());
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
+    show_key(&mut harness, "background.color");
     let row = harness
         .get_by_label("Inspector")
         .get_by_label("background.color");
@@ -325,7 +325,7 @@ fn add_key_goes_to_target() {
     // The target file defaults to the last file writing `theme`.
     let target = harness
         .get_by_label("Inspector")
-        .get_by_label("new keys target")
+        .get_by_role_and_label(Role::ComboBox, "New keys go to")
         .value();
     assert_eq!(target.as_deref(), Some("imports/theme.nss"));
     // `shadow.offset` is set nowhere.
@@ -351,6 +351,7 @@ fn slider_drag_is_one_undo() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
+    show_key(&mut harness, "font.size");
     let path = theme_file(&td);
     let before = text_of(&harness, &path);
     harness
@@ -425,6 +426,7 @@ fn settings_showdelay_drives_preview() {
     let (_td, mut harness) = fixture();
     file_scenario(&mut harness);
     open_form(&mut harness, "Settings");
+    show_key(&mut harness, "showdelay");
     harness
         .get_by_label("Inspector")
         .get_by_label("showdelay")
@@ -468,9 +470,9 @@ fn looking_never_rounds_numbers() {
     assert_untouched(&harness);
 }
 
-/// Focuses the field `field` of row `row` and types `text`, stepping single frames only (no
-/// refresh comes in between).
+/// Shows the key `row`, focuses its field `field` and types `text`, before a refresh comes.
 fn type_quickly(harness: &mut H, row: &str, field: &str, text: &str) {
+    show_key(harness, row);
     harness
         .get_by_label("Inspector")
         .get_by_label(row)
@@ -490,6 +492,7 @@ fn two_quick_edits_in_one_file_both_land() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
+    hold_refresh(&mut harness);
     let path = theme_file(&td);
     let before = text_of(&harness, &path);
     type_quickly(
@@ -533,26 +536,27 @@ fn select_at(harness: &mut H, file: &Path, needle: &str) {
 }
 
 #[test]
-fn editing_above_the_selected_key_keeps_the_form() {
-    // `font.size` sits above the selected `font.name`: typing into it moves `font.name`.
+fn editing_above_a_key_keeps_how_it_is_shown() {
+    // `font.size` sits above `font.name`: typing into it moves `font.name`.
     let text = "theme{\n\tfont.size = 12\n\tfont.name = \"Arial\"\n}\n";
     let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
     let path = td.path().join("shell.nss");
     file_scenario(&mut harness);
-    select_at(&mut harness, &path, "font.name");
+    open_form(&mut harness, "Theme");
+    click_in_row(&mut harness, "font.name", "Name as expression");
     click_in_row(&mut harness, "font.size", "Size as expression");
+    // Still ƒx: the switch was not forgotten when `font.name` moved.
+    let fx = |h: &H, name: &str| {
+        let button = h.get_by_label("Inspector").get_by_label(name);
+        button.accesskit_node().toggled()
+    };
     for ch in ["3", "4", "5"] {
         type_in_row(&mut harness, "font.size", "font.size value", ch);
         settle(&mut harness);
-        // Still ƒx: the switch was not forgotten when `font.name` moved.
-        let fx = harness
-            .get_by_label("Inspector")
-            .get_by_label("font.size")
-            .get_by_label("Size as expression")
-            .accesskit_node()
-            .toggled();
-        assert_eq!(fx, Some(Toggled::True), "{}", text_of(&harness, &path));
+        assert_eq!(fx(&harness, "Size as expression"), Some(Toggled::True));
     }
+    show_key(&mut harness, "font.name");
+    assert_eq!(fx(&harness, "Name as expression"), Some(Toggled::True));
     assert_eq!(
         text_of(&harness, &path),
         text.replacen("font.size = 12", "font.size = 12345", 1)
@@ -568,7 +572,7 @@ fn chosen_target_gets_new_keys() {
     let shell = td.path().join("shell.nss");
     harness
         .get_by_label("Inspector")
-        .get_by_label("new keys target")
+        .get_by_role_and_label(Role::ComboBox, "New keys go to")
         .click();
     harness.run();
     // The combo's entry, not the file tree's row of the same name.
@@ -583,7 +587,7 @@ fn chosen_target_gets_new_keys() {
     harness.run();
     let target = harness
         .get_by_label("Inspector")
-        .get_by_label("new keys target")
+        .get_by_role_and_label(Role::ComboBox, "New keys go to")
         .value();
     assert_eq!(target.as_deref(), Some("shell.nss"));
     add_property(&mut harness, "Offset, Shadow", "");
@@ -602,6 +606,7 @@ fn gradient_project(text: &str) -> (tempfile::TempDir, H) {
     let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
+    show_key(&mut harness, "background.gradient.stop");
     (td, harness)
 }
 
@@ -862,29 +867,483 @@ fn the_selected_gradient_stop_stands_out() {
     }
 }
 
-#[test]
-fn the_selected_key_has_a_line() {
-    let (td, mut harness) = project(&[(
-        "shell.nss",
-        b"theme{\n\tfont.size = 12\n\tfont.name = \"Arial\"\n}\n",
-    )]);
-    file_scenario(&mut harness);
-    select_at(&mut harness, &td.path().join("shell.nss"), "font.size");
-    let line = harness
-        .ctx
-        .global_style()
-        .visuals
-        .widgets
-        .inactive
-        .bg_stroke;
-    let marked = |key: &str| {
-        let row = harness.get_by_label("Inspector").get_by_label(key);
-        let value = row.get_by_label(&format!("{key} value")).rect().expand(1.0);
-        harness.output().shapes.iter().any(|s| {
-            matches!(&s.shape, egui::Shape::Rect(r)
-                if r.stroke == line && r.rect.contains_rect(value))
+/// The rows of the list `name`, each with what is said of it.
+fn rows(h: &H, name: &str) -> Vec<(String, String)> {
+    let list = h.get_by_role_and_label(Role::ListBox, name);
+    list.query_all_by_role(Role::ListBoxOption)
+        .map(|n| {
+            let n = n.accesskit_node();
+            let about = n.data().description().unwrap_or_default().to_string();
+            (n.label().unwrap_or_default(), about)
         })
+        .collect()
+}
+
+fn chosen_row(h: &H, name: &str) -> Option<String> {
+    let list = h.get_by_role_and_label(Role::ListBox, name);
+    list.query_all_by_role(Role::ListBoxOption)
+        .find(|n| n.accesskit_node().is_selected() == Some(true))
+        .and_then(|n| n.accesskit_node().label())
+}
+
+/// All the text of the value's column, in its order.
+fn said(h: &H) -> String {
+    let parts = h.get_by_label("Inspector");
+    let text = parts.children_recursive().filter_map(|n| {
+        let n = n.accesskit_node();
+        n.value()
+            .filter(|_| n.role() == Role::Label)
+            .or_else(|| n.label())
+    });
+    text.collect::<Vec<_>>().join(" ")
+}
+
+fn focused(h: &H) -> String {
+    let node = h.root().children_recursive().find(|n| n.is_focused());
+    node.and_then(|n| n.accesskit_node().label())
+        .unwrap_or_default()
+}
+
+const LOOK: &str = "theme\n{\n\tbackground.opacity = 80\n\tfont.size = 12\n}\n";
+
+/// The menu's item, the theme's own file, and another that it overrides.
+fn look() -> (tempfile::TempDir, H) {
+    let (td, mut h) = project(&[
+        (
+            "shell.nss",
+            b"import 'other.nss'\nimport 'look.nss'\nitem(title='one' cmd='a')\n",
+        ),
+        ("other.nss", b"theme.background.opacity = 40\n"),
+        ("look.nss", LOOK.as_bytes()),
+    ]);
+    file_scenario(&mut h);
+    open_form(&mut h, "Theme");
+    (td, h)
+}
+
+#[test]
+fn groups_properties_and_value() {
+    let (td, mut h) = look();
+    // In the order of the reference, with how many keys are set in each.
+    let groups = rows(&h, "Groups");
+    let names: Vec<_> = groups.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names[..4], ["General", "Background", "Item", "Border"]);
+    let about = |name: &str| &groups.iter().find(|(n, _)| n == name).unwrap().1;
+    assert_eq!(about("Background"), "1 set");
+    assert_eq!(about("Item"), "Nothing set");
+
+    list_row(&h, "Background").click();
+    h.run();
+    assert_eq!(chosen_row(&h, "Groups").as_deref(), Some("Background"));
+    // Also those that are not set, where the reference has them.
+    let rows = rows(&h, "Properties");
+    let of = |name: &str| rows.iter().position(|(n, _)| n == name).unwrap();
+    assert_eq!(rows[of("Color")].1, "default");
+    assert_eq!(rows[of("Opacity")].1, "80");
+    assert!(of("Color") < of("Opacity"));
+    // Nothing is chosen yet, and the value's column says what to do.
+    assert!(said(&h).contains("Choose a property"), "{}", said(&h));
+
+    list_row(&h, "Opacity").click();
+    h.run();
+    assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Opacity"));
+    h.get_by_label("Inspector")
+        .get_by_label("background.opacity value");
+    assert!(said(&h).contains("0 is invisible, 100"), "{}", said(&h));
+    let sel = h.state().selection().cloned().unwrap();
+    assert_eq!(sel.file, td.path().join("look.nss"));
+    assert_untouched(&h);
+}
+
+#[test]
+fn a_value_says_where_it_is_set_and_what_it_overrides() {
+    let (td, mut h) = fixture();
+    file_scenario(&mut h);
+    open_form(&mut h, "Theme");
+    show_key(&mut h, "background.opacity");
+    let text = said(&h);
+    assert!(
+        text.contains(
+            "Set in imports/theme.nss:6 , instead of themes/catppuccin-macchiato-blue.nss:6"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("Now: "), "{text}");
+    // An assignment that is overridden, gone to from somewhere else.
+    select_at(&mut h, &macchiato(&td), "opacity");
+    let text = said(&h);
+    assert!(
+        text.contains(
+            "themes/catppuccin-macchiato-blue.nss:6 sets nothing: imports/theme.nss:6 wins"
+        ),
+        "{text}"
+    );
+    assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Opacity"));
+}
+
+#[test]
+fn clear_and_new_keys_go_to() {
+    let (td, mut h) = look();
+    let (look, other) = (td.path().join("look.nss"), td.path().join("other.nss"));
+    show_key(&mut h, "background.opacity");
+    h.get_by_label("Clear Opacity").click();
+    h.run();
+    settle(&mut h);
+    let cleared = LOOK.replace("\tbackground.opacity = 80\n", "");
+    assert_eq!(text_of(&h, &look), cleared);
+    // The key is still shown, with what counts now.
+    assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Opacity"));
+    assert!(said(&h).contains("Set in other.nss:1"), "{}", said(&h));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run();
+    settle(&mut h);
+    assert_eq!(text_of(&h, &look), LOOK);
+    assert!(said(&h).contains("Set in look.nss:3"), "{}", said(&h));
+
+    // The Delete key does the same from the list, and nothing else is selected then.
+    list_row(&h, "Opacity").focus();
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    settle(&mut h);
+    assert_eq!(text_of(&h, &look), cleared);
+    assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Opacity"));
+
+    // Where a key goes that is not set anywhere.
+    let combo = |h: &H| {
+        h.get_by_role_and_label(Role::ComboBox, "New keys go to")
+            .value()
     };
-    assert!(marked("font.size"));
-    assert!(!marked("font.name"));
+    assert_eq!(combo(&h).as_deref(), Some("look.nss"));
+    h.get_by_role_and_label(Role::ComboBox, "New keys go to")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "other.nss").click();
+    h.run();
+    assert_eq!(combo(&h).as_deref(), Some("other.nss"));
+    let before = text_of(&h, &look);
+    type_in_row(&mut h, "font.name", "font.name value", "Arial");
+    assert!(
+        text_of(&h, &other).contains("Arial"),
+        "{}",
+        text_of(&h, &other)
+    );
+    assert_eq!(text_of(&h, &look), before);
+}
+
+#[test]
+fn the_menu_beside_the_theme_follows_the_value() {
+    let (_td, mut h) = look();
+    h.get_by_label("Menu preview").get_by_label("one");
+    show_key(&mut h, "font.size");
+    let height = |h: &H| {
+        let menu = h.get_by_label("Menu preview");
+        menu.get_by_label("one").rect().height()
+    };
+    let before = height(&h);
+    h.get_by_label("font.size value").set_value_accesskit(40.0);
+    h.run();
+    settle(&mut h);
+    assert!(height(&h) > before + 10.0, "{before} {}", height(&h));
+    // What is behind it can be chosen here.
+    h.get_by_role_and_label(Role::ComboBox, "Behind the menu");
+    // Settings have no menu.
+    open_form(&mut h, "Settings");
+    assert!(h.query_by_label("Menu preview").is_none());
+    assert!(h.query_by_label("Behind the menu").is_none());
+}
+
+#[test]
+fn a_click_in_the_themes_menu_selects_nothing() {
+    let (_td, mut h) = project(&[(
+        "shell.nss",
+        b"settings.showdelay = 0\nmenu(title='more') { item(title='inner') }\n",
+    )]);
+    file_scenario(&mut h);
+    open_form(&mut h, "Theme");
+    show_key(&mut h, "font.size");
+    let at = |h: &H, name: &str| {
+        let menu = h.get_by_label("Menu preview");
+        menu.query_by_label(name).map(|n| n.rect().center())
+    };
+    let more = at(&h, "more").unwrap();
+    for button in [egui::PointerButton::Primary, egui::PointerButton::Secondary] {
+        h.hover_at(more);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: more,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run();
+        assert!(h.state().selection().is_none(), "{button:?}");
+        assert!(!egui::Popup::is_any_open(&h.ctx), "{button:?}");
+    }
+    assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Size"));
+    assert_eq!(h.state().tab(), nss_editor::app::Tab::Theme);
+    // Pointing at it does what it does in the preview.
+    assert!(at(&h, "inner").is_some());
+}
+
+#[test]
+fn search_finds_a_key_in_any_group() {
+    let (_td, mut h) = look();
+    list_row(&h, "Background").click();
+    h.run();
+    let find = |h: &mut H, text: &str| {
+        h.get_by_label("Search properties").focus();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.get_by_label("Search properties").type_text(text);
+        h.run();
+    };
+    let names = |h: &H| -> Vec<String> {
+        let found = rows(h, "Properties").into_iter();
+        found.map(|(name, _)| name).collect()
+    };
+    // By its name, by how it is written, and by what it does; with the group.
+    find(&mut h, "size");
+    assert!(names(&h).contains(&"Size, Font".to_string()));
+    assert!(names(&h).contains(&"Size, Shadow".to_string()));
+    find(&mut h, "font.size");
+    assert_eq!(names(&h), ["Size, Font"]);
+    find(&mut h, "symbol.chevron.select");
+    assert_eq!(names(&h)[0], "Chevron, selected, Symbols");
+    find(&mut h, "invisible solid");
+    assert!(names(&h).contains(&"Opacity, Background".to_string()));
+    find(&mut h, "nothing has this");
+    assert!(h.query_by_label("Nothing found.").is_some());
+
+    // Down goes to what was found, and choosing keeps the search.
+    find(&mut h, "font.size");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(focused(&h), "Size, Font");
+    assert!(h.query_by_label("font.size value").is_some());
+    // Esc goes back and empties the search first.
+    h.get_by_label("Search properties").focus();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(chosen_row(&h, "Groups").as_deref(), Some("Font"));
+    assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Size"));
+}
+
+#[test]
+fn a_key_that_is_not_set_is_set_where_it_is() {
+    let (td, mut h) = look();
+    let look = td.path().join("look.nss");
+    show_key(&mut h, "border.enabled");
+    assert!(said(&h).contains("Not set"), "{}", said(&h));
+    assert!(h.query_by_label("Clear Border").is_none());
+    // Looking writes nothing, nor does looking at it as an expression.
+    for _ in 0..2 {
+        h.get_by_label("Border as expression").click();
+        h.run();
+    }
+    assert_untouched(&h);
+    h.get_by_label("border.enabled value").click();
+    h.run();
+    let on = LOOK.replace("}\n", "\tborder.enabled = true\n}\n");
+    assert_eq!(text_of(&h, &look), on);
+    settle(&mut h);
+    assert!(h.query_by_label("Clear Border").is_some());
+    // What a widget starts with can be written as it is.
+    show_key(&mut h, "border.size");
+    h.get_by_label("Set Size").click();
+    h.run();
+    assert!(text_of(&h, &look).contains("\tborder.size = 0\n"));
+}
+
+#[test]
+fn keys_that_shell_does_not_know_are_in_their_group() {
+    let text = "theme\n{\n\tbackground.colr = #112233\n\twhat = 1\n}\n";
+    let (td, mut h) = project(&[("shell.nss", text.as_bytes())]);
+    open_form(&mut h, "Theme");
+    assert_eq!(chosen_row(&h, "Groups").as_deref(), Some("General"));
+    assert!(rows(&h, "Properties").contains(&("what".into(), "1".into())));
+    list_row(&h, "Background").click();
+    h.run();
+    reach_row(&mut h, "background.colr");
+    list_row(&h, "background.colr").click();
+    h.run();
+    let said = said(&h);
+    assert!(said.contains("Shell doesn't know this key"), "{said}");
+    h.get_by_label("background.colr value").focus();
+    h.run();
+    h.get_by_label("background.colr value").type_text("4");
+    h.run();
+    let path = td.path().join("shell.nss");
+    assert_eq!(text_of(&h, &path), text.replace("#112233", "#1122334"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run();
+    settle(&mut h);
+    h.get_by_label("Clear background.colr").click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(text_of(&h, &path), "theme\n{\n\twhat = 1\n}\n");
+}
+
+#[test]
+fn a_file_with_errors_keeps_its_keys_and_takes_no_edit() {
+    let (td, mut h) = look();
+    let look = td.path().join("look.nss");
+    let broken = format!("{LOOK}theme {{\n");
+    change_on_disk(&mut h, &look, &broken);
+    settle(&mut h);
+    show_key(&mut h, "font.size");
+    let text = said(&h);
+    assert!(text.contains("look.nss has errors"), "{text}");
+    assert!(text.contains("12"), "{text}");
+    assert!(h.query_by_label("font.size value").is_none());
+    assert!(h.query_by_label("Clear Size").is_none());
+    list_row(&h, "Size").focus();
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(
+        status_text(&h).contains("has errors"),
+        "{}",
+        status_text(&h)
+    );
+    assert_eq!(text_of(&h, &look), broken);
+    // Once it can be, it is selected.
+    change_on_disk(&mut h, &look, LOOK);
+    settle(&mut h);
+    assert!(h.query_by_label("font.size value").is_some());
+    assert!(h.state().selection().is_some());
+}
+
+#[test]
+fn a_link_opens_the_group_and_the_key() {
+    let (td, mut h) = look();
+    // From another tab, to a key far down in its group.
+    let text = "theme.symbol.bullet.select.disabled = #010203\n";
+    let other = td.path().join("other.nss");
+    change_on_disk(&mut h, &other, text);
+    settle(&mut h);
+    for size in [egui::vec2(1200.0, 400.0), egui::vec2(640.0, 400.0)] {
+        h.set_size(size);
+        open_tab(&mut h, nss_editor::app::Tab::Rules);
+        select_at(&mut h, &other, "theme.symbol");
+        assert_eq!(h.state().tab(), nss_editor::app::Tab::Theme);
+        h.get_by_label("Inspector")
+            .get_by_label("bullet.select.disabled value");
+        if size.x < 900.0 {
+            h.get_by_label("Back to Symbols").click();
+            h.run();
+        } else {
+            assert_eq!(chosen_row(&h, "Groups").as_deref(), Some("Symbols"));
+        }
+        let row = list_row(&h, "Bullet, selected, disabled").rect();
+        assert!(row.top() > 80.0 && row.bottom() <= status_top(&h), "{row}");
+    }
+}
+
+#[test]
+fn the_keyboard_goes_through_the_columns_and_back() {
+    let (_td, mut h) = look();
+    list_row(&h, "General").focus();
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(chosen_row(&h, "Groups").as_deref(), Some("Background"));
+    h.key_press(Key::Enter);
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    let chosen = chosen_row(&h, "Properties").unwrap();
+    assert_eq!(focused(&h), chosen);
+    while focused(&h) != "Opacity" {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(
+        focused(&h).starts_with("background.opacity value"),
+        "{}",
+        focused(&h)
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(focused(&h), "Opacity");
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(focused(&h), "Background");
+}
+
+#[test]
+fn a_narrow_window_has_one_column_at_a_time() {
+    let (_td, mut h) = look();
+    h.set_size(egui::vec2(640.0, 400.0));
+    h.run();
+    let there = |h: &H| {
+        let list = |name| h.query_by_role_and_label(Role::ListBox, name).is_some();
+        [
+            list("Groups"),
+            list("Properties"),
+            h.query_by_label("Inspector").is_some(),
+            h.query_by_label("Menu preview").is_some(),
+        ]
+    };
+    assert_eq!(there(&h), [true, false, false, false]);
+    list_row(&h, "Background").click();
+    h.run();
+    assert_eq!(there(&h), [false, true, false, false]);
+    list_row(&h, "Opacity").click();
+    h.run();
+    assert_eq!(there(&h), [false, false, true, false]);
+    h.get_by_label("See the menu").click();
+    h.run();
+    assert_eq!(there(&h), [false, false, false, true]);
+    h.get_by_label("Back to Opacity").click();
+    h.run();
+    assert_eq!(there(&h), [false, false, true, false]);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(there(&h), [false, true, false, false]);
+    assert_eq!(focused(&h), "Opacity");
+    h.get_by_label("Back to Theme").click();
+    h.run();
+    assert_eq!(there(&h), [true, false, false, false]);
+    assert_eq!(focused(&h), "Background");
+    // What a search finds takes the place of the groups.
+    h.get_by_label("Search properties").focus();
+    h.run();
+    h.get_by_label("Search properties").type_text("opacity");
+    h.run();
+    assert_eq!(there(&h), [false, true, false, false]);
+    list_row(&h, "Opacity, Background").click();
+    h.run();
+    h.get_by_label("Back to what was found").click();
+    h.run();
+    assert_eq!(focused(&h), "Opacity, Background");
+}
+
+/// In the text, the statement at the caret has the same rows.
+#[test]
+fn a_statement_in_the_text_shows_its_keys() {
+    let (td, mut h) = look();
+    let look = td.path().join("look.nss");
+    open_tab(&mut h, nss_editor::app::Tab::Text);
+    select_at(&mut h, &look, "font.size");
+    let form = h.get_by_label("Inspector");
+    form.get_by_label("Clear Size");
+    assert!(form.query_by_label("Clear Opacity").is_none());
+    // The section itself has all it sets.
+    select_at(&mut h, &look, "theme");
+    let form = h.get_by_label("Inspector");
+    form.get_by_label("Clear Size");
+    form.get_by_label("Clear Opacity").click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(
+        text_of(&h, &look),
+        LOOK.replace("\tbackground.opacity = 80\n", "")
+    );
 }

@@ -342,7 +342,7 @@ impl IconPage {
         let mut end = None;
         let step = self.step as usize;
         let widths = [first, width - first - last];
-        over::columns(ui, widths, step, |ui, column| match column {
+        over::columns(ui, &widths, step, |ui, column| match column {
             0 => self.kinds_column(ui),
             1 => {
                 if self.images_column(app, ui, &mut budget) {

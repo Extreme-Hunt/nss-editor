@@ -86,6 +86,62 @@ pub fn open_section(h: &mut H, section: &str) {
     );
 }
 
+/// Shows the key `key` ("font.size") in the open Theme or Settings tab: its group, then its row.
+pub fn show_key(h: &mut H, key: &str) {
+    let section = match h.state().tab() {
+        Tab::Theme => "theme",
+        _ => "settings",
+    };
+    let fields = nss_model::keys::key_fields(section);
+    let field = fields.iter().find(|f| f.key == key).expect(key);
+    for (list, row) in [("Groups", field.group), ("Properties", field.label)] {
+        let row = |h: &H, act: &dyn Fn(&Node)| {
+            let list = h.get_by_role_and_label(Role::ListBox, list);
+            act(&list.get_by_role_and_label(Role::ListBoxOption, row));
+        };
+        if list == "Properties" {
+            reach_row(h, field.label);
+        }
+        row(h, &|n| n.scroll_to_me());
+        h.run();
+        row(h, &|n| n.click());
+        h.run();
+    }
+}
+
+/// Scrolls the list of properties until its row `name` is drawn: only those in sight are.
+pub fn reach_row(h: &mut H, name: &str) {
+    let there = |h: &H| {
+        let list = h.get_by_role_and_label(Role::ListBox, "Properties");
+        list.query_by_role_and_label(Role::ListBoxOption, name)
+            .is_some()
+    };
+    let at = |h: &H| {
+        let list = h.get_by_role_and_label(Role::ListBox, "Properties");
+        let mut rows = list.query_all_by_role(Role::ListBoxOption);
+        rows.next().expect("a property").rect()
+    };
+    // From the top, down.
+    for delta in std::iter::once(5000.0).chain(std::iter::repeat_n(-150.0, 40)) {
+        if there(h) {
+            return;
+        }
+        let rect = at(h);
+        h.hover_at(egui::pos2(rect.center().x, 200.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for _ in 0..12 {
+            h.step();
+        }
+    }
+    panic!("no property {name}");
+}
+
 /// Shows the list of the `kind` (Rules, Variables, Images) in the Rules tab.
 pub fn open_kind(h: &mut H, kind: &str) {
     open_tab(h, Tab::Rules);

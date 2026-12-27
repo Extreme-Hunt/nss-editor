@@ -792,7 +792,7 @@ fn open_rules(look: Look) -> (tempfile::TempDir, H) {
 }
 
 /// The three lists with a selection, rules that find many or change nothing here, one of a
-/// submenu, a new one, a drag, an empty list, and the lists of Theme and Settings.
+/// submenu, a new one, a drag, and an empty list.
 #[test]
 #[ignore = "writes pictures to look at"]
 fn rules() {
@@ -870,21 +870,109 @@ fn rules() {
         let (_td, mut h) = open(look);
         open_kind(&mut h, "Images");
         shot(&mut h, &format!("rules-empty-{name}"));
-        for (tab, row) in [
-            (Tab::Theme, "theme.view"),
-            (Tab::Settings, "settings.priority"),
+    }
+}
+
+const LOOK_BASE: &str = "theme\n{\n\tname = \"modern\"\n\tview = view.compact\n\n\tbackground\n\t{\n\t\tcolor = #24273a\n\t\topacity = 65\n\t}\n\n\titem.back.select = #363a4f\n\titem.text.normal = #cad3f5\n\titem.text.select = #cad3f5\n}\n";
+const LOOK: &str = "theme\n{\n\tbackground\n\t{\n\t\tcolor = #1e2030\n\t\topacity = sys.is11 ? default : 65\n\t\tcolr = #112233\n\t\tgradient.enabled = false\n\t\tgradient.stop = [[0, #24273a], [0.6, #494d64], [1, #8aadf4]]\n\t}\n\n\tfont\n\t{\n\t\tsize = 14\n\t\tname = \"Segoe UI\"\n\t}\n\n\tshadow.size = 8\n}\n";
+
+/// Theme with a number, a colour, a gradient, an expression that overrides another file, a key
+/// that is not set, one Shell doesn't know, a search and a file with errors; then Settings.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn theme_and_settings() {
+    let sizes = [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)];
+    for (look, name) in LOOKS {
+        let (td, mut h) = open(look);
+        let root = td.path().join("My menu");
+        let shell = "import 'imports/base.nss'\nimport 'imports/theme.nss'\nimport 'imports/tools.nss'\n\n\
+settings\n{\n\tpriority = 1\n\tshowdelay = 200\n\texclude.where = !process.is_explorer\n\tmodify.remove.duplicate = 1\n}\n\n\
+menu(title='New' image=\\uE17C)\n{\n\titem(title='Text file' cmd='notepad.exe')\n}\n\
+item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
+        for (file, text) in [
+            ("shell.nss", shell),
+            ("imports/base.nss", LOOK_BASE),
+            ("imports/theme.nss", LOOK),
         ] {
-            open_tab(&mut h, tab);
-            list_row(&h, row).click();
-            h.run();
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        h.state_mut().open_project(&root).unwrap();
+        h.state_mut().set_scenario("File");
+        settle(&mut h);
+        let all = |h: &mut H, what: &str| {
             for size in sizes {
                 h.set_size(size);
                 h.run();
-                let tab = tab.name().to_lowercase();
-                shot(&mut h, &format!("rules-{tab}-{}-{name}", size.x));
+                shot(h, &format!("{what}-{}-{name}", size.x));
             }
             h.set_size(sizes[0]);
             h.run();
+        };
+        open_tab(&mut h, Tab::Theme);
+        all(&mut h, "theme-start");
+        for (key, what) in [
+            ("font.size", "number"),
+            ("background.color", "colour"),
+            ("background.gradient.stop", "gradient"),
+            ("background.opacity", "expression"),
+            ("border.color", "unset"),
+            ("border.enabled", "unset-switch"),
+            ("font.name", "text"),
+        ] {
+            show_key(&mut h, key);
+            all(&mut h, &format!("theme-{what}"));
         }
+        list_row(&h, "Background").click();
+        h.run();
+        reach_row(&mut h, "background.colr");
+        list_row(&h, "background.colr").click();
+        h.run();
+        all(&mut h, "theme-unknown");
+        select_at(
+            &mut h,
+            &root.join("imports/base.nss"),
+            LOOK_BASE.find("opacity").unwrap(),
+        );
+        all(&mut h, "theme-overridden");
+        h.get_by_label("Search properties").focus();
+        h.run();
+        h.get_by_label("Search properties").type_text("size");
+        h.run();
+        all(&mut h, "theme-search");
+        h.set_size(sizes[2]);
+        list_row(&h, "Size, Font").click();
+        h.run();
+        h.get_by_label("Back to what was found").click();
+        h.run();
+        shot(&mut h, &format!("theme-found-640-{name}"));
+        list_row(&h, "Size, Font").click();
+        h.run();
+        h.get_by_label("See the menu").click();
+        h.run();
+        shot(&mut h, &format!("theme-menu-640-{name}"));
+        h.set_size(sizes[0]);
+        open_tab(&mut h, Tab::Settings);
+        all(&mut h, "settings-start");
+        for (key, what) in [
+            ("showdelay", "number"),
+            ("exclude.where", "expression"),
+            ("tip.enabled", "unset"),
+        ] {
+            show_key(&mut h, key);
+            all(&mut h, &format!("settings-{what}"));
+        }
+        open_tab(&mut h, Tab::Theme);
+        let theme = root.join("imports/theme.nss");
+        change_on_disk(&mut h, &theme, &format!("{LOOK}theme {{\n"));
+        settle(&mut h);
+        h.get_by_label("Search properties").focus();
+        h.run();
+        h.key_press(Key::Escape);
+        h.run();
+        show_key(&mut h, "background.opacity");
+        all(&mut h, "theme-errors");
+        open_tab(&mut h, Tab::Text);
+        select_at(&mut h, &root.join("imports/base.nss"), 0);
+        shot(&mut h, &format!("theme-in-text-{name}"));
     }
 }

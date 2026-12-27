@@ -347,6 +347,7 @@ fn theme_keys_use_the_same_rows() {
     let text = "theme{\n\tbackground.color = #112233\n\tborder.enabled = true\n}\n";
     let mut f = keys(text, "theme");
     settle(&mut f.h);
+    show_key(&mut f.h, "background.color");
     let color = f.node("background.color");
     assert!(color.query_by_label("Clear Color").is_some());
     assert!(color.query_by_label("shell.nss:2").is_some());
@@ -364,11 +365,10 @@ fn theme_keys_use_the_same_rows() {
     f.press("Clear Opacity");
     assert_eq!(f.text(), text);
     settle(&mut f.h);
-    assert_eq!(f.focused(), "Add property");
-    // A closed group counts its keys.
-    f.click("Background");
-    settle(&mut f.h);
-    assert!(f.has("Background · 1 set"));
+    assert_eq!(f.focused(), "background.opacity value");
+    // A group counts its keys.
+    let group = list_row(&f.h, "Background").accesskit_node();
+    assert_eq!(group.data().description(), Some("1 set"));
 }
 
 #[test]
@@ -376,10 +376,12 @@ fn clearing_a_key_shows_the_one_it_overrode() {
     let text = "theme.font.size = 10\ntheme.font.size = 12\n";
     let mut f = keys(text, "theme");
     settle(&mut f.h);
+    show_key(&mut f.h, "font.size");
     f.click_in("font.size", "Clear Size");
     assert_eq!(f.text(), "theme.font.size = 10\n");
     settle(&mut f.h);
-    assert_eq!(f.focused(), "Clear Size");
+    assert!(f.has("Clear Size") && f.has("shell.nss:1"));
+    assert!(f.focused().starts_with("font.size value"));
 }
 
 #[test]
@@ -447,7 +449,7 @@ fn rows_fit_the_narrowest_panel() {
         h.step();
         h.run();
     };
-    let check = |f: &Form| {
+    let check = |f: &Form, at_least: usize| {
         let left = left(&f.h);
         let right = f.h.ctx.content_rect().max.x;
         assert!(right - left < 260.0, "{left}");
@@ -463,13 +465,14 @@ fn rows_fit_the_narrowest_panel() {
             if ours {
                 let rect = n.rect();
                 assert!(
-                    rect.min.x >= left && rect.max.x <= right,
+                    // The square a box to tick is in the middle of sticks out into the margin.
+                    rect.min.x >= left - 16.0 && rect.max.x <= right,
                     "{name}: {rect:?} {left} {right}"
                 );
                 controls.push((name, rect));
             }
         }
-        assert!(controls.len() > 20, "{}", controls.len());
+        assert!(controls.len() > at_least, "{}", controls.len());
         for (i, (a, ra)) in controls.iter().enumerate() {
             for (b, rb) in &controls[i + 1..] {
                 let both = ra.intersect(*rb);
@@ -481,12 +484,12 @@ fn rows_fit_the_narrowest_panel() {
         }
     };
     narrow(&mut f.h);
-    check(&f);
-    open_section(&mut f.h, "theme");
-    f.h.run();
+    check(&f, 20);
+    // The section in the text has all it sets, below each other.
+    f.select("theme{");
     settle(&mut f.h);
     narrow(&mut f.h);
-    check(&f);
+    check(&f, 20);
 }
 
 #[test]

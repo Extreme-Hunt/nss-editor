@@ -1,5 +1,5 @@
-//! The lists of the Rules, Theme and Settings tabs: their rows as of the last build of the preview,
-//! and which one is selected. The app's selection says that; here is only its row.
+//! The lists of the Rules tab: their rows as of the last build of the preview, and which one is
+//! selected. The app's selection says that; here is only its row.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,7 +38,11 @@ impl RuleKind {
     pub const ALL: [RuleKind; 3] = [RuleKind::Rules, RuleKind::Variables, RuleKind::Images];
 
     pub fn name(self) -> &'static str {
-        ListOf::Kind(self).name()
+        match self {
+            RuleKind::Rules => "Rules",
+            RuleKind::Variables => "Variables",
+            RuleKind::Images => "Images",
+        }
     }
 
     pub fn about(self) -> &'static str {
@@ -57,26 +61,6 @@ impl RuleKind {
             Entry::ImageDecl(_) => RuleKind::Images,
             _ => return None,
         })
-    }
-}
-
-/// What a list is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ListOf {
-    Kind(RuleKind),
-    Theme,
-    Settings,
-}
-
-impl ListOf {
-    pub fn name(self) -> &'static str {
-        match self {
-            ListOf::Kind(RuleKind::Rules) => "Rules",
-            ListOf::Kind(RuleKind::Variables) => "Variables",
-            ListOf::Kind(RuleKind::Images) => "Images",
-            ListOf::Theme => "Theme",
-            ListOf::Settings => "Settings",
-        }
     }
 }
 
@@ -103,8 +87,8 @@ pub(crate) struct ListState {
     pub kind: RuleKind,
     /// A narrow window shows the list instead of the kinds.
     pub in_list: bool,
-    /// What the rows are of: the list, the refresh and the build of the preview.
-    built: Option<(ListOf, u64, u64)>,
+    /// What the rows are of: the kind, the refresh and the build of the preview.
+    built: Option<(RuleKind, u64, u64)>,
     pub rows: Vec<ListRow>,
     /// Their files as they were read for that build, as far as they were asked for.
     roots: HashMap<PathBuf, Root>,
@@ -182,14 +166,9 @@ impl Words for ProjectWords<'_> {
 }
 
 impl App {
-    /// The list of the open tab.
-    pub(crate) fn list_of_tab(&self) -> Option<ListOf> {
-        match self.tab {
-            Tab::Rules => Some(ListOf::Kind(self.list.kind)),
-            Tab::Theme => Some(ListOf::Theme),
-            Tab::Settings => Some(ListOf::Settings),
-            _ => None,
-        }
+    /// The kind whose list is open.
+    pub(crate) fn list_kind(&self) -> Option<RuleKind> {
+        (self.tab == Tab::Rules).then_some(self.list.kind)
     }
 
     /// The numbers of rules, variables and images.
@@ -254,7 +233,7 @@ impl App {
         {
             self.list.kind = kind;
         }
-        let (Some(of), Some(ws)) = (self.list_of_tab(), self.ws.as_ref()) else {
+        let (Some(of), Some(ws)) = (self.list_kind(), self.ws.as_ref()) else {
             return;
         };
         let built = (of, ws.generation(), self.preview.rebuild_count());
@@ -312,7 +291,7 @@ impl App {
         }
     }
 
-    fn build_list(&mut self, of: ListOf) {
+    fn build_list(&mut self, of: RuleKind) {
         let Some(ws) = self.ws.as_ref() else { return };
         // As the preview: a file with errors as it last was.
         let last_good;
@@ -323,17 +302,14 @@ impl App {
                 &last_good
             }
         };
-        let mut rows = Vec::new();
-        match of {
-            ListOf::Kind(RuleKind::Rules) => rows.extend_from_slice(&outline.rules),
-            ListOf::Kind(RuleKind::Variables) => rows.extend_from_slice(&outline.variables),
-            ListOf::Kind(RuleKind::Images) => rows.extend_from_slice(&outline.images),
-            ListOf::Theme => flat(&outline.theme, "", &mut rows),
-            ListOf::Settings => flat(&outline.settings, "", &mut rows),
-        }
+        let rows = match of {
+            RuleKind::Rules => &outline.rules,
+            RuleKind::Variables => &outline.variables,
+            RuleKind::Images => &outline.images,
+        };
         let list = &mut self.list;
         let mut files: Vec<(&PathBuf, usize)> = Vec::new();
-        for n in &rows {
+        for n in rows {
             match files.iter_mut().find(|(f, _)| *f == &n.file) {
                 Some((_, count)) => *count += 1,
                 None => files.push((&n.file, 1)),
@@ -344,13 +320,13 @@ impl App {
         list.main_file = most.map(|(f, _)| (*f).clone());
         list.roots.clear();
         list.rows = rows
-            .into_iter()
+            .iter()
             .map(|node| ListRow {
                 sel: Selection {
                     file: node.file.clone(),
                     range: node.range,
                 },
-                node,
+                node: node.clone(),
                 text: None,
             })
             .collect();
@@ -358,17 +334,21 @@ impl App {
 
     /// The entry of row `i`, in the text its place is of.
     pub(crate) fn list_entry(&mut self, i: usize) -> Option<Entry> {
-        let sel = &self.list.rows.get(i)?.sel;
+        let sel = self.list.rows.get(i)?.sel.clone();
         if !self.list.roots.contains_key(&sel.file) {
-            let ws = self.ws.as_mut()?;
-            let is_stale = ws.stale_files().iter().any(|f| same_file(f, &sel.file));
-            let root = match is_stale {
-                true => Root::parse(&ws.preview_project().file(&sel.file)?.text).0,
-                false => ws.parsed(&sel.file)?,
-            };
+            let root = self.built_root(&sel.file)?;
             self.list.roots.insert(sel.file.clone(), root);
         }
         entry_starting_at(self.list.roots.get(&sel.file)?, sel.range.start())
+    }
+
+    /// The text of `file` that the preview was built from: one with errors as it last was.
+    pub(crate) fn built_root(&mut self, file: &Path) -> Option<Root> {
+        let ws = self.ws.as_mut()?;
+        match ws.stale_files().iter().any(|f| same_file(f, file)) {
+            true => Some(Root::parse(&ws.preview_project().file(file)?.text).0),
+            false => ws.parsed(file),
+        }
     }
 
     pub(crate) fn list_text(&mut self, i: usize) -> Arc<RowText> {
@@ -441,7 +421,7 @@ impl App {
 
     /// See [`Self::refused_note`].
     pub(super) fn refused_row_note(&self) -> Option<String> {
-        self.list_of_tab()?;
+        self.list_kind()?;
         let row = self.list.rows.get(self.list.refused?)?;
         let here = self.here.selection.is_none();
         here.then(|| {
@@ -452,7 +432,7 @@ impl App {
 
     /// See [`Self::select_focused`].
     pub(super) fn select_focused_row(&mut self, focused: egui::Id) {
-        let Some(of) = self.list_of_tab() else { return };
+        let Some(of) = self.list_kind() else { return };
         let mut all = 0..self.list.rows.len();
         let Some(i) = all.find(|i| row_id(of.name(), *i) == focused) else {
             return;
@@ -466,7 +446,7 @@ impl App {
     pub(super) fn back_to_list(&mut self, ctx: &egui::Context) {
         self.here.new_rule = None;
         self.columns.details = false;
-        if let Some(of) = self.list_of_tab() {
+        if let Some(of) = self.list_kind() {
             let stop = self.list.stop();
             self.list.reveal = Some(stop);
             ctx.memory_mut(|m| m.request_focus(row_id(of.name(), stop)));
@@ -479,13 +459,10 @@ impl App {
     pub(super) fn next_in_list(&self) -> Option<Selection> {
         let ws = self.ws.as_ref()?;
         let i = self.list.selected?;
-        (self.list_of_tab().is_some() && !ws.refresh_pending()).then_some(())?;
+        (self.list_kind().is_some() && !ws.refresh_pending()).then_some(())?;
         let rows = &self.list.rows;
-        let gone = &rows.get(i)?.sel;
-        let mut near = rows[i + 1..].iter().chain(rows[..i].iter().rev());
-        // What is in a section goes with it.
-        let goes = |s: &Selection| s.file == gone.file && gone.range.contains_range(s.range);
-        near.find(|r| !goes(&r.sel)).map(|r| r.sel.clone())
+        let near = rows.get(i + 1..)?.first().or_else(|| rows[..i].last());
+        near.map(|r| r.sel.clone())
     }
 
     /// Adds an entry of the shown kind, below the selected one or at the end of the file with the
@@ -562,20 +539,6 @@ impl App {
             edit = EditKind::Typing;
         }
         self.insert_new(&file, at, (kind, Placement::After, edit), text)
-    }
-}
-
-/// `nodes` and what is in them, each with the names of the sections it is in.
-fn flat(nodes: &[OutlineNode], section: &str, out: &mut Vec<OutlineNode>) {
-    for n in nodes {
-        let label = format!("{section}{}", n.label);
-        let inner = format!("{label}.");
-        out.push(OutlineNode {
-            label,
-            children: Vec::new(),
-            ..n.clone()
-        });
-        flat(&n.children, &inner, out);
     }
 }
 

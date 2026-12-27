@@ -110,6 +110,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
     let row = Row {
         key: &key,
         label,
+        caption: None,
         stacked: true,
         always,
         unwritten: false,

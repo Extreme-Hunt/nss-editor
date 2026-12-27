@@ -123,6 +123,17 @@ fn moved(key: RowKey, edits: &[(PathBuf, Vec<TextEdit>)]) -> Option<RowKey> {
     Some(RowKey::Own { source, nth })
 }
 
+/// Whether the widget `id` is in `area`, as last drawn.
+pub(crate) fn is_in(ctx: &egui::Context, id: egui::Id, area: egui::Rect) -> bool {
+    // Not `read_response`, which takes the focus from a row that a click elsewhere gave it.
+    let place = ctx.viewport(|v| {
+        let passes = [&v.this_pass, &v.prev_pass];
+        let mut found = passes.iter().filter_map(|p| p.widgets.get(id));
+        found.next().map(|w| w.rect)
+    });
+    place.is_some_and(|r| area.contains(r.center()))
+}
+
 impl App {
     fn chosen(&self) -> Chosen {
         (self.here.selection.clone(), self.here.windows.clone())
@@ -287,8 +298,11 @@ impl App {
 
     /// Why nothing is selected, when a row was gone to that can't be.
     pub(crate) fn refused_note(&self) -> Option<String> {
-        if let Some(why) = self.refused_row_note() {
-            return Some(why);
+        let why = self
+            .refused_row_note()
+            .or_else(|| crate::ui::keys_tab::refused_note(self));
+        if why.is_some() {
+            return why;
         }
         let key = self.columns.refused.as_ref()?;
         let here = self.tab.shows_menu() && self.chosen() == (None, None);
@@ -303,6 +317,7 @@ impl App {
             return;
         };
         self.select_focused_row(focused);
+        crate::ui::keys_tab::choose_focused(self, focused);
         if self.tab == Tab::Preview {
             self.select_focused_shown(focused);
         }
@@ -340,7 +355,7 @@ impl App {
         self.columns.synced = Some(self.chosen());
     }
 
-    pub(super) fn select_nothing(&mut self) {
+    pub(crate) fn select_nothing(&mut self) {
         self.here.selection = None;
         self.here.windows = None;
         self.here.new_rule = None;
@@ -583,28 +598,17 @@ impl App {
         if escape && self.columns.in_details && focused.is_none() {
             self.back_to_row(ctx);
         }
-        let is_there = |id: egui::Id| {
-            // Not `read_response`, which takes the focus from a row that a click elsewhere gave it.
-            let place = ctx.viewport(|v| {
-                let passes = [&v.this_pass, &v.prev_pass];
-                passes
-                    .iter()
-                    .find_map(|p| p.widgets.get(id))
-                    .map(|w| w.rect)
-            });
-            place.is_some_and(|r| details.contains(r.center()))
-        };
         let alone = self.columns.narrow && self.columns.details;
         // Escape closes these first.
         let popup = egui::Popup::is_any_open(ctx);
-        self.columns.in_details = !popup && focused.map_or(alone, is_there);
+        self.columns.in_details = !popup && focused.map_or(alone, |id| is_in(ctx, id, details));
     }
 
     /// The list again, with the keyboard focus where the details were opened from: the selected row
     /// or, for the menu's own, the button in its heading. Without a row in the build, where Tab gets
     /// to in the last column. In the Preview tab it is the row of the menu there.
     pub(crate) fn back_to_row(&mut self, ctx: &egui::Context) {
-        if self.list_of_tab().is_some() {
+        if self.list_kind().is_some() {
             self.back_to_list(ctx);
             return;
         }

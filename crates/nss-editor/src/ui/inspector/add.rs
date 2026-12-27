@@ -6,7 +6,6 @@ use std::path::Path;
 
 use eframe::egui::{self, Id, Key, Modifiers, RichText};
 use nss_model::Root;
-use nss_model::aliases::aliases_of;
 use nss_model::edit::{EditError, TextEdit};
 use nss_model::form::{
     ChoiceStyle, FieldSpec, FieldState, Literal, Widget, preferred_choice_style,
@@ -21,52 +20,14 @@ use super::{FieldKey, FormCx, InMenu, collapse, keys, live_root, section_name, u
 use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::image_picker::IconPage;
+use crate::ui::keys_tab;
 use crate::ui::over::{self, Item, Listed, Next, Over};
+use crate::ui::property_search::{Choice, Search};
 use crate::ui::style::palette;
 
 /// The widest the value's column fills.
 const MAX_VALUE: f32 = 480.0;
 const NO_VALUE: &str = "There is no value yet.";
-
-/// A property or key that can be added.
-struct Choice {
-    /// Its canonical name.
-    name: &'static str,
-    label: &'static str,
-    group: &'static str,
-    about: &'static str,
-    /// Other spellings it is found by.
-    aliases: Vec<&'static str>,
-}
-
-impl Choice {
-    /// Whether every word of `query` is in the label, a spelling, the group or the explanation.
-    fn matches(&self, query: &str) -> bool {
-        let mut text = [self.label, self.name, self.group, self.about].join("\n");
-        for alias in &self.aliases {
-            text.push('\n');
-            text.push_str(alias);
-        }
-        let text = text.to_lowercase();
-        query
-            .to_lowercase()
-            .split_whitespace()
-            .all(|w| text.contains(w))
-    }
-
-    /// How well its names fit `query`; the lowest is first.
-    fn rank(&self, query: &str) -> u8 {
-        let query = query.trim().to_lowercase();
-        let names = || [self.label, self.name].into_iter().map(str::to_lowercase);
-        if names().any(|n| n.starts_with(&query)) {
-            0
-        } else if names().any(|n| n.contains(&query)) || self.aliases.contains(&query.as_str()) {
-            1
-        } else {
-            2
-        }
-    }
-}
 
 /// The button; whether it was pressed, and its id. `offers`: whether the property of that name can
 /// be added; `any`: whether one can.
@@ -108,9 +69,7 @@ pub(crate) struct AddPage {
     /// Each with how many can be added.
     groups: Vec<(&'static str, usize)>,
     group: usize,
-    query: String,
-    /// The search field had the focus when last drawn. Esc takes it before it can be asked for.
-    in_search: bool,
+    search: Search,
     chosen: Option<usize>,
     value: Value,
     /// The control of the value that had the focus when last drawn.
@@ -174,23 +133,11 @@ impl AddPage {
         let choices: Vec<Choice> = match &to {
             AddTo::Entry(_, unset) => unset
                 .iter()
-                .map(|spec| Choice {
-                    name: spec.name,
-                    label: spec.label,
-                    group: section_name(spec.section),
-                    about: spec.about(),
-                    aliases: aliases_of(spec.name).collect(),
-                })
+                .map(|spec| Choice::property(spec, section_name(spec.section)))
                 .collect(),
             AddTo::Section(section, unset) => unset
                 .iter()
-                .map(|(field, _)| Choice {
-                    name: field.key,
-                    label: field.label,
-                    group: field.group,
-                    about: field.about(section),
-                    aliases: vec![field.write_as],
-                })
+                .map(|(field, _)| Choice::key(field, field.about(section)))
                 .collect(),
         };
         let mut groups: Vec<(&str, usize)> = Vec::new();
@@ -206,8 +153,7 @@ impl AddPage {
             choices,
             groups,
             group: 0,
-            query: String::new(),
-            in_search: false,
+            search: Search::default(),
             chosen: None,
             value: Value::none(),
             editing: None,
@@ -278,9 +224,8 @@ impl AddPage {
 
     /// Esc in the search field: it empties the field first.
     pub(crate) fn empty_search(&mut self) -> bool {
-        let empties = self.in_search && !self.query.is_empty();
+        let empties = self.search.escape();
         if empties {
-            self.query.clear();
             self.focus = Some(Focus::Search);
         }
         empties
@@ -311,7 +256,7 @@ impl AddPage {
     }
 
     fn searching(&self) -> bool {
-        !self.query.trim().is_empty()
+        self.search.is_on()
     }
 
     fn go_to(&mut self, step: Step) {
@@ -331,17 +276,14 @@ impl AddPage {
     /// The choices in the second column: those of the group, or what the search finds, the best
     /// first.
     fn listed(&self) -> Vec<usize> {
-        let of = |f: &dyn Fn(&Choice) -> bool| -> Vec<usize> {
-            let all = self.choices.iter().enumerate();
-            all.filter(|(_, c)| f(c)).map(|(i, _)| i).collect()
-        };
         if self.searching() {
-            let mut found = of(&|c| c.matches(&self.query));
-            found.sort_by_key(|i| self.choices[*i].rank(&self.query));
-            return found;
+            return self.search.found(self.choices.iter());
         }
         let group = self.groups.get(self.group).map(|(g, _)| *g);
-        of(&|c| Some(c.group) == group)
+        let all = self.choices.iter().enumerate();
+        all.filter(|(_, c)| Some(c.group) == group)
+            .map(|(i, _)| i)
+            .collect()
     }
 
     fn key(&self, i: usize) -> FieldKey {
@@ -470,6 +412,8 @@ impl AddPage {
             }
             AddTo::Section(section, unset) => {
                 let (field, row) = &unset[i];
+                // The tab goes on with it.
+                keys_tab::show_key(app, field);
                 keys::commit(app, ui, section, field, row, EditKind::Other, new);
             }
         }
@@ -493,7 +437,7 @@ impl AddPage {
         }
         let mut end = None;
         let step = self.step as usize;
-        over::columns(ui, widths, step, |ui, column| match column {
+        over::columns(ui, &widths, step, |ui, column| match column {
             0 => self.groups_column(app, ui, narrow),
             1 => self.properties_column(app, ui),
             _ => end = self.value_column(app, ui),
@@ -514,15 +458,8 @@ impl AddPage {
 
     /// The search field, and the groups; in a narrow window what the search finds is there too.
     fn groups_column(&mut self, app: &mut App, ui: &mut egui::Ui, narrow: bool) {
-        // Taken before the field, which would leave the focus with Enter.
-        let on = self.in_search
-            && [Key::Enter, Key::ArrowDown]
-                .into_iter()
-                .any(|key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)));
-        ui.add_space(12.0);
-        self.search_field(ui);
-        ui.add_space(10.0);
-        if on {
+        let focus = self.take_focus(Focus::Search);
+        if self.search.show(ui, "add_property_search", focus) {
             self.focus = Some(match self.searching() {
                 true => Focus::Properties,
                 false => Focus::Groups,
@@ -551,31 +488,11 @@ impl AddPage {
         let did = over::list(ui, "Groups", &items, chosen, focus);
         if let Some(group) = did.chosen {
             self.group = group;
-            self.query.clear();
+            self.search.clear();
         }
         if did.enter || (did.click && narrow) {
             self.go_to(Step::Properties);
         }
-    }
-
-    fn search_field(&mut self, ui: &mut egui::Ui) {
-        let place = ui.available_rect_before_wrap();
-        let place = place.shrink2(egui::vec2(over::INSET, 0.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
-            over::field_label(ui, "Find");
-            let field = egui::TextEdit::singleline(&mut self.query)
-                .id(Id::unique("add_property_search"))
-                .hint_text("Name, or what it does")
-                .desired_width(f32::INFINITY);
-            let field = ui.add(field);
-            // Its hint would pass for its name.
-            ui.ctx()
-                .accesskit_node_builder(field.id, |n| n.set_label("Search properties"));
-            if self.take_focus(Focus::Search) {
-                field.request_focus();
-            }
-            self.in_search = field.has_focus();
-        });
     }
 
     fn properties_column(&mut self, app: &mut App, ui: &mut egui::Ui) {
@@ -712,6 +629,7 @@ impl AddPage {
         let row = Row {
             key: &key,
             label: "Value",
+            caption: None,
             stacked: true,
             always: false,
             unwritten: true,

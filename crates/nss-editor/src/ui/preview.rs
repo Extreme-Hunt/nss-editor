@@ -133,7 +133,8 @@ fn not_shown(app: &mut App) -> Option<String> {
     })
 }
 
-/// The menu on its backdrop and the notes about it, in all of the room there is.
+/// The menu on its backdrop and the notes about it, in all of the room there is. Beside the theme
+/// it is only to look at: pointing at it opens its submenus, and nothing in it can be selected.
 pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui) {
     if app.preview.tree.is_none() {
         return;
@@ -148,6 +149,7 @@ pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui) {
     };
     let payload = drag_payload(&ctx);
     let dragging = payload.is_some();
+    let looks_only = app.tab() == Tab::Theme;
     let p = &mut app.preview;
     let backdrop = &mut app.backdrop;
     let fonts = resolve_fonts(&ctx, p);
@@ -173,6 +175,7 @@ pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui) {
                                 delay,
                                 now: Instant::now(),
                                 dragging,
+                                looks_only,
                                 backdrop,
                             };
                             paint_menu(ui, p, &mut app.icons, system, &fonts, &input)
@@ -297,6 +300,8 @@ struct FrameInput<'a> {
     now: Instant,
     /// Something is being dragged.
     dragging: bool,
+    /// Its rows can't be clicked or dragged.
+    looks_only: bool,
     /// What the menu is drawn over (already painted).
     backdrop: &'a BackdropView,
 }
@@ -628,7 +633,7 @@ fn paint_menu(
                 Some(key) => row_id(&key),
                 None => Id::unique(("nss-preview-row", &row.path.0)),
             };
-            let sense = if ok {
+            let sense = if ok && !input.looks_only {
                 Sense::click_and_drag()
             } else {
                 Sense::hover()

@@ -643,14 +643,13 @@ fn each_kind_of_property_opens_its_editor() {
 }
 
 #[test]
-fn a_property_opens_its_closed_group() {
+fn an_added_key_is_shown_whatever_was() {
     let mut f = keys(&[("shell.nss", b"theme.font.size = 12\n")], "theme");
-    f.click("Font");
-    settle(&mut f.h);
-    assert!(!f.has("font.size value"));
+    show_key(&mut f.h, "border.enabled");
     add_property(&mut f.h, "Name, Font", "t");
     settle(&mut f.h);
     assert_eq!(f.focused(), "font.name value");
+    assert!(!f.has("border.enabled value"));
 }
 
 #[test]
@@ -729,7 +728,8 @@ fn the_other_ways_stay_on_the_row() {
 fn theme_and_settings_work_the_same() {
     let text = "theme{\n\tborder.enabled = true\n}\n";
     let mut f = keys(&[("shell.nss", text.as_bytes())], "theme");
-    assert!(f.has("Clear Border") && !f.has("Set Opacity") && !f.has("Shadow"));
+    show_key(&mut f.h, "border.enabled");
+    assert!(f.has("Clear Border") && !f.has("Set Opacity"));
     add_property(&mut f.h, "Opacity, Background", "");
     let with = text.replace("}\n", "\tbackground.opacity = 0\n}\n");
     assert_eq!(f.text(), with);
@@ -738,10 +738,11 @@ fn theme_and_settings_work_the_same() {
     f.click("Clear Opacity");
     settle(&mut f.h);
     assert_eq!(f.text(), text);
-    assert_eq!(f.focused(), "Add property");
+    // The key is still there to be set again.
+    assert!(f.has("Set Opacity"));
+    assert_eq!(f.focused(), "background.opacity value");
 
     let mut f = keys(&[("shell.nss", b"settings{\n}\n")], "settings");
-    assert!(f.has("Nothing is set."));
     add_property(&mut f.h, "Windows, Exclude", "x");
     assert_eq!(f.focused(), "exclude.window value");
 }
@@ -753,13 +754,14 @@ fn a_key_set_in_another_file_shows() {
         ("look.nss", b"theme.font.size = 12\n"),
     ];
     let mut f = keys(&files, "theme");
+    show_key(&mut f.h, "font.size");
     assert!(f.has("Clear Size") && f.has("look.nss:1"));
     f.click("Add property");
     assert!(!f.all_offered().contains(&"Size, Font".to_string()));
 }
 
 #[test]
-fn a_long_form_keeps_add_property_in_view() {
+fn a_long_list_keeps_add_property_in_view() {
     use std::fmt::Write as _;
     let mut text = String::from("theme{\n");
     for f in nss_model::keys::key_fields("theme").iter().take(40) {
@@ -768,14 +770,14 @@ fn a_long_form_keeps_add_property_in_view() {
     text.push_str("}\n");
     let mut f = keys(&[("shell.nss", text.as_bytes())], "theme");
     let button = |f: &Form| f.h.get_by_label("Add property").rect();
-    let title = |f: &Form| f.h.get_by_label("name value").rect().min.y;
-    assert!(button(&f).max.y < 300.0, "{:?}", button(&f));
+    let row = |f: &Form| list_row(&f.h, "Dark mode").rect();
+    show_key(&mut f.h, "dark");
     // Clearing a key does not scroll away from the others.
-    let (before, was) = (title(&f), button(&f));
+    let (was, before) = (button(&f), row(&f));
+    assert!(was.max.y < 300.0, "{was:?}");
     f.click("Clear Dark mode");
     settle(&mut f.h);
-    assert_eq!(f.focused(), "Add property");
-    assert_eq!((title(&f), button(&f)), (before, was));
+    assert_eq!((button(&f), row(&f)), (was, before));
 }
 
 /// The files start closed, as they do for a user.
@@ -796,6 +798,7 @@ fn a_form_edit_is_undone_and_saved_with_no_file_open() {
     let mut f = started(&[("shell.nss", BORDER)]);
     open_section(&mut f.h, "theme");
     settle(&mut f.h);
+    show_key(&mut f.h, "border.enabled");
     f.click("Clear Border");
     assert_ne!(f.text(), BORDER);
     f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -817,6 +820,7 @@ fn undo_and_save_act_on_the_file_the_form_changed() {
     f.h.state_mut().open_file(&main);
     open_section(&mut f.h, "theme");
     settle(&mut f.h);
+    show_key(&mut f.h, "border.enabled");
     f.click("Clear Border");
     f.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
     f.h.run();

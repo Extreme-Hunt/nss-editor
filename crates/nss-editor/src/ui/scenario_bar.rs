@@ -339,7 +339,7 @@ pub(crate) fn settings(app: &mut App, ui: &mut egui::Ui) {
                 }
                 p.edit_scenario(sc);
                 row(ui, "Backdrop", |ui, name| {
-                    new_backdrop = backdrop_picker(ui, name, &backdrop);
+                    new_backdrop = backdrop_picker(ui, name, &backdrop, None);
                 });
                 ui.horizontal_wrapped(|ui| {
                     save_as(p, ui, root.as_deref(), &mut error);
@@ -489,10 +489,20 @@ fn save_as(
     }
 }
 
-/// The backdrop's choice (named by `label`) and "Image…".
-fn backdrop_picker(ui: &mut egui::Ui, label: egui::Id, current: &Backdrop) -> Option<Backdrop> {
+/// The backdrop's choice (named by `label`) and "Image…". `width`: that of both together.
+pub(crate) fn backdrop_picker(
+    ui: &mut egui::Ui,
+    label: egui::Id,
+    current: &Backdrop,
+    width: Option<f32>,
+) -> Option<Backdrop> {
+    const IMAGE: &str = "Image…";
     let mut picked = None;
+    let taken = button_width(ui, IMAGE) + ui.spacing().item_spacing.x;
+    let width = width.map_or(ui.spacing().combo_width, |w| w - taken);
     egui::ComboBox::from_id_salt("nss_backdrop")
+        .width(width)
+        .truncate()
         .selected_text(current.title())
         .show_ui(ui, |ui| {
             for b in Backdrop::FIXED {
@@ -508,7 +518,7 @@ fn backdrop_picker(ui: &mut egui::Ui, label: egui::Id, current: &Backdrop) -> Op
         .labelled_by(label)
         .on_hover_text("What the preview draws behind the menu");
     if ui
-        .button("Image…")
+        .button(IMAGE)
         .on_hover_text("Draw an image file behind the menu")
         .clicked()
         && let Some(file) = rfd::FileDialog::new()

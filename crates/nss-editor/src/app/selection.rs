@@ -56,6 +56,7 @@ impl App {
         self.here.windows = None;
         self.here.new_rule = None;
         self.list.in_list |= self.tab == Tab::Rules;
+        self.here.keys.arrived = self.tab.section().is_some();
     }
 
     /// Selects one of Windows' own entries.
@@ -140,9 +141,10 @@ impl App {
     }
 
     /// After the selected entry went: selects the one at `offset`, unless that is another tab's.
+    /// In Theme and Settings the key stays chosen, and is not set now.
     pub(super) fn select_neighbour(&mut self, file: &Path, offset: TextSize) {
         match self.live_entry(file, offset) {
-            Some(sel) if self.tab_shows(&sel) => self.select(sel),
+            Some(sel) if self.tab.section().is_none() && self.tab_shows(&sel) => self.select(sel),
             _ => self.here.selection = None,
         }
     }

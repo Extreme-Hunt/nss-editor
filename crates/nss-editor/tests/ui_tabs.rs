@@ -111,8 +111,8 @@ fn each_tab_has_its_lists() {
         "Variables",
         "Images",
         "Cut",
-        "theme.name",
-        "settings.priority",
+        "Dark mode",
+        "Priority",
     ];
     for (tab, has) in [
         (Tab::Rules, 0..4),
@@ -224,6 +224,7 @@ fn asking_for_text_opens_the_text_tab() {
             h.get_by_label_contains("title='two'").click();
         }),
         ("a source link", Tab::Theme, |h| {
+            show_key(h, "name");
             h.get_by_label("shell.nss:6").click();
         }),
         ("Edit in text", Tab::Menu, |h| {
@@ -595,7 +596,7 @@ fn each_tab_keeps_its_selection() {
     assert!(selected(&h).starts_with("modify"));
     open_tab(&mut h, Tab::Theme);
     assert_eq!(selected(&h), "");
-    row(&mut h, "theme.name");
+    show_key(&mut h, "name");
     assert_eq!(selected(&h), "name = 'modern'");
     open_tab(&mut h, Tab::Settings);
     assert_eq!(selected(&h), "");
@@ -865,6 +866,7 @@ fn undo_and_save_act_on_the_file_a_form_edited() {
     row(&mut h, "one");
     open_tab(&mut h, Tab::Theme);
     let before = theme(&h);
+    show_key(&mut h, "font.size");
     h.get_by_label("Inspector")
         .get_by_label("Clear Size")
         .click();

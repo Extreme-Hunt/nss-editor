@@ -6,8 +6,8 @@
 //! them, and tab in the order they are read.
 
 use eframe::egui::{
-    self, Align, Button, Color32, Label, Layout, Pos2, Rect, Response, RichText, TextStyle,
-    TextWrapMode, UiBuilder, WidgetText, vec2,
+    self, Align, Button, Label, Layout, Pos2, Rect, Response, RichText, TextStyle, TextWrapMode,
+    UiBuilder, WidgetText, vec2,
 };
 use nss_model::form::{FieldState, Literal, Widget};
 use nss_preview::FieldValue;
@@ -40,11 +40,14 @@ pub(super) enum Part {
 pub(super) struct Row<'a> {
     pub key: &'a FieldKey,
     pub label: &'a str,
+    /// What is drawn in place of the label, where a heading has that.
+    pub caption: Option<&'a str>,
     /// The look of a menu entry's details: a small label, and the editor always below it.
     pub stacked: bool,
     /// Its empty editor shows while it is not set.
     pub always: bool,
-    /// Its value is not in the file yet ("Add property"), so there is nothing to clear.
+    /// There is nothing to clear, as its value is not in the file yet ("Add property"), or
+    /// something else does it (a key's "Clear").
     pub unwritten: bool,
     /// The name it is written with, when that is another one.
     pub alias: Option<&'a str>,
@@ -98,10 +101,11 @@ impl Row<'_> {
         let full = ui.available_width();
         // A field that can be a bare word has a menu for it; as the word, its editor is that menu.
         let has_more = self.word.is_some() && matches!(self.mode, Mode::Value | Mode::Expr);
-        let tail_width = TAIL + if has_more { MORE + TAIL_GAP } else { 0.0 };
+        let tail_width = self.tail() + if has_more { MORE + TAIL_GAP } else { 0.0 };
         // Where the label, the value and a small editor go.
         let room = (full - if has_tail { tail_width + gap } else { 0.0 }).max(0.0);
-        let label_width = text_width(ui, self.label);
+        let caption = self.caption.unwrap_or(self.label);
+        let label_width = text_width(ui, caption);
         let alias_width = self.alias.map_or(0.0, |a| text_width(ui, a) + gap);
         // A colour button does not say its code, so that needs room as well.
         let code_width = match self.state {
@@ -113,7 +117,7 @@ impl Row<'_> {
             .filter(|_| !self.stacked)
             .filter(|w| label_width + alias_width + gap + w + code_width <= room);
 
-        let label = RichText::new(self.label);
+        let label = RichText::new(caption);
         let label = Label::new(match self.mode {
             _ if self.stacked => label.small().weak(),
             _ => label,
@@ -124,7 +128,7 @@ impl Row<'_> {
             .interact_size
             .y
             .max(ui.text_style_height(&TextStyle::Body));
-        let height = WidgetText::from(self.label)
+        let height = WidgetText::from(caption)
             .into_galley(ui, Some(TextWrapMode::Wrap), room, TextStyle::Body)
             .size()
             .y
@@ -217,6 +221,11 @@ impl Row<'_> {
         switch
     }
 
+    /// The width of "ƒx" and "×".
+    fn tail(&self) -> f32 {
+        if self.unwritten { FX } else { TAIL }
+    }
+
     /// The other ways to write the field (`has_more`), "ƒx" and "×".
     fn set_tail(
         &self,
@@ -225,7 +234,7 @@ impl Row<'_> {
         tail: Rect,
         has_more: bool,
     ) -> Option<Switch> {
-        let (more, tail) = tail.split_left_right_at_x(tail.max.x - TAIL);
+        let (more, tail) = tail.split_left_right_at_x(tail.max.x - self.tail());
         let mut other = None;
         if has_more {
             let more = more.with_max_x(more.min.x + MORE);
@@ -527,41 +536,6 @@ impl InspectorState {
             k.start == key.start && k.name == key.name && part.is_none_or(|part| part == *p)
         });
         next.is_some() && ui.memory(|m| m.focused().is_none())
-    }
-}
-
-/// A group of rows under a header, which says while closed how many of them are set.
-/// `open`: opens it now.
-pub(super) fn group(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    title: &str,
-    set: usize,
-    default_open: bool,
-    open: bool,
-    rows: impl FnOnce(&mut egui::Ui),
-) {
-    let was_open = id.with("open");
-    let closed = !ui
-        .data(|d| d.get_temp::<bool>(was_open))
-        .unwrap_or(default_open);
-    let mut text = egui::text::LayoutJob::default();
-    let font = TextStyle::Button.resolve(ui.style());
-    let format = |color| egui::TextFormat::simple(font.clone(), color);
-    text.append(title, 0.0, format(Color32::PLACEHOLDER));
-    if closed && set > 0 {
-        let weak = ui.visuals().weak_text_color();
-        text.append(&format!(" · {set} set"), 0.0, format(weak));
-    }
-    let r = egui::CollapsingHeader::new(text)
-        .id_salt(id)
-        .default_open(default_open)
-        .open(open.then_some(true))
-        .show(ui, rows);
-    let now_closed = r.fully_closed();
-    if now_closed != closed {
-        ui.data_mut(|d| d.insert_temp(was_open, !now_closed));
-        ui.ctx().request_repaint();
     }
 }
 

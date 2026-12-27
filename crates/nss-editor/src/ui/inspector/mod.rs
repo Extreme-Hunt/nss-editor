@@ -44,7 +44,10 @@ pub(crate) use add::AddPage;
 use add::AddTo;
 use fields::{Mode, Shown, value_id};
 pub(crate) use icon::IconFor;
-pub(crate) use keys::{relative, section_of};
+pub(crate) use keys::{
+    KeyList, KeyRow, add_page, field as key_field, focus_editor, form as key_form, keys_of,
+    list as key_list, relative, section_of, target_picker, winner,
+};
 pub(crate) use windows::{
     WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,
     write_left_title,
@@ -53,12 +56,9 @@ pub(crate) use windows::{
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
 pub(crate) struct InspectorState {
-    /// The entry (file, start) and the section form the rest belongs to. While a section's form
-    /// (or a list) is shown, only the section: an edit above the selected assignment moves its
-    /// start, and must not reset the form.
+    /// The entry (file, start) the rest belongs to; of a theme or settings statement only the
+    /// section: an edit above it moves its start, and must not reset the form.
     entry: (Option<(PathBuf, TextSize)>, Option<&'static str>),
-    /// The canonical key whose row was last scrolled to, as the selected assignment's.
-    key_revealed: Option<String>,
     /// What is typed into the text-like fields (see [`Draft`]).
     drafts: HashMap<FieldKey, Draft>,
     /// The ids a focused field had and has, after an edit above its entry moved it.
@@ -399,15 +399,12 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
     let here = current
         .as_ref()
         .map(|(f, e)| (f.clone(), e.syntax().text_range().start()));
-    // A theme or settings section or assignment shows its section's form, as does the section's
-    // outline group with nothing selected.
-    let key_form = match &current {
-        Some((file, entry)) => keys::section_of(app, file, entry),
-        None if app.here.selection.is_none() => app.form_section(),
-        None => None,
-    };
-    let state_for = match key_form {
-        Some(_) => (None, key_form),
+    // Of a theme or settings statement the keys are shown.
+    let key_form = current
+        .as_ref()
+        .and_then(|(file, entry)| keys::keys_of(app, file, entry));
+    let state_for = match &key_form {
+        Some((section, _)) => (None, Some(*section)),
         None => (here, None),
     };
     if app.here.inspector.entry != state_for {
@@ -470,14 +467,8 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 });
                 ui.separator();
             }
-            if let Some(section) = key_form {
-                let assign = match &current {
-                    Some((file, Entry::Assign(a))) => {
-                        Some((file.clone(), a.syntax().text_range().start()))
-                    }
-                    _ => None,
-                };
-                keys::form(app, ui, section, assign);
+            if let Some((section, names)) = &key_form {
+                keys::statement(app, ui, section, names);
                 return;
             }
             if let Some(key) = &windows {

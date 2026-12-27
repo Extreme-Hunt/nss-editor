@@ -8,6 +8,7 @@ use nss_model::outline::OutlineNode;
 use nss_preview::columns::RowKey;
 
 use crate::ui::inspector::{InspectorState, finish_title, section_of};
+use crate::ui::keys_tab::KeysState;
 
 use super::lists::{NewRule, RuleKind};
 use super::{App, Selection};
@@ -61,6 +62,15 @@ impl Tab {
         matches!(self, Tab::Menu | Tab::Preview)
     }
 
+    /// The section whose keys it has.
+    pub(crate) fn section(self) -> Option<&'static str> {
+        match self {
+            Tab::Theme => Some("theme"),
+            Tab::Settings => Some("settings"),
+            _ => None,
+        }
+    }
+
     pub(super) fn group(self) -> Group {
         match self {
             Tab::Menu | Tab::Preview | Tab::Files | Tab::Text => Group::Entry,
@@ -81,6 +91,8 @@ pub(crate) struct TabState {
     pub windows: Option<RowKey>,
     /// The rule that is being added, whose form shows instead of the selected entry's.
     pub new_rule: Option<NewRule>,
+    /// The key that is chosen in Theme or Settings.
+    pub keys: KeysState,
     /// The inspector form's drafts and chosen modes.
     pub inspector: InspectorState,
     /// The active file when the tab was left: Undo and Save act on it again. A form makes its
@@ -171,15 +183,6 @@ impl App {
             self.caret = Some(at.clone());
             self.synced_cursor = Some(at.clone());
             self.pending_cursor = Some(at);
-        }
-    }
-
-    /// The section whose form the inspector shows while no entry is selected.
-    pub(crate) fn form_section(&self) -> Option<&'static str> {
-        match self.tab {
-            Tab::Theme => Some("theme"),
-            Tab::Settings => Some("settings"),
-            _ => None,
         }
     }
 

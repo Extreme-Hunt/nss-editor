@@ -101,10 +101,18 @@ fn both_sides_keep_a_minimum_in_a_narrow_window() {
             assert!((r.max.x - form_edge(&h)).abs() <= 1.0, "{r:?}");
             assert!(form_width(&h) >= 239.0, "{r:?}");
         }
-        for tab in [Tab::Theme, Tab::Settings] {
+        // Theme and Settings have fixed columns, or one of them.
+        for (tab, key) in [(Tab::Theme, "font.name"), (Tab::Settings, "showdelay")] {
+            h.set_size(vec2(900.0, 500.0));
             open_tab(&mut h, tab);
-            let form = h.get_by_label("INSPECTOR").rect().min.x;
-            assert!(form >= 239.0 && width - form >= 239.0, "{tab:?}: {form}");
+            show_key(&mut h, key);
+            h.set_size(vec2(width, 500.0));
+            h.run();
+            let field = h.get_by_role_and_label(Role::ComboBox, "New keys go to");
+            let field = field.rect();
+            assert!(field.width() >= 220.0, "{tab:?}: {field}");
+            let menu = h.query_by_label("Menu preview").is_some();
+            assert_eq!(menu, tab == Tab::Theme && width >= 900.0);
         }
     }
     // The preview keeps 120 px of height in a short window.
@@ -132,15 +140,17 @@ fn selecting_entries_never_squeezes_what_is_beside_the_form() {
         let now = preview_rect(&h).width();
         assert!(now >= before - 1.0, "{needle}: {before} -> {now}");
     }
-    let form_left = |h: &H| h.get_by_label("INSPECTOR").rect().min.x;
-    for (tab, row) in [(Tab::Theme, "theme"), (Tab::Settings, "settings")] {
+    let value_left = |h: &H| {
+        let combo = h.get_by_role_and_label(Role::ComboBox, "New keys go to");
+        combo.rect().min.x
+    };
+    for (tab, key) in [(Tab::Theme, "font.name"), (Tab::Settings, "showdelay")] {
         open_tab(&mut h, tab);
-        let before = form_left(&h);
-        list_row(&h, row).click();
-        h.run();
-        assert!(h.state().selection().is_some(), "{row}");
-        let now = form_left(&h);
-        assert!(now >= before - 1.0, "{row}: {before} -> {now}");
+        let before = value_left(&h);
+        show_key(&mut h, key);
+        assert!(h.state().selection().is_some(), "{key}");
+        let now = value_left(&h);
+        assert!(now >= before - 1.0, "{key}: {before} -> {now}");
     }
     let add_right = |h: &H, kind: &str| h.get_by_label(&format!("Add to {kind}")).rect().max.x;
     open_kind(&mut h, "Rules");
@@ -209,7 +219,7 @@ fn sizes_come_back_after_a_small_window() {
     let (_td, mut h) = fixture();
     h.set_size(vec2(1280.0, 800.0));
     // The Preview tab has no form in a small window.
-    open_tab(&mut h, Tab::Theme);
+    open_tab(&mut h, Tab::Text);
     let before = form_width(&h);
     h.set_size(vec2(640.0, 400.0));
     h.run();
@@ -283,7 +293,7 @@ fn a_drag_in_a_narrow_window_stays() {
     let (_td, mut h) = fixture();
     h.set_size(vec2(760.0, 560.0));
     // The Preview tab has no form in a narrow window.
-    open_tab(&mut h, Tab::Theme);
+    open_tab(&mut h, Tab::Text);
     let before = form_width(&h);
     drag_form(&mut h, 80.0);
     let after = form_width(&h);

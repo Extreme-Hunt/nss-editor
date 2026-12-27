@@ -65,7 +65,7 @@ pub(super) fn consume_shortcut_and_text(i: &mut InputState, shortcut: &KeyboardS
 impl App {
     /// Whether a modal dialog (unsaved changes, Restore, Apply, Switch back, Reload, Install
     /// folder or a conflict) is up. A page over the tab is none (see `handle_shortcuts`).
-    pub(super) fn modal_open(&self) -> bool {
+    pub(crate) fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
             || self.dialogs.recover.is_some()
             || self.dialogs.apply.is_some()

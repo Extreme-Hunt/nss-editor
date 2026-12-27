@@ -275,18 +275,18 @@ fn heading(ui: &mut egui::Ui, rect: Rect, text: &str) -> bool {
     back.clicked()
 }
 
-/// The columns of a page beside each other, the first two with the given widths and the last with
-/// the rest, on the panel's colour. A narrow window has only number `step`.
+/// Columns beside each other, the first ones with the given widths and the last with the rest, on
+/// the panel's colour. A narrow window has only number `step`.
 pub(crate) fn columns(
     ui: &mut egui::Ui,
-    widths: [f32; 2],
+    widths: &[f32],
     step: usize,
     mut draw: impl FnMut(&mut egui::Ui, usize),
 ) {
     let look = palette(ui.visuals());
     let mut left = ui.max_rect();
     let narrow = is_narrow(ui.ctx());
-    for i in 0..3 {
+    for i in 0..=widths.len() {
         if narrow && i != step {
             continue;
         }
@@ -317,10 +317,11 @@ pub(crate) fn column_heading(ui: &mut egui::Ui, text: &str) {
         .add(Label::new(subheading(text)).truncate());
 }
 
-/// A small label above the field it names.
-pub(crate) fn field_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).small().weak());
+/// A small label above the field it names; its id.
+pub(crate) fn field_label(ui: &mut egui::Ui, text: &str) -> Id {
+    let label = ui.label(RichText::new(text).small().weak());
     ui.add_space(4.0 - ui.spacing().item_spacing.y);
+    label.id
 }
 
 /// Text of the file, whole, and scrolled when it is long.

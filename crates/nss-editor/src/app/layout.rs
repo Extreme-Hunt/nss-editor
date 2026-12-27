@@ -13,12 +13,8 @@ use super::panels::{Edge, Sized};
 use super::watch::WATCH_RETRY;
 use super::{App, Tab};
 
-/// The form's width at first: beside a list of entries, the preview or the text, and in Theme and
-/// Settings, where the form is what the tab is about.
+/// The form's width at first, and its largest share of the width there is.
 const DETAILS_WIDTH: f32 = 380.0;
-const SECTION_FORM_WIDTH: f32 = 720.0;
-/// What a form leaves for what is beside it, and its largest share of the width there is.
-const MIN_BESIDE: f32 = 240.0;
 const MAX_DETAILS_SHARE: f32 = 0.45;
 
 /// The files beside the text: their width at first, and the least window width that has room
@@ -224,11 +220,9 @@ impl App {
             Tab::Preview => self.show_beside_details(ui, ui::preview::show),
             Tab::Rules => self.show_beside_details(ui, ui::rules::show),
             Tab::Theme | Tab::Settings => {
-                let max = ui.available_width() - MIN_BESIDE;
-                self.show_form(ui, "section_form", SECTION_FORM_WIDTH, max);
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new())
-                    .show(ui, |ui| ui::rules::show_list(self, ui));
+                    .show(ui, |ui| ui::keys_tab::show(self, ui));
             }
             Tab::Files => {
                 egui::CentralPanel::default().show(ui, |ui| ui::file_tree::show(self, ui));
@@ -305,14 +299,10 @@ impl App {
     /// The form of the selected entry, on the right.
     fn show_details(&mut self, ui: &mut egui::Ui) {
         let max = ui.available_width() * MAX_DETAILS_SHARE;
-        self.show_form(ui, "details", DETAILS_WIDTH, max);
-    }
-
-    fn show_form(&mut self, ui: &mut egui::Ui, name: &'static str, width: f32, max: f32) {
         let panel = Sized {
-            name,
+            name: "details",
             edge: Edge::Right,
-            default: Some(width),
+            default: Some(DETAILS_WIDTH),
             range: Rangef::new(MIN_SIDE.min(max), max),
             frame: Some(ui::style::details_frame(ui.style())),
         };

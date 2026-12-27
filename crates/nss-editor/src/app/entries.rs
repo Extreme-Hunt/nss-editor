@@ -14,7 +14,7 @@ use rowan::{Direction, TextSize};
 use crate::document::EditKind;
 
 use super::lists::RuleKind;
-use super::{App, Placement, Selection, Tab};
+use super::{App, Placement, Selection};
 
 /// The container and index for a new entry of `kind` under `placement`; where the placement
 /// does not fit, the way `Auto` would do it.
@@ -182,11 +182,6 @@ impl App {
         } else if deleted {
             self.select_next(&sel.file, next);
         }
-    }
-
-    /// The kind whose list is open.
-    pub(super) fn list_kind(&self) -> Option<RuleKind> {
-        (self.tab == Tab::Rules).then_some(self.list.kind)
     }
 
     /// Selects `next` after the selected entry of `file` went.

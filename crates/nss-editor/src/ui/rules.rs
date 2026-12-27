@@ -1,6 +1,6 @@
-//! The Rules tab: what is behind the menu, of three kinds, and the list of the chosen one. The
-//! Theme and Settings tabs have a list of the same look. A row is dragged to another place in the
-//! text; the upper half of the row under it means "before it", the lower half "after it".
+//! The Rules tab: what is behind the menu, of three kinds, and the list of the chosen one. A
+//! row is dragged to another place in the text; the upper half of the row under it means "before
+//! it", the lower half "after it".
 
 use eframe::egui::{
     self, Align, Color32, Label, Layout, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder,
@@ -15,7 +15,7 @@ use super::style::{palette, subheading};
 use super::top_bar::{button_width, flat};
 use super::{DropMark, drag_payload, drop_feedback, row_menu, row_menu_entries};
 use crate::app::App;
-use crate::app::lists::{ListOf, RuleKind};
+use crate::app::lists::RuleKind;
 use crate::drop::{DragFrom, SlotPlace};
 
 const KINDS: &str = "Behind the menu";
@@ -90,7 +90,7 @@ fn show_kinds(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// A heading, with what `before` and `after` put at its ends.
-fn heading(
+pub(super) fn heading(
     ui: &mut egui::Ui,
     text: &str,
     before: impl FnOnce(&mut egui::Ui),
@@ -114,19 +114,17 @@ fn heading(
 }
 
 /// What an empty list is for.
-fn hint(of: ListOf) -> &'static str {
+fn hint(of: RuleKind) -> &'static str {
     match of {
-        ListOf::Kind(RuleKind::Rules) => {
+        RuleKind::Rules => {
             "A rule hides, moves, renames or changes entries of Windows and other programs. Add makes one."
         }
-        ListOf::Kind(RuleKind::Variables) => {
+        RuleKind::Variables => {
             "A variable is a value with a name, to use in more than one place. Add makes one."
         }
-        ListOf::Kind(RuleKind::Images) => {
+        RuleKind::Images => {
             "An image is an icon with a name, which entries can use. Add makes one."
         }
-        ListOf::Theme => "The files set nothing of the theme: all is as Shell has it.",
-        ListOf::Settings => "The files change no setting: all is as Shell has it.",
     }
 }
 
@@ -136,12 +134,11 @@ enum Act {
     Drag,
 }
 
-pub(crate) fn show_list(app: &mut App, ui: &mut egui::Ui) {
-    let Some(of) = app.list_of_tab() else { return };
+fn show_list(app: &mut App, ui: &mut egui::Ui) {
+    let of = app.list.kind;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    let has_kinds = matches!(of, ListOf::Kind(_));
     let (mut back, mut add) = (false, false);
-    let narrow = has_kinds && app.columns.narrow;
+    let narrow = app.columns.narrow;
     heading(
         ui,
         of.name(),
@@ -154,10 +151,8 @@ pub(crate) fn show_list(app: &mut App, ui: &mut egui::Ui) {
             }
         },
         |ui| {
-            if has_kinds {
-                let button = named(ui.add(flat("Add")), format!("Add to {}", of.name()));
-                add = button.clicked();
-            }
+            let button = named(ui.add(flat("Add")), format!("Add to {}", of.name()));
+            add = button.clicked();
         },
     );
     rows(app, ui, of);
@@ -172,7 +167,7 @@ pub(crate) fn show_list(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn rows(app: &mut App, ui: &mut egui::Ui, of: ListOf) {
+fn rows(app: &mut App, ui: &mut egui::Ui, of: RuleKind) {
     let count = app.list.rows.len();
     if count == 0 {
         let place = ui.available_rect_before_wrap();
@@ -186,7 +181,7 @@ fn rows(app: &mut App, ui: &mut egui::Ui, of: ListOf) {
     let list = Rows {
         name: of.name(),
         count,
-        tall: matches!(of, ListOf::Kind(_)),
+        tall: true,
         stop: app.list.stop().min(count - 1),
         reveal: app.list.reveal.take(),
     };
