@@ -135,7 +135,7 @@ pub(crate) fn is_in(ctx: &egui::Context, id: egui::Id, area: egui::Rect) -> bool
 }
 
 impl App {
-    fn chosen(&self) -> Chosen {
+    pub(super) fn chosen(&self) -> Chosen {
         (self.here.selection.clone(), self.here.windows.clone())
     }
 
@@ -179,9 +179,18 @@ impl App {
     }
 
     /// Whether the selected row is in the last column.
-    fn selected_is_in_last(&self) -> bool {
+    pub(super) fn selected_is_in_last(&self) -> bool {
         let path = self.held_row().and_then(|key| self.preview.path_of(key));
         path.is_some_and(|p| p[..p.len() - 1] == self.column_path[..])
+    }
+
+    /// Whether an open menu of the preview has the selected row.
+    pub(super) fn selected_is_shown(&self) -> bool {
+        // One that was selected in this very frame is not held yet.
+        let is_new = self.columns.synced.is_none();
+        let new = self.columns.selected.as_ref().filter(|_| is_new);
+        let is_shown = |row| self.preview.shown_row(|key| key == row).is_some();
+        self.held_row().or(new).is_some_and(is_shown)
     }
 
     /// Call after the preview was built: the columns and the menu in the preview follow the selection

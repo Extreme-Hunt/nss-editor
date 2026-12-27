@@ -513,3 +513,32 @@ fn arrows_go_through_the_results() {
     press(&mut h, Modifiers::NONE, Key::ArrowUp);
     assert!(field(&h).accesskit_node().is_focused());
 }
+
+/// An edit made from a match does not lose the place in the list.
+#[test]
+fn an_edit_keeps_the_nearest_match_chosen() {
+    let (_td, mut h) = tools();
+    search(&mut h, "title");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    let neovim = "6: item(title='Neovim' cmd='nvim.exe')";
+    while !result(&h, neovim).accesskit_node().is_focused() {
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    }
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    // Over the match, which goes.
+    type_keys(&mut h, "tip");
+    press(&mut h, ctrl_shift(), Key::F);
+    let chosen = |h: &H| {
+        let list = h.get_by_role_and_label(Role::ListBox, "Matches");
+        let mut rows = list.query_all_by_role(Role::ListBoxOption);
+        let row = rows.find(|n| n.accesskit_node().is_selected() == Some(true));
+        row.and_then(|n| n.accesskit_node().label())
+    };
+    let nearest = "5: item(title='Notepad' cmd='notepad.exe')";
+    assert_eq!(chosen(&h).as_deref(), Some(nearest));
+    // Another search starts at its first.
+    press(&mut h, CTRL, Key::A);
+    type_keys(&mut h, "cmd");
+    let first = results(&h)[0].clone();
+    assert_eq!(chosen(&h), Some(first));
+}

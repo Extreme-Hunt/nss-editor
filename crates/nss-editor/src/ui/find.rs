@@ -93,6 +93,8 @@ pub(crate) struct ProjectSearch {
     query: Query,
     /// Hash of what `files` are for: the documents' versions, query and case option.
     key: Option<u64>,
+    /// The text and the case option `files` are for.
+    searched: (String, bool),
     files: Vec<FileHits>,
     /// There are more than `MAX_RESULTS`.
     capped: bool,
@@ -126,6 +128,19 @@ impl ProjectSearch {
         let of_file = |f: &&FileHits| self.file.as_ref().is_none_or(|file| *file == f.path);
         let files = self.files.iter().filter(of_file);
         files.flat_map(|f| f.hits.iter().map(move |hit| (f, hit)))
+    }
+
+    fn chosen_place(&self) -> Option<(PathBuf, usize)> {
+        let (file, hit) = self.listed().nth(self.chosen)?;
+        Some((file.path.clone(), hit.bytes.start))
+    }
+
+    /// The place in the list of the match nearest to `byte` in `file`; the first when it has none.
+    fn nearest(&self, file: &Path, byte: usize) -> usize {
+        let of_file = self.listed().enumerate();
+        let of_file = of_file.filter(|(_, (f, _))| f.path == file);
+        let nearest = of_file.min_by_key(|(_, (_, hit))| hit.bytes.start.abs_diff(byte));
+        nearest.map_or(0, |(i, _)| i)
     }
 }
 
@@ -670,6 +685,10 @@ fn refresh_results(app: &mut App) {
     if app.search.key == key {
         return;
     }
+    // An edit keeps the place in the list, another search starts at its top.
+    let searched = (query.text.clone(), query.match_case);
+    let same = app.search.searched == searched;
+    let before = app.search.chosen_place().filter(|_| same);
     let mut files = Vec::new();
     let mut room = MAX_RESULTS;
     let mut capped = false;
@@ -704,9 +723,10 @@ fn refresh_results(app: &mut App) {
     search.files = files;
     search.capped = capped;
     search.key = key;
+    search.searched = searched;
     let still = |file: &mut PathBuf| !search.files.iter().any(|f| f.path == *file);
     search.file.take_if(still);
-    search.chosen = 0;
+    search.chosen = before.map_or(0, |(file, byte)| search.nearest(&file, byte));
     search.reveal = true;
 }
 
@@ -1084,6 +1104,6 @@ fn picture(app: &mut App, ui: &mut egui::Ui) {
     let Some(found) = found(app) else { return };
     let (file, entry) = (found.sel.file.clone(), found.entry.clone());
     let mut picture = app.search.picture.take();
-    small_menu(app, ui, &file, &entry, &mut picture);
+    small_menu(app, ui, &file, &entry, false, &mut picture);
     app.search.picture = picture;
 }

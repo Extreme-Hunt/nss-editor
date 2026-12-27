@@ -1,7 +1,7 @@
 //! The problems: the list under the text, and what the other tabs say of a file that has some.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use eframe::egui::{self, Align, Layout, Link, Rect, RichText, Sense, Stroke, pos2, vec2};
 use nss_model::diagnostics::{DiagCode, Diagnostic, Severity};
@@ -60,6 +60,8 @@ struct Row {
     /// Where it is, and how bad.
     about: String,
     severity: Severity,
+    /// The message with whole paths, when it has shorter ones here.
+    whole: Option<String>,
     /// What a click selects; `None`: there is no text to go to.
     sel: Option<Selection>,
 }
@@ -69,6 +71,17 @@ fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + chars.as_str()
+}
+
+/// `message` with a file of the project named by its place in the folder `root`. The whole path
+/// hides its own end, which is what tells it from others.
+fn in_project(message: &str, root: &Path) -> String {
+    let folder = format!("'{}{MAIN_SEPARATOR}", root.display());
+    let Some((before, rest)) = message.split_once(&folder) else {
+        return message.into();
+    };
+    let (path, after) = rest.split_once('\'').unwrap_or((rest, ""));
+    format!("{before}'{}'{after}", path.replace('\\', "/"))
 }
 
 fn diagnostic_row(app: &App, d: &Diagnostic) -> Row {
@@ -82,11 +95,16 @@ fn diagnostic_row(app: &App, d: &Diagnostic) -> Row {
     if let Some(s) = &d.suggestion {
         about = format!("{about} · Did you mean “{s}”?");
     }
+    let message = in_project(&d.message, root);
     Row {
-        name: format!("{rel}:{line}:{col}  {severity}  {}", describe(d)),
-        title: sentence(&d.message),
+        name: format!(
+            "{rel}:{line}:{col}  {severity}  {}",
+            in_project(&describe(d), root)
+        ),
+        title: sentence(&message),
         about,
         severity: d.severity,
+        whole: (message != d.message).then(|| sentence(&d.message)),
         sel: Some(Selection {
             file: d.file.clone(),
             range: d.range,
@@ -102,6 +120,7 @@ fn other_rows(app: &App) -> Vec<Row> {
         title: line.clone(),
         about: "Warning · From Shell's log".into(),
         severity: Severity::Warning,
+        whole: None,
         sel: None,
     });
     let mut rows: Vec<Row> = lines.collect();
@@ -117,6 +136,7 @@ fn other_rows(app: &App) -> Vec<Row> {
             title: format!("{rel} can't be read"),
             about: format!("Error · {}{shown}", u.error),
             severity: Severity::Error,
+            whole: None,
             sel: None,
         }
     }));
@@ -330,6 +350,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                     description: row.about.clone(),
                     about: Some(&row.about),
                     picture: MARK,
+                    hint: row.whole.as_deref(),
                     ..Item::default()
                 };
                 let (index, rect) = (place.index, place.rect);

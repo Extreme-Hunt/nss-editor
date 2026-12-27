@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
-use eframe::egui::{Key, Modifiers, vec2};
+use eframe::egui::{self, Key, Modifiers, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Tab;
 
@@ -456,4 +456,251 @@ fn imports_without_a_file_of_the_project_have_a_place() {
     settle(&mut h);
     assert!(text_of(&h, &td, "shell.nss").contains("// import 'notes.txt'"));
     assert!(!on(&h, "Import it"));
+}
+
+/// Presses every key that acts on an entry, and pastes one.
+fn press_entry_keys(h: &mut H) {
+    h.key_press(Key::Delete);
+    h.run();
+    for event in [
+        egui::Event::Cut,
+        egui::Event::Paste("item(title='Pasted' cmd='p')".into()),
+    ] {
+        h.event(event);
+        h.run();
+    }
+    for (modifiers, key) in [
+        (Modifiers::COMMAND, Key::D),
+        (Modifiers::ALT, Key::ArrowUp),
+        (Modifiers::ALT, Key::ArrowDown),
+    ] {
+        h.key_press_modifiers(modifiers, key);
+        h.run();
+    }
+}
+
+/// The text of every file.
+fn texts(h: &H) -> Vec<String> {
+    let ws = h.state().workspace().unwrap();
+    let docs = ws.files().filter_map(|f| ws.doc(f));
+    docs.map(|d| d.text().to_string()).collect()
+}
+
+fn leave_focus(h: &mut H) {
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run();
+}
+
+#[test]
+fn an_import_that_is_off_can_be_removed() {
+    let shell = "import 'a.nss'\r\n// import 'gone.nss'\r\nimport 'b.nss'\r\n";
+    let (td, mut h) = project(&[
+        ("shell.nss", shell.as_bytes()),
+        ("a.nss", b""),
+        ("b.nss", b""),
+    ]);
+    show_file(&mut h, "Other imports/gone.nss");
+    click(&mut h, "Remove the import");
+    settle(&mut h);
+    let without = "import 'a.nss'\r\nimport 'b.nss'\r\n";
+    assert_eq!(text_of(&h, &td, "shell.nss"), without);
+    let rows = list_rows(&h, "Project");
+    assert!(rows.iter().all(|(name, _)| name != "Other imports"));
+}
+
+#[test]
+fn an_import_that_can_not_be_switched_says_so() {
+    let shell = "import 'a.nss' item(title='x' cmd='y')\n";
+    let (td, mut h) = project(&[("shell.nss", shell.as_bytes()), ("a.nss", b"")]);
+    show_file(&mut h, "a.nss");
+    click(&mut h, "Shell uses this file");
+    assert_eq!(text_of(&h, &td, "shell.nss"), shell);
+    let status = status_text(&h);
+    assert!(status.contains("Could not switch the import"), "{status}");
+}
+
+#[test]
+fn no_key_reaches_the_entry_behind_a_new_file() {
+    let (_td, mut h) = start();
+    show_file(&mut h, "imports/tools.nss");
+    click_in_list(&mut h, "In this file", "Zip");
+    click(&mut h, "Add to the project");
+    click(&mut h, "New file…");
+    // An empty spot below the form.
+    let at = h.get_by_label("Create").rect().center() + vec2(0.0, 200.0);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.step();
+    h.drop_at(at);
+    h.run();
+    assert!(h.ctx.memory(|m| m.focused()).is_none());
+    let before = texts(&h);
+    press_entry_keys(&mut h);
+    assert_eq!(texts(&h), before);
+    assert!(status_text(&h).contains("new file"), "{}", status_text(&h));
+    // Cancelled, the entry is there again, and the keys with it.
+    click(&mut h, "Cancel");
+    leave_focus(&mut h);
+    h.key_press(Key::Delete);
+    h.run();
+    assert_ne!(texts(&h), before);
+}
+
+/// One step back in a narrow window, the entry that is still selected is not in sight.
+#[test]
+fn no_key_reaches_an_entry_that_is_out_of_sight() {
+    type Go = fn(&mut H);
+    let places: [(&str, Go); 6] = [
+        ("the files of a folder", |h| {
+            show_file(h, "imports/tools.nss");
+            click_in_list(h, "In this file", "Zip");
+            for _ in 0..2 {
+                h.get_by_label_contains("Back to").click();
+                h.run();
+            }
+            h.get_by_role_and_label(Role::ListBox, "Files in folder");
+        }),
+        ("the folders", |h| {
+            show_file(h, "imports/tools.nss");
+            click_in_list(h, "In this file", "Zip");
+            for _ in 0..3 {
+                h.get_by_label_contains("Back to").click();
+                h.run();
+            }
+            h.get_by_role_and_label(Role::ListBox, "Project");
+        }),
+        ("the kinds of rules", |h| {
+            open_tab(h, Tab::Rules);
+            click_in_list(h, "Behind the menu", "Variables");
+            click_in_list(h, "Variables", "$own");
+            for _ in 0..2 {
+                h.get_by_label_contains("Back to").click();
+                h.run();
+            }
+            h.get_by_role_and_label(Role::ListBox, "Behind the menu");
+        }),
+        ("the groups of the theme", |h| {
+            open_tab(h, Tab::Theme);
+            show_key(h, "name");
+            for _ in 0..2 {
+                h.get_by_label_contains("Back to").click();
+                h.run();
+            }
+            h.get_by_role_and_label(Role::ListBox, "Groups");
+        }),
+        ("the files beside the text", |h| {
+            open_tab(h, Tab::Text);
+            h.get_by_label("Files of the text").click();
+            h.run();
+            file_row(h, "shell.nss").click();
+            h.run();
+            let at = active_text(h).find("item(").unwrap();
+            h.state_mut().set_cursor_byte(at);
+            h.run();
+            h.get_by_label("Files of the text").click();
+            h.run();
+        }),
+        ("a menu that does not have it", |h| {
+            open_tab(h, Tab::Text);
+            h.get_by_label("Files of the text").click();
+            h.run();
+            file_row(h, "loose.nss").click();
+            h.run();
+            let at = active_text(h).find("item(").unwrap();
+            h.state_mut().set_cursor_byte(at);
+            h.get_by_role(Role::MultilineTextInput).focus();
+            h.run();
+            open_tab(h, Tab::Menu);
+        }),
+    ];
+    let mut reached = Vec::new();
+    for (place, go) in places {
+        let shell = format!("{SHELL}$own = 1\n");
+        let (_td, mut h) = project(&[
+            ("shell.nss", shell.as_bytes()),
+            ("imports/theme.nss", b"theme\n{\n\tname = 'modern'\n}\n"),
+            (
+                "imports/tools.nss",
+                b"item(title='Edit' cmd='e')\nitem(title='Zip' cmd='z')\n",
+            ),
+            ("imports/loose.nss", LOOSE.as_bytes()),
+        ]);
+        h.set_size(vec2(640.0, 600.0));
+        h.run();
+        go(&mut h);
+        assert!(h.state().selection().is_some(), "{place}");
+        leave_focus(&mut h);
+        let before = texts(&h);
+        press_entry_keys(&mut h);
+        if texts(&h) != before {
+            reached.push(place);
+        }
+    }
+    assert!(reached.is_empty(), "{reached:?}");
+}
+
+/// Without a chosen entry, a paste is for the file that is shown and no other.
+#[test]
+fn a_paste_goes_to_the_chosen_file() {
+    let (td, mut h) = start();
+    show_file(&mut h, "imports/loose.nss");
+    leave_focus(&mut h);
+    let paste = |h: &mut H| {
+        h.event(egui::Event::Paste("item(title='Pasted' cmd='p')".into()));
+        h.run();
+    };
+    paste(&mut h);
+    assert!(text_of(&h, &td, "imports/loose.nss").contains("Pasted"));
+    // A folder is no place for it.
+    let (_td, mut h) = start();
+    click_in_list(&mut h, "Project", "imports");
+    leave_focus(&mut h);
+    let before = texts(&h);
+    paste(&mut h);
+    assert_eq!(texts(&h), before);
+    assert!(status_text(&h).contains("Choose a file"));
+}
+
+#[test]
+fn a_file_made_while_shell_nss_has_errors_says_that_it_is_not_imported() {
+    let (td, mut h) = start();
+    let shell = td.path().join("shell.nss");
+    let broken = format!("{SHELL}item(title=\n");
+    let ws = h.state_mut().workspace_mut().unwrap();
+    let now = std::time::Instant::now();
+    let kind = nss_editor::document::EditKind::Other;
+    ws.doc_mut(&shell)
+        .unwrap()
+        .set_text(broken.clone(), kind, now);
+    ws.edited(now);
+    settle(&mut h);
+    click(&mut h, "Add to the project");
+    click(&mut h, "New file…");
+    h.get_by_role_and_label(Role::TextInput, "Name of the file")
+        .type_text("new.nss");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(text_of(&h, &td, "new.nss"), "");
+    assert_eq!(text_of(&h, &td, "shell.nss"), broken);
+    let status = status_text(&h);
+    assert!(
+        status.contains("new.nss was made, but shell.nss doesn't import it: shell.nss has errors"),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_file_in_the_projects_folder_says_what_it_holds() {
+    let (_td, mut h) = project(&[
+        ("shell.nss", b"item(title='a' cmd='b')\n"),
+        ("unused.nss", b"item(title='Extra tool' cmd='a')\n"),
+    ]);
+    open_tab(&mut h, Tab::Files);
+    let said = about(&h, "Project", "unused.nss");
+    assert_eq!(said, "Not imported: Extra tool");
 }

@@ -40,7 +40,7 @@ menu(title='Tools' type='file|dir' image=\\uE0F6)\n{\n\
 \titem(title='Edit all' mode='multiple' where=key.shift() cmd=editor)\n\
 \titem(titel='Misspelt' cmd='calc.exe')\n}\n",
     ),
-    ("unused.nss", b"item(title='Not imported' cmd='a.exe')\n"),
+    ("unused.nss", b"item(title='Old tool' cmd='a.exe')\n"),
 ];
 
 /// A menu with submenus in submenus, conditions, what is left out, and icons of every kind.
@@ -1079,17 +1079,18 @@ fn text() {
                 .set_cursor_byte(DEVELOP.find("title='Notepad'").unwrap());
             h.run();
             look_at(&mut h, "problem");
-            if width < 900.0 {
-                for (button, what) in [
-                    ("Files of the text", "files"),
-                    ("Form of the entry", "form"),
-                ] {
-                    h.get_by_label(button).click();
-                    h.run();
-                    look_at(&mut h, what);
-                    h.get_by_label("Back to Text").click();
-                    h.run();
+            for (button, what) in [
+                ("Files of the text", "files"),
+                ("Form of the entry", "form"),
+            ] {
+                if h.query_by_label(button).is_none() {
+                    continue;
                 }
+                h.get_by_label(button).click();
+                h.run();
+                look_at(&mut h, what);
+                h.get_by_label("Back to Text").click();
+                h.run();
             }
             h.key_press_modifiers(Modifiers::COMMAND, Key::F);
             h.run();

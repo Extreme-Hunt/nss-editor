@@ -5,6 +5,8 @@
 
 use crate::ast::{AstNode, Entry, Import, Root, full_text};
 use crate::edit::TextEdit;
+use crate::edit_entries::delete_entry;
+use crate::locate::entry_at;
 use crate::project::resolve_import;
 use nss_syntax::SyntaxKind;
 use rowan::{TextRange, TextSize};
@@ -138,5 +140,26 @@ pub fn set_import_enabled(root: &Root, line: &ImportLine, enabled: bool) -> Vec<
     vec![TextEdit {
         range: TextRange::empty(line.range.start()),
         insert: "// ".to_string(),
+    }]
+}
+
+/// Edits that take `line` out: the entry, or the comment with its line when it is off.
+pub fn remove_import(root: &Root, line: &ImportLine) -> Vec<TextEdit> {
+    if line.enabled {
+        return entry_at(root, line.range.start())
+            .filter(|e| matches!(e, Entry::Import(_)))
+            .map_or_else(Vec::new, |e| delete_entry(&e));
+    }
+    // It is alone on its line, or it would be no import.
+    let text = full_text(root.syntax());
+    let start = text[..offset(line.range.start())]
+        .rfind('\n')
+        .map_or(0, |i| i + 1);
+    let end = offset(line.range.end());
+    let end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+    let at = |i: usize| TextSize::try_from(i).expect("in the text");
+    vec![TextEdit {
+        range: TextRange::new(at(start), at(end)),
+        insert: String::new(),
     }]
 }

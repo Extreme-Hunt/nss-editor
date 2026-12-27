@@ -95,6 +95,21 @@ impl KeysState {
             .collect()
     }
 
+    /// Whether a narrow window shows the chosen key: its value, or its row.
+    pub(crate) fn shows_chosen(&self) -> bool {
+        match self.step {
+            Step::Value => return true,
+            Step::Menu => return false,
+            Step::Groups if !self.search.is_on() => return false,
+            Step::Groups | Step::Keys => {}
+        }
+        let (Some((_, _, list)), Some(key)) = (&self.list, self.key) else {
+            return false;
+        };
+        let listed = self.listed(list);
+        listed.iter().any(|i| list.rows[*i].field.key == key.key)
+    }
+
     /// Goes to `step`, with the focus on what the next one was opened from.
     fn back_to(&mut self, step: Step) {
         self.step = step;

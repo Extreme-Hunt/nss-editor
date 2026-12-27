@@ -264,3 +264,202 @@ fn a_file_with_parse_errors_shows_its_problems_in_every_tab_that_uses_it() {
     show_file(&mut h, "loose.nss");
     h.get_by_label_contains("in loose.nss");
 }
+
+fn form_left(h: &H) -> f32 {
+    h.get_by_label("title value").rect().left()
+}
+
+/// The code and what is beside it, by the edges that a user sees.
+fn editor_width(h: &H) -> f32 {
+    let files = h.query_by_role_and_label(Role::ListBox, "Project files");
+    // A row ends a little before its panel.
+    let left = files.map_or(0.0, |_| file_row(h, "shell.nss").rect().right());
+    // The form's margin.
+    form_left(h) - 16.0 - left
+}
+
+#[test]
+fn the_text_has_room_beside_the_form() {
+    let (_td, mut h) = start();
+    open_in_tree(&mut h, "tools.nss");
+    caret_at(&mut h, "'Notepad'");
+    for width in [900.0, 1000.0, 1135.0, 1136.0, 1200.0, 1280.0] {
+        h.set_size(vec2(width, 700.0));
+        h.run();
+        let editor = editor_width(&h);
+        assert!(editor >= 535.0, "{width}: {editor}");
+        let list = h.query_by_role_and_label(Role::ListBox, "Project files");
+        assert_eq!(list.is_some(), width >= 1136.0, "{width}");
+        let button = h.query_by_label("Files of the text").is_some();
+        assert_eq!(button, width < 1136.0, "{width}");
+        assert!(h.query_by_label("Form of the entry").is_none());
+    }
+}
+
+#[test]
+fn the_files_take_the_place_of_the_text_beside_the_form() {
+    let (_td, mut h) = start();
+    open_in_tree(&mut h, "tools.nss");
+    caret_at(&mut h, "'Notepad'");
+    h.set_size(vec2(1000.0, 700.0));
+    h.run();
+    h.get_by_label("Files of the text").click();
+    h.run();
+    assert_eq!(title(&h).as_deref(), Some("Notepad"));
+    assert!(h.query_by_role(Role::MultilineTextInput).is_none());
+    file_row(&h, "loose.nss").click();
+    h.run();
+    assert!(editor_focused(&h) || h.query_by_role(Role::MultilineTextInput).is_some());
+    assert!(h.state().active().unwrap().ends_with("loose.nss"));
+}
+
+/// Crossing the width at which the files go behind their button moves nothing else.
+#[test]
+fn nothing_jumps_when_the_files_go_behind_their_button() {
+    let long = "item(title='x' cmd='y')\n".repeat(200);
+    let (_td, mut h) = project(&[("shell.nss", long.as_bytes()), ("tools.nss", b"")]);
+    open_in_tree(&mut h, "shell.nss");
+    h.set_size(vec2(1137.0, 700.0));
+    h.run();
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run();
+    h.state_mut().set_cursor_byte(long.len() / 2);
+    h.run();
+    let seen = |h: &H| {
+        let text = h.get_by_role(Role::MultilineTextInput).rect();
+        let right = h.ctx.content_rect().right();
+        (text.top(), right - form_left(h), problems_top(h))
+    };
+    let before = seen(&h);
+    let at = h.state().caret_byte();
+    for width in [1135.0, 1137.0] {
+        h.set_size(vec2(width, 700.0));
+        h.run();
+        let now = seen(&h);
+        assert!((now.0 - before.0).abs() < 1.0, "text: {before:?} {now:?}");
+        assert!((now.1 - before.1).abs() < 1.0, "form: {before:?} {now:?}");
+        assert!((now.2 - before.2).abs() < 1.0, "list: {before:?} {now:?}");
+        assert!(editor_focused(&h));
+        assert_eq!(h.state().caret_byte(), at);
+    }
+}
+
+fn problems_top(h: &H) -> f32 {
+    h.get_by_label_contains("Problems (").rect().top()
+}
+
+/// Going to something that is in sight at the start of its line shows the start.
+#[test]
+fn the_text_only_scrolls_sideways_when_it_has_to() {
+    let far = format!("item(title='{}' cmd='far')\n", "x".repeat(300));
+    let text = format!(
+        "{far}item(title='near' cmd='b')\n    item(title='c' cmd='{}near')\n",
+        "y".repeat(20)
+    );
+    let (_td, mut h) = project(&[("shell.nss", text.as_bytes())]);
+    open_in_tree(&mut h, "shell.nss");
+    h.set_size(vec2(900.0, 700.0));
+    h.run();
+    let left = |h: &H| h.get_by_role(Role::MultilineTextInput).rect().left();
+    let start = left(&h);
+    let go = |h: &mut H, needle: &str| {
+        let at = text.find(needle).unwrap();
+        h.state_mut().set_cursor_byte(at);
+        h.run();
+    };
+    for needle in ["near'", "c' cmd", "near')\n"] {
+        go(&mut h, needle);
+        assert!((left(&h) - start).abs() < 0.5, "{needle}: {}", left(&h));
+    }
+    go(&mut h, "far'");
+    assert!(left(&h) < start - 100.0, "it is brought into view");
+    go(&mut h, "near'");
+    assert!((left(&h) - start).abs() < 0.5, "{}", left(&h));
+    // With the keys, too.
+    go(&mut h, "far'");
+    h.get_by_role(Role::MultilineTextInput).focus();
+    h.run();
+    for _ in 0..2 {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    assert!((left(&h) - start).abs() < 0.5, "{}", left(&h));
+}
+
+/// The entry at the caret is looked up in the text the caret is in, not in the one before it.
+#[test]
+fn the_form_follows_a_quick_change_of_file() {
+    let before = format!("// {}\nitem(title='Old' cmd='a')\n", "x".repeat(60));
+    let after = format!("item(title='Later' cmd='{}')\n", "y".repeat(60));
+    let (td, mut h) = project(&[
+        ("shell.nss", b"import 'tools.nss'\n"),
+        ("tools.nss", before.as_bytes()),
+    ]);
+    open_in_tree(&mut h, "tools.nss");
+    caret_at(&mut h, "xxx");
+    assert_eq!(title(&h), None);
+    open_in_tree(&mut h, "shell.nss");
+    hold_refresh(&mut h);
+    let now = std::time::Instant::now();
+    let kind = nss_editor::document::EditKind::Other;
+    let ws = h.state_mut().workspace_mut().unwrap();
+    let tools = ws.doc_mut(&td.path().join("tools.nss")).unwrap();
+    tools.set_text(after, kind, now);
+    ws.edited(now);
+    h.step();
+    h.get_by_label("Tabs").get_by_label("tools.nss ●").click();
+    h.run_steps(3);
+    let ws = h.state_mut().workspace_mut().unwrap();
+    ws.set_refresh_delay(std::time::Duration::ZERO);
+    settle(&mut h);
+    assert_eq!(title(&h).as_deref(), Some("Later"));
+}
+
+#[test]
+fn a_missing_import_is_named_by_its_place_in_the_project() {
+    let (td, h) = start();
+    let row = problems(&h).into_iter().find(|p| p.contains("gone.nss"));
+    let row = row.expect("a problem");
+    assert!(
+        row.contains("import target 'imports/gone.nss' does not exist"),
+        "{row}"
+    );
+    let mut h = h;
+    let row = h.get_by_label(&row).rect().center();
+    h.hover_at(row);
+    h.run_steps(3);
+    let whole = td.path().join("imports").join("gone.nss");
+    let whole = whole.display().to_string();
+    assert!(h.query_by_label_contains(&whole).is_some(), "{whole}");
+}
+
+/// The picture comes and goes with the entry, but not above a field that is being typed in.
+#[test]
+fn the_picture_does_not_move_the_field_that_is_typed_in() {
+    let hidden = "item(title='Pic' vis=false cmd='a')\nitem(title='Other' cmd='b')\n";
+    let shown = hidden.replace(" vis=false", "");
+    let picture = |h: &H| h.query_by_label("Picture of the menu").is_some();
+    let field_top = |h: &H| h.get_by_label("title value").rect().top();
+    for (before, after) in [(hidden, shown.as_str()), (shown.as_str(), hidden)] {
+        let (_td, mut h) = project(&[("shell.nss", before.as_bytes())]);
+        open_in_tree(&mut h, "shell.nss");
+        caret_at(&mut h, "'Pic'");
+        settle(&mut h);
+        let had = picture(&h);
+        assert_eq!(had, before == shown);
+        h.get_by_label("title value").focus();
+        h.run();
+        let top = field_top(&h);
+        let file = h.state().active().unwrap().to_path_buf();
+        let now = std::time::Instant::now();
+        let kind = nss_editor::document::EditKind::Other;
+        let ws = h.state_mut().workspace_mut().unwrap();
+        ws.doc_mut(&file).unwrap().set_text(after.into(), kind, now);
+        ws.edited(now);
+        settle(&mut h);
+        assert_eq!((picture(&h), field_top(&h)), (had, top));
+        h.get_by_role(Role::MultilineTextInput).focus();
+        h.run();
+        assert_eq!(picture(&h), !had);
+    }
+}

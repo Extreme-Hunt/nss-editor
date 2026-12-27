@@ -183,6 +183,8 @@ pub struct App {
     pub(crate) owner_window: Option<isize>,
     pub(crate) highlighter: Highlighter,
     pub(crate) gutter: GutterCache,
+    /// Kept by `ui::files_tab::project_files`.
+    pub(crate) project_files: Option<ui::files_tab::ProjectFiles>,
     /// What the Text tab shows beside the text.
     pub(crate) text: ui::text_tab::TextState,
     /// The find bar above the editor, and the search of the project, which has a page.
@@ -315,6 +317,7 @@ impl App {
             highlighter: Highlighter::default(),
             gutter: GutterCache::default(),
             find: ui::find::FindBar::default(),
+            project_files: None,
             text: ui::text_tab::TextState::default(),
             search: ui::find::ProjectSearch::default(),
             complete: ui::complete::Completer::default(),

@@ -117,11 +117,8 @@ impl App {
         }
         // Del deletes the entry unless a text field has the focus (the text editor and the form's
         // text fields keep it as a text delete). A focused row or button does not count: a row
-        // selected with the keyboard keeps the focus. That of a file or a problem does: it is no
-        // entry. So does one in an open list or menu.
-        let elsewhere = ui::files_tab::is_at_file(self, ctx)
-            || ui::text_tab::is_in_lists(self)
-            || egui::Popup::is_any_open(ctx);
+        // selected with the keyboard keeps the focus. One of something else does.
+        let elsewhere = self.keys_are_elsewhere(ctx);
         let delete = !elsewhere
             && !ctx.text_edit_focused()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));

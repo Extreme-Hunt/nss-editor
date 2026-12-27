@@ -7,6 +7,7 @@ use eframe::egui::{self, Rangef, ViewportCommand};
 use crate::fonts::{FontIndex, set_shell_font};
 use crate::preview_cache::FontsPending;
 use crate::ui;
+use crate::ui::text_tab::Beside;
 use crate::workspace::{REFRESH_DELAY, RETRY_DELAY, Workspace};
 
 use super::panels::{Edge, Sized};
@@ -17,16 +18,21 @@ use super::{App, Tab};
 const DETAILS_WIDTH: f32 = 380.0;
 const MAX_DETAILS_SHARE: f32 = 0.45;
 
-/// The width of the files beside the text at first, and the most they get of the window.
+/// The width of the files beside the text at first.
 const FILES_WIDTH: f32 = 284.0;
-const MAX_FILES_SHARE: f32 = 0.24;
+/// What the files and the form leave of the width for the text between them.
+const LEAST_TEXT: f32 = 540.0;
 
 /// The least window width with room for columns and the details beside them, or for the text with
-/// what is beside it. In a narrower one there is one of them.
+/// the form beside it. In a narrower one there is one of them.
 pub(crate) const MIN_WIDTH_WITH_COLUMNS: f32 = 900.0;
 
 /// The least width a side panel can be dragged to.
 const MIN_SIDE: f32 = 200.0;
+
+/// The least width with room for the files, the text and the form. With less the files are behind a
+/// button.
+const MIN_WIDTH_WITH_FILES: f32 = MIN_SIDE + LEAST_TEXT + DETAILS_WIDTH;
 
 /// What the problems leave of the height for the text above them, and what they can have in a low
 /// window all the same: their heading and two rows.
@@ -197,6 +203,7 @@ impl App {
 
     /// The open tab, below what is wrong with a file it shows.
     fn show_tab(&mut self, ui: &mut egui::Ui, now: Instant) {
+        self.columns.narrow = ui::over::is_narrow(ui.ctx());
         ui::problems::notice(self, ui);
         if self.tab != Tab::Text {
             self.follow_hidden_caret();
@@ -223,7 +230,6 @@ impl App {
     fn show_beside_details(&mut self, ui: &mut egui::Ui, body: fn(&mut App, &mut egui::Ui)) {
         let ctx = ui.ctx().clone();
         let all = ui.available_rect_before_wrap();
-        self.columns.narrow = ctx.content_rect().width() < MIN_WIDTH_WITH_COLUMNS;
         let mut details = egui::Rect::NOTHING;
         if !self.columns.narrow {
             self.columns.details = false;
@@ -259,38 +265,55 @@ impl App {
         self.escape_to_row(&ctx, details);
     }
 
-    /// The files, the editor with the problems under it, and the form. A narrow window has the
-    /// editor, and buttons that lead to one of the others.
+    /// The files, the editor with the problems under it, and the form. What there is no room for,
+    /// first the files, is behind a button and takes the place of the editor.
     fn show_text(&mut self, ui: &mut egui::Ui, now: Instant) {
         ui::text_tab::follow_file(self);
         self.text.in_lists = false;
         let width = ui.available_width();
-        if ui::over::is_narrow(ui.ctx()) {
-            if ui::text_tab::show_beside(self, ui) {
-                return;
-            }
-        } else {
-            self.text.beside = None;
+        let narrow = self.columns.narrow;
+        let has_files = width >= MIN_WIDTH_WITH_FILES;
+        // What is there anyway is not asked for.
+        let is_there = |beside: &mut Beside| match beside {
+            Beside::Files => has_files,
+            Beside::Form => !narrow,
+        };
+        self.text.beside.take_if(is_there);
+        if has_files {
             let panel = Sized {
                 name: "files",
                 edge: Edge::Left,
                 default: Some(FILES_WIDTH),
-                range: Rangef::new(MIN_SIDE, width * MAX_FILES_SHARE),
+                range: Rangef::new(MIN_SIDE, width - LEAST_TEXT - DETAILS_WIDTH),
                 frame: Some(egui::Frame::new()),
             };
             self.show_sized(ui, panel, ui::text_tab::files);
+        }
+        if !narrow {
             self.show_details(ui);
+        }
+        if ui::text_tab::show_beside(self, ui) {
+            return;
         }
         self.show_problems(ui);
         egui::CentralPanel::default().show(ui, |ui| {
-            ui::tabs::show(self, ui);
+            let beside: &[Beside] = match () {
+                () if has_files => &[],
+                () if narrow => &[Beside::Files, Beside::Form],
+                () => &[Beside::Files],
+            };
+            ui::tabs::show(self, ui, beside);
             ui::editor::show(self, ui, now);
         });
     }
 
     /// The form of the selected entry, on the right.
     fn show_details(&mut self, ui: &mut egui::Ui) {
-        let max = ui.available_width() * MAX_DETAILS_SHARE;
+        let width = ui.available_width();
+        let mut max = width * MAX_DETAILS_SHARE;
+        if self.tab == Tab::Text {
+            max = max.min(width - LEAST_TEXT);
+        }
         let panel = Sized {
             name: "details",
             edge: Edge::Right,

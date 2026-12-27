@@ -89,8 +89,18 @@ pub(crate) struct FilesState {
     entry: Option<usize>,
 }
 
+impl FilesState {
+    /// Whether a narrow window shows the entries of the chosen file, or the form of one.
+    pub(crate) fn shows_entries(&self) -> bool {
+        matches!(self.step, Step::File | Step::Entry)
+    }
+}
+
 /// The refresh and the set of files that something is of.
 type Built = (u64, u64);
+
+/// The project's files, the main one first, and what they are of: the project's folder and that.
+pub(crate) type ProjectFiles = (PathBuf, Built, Rc<Vec<PathBuf>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -247,14 +257,45 @@ fn holds(app: &mut App, file: &Path) -> (String, String) {
     (short, format!("Holds {}.", join_and(&names)))
 }
 
+fn is_nss(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nss"))
+}
+
+fn built(ws: &Workspace) -> Built {
+    (ws.generation(), ws.file_set())
+}
+
+/// The files of the project, the main one first, with those that can't be read. Kept until they
+/// change.
+pub(crate) fn project_files(app: &mut App) -> Rc<Vec<PathBuf>> {
+    let Some(ws) = &app.ws else {
+        return Rc::default();
+    };
+    let built = built(ws);
+    if let Some((root, of, files)) = &app.project_files
+        && (root.as_path(), *of) == (ws.root(), built)
+    {
+        return files.clone();
+    }
+    let unopened = ws.unreadable().keys().map(PathBuf::as_path);
+    let unopened = unopened.filter(|f| ws.doc(f).is_none() && is_nss(f));
+    let mut files: Vec<PathBuf> = ws.files().chain(unopened).map(Path::to_path_buf).collect();
+    let main = norm(&ws.root().join("shell.nss"));
+    files.sort_by_cached_key(|f| {
+        let key = norm(f);
+        (key != main, key)
+    });
+    let files = Rc::new(files);
+    app.project_files = Some((ws.root().to_path_buf(), built, files.clone()));
+    files
+}
+
 fn listing(app: &mut App) -> Option<Listing> {
+    let files = project_files(app);
     let ws = app.ws.as_ref()?;
     let root = ws.root().to_path_buf();
     let main = norm(&root.join("shell.nss"));
-    let is_nss = |f: &Path| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("nss"));
-    let unopened = ws.unreadable().keys().map(PathBuf::as_path);
-    let unopened = unopened.filter(|f| ws.doc(f).is_none() && is_nss(f));
-    let files: Vec<PathBuf> = ws.files().chain(unopened).map(Path::to_path_buf).collect();
     // The files that aren't there, and the imports of files that several lines import.
     let mut missing: BTreeMap<String, (PathBuf, Vec<ImportAt>)> = BTreeMap::new();
     let mut several: BTreeMap<String, Vec<ImportAt>> = BTreeMap::new();
@@ -293,23 +334,20 @@ fn listing(app: &mut App) -> Option<Listing> {
         });
     }
     let mut rows: Vec<(PathBuf, FileRow)> = Vec::new();
-    for file in files {
+    for file in files.iter() {
         let ws = app.ws.as_ref()?;
-        let imports = match several.remove(&norm(&file)) {
+        let imports = match several.remove(&norm(file)) {
             Some(several) => several,
             None => ws
                 .import_places()
-                .of_file(&file)
+                .of_file(file)
                 .cloned()
                 .into_iter()
                 .collect(),
         };
-        let is_main = norm(&file) == main;
+        let is_main = norm(file) == main;
         let on = |at: &ImportAt| at.line.enabled;
-        let unreadable = ws
-            .unreadable()
-            .get(&file)
-            .filter(|_| ws.doc(&file).is_none());
+        let unreadable = ws.unreadable().get(file).filter(|_| ws.doc(file).is_none());
         let state = match () {
             () if unreadable.is_some() => State::Unreadable,
             () if is_main => State::Main,
@@ -320,9 +358,12 @@ fn listing(app: &mut App) -> Option<Listing> {
         let why = unreadable.map(|why| why.error.to_string());
         let (about, holds) = match why {
             Some(why) => (why.clone(), format!("This file can't be read: {why}.")),
-            None => holds(app, &file),
+            None => holds(app, file),
         };
-        rows.push((file.clone(), file_row(file, state, about, holds, imports)));
+        rows.push((
+            file.clone(),
+            file_row(file.clone(), state, about, holds, imports),
+        ));
     }
     for (file, imports) in missing.into_values() {
         let about = "An import asks for it".into();
@@ -442,7 +483,7 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
 /// The files as of the last refresh. What is chosen goes along with it and with the selection.
 fn sync(app: &mut App) -> Option<Rc<Listing>> {
     let ws = app.ws.as_ref()?;
-    let built = (ws.generation(), ws.file_set());
+    let built = built(ws);
     let list = match &app.here.files.list {
         Some((of, list)) if *of == built => list.clone(),
         _ => {
@@ -553,11 +594,21 @@ fn entry_with(app: &App, focused: Id) -> Option<usize> {
     (0..rows.len()).find(|i| row_id(IN_FILE, *i) == focused)
 }
 
-/// Whether the keyboard is at a file, so that no key acts on the selected entry.
-pub(crate) fn is_at_file(app: &App, ctx: &egui::Context) -> bool {
-    if app.tab() != Tab::Files {
-        return false;
+/// Whether a new file is being named, in the place of the chosen one with its entries.
+pub(crate) fn is_making(app: &App) -> bool {
+    app.here.files.new_file.is_some()
+}
+
+/// The chosen file, when it is there and can be read.
+pub(crate) fn chosen_file(app: &App) -> Option<&Path> {
+    match app.here.files.chosen.as_ref()? {
+        Chosen::File(path) => app.ws.as_ref()?.doc(path).map(|_| path.as_path()),
+        Chosen::Import(..) => None,
     }
+}
+
+/// Whether the keyboard is at a file and not at one of the entries.
+pub(crate) fn is_at_file(app: &App, ctx: &egui::Context) -> bool {
     let focused = ctx.memory(|m| m.focused());
     match app.here.files.focused {
         Some(Step::Project | Step::Folder) => true,
@@ -990,7 +1041,7 @@ fn create_file(app: &mut App, path: PathBuf) {
         return;
     }
     if !asked_for {
-        app.import_file(&path);
+        app.import_new_file(&path);
     }
     // It is in the list with the next refresh.
     if let Some(ws) = &mut app.ws {

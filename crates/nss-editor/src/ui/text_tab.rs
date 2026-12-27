@@ -7,13 +7,14 @@ use eframe::egui::{self, Key, Layout, Modifiers, Sense, UiBuilder, vec2};
 use nss_model::Entry;
 
 use super::columns::{back_button, named};
+use super::files_tab::project_files;
 use super::inspector::{self, InMenu, relative};
 use super::over::{self, INSET, Item, MARGIN, Rows};
 use super::preview::{Picture, PictureIcon};
 use super::top_bar::flat;
-use super::{problems, style};
-use crate::app::{App, Tab};
-use crate::workspace::norm;
+use super::{find, problems, style};
+use crate::app::App;
+use crate::workspace::Workspace;
 
 const FILES: &str = "Project files";
 /// The height of the picture, its largest share of the column, and the least worth showing.
@@ -21,7 +22,7 @@ const PICTURE: f32 = 190.0;
 const PICTURE_SHARE: f32 = 0.32;
 const MIN_PICTURE: f32 = 110.0;
 
-/// What a narrow window shows in the place of the text.
+/// What a window without room for it shows in the place of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Beside {
     Files,
@@ -52,14 +53,9 @@ pub(crate) struct TextState {
     pub beside: Option<Beside>,
     /// The button that led there gets the focus.
     back_to: Option<Beside>,
-    /// The file whose entry at the caret the form was last asked for.
+    /// The file whose entry at the caret the form was last asked for; `None` until that is known.
     file: Option<PathBuf>,
     picture: Option<Picture>,
-}
-
-/// Whether the keyboard is at a file or a problem, so that no key acts on the entry at the caret.
-pub(crate) fn is_in_lists(app: &App) -> bool {
-    app.tab() == Tab::Text && app.text.in_lists
 }
 
 /// The active file is another one: the form is of the entry at the caret there.
@@ -76,6 +72,12 @@ pub(crate) fn follow_file(app: &mut App) {
         return;
     };
     app.here.selection = None;
+    // Not known yet for this one, also when the file before is gone back to meanwhile.
+    app.text.file = None;
+    // The entries are those of the text before an edit until the refresh.
+    if app.ws.as_ref().is_some_and(Workspace::refresh_pending) {
+        return;
+    }
     // The editor says where it is once it was drawn.
     if let Some(caret) = app.caret_byte() {
         app.select_at_caret(&file, caret);
@@ -91,19 +93,11 @@ pub(crate) fn files(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn file_list(app: &mut App, ui: &mut egui::Ui) {
+    let files = project_files(app);
     let Some(ws) = &app.ws else { return };
     let root = ws.root();
-    let is_nss = |f: &Path| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("nss"));
-    let unopened = ws.unreadable().keys().map(PathBuf::as_path);
-    let unopened = unopened.filter(|f| ws.doc(f).is_none() && is_nss(f));
-    let mut files: Vec<&Path> = ws.files().chain(unopened).collect();
-    let main = norm(&root.join("shell.nss"));
-    files.sort_by_cached_key(|f| {
-        let key = norm(f);
-        (key != main, key)
-    });
     let active = app.active.as_deref();
-    let chosen = files.iter().position(|f| Some(*f) == active);
+    let chosen = files.iter().position(|f| Some(f.as_path()) == active);
     let rows = Rows {
         name: FILES,
         count: files.len(),
@@ -112,7 +106,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui) {
         reveal: None,
     };
     let did = over::rows(ui, &rows, |ui, place| {
-        let file = files[place.index];
+        let file = files[place.index].as_path();
         let mut name = relative(root, file);
         let doc = ws.doc(file);
         if doc.is_some_and(|d| d.is_dirty()) {
@@ -140,7 +134,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui) {
     app.text.in_lists |= did.focused;
     // The arrows only go through them: each would open a tab.
     if let Some(i) = did.chosen.filter(|_| did.click || did.enter) {
-        let file = files[i].to_path_buf();
+        let file = files[i].clone();
         if ws.doc(&file).is_some() {
             app.open_text();
         }
@@ -171,18 +165,25 @@ fn picture(app: &mut App, ui: &mut egui::Ui) {
     let Some((file, entry)) = app.current_entry() else {
         return;
     };
+    let ctx = ui.ctx();
+    // Something is typed in the form.
+    let holds = ctx.text_edit_focused() && app.cursor_byte().is_none() && !find::field_focused(ctx);
     let mut picture = app.text.picture.take();
-    small_menu(app, ui, &file, &entry, &mut picture);
+    if !holds || picture.as_ref().is_some_and(Picture::has_entry) {
+        small_menu(app, ui, &file, &entry, holds, &mut picture);
+    }
     app.text.picture = picture;
 }
 
 /// The menu around `entry` of `file`, kept in `picture`. Only what is in the menu has one, and only
-/// where there is room below it for what is said of the entry.
+/// where there is room below it for what is said of the entry. `holds`: one that is there stays, so
+/// that what is below it stays where it is.
 pub(crate) fn small_menu(
     app: &mut App,
     ui: &mut egui::Ui,
     file: &Path,
     entry: &Entry,
+    holds: bool,
     picture: &mut Option<Picture>,
 ) {
     let height = (ui.available_height() * PICTURE_SHARE).min(PICTURE);
@@ -190,10 +191,15 @@ pub(crate) fn small_menu(
         return;
     }
     match inspector::in_menu(app, file, entry) {
-        InMenu::No => return,
-        // While something is typed the last one stays, and what is below it where it is.
-        InMenu::Pending => {}
-        InMenu::At(entry) => Picture::update(picture, app, ui.ctx(), &entry, PictureIcon::Own),
+        InMenu::No if !holds => {
+            *picture = None;
+            return;
+        }
+        // While something is typed the last one stays.
+        InMenu::No | InMenu::Pending => {}
+        InMenu::At(entry) => {
+            Picture::update(picture, app, ui.ctx(), &entry, PictureIcon::Own, holds)
+        }
     }
     if let Some(picture) = picture.as_ref().filter(|p| p.has_entry()) {
         let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
@@ -201,10 +207,10 @@ pub(crate) fn small_menu(
     }
 }
 
-/// The buttons that lead to the files and the form, which a narrow window has beside the open files.
-pub(crate) fn beside_buttons(app: &mut App, ui: &mut egui::Ui) {
+/// The buttons that lead to what there is no room for, beside the open files.
+pub(crate) fn beside_buttons(app: &mut App, ui: &mut egui::Ui, beside: &[Beside]) {
     // From the right.
-    for beside in [Beside::Form, Beside::Files] {
+    for beside in beside.iter().rev().copied() {
         let button = named(ui.add(flat(beside.name())), beside.about().into());
         if app.text.back_to.take_if(|to| *to == beside).is_some() {
             button.request_focus();
@@ -216,8 +222,7 @@ pub(crate) fn beside_buttons(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// In a narrow window: the files or the form in the place of the text, when one was asked for.
-/// Whether it was.
+/// The files or the form in the place of the text, when one was asked for. Whether it was.
 pub(crate) fn show_beside(app: &mut App, ui: &mut egui::Ui) -> bool {
     let Some(shown) = app.text.beside else {
         return false;

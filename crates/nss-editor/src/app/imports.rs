@@ -4,15 +4,15 @@ use std::path::Path;
 use std::time::Instant;
 
 use nss_model::edit::{EditError, TextEdit};
-use nss_model::edit_entries::{Container, delete_entry, insert_entry};
-use nss_model::imports::{ImportLine, import_lines, set_import_enabled};
-use nss_model::locate::entry_at;
+use nss_model::edit_entries::{Container, insert_entry};
+use nss_model::imports::{ImportLine, import_lines, remove_import, set_import_enabled};
 use nss_model::{Entry, Root};
 
 use super::{App, Selection};
 use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::import_places::ImportAt;
+use crate::ui::file_name;
 use crate::ui::inspector::relative;
 
 /// `path`, relative to `shell.nss`, as an import line has it. A string in `"` takes `@` and `'` as
@@ -29,7 +29,8 @@ impl App {
     /// `path`) on or off, as one undo step.
     pub fn toggle_import(&mut self, file: &Path, index: usize, path: &str, enabled: bool) {
         self.edit_import(file, index, path, "switch", |root, line| {
-            set_import_enabled(root, line, enabled)
+            let edits = set_import_enabled(root, line, enabled);
+            (line.enabled == enabled || !edits.is_empty()).then_some(edits)
         });
     }
 
@@ -37,41 +38,43 @@ impl App {
     pub(crate) fn remove_import(&mut self, at: &ImportAt) -> bool {
         let line = &at.line;
         self.edit_import(&at.file, at.index, &line.path, "remove", |root, line| {
-            entry_at(root, line.range.start())
-                .filter(|e| matches!(e, Entry::Import(_)))
-                .map_or_else(Vec::new, |e| delete_entry(&e))
+            Some(remove_import(root, line)).filter(|edits| !edits.is_empty())
         })
     }
 
     /// The import is found again in the live parse by both its position and its path, never by a
     /// range from an earlier frame: when they disagree (the text changed since the row was drawn)
-    /// nothing is edited and the status bar says so.
+    /// nothing is edited and the status bar says so. It also says so when `plan` has no way to do
+    /// it (`None`). Whether it is done.
     fn edit_import(
         &mut self,
         file: &Path,
         index: usize,
         path: &str,
         what: &str,
-        plan: impl FnOnce(&Root, &ImportLine) -> Vec<TextEdit>,
+        plan: impl FnOnce(&Root, &ImportLine) -> Option<Vec<TextEdit>>,
     ) -> bool {
-        let mut found = false;
+        let (mut found, mut planned) = (false, false);
         // Not `row_is_current`: that refuses any row while the file differs from the last
         // refresh. An import line is found again in the live parse by its place and its path, so
         // this works right after typing elsewhere (no wait for the refresh) and still never
         // changes another import.
         let result = self.edit_file(file, EditKind::Other, |root| {
             let lines = import_lines(root);
-            match lines.get(index).filter(|l| l.path == path) {
-                Some(line) => {
-                    found = true;
-                    plan(root, line)
-                }
-                None => Vec::new(),
-            }
+            let line = lines.get(index).filter(|l| l.path == path);
+            found = line.is_some();
+            let edits = line.and_then(|line| plan(root, line));
+            planned = edits.is_some();
+            edits.unwrap_or_default()
         });
         match result {
             Err(e) => self.status_error = Some(format!("Could not {what} the import: {e}")),
             Ok(()) if !found => self.status_note = Some(FILE_CHANGED.into()),
+            Ok(()) if !planned => {
+                self.status_error = Some(format!(
+                    "Could not {what} the import: it shares its line with something else"
+                ));
+            }
             Ok(()) => return true,
         }
         false
@@ -79,12 +82,30 @@ impl App {
 
     /// Has `shell.nss` import `file`, after the imports it has. Whether it does.
     pub(crate) fn import_file(&mut self, file: &Path) -> bool {
-        let Some(ws) = &self.ws else { return false };
+        let done = self.add_import(file);
+        if let Err(why) = &done {
+            self.status_error = Some(format!("Could not add the import: {why}"));
+        }
+        done.is_ok()
+    }
+
+    /// [`Self::import_file`] for a file that was just made: that it isn't imported is said of both.
+    pub(crate) fn import_new_file(&mut self, file: &Path) {
+        if let Err(why) = self.add_import(file) {
+            self.status_note = None;
+            self.status_error = Some(format!(
+                "{} was made, but shell.nss doesn't import it: {why}",
+                file_name(file)
+            ));
+        }
+    }
+
+    fn add_import(&mut self, file: &Path) -> Result<(), String> {
+        let ws = self.ws.as_ref().ok_or("no project is open")?;
         let shell = ws.root().join("shell.nss");
         let text = import_text(&relative(ws.root(), file));
-        if let Some(why) = self.errors_note(&shell) {
-            self.status_note = Some(why);
-            return false;
+        if self.errors_note(&shell).is_some() {
+            return Err("shell.nss has errors".into());
         }
         let mut refused: Option<EditError> = None;
         let result = self.edit_file(&shell, EditKind::Other, |root| {
@@ -99,13 +120,10 @@ impl App {
                 Vec::new()
             })
         });
-        if let Err(e) = refused.map_or(result, Err) {
-            self.status_error = Some(format!("Could not add the import: {e}"));
-            return false;
-        }
+        refused.map_or(result, Err).map_err(|e| e.to_string())?;
         // What Ctrl+Z acts on.
         self.open_file(&shell);
-        true
+        Ok(())
     }
 
     /// Makes an empty project file, which saving writes. Whether there is one now.

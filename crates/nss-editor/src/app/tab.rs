@@ -2,14 +2,16 @@
 
 use std::path::PathBuf;
 
+use eframe::egui;
 use nss_model::Entry;
 use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
 use nss_preview::columns::RowKey;
 
-use crate::ui::files_tab::FilesState;
+use crate::ui::files_tab::{self, FilesState};
 use crate::ui::inspector::{InspectorState, finish_title, section_of};
 use crate::ui::keys_tab::KeysState;
+use crate::ui::text_tab::Beside;
 
 use super::lists::{NewRule, RuleKind};
 use super::{App, Selection};
@@ -233,13 +235,44 @@ impl App {
         }
     }
 
-    /// Why no entry can be acted on in the open tab, when it shows none or the row that was gone to
-    /// can't be selected.
+    /// Why no entry can be acted on in the open tab: it shows none, the selected one is out of
+    /// sight, or the row that was gone to can't be selected. Every key and menu item that is for the
+    /// selected entry asks this.
     pub(super) fn no_entries_here(&self) -> Option<String> {
         let why = match self.tab {
             _ if self.here.new_rule.is_some() => Some("Say first what the new rule finds"),
-            _ => None,
+            Tab::Files if files_tab::is_making(self) => Some("Create or cancel the new file first"),
+            Tab::Files if files_tab::chosen_file(self).is_none() => Some("Choose a file first"),
+            _ => (!self.entry_in_sight()).then_some("The selected entry is not in sight"),
         };
         why.map(String::from).or_else(|| self.refused_note())
+    }
+
+    /// Whether the tab shows the selected entry, in its form or its list: a narrow window shows one
+    /// part of the tab at a time. True when nothing is selected.
+    fn entry_in_sight(&self) -> bool {
+        if !self.columns.narrow || self.chosen() == (None, None) {
+            return true;
+        }
+        match self.tab {
+            Tab::Menu => self.columns.details || self.selected_is_in_last(),
+            Tab::Preview => self.columns.details || self.selected_is_shown(),
+            Tab::Rules => self.columns.details || self.list.in_list,
+            Tab::Theme | Tab::Settings => self.here.keys.shows_chosen(),
+            Tab::Files => self.here.files.shows_entries(),
+            // The caret is in it.
+            Tab::Text => self.text.beside != Some(Beside::Files),
+        }
+    }
+
+    /// Whether the keyboard is at something that is no entry (a file, a problem, an open list or
+    /// menu), so that its keys are not for the selected one.
+    pub(super) fn keys_are_elsewhere(&self, ctx: &egui::Context) -> bool {
+        let at_other = match self.tab {
+            Tab::Files => files_tab::is_at_file(self, ctx),
+            Tab::Text => self.text.in_lists,
+            _ => false,
+        };
+        at_other || egui::Popup::is_any_open(ctx)
     }
 }

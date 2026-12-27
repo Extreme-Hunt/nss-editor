@@ -26,6 +26,27 @@ pub(crate) fn id(path: &Path) -> egui::Id {
     egui::Id::unique(("nss_editor", path))
 }
 
+/// Brings `cursor` into view. The text goes back to the start of its lines wherever that has the
+/// cursor in sight: scrolled a little sideways, every line lacks its first letters.
+fn scroll_to(
+    ui: &egui::Ui,
+    output: &egui::text_edit::TextEditOutput,
+    cursor: CCursor,
+    align: Option<egui::Align>,
+) {
+    let rect = output.galley.pos_from_cursor(cursor);
+    let mut rect = rect.translate(output.galley_pos.to_vec2());
+    let start = ui.min_rect().left();
+    let end = start + ui.clip_rect().width();
+    if rect.right() + TEXT_PADDING <= end {
+        rect.min.x = start;
+        if align.is_some() {
+            rect.max.x = end;
+        }
+    }
+    ui.scroll_to_rect(rect, align);
+}
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let Some(path) = app.active.clone() else {
         ui.weak("Open a file from the list of files.");
@@ -101,6 +122,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     }
 
     let highlighter = &mut app.highlighter;
+    let before = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
     let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap_width: f32| {
         let mut job = highlighter.job(text.as_str(), &diags, &theme, font.clone());
         // Code doesn't wrap; the scroll area scrolls horizontally instead.
@@ -125,12 +147,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
                             .layouter(&mut layouter)
                             .show(ui)
                     });
+                    let moved = output.response.changed() || output.cursor_range != before;
+                    let caret = output.cursor_range.filter(|_| moved).map(|r| r.primary);
                     if let Some(cursor) = jump {
-                        let rect = output.galley.pos_from_cursor(cursor);
-                        ui.scroll_to_rect(
-                            rect.translate(output.galley_pos.to_vec2()),
-                            Some(egui::Align::Center),
-                        );
+                        scroll_to(ui, &output, cursor, Some(egui::Align::Center));
+                    } else if let Some(cursor) = caret {
+                        scroll_to(ui, &output, cursor, None);
                     }
                     // Scrolling goes half a page past the last line.
                     ui.add_space(behind.viewport.height() / 2.0);

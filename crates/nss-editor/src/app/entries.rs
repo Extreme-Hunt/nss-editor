@@ -11,9 +11,10 @@ use nss_preview::columns::RowKey;
 use rowan::{Direction, TextSize};
 
 use crate::document::EditKind;
+use crate::ui::files_tab;
 
 use super::lists::RuleKind;
-use super::{App, Placement, Selection};
+use super::{App, Placement, Selection, Tab};
 
 /// The container and index for a new entry of `kind` under `placement`; where the placement
 /// does not fit, the way `Auto` would do it.
@@ -86,8 +87,11 @@ pub(super) fn after_removal(
 
 impl App {
     /// The file an add goes to: the selection's, else the active tab's, else the root
-    /// `shell.nss`.
+    /// `shell.nss`. In Files it is the chosen one.
     pub(super) fn add_target_file(&self) -> Option<PathBuf> {
+        if self.tab == Tab::Files {
+            return files_tab::chosen_file(self).map(Path::to_path_buf);
+        }
         self.here
             .selection
             .as_ref()

@@ -216,9 +216,9 @@ impl App {
     /// Why each action is not possible now, for the menus.
     pub(crate) fn entry_blocks(&mut self) -> EntryBlocks {
         let no_project = self.add_target_file().is_none();
-        let paste = no_project
-            .then(|| "Open a project first".to_string())
-            .or_else(|| self.no_entries_here());
+        let paste = self
+            .no_entries_here()
+            .or_else(|| no_project.then(|| "Open a project first".to_string()));
         if let Some(why) = self.no_entry() {
             let why = Some(why);
             return EntryBlocks {
