@@ -44,7 +44,7 @@ const GAP: f32 = 10.0;
 const ROOT_NAME: &str = "Right-click menu";
 
 /// The kinds a column's Add offers: what a menu shows.
-const KINDS: [(NewEntry, &str); 3] = [
+pub(crate) const KINDS: [(NewEntry, &str); 3] = [
     (NewEntry::Item, "Entry"),
     (NewEntry::Menu, "Submenu"),
     (NewEntry::Separator, "Separator"),
@@ -125,7 +125,7 @@ pub(crate) fn show_details(app: &mut App, ui: &mut egui::Ui) {
     if back_button(ui, &name).clicked() {
         app.back_to_row(ui.ctx());
     }
-    inspector::show(app, ui);
+    inspector::details(app, ui);
 }
 
 fn run(app: &mut App, ctx: &egui::Context, act: Act) {
@@ -806,7 +806,12 @@ impl Paint {
             self.chevron(ui, mark());
         }
         if r.conditional {
-            self.half_circle(ui, mark());
+            let color = if self.selected {
+                self.text
+            } else {
+                self.look.sometimes
+            };
+            half_circle(ui.painter(), mark(), color);
         }
         let word = match () {
             () if r.hidden.is_some() => Some("Not shown"),
@@ -842,21 +847,15 @@ impl Paint {
         ui.painter()
             .add(Shape::line(points.map(|p| at + p).to_vec(), line));
     }
+}
 
-    /// Only sometimes there.
-    fn half_circle(&self, ui: &egui::Ui, at: Pos2) {
-        const RADIUS: f32 = 5.5;
-        let color = if self.selected {
-            self.text
-        } else {
-            self.look.sometimes
-        };
-        let half = (0..=16).map(|i| {
-            let angle = std::f32::consts::PI * (0.5 + i as f32 / 16.0);
-            at + RADIUS * Vec2::angled(angle)
-        });
-        let painter = ui.painter();
-        painter.add(Shape::convex_polygon(half.collect(), color, Stroke::NONE));
-        painter.circle_stroke(at, RADIUS, Stroke::new(1.5, color));
-    }
+/// The mark of what only shows sometimes.
+pub(crate) fn half_circle(painter: &egui::Painter, at: Pos2, color: Color32) {
+    const RADIUS: f32 = 5.5;
+    let half = (0..=16).map(|i| {
+        let angle = std::f32::consts::PI * (0.5 + i as f32 / 16.0);
+        at + RADIUS * Vec2::angled(angle)
+    });
+    painter.add(Shape::convex_polygon(half.collect(), color, Stroke::NONE));
+    painter.circle_stroke(at, RADIUS, Stroke::new(1.5, color));
 }

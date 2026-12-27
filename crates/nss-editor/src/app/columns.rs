@@ -128,6 +128,19 @@ impl App {
         self.column_path.get(depth).or_else(selected)
     }
 
+    /// The first row of the last column that can be selected.
+    fn first_row(&mut self) -> Option<RowKey> {
+        let rows = self.preview.column(&self.column_path)?;
+        rows.iter().find_map(|r| r.key.clone())
+    }
+
+    /// The number of the open column the selected row is in.
+    pub(crate) fn selected_depth(&self) -> Option<usize> {
+        let path = self.preview.path_of(self.selected_row()?)?;
+        let depth = path.len() - 1;
+        (self.column_path.get(..depth)? == &path[..depth]).then_some(depth)
+    }
+
     /// Whether the selected row is in the last column.
     fn selected_is_in_last(&self) -> bool {
         let path = self.held_row().and_then(|key| self.preview.path_of(key));
@@ -415,7 +428,14 @@ impl App {
             self.back_to_row(ctx);
         }
         let is_there = |id: egui::Id| {
-            let place = ctx.read_response(id).map(|r| r.rect);
+            // Not `read_response`, which takes the focus from a row that a click elsewhere gave it.
+            let place = ctx.viewport(|v| {
+                let passes = [&v.this_pass, &v.prev_pass];
+                passes
+                    .iter()
+                    .find_map(|p| p.widgets.get(id))
+                    .map(|w| w.rect)
+            });
             place.is_some_and(|r| details.contains(r.center()))
         };
         let alone = self.columns.narrow && self.columns.details;
@@ -425,9 +445,13 @@ impl App {
     }
 
     /// The list again, with the keyboard focus where the details were opened from: the selected row
-    /// or, for the menu's own, the button in its heading.
+    /// or, for the menu's own, the button in its heading. Without a row in the build, where Tab gets
+    /// to in the last column.
     pub(crate) fn back_to_row(&mut self, ctx: &egui::Context) {
-        let row = self.held_row().cloned();
+        let row = self
+            .held_row()
+            .filter(|key| self.preview.row(key).is_some());
+        let row = row.cloned().or_else(|| self.first_row());
         let own = self.columns.narrow && row.is_some() && row.as_ref() == self.column_path.last();
         self.columns.details = false;
         self.columns.to_details_button = own;

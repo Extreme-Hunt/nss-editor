@@ -425,7 +425,7 @@ fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static str, target
 }
 
 /// `file` relative to the project root, with `/` separators.
-fn relative(root: &Path, file: &Path) -> String {
+pub(super) fn relative(root: &Path, file: &Path) -> String {
     let rel = file.strip_prefix(root).unwrap_or(file);
     rel.components()
         .map(|c| c.as_os_str().to_string_lossy())
@@ -534,6 +534,8 @@ fn key_value(
     let line = rows::Row {
         key: &key,
         label: field.label,
+        stacked: false,
+        always: false,
         alias: None,
         word: field.default_word.then_some((Mode::Default, "default")),
         widget: field.widget,
@@ -579,7 +581,7 @@ fn key_editor(
                 .as_ref()
                 .map(KeySite::value_text)
                 .unwrap_or_default();
-            if let Some(new) = expr_field(app, ui, &key, field.widget, current, value) {
+            if let Some(new) = expr_field(app, ui, &key, field.widget, current, value, "") {
                 commit(app, ui, section, field, row, EditKind::Typing, |_| {
                     Some(new)
                 });

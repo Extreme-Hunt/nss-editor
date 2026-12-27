@@ -299,7 +299,7 @@ impl App {
             range: Rangef::new(MIN_SIDE.min(max), max),
             frame: Some(ui::style::details_frame(ui.style())),
         };
-        self.show_sized(ui, panel, ui::inspector::show);
+        self.show_sized(ui, panel, ui::inspector::details);
     }
 
     /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog

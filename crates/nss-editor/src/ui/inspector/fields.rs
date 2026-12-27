@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Align, Layout, RichText, UiBuilder};
 use nss_model::ast::{AstNode, PropValue};
-use nss_model::edit::set_decl_value;
+use nss_model::edit::{EditError, set_decl_value};
 use nss_model::form::{
     BoolStyle, ChoiceStyle, FieldSpec, FieldState, Literal, Stop, Widget, field_edits, field_state,
     preferred_choice_style,
@@ -14,6 +14,7 @@ use nss_model::{Entry, Root};
 use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;
 
+use super::details::{is_always_shown, is_menu_entry};
 use super::rows::{Part, Row, Switch};
 use super::widgets::Numbers;
 use super::{
@@ -64,10 +65,24 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         Some(PropValue::Expr(_)) => evaluated(app, cx, spec.name),
         _ => None,
     };
+    let stacked = is_menu_entry(&cx.entry);
+    let always = stacked && is_always_shown(spec.name);
+    let mode = match mode {
+        Mode::Unset if always => first_way(spec.widget).to,
+        mode => mode,
+    };
+    let label = match spec.name {
+        "where" if stacked => "Only when",
+        _ => spec.label,
+    };
+    // Below "Only when" it is a sentence.
+    let shown = shown.filter(|_| !(stacked && spec.name == "where"));
     let shown = unapplied(app, &key).or(shown);
     let row = Row {
         key: &key,
-        label: spec.label,
+        label,
+        stacked,
+        always,
         alias: alias.as_deref(),
         word: spec.bare.then_some((Mode::Flag, spec.name)),
         widget: spec.widget,
@@ -94,7 +109,6 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
             switch(app, ui, cx, spec, &key, to, &state);
         }
     });
-    ui.add_space(2.0);
 }
 
 /// The field's value in `mode`: its widget, and for an image the picker and the icon.
@@ -133,8 +147,18 @@ fn field_value(
                 _ => String::new(),
             };
             let node = cx.entry.prop(spec.name).map(|p| p.syntax().clone());
-            if let Some(new) = expr_field(app, ui, key, spec.widget, current, node.as_ref()) {
-                commit(app, ui, cx, spec, EditKind::Typing, |_| Some(new));
+            let hint = match spec.name {
+                "where" if is_menu_entry(&cx.entry) => "No condition",
+                _ => "",
+            };
+            let new = expr_field(app, ui, key, spec.widget, current, node.as_ref(), hint);
+            let always = is_menu_entry(&cx.entry) && is_always_shown(spec.name);
+            if let Some(new) = new {
+                commit(app, ui, cx, spec, EditKind::Typing, |_| match new {
+                    // It shows as an empty field while it is not set, too.
+                    FieldState::Expr(t) if always && t.trim().is_empty() => Some(FieldState::Unset),
+                    new => Some(new),
+                });
             }
         }
         Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
@@ -229,7 +253,7 @@ pub(super) fn default_literal(
 
 /// Makes the field hold what `new` plans on the live parse, through the edit path. The entry is
 /// found again at the selection's start in that parse.
-fn commit(
+pub(super) fn commit(
     app: &mut App,
     ui: &egui::Ui,
     cx: &FormCx,
@@ -242,12 +266,18 @@ fn commit(
         app.typing_into(&cx.file, value_id(&key));
     }
     let at = cx.at;
-    let result = edit(app, &cx.file, kind, |root| {
-        match (entry_at(root, at), new(root)) {
-            (Some(entry), Some(new)) => field_edits(root, &entry, spec, &new),
-            _ => Ok(Vec::new()),
-        }
-    });
+    let errors = app
+        .errors_note(&cx.file)
+        .filter(|_| is_menu_entry(&cx.entry));
+    let result = match errors {
+        Some(why) => Err(EditError::InvalidValue(why)),
+        None => edit(app, &cx.file, kind, |root| {
+            match (entry_at(root, at), new(root)) {
+                (Some(entry), Some(new)) => field_edits(root, &entry, spec, &new),
+                _ => Ok(Vec::new()),
+            }
+        }),
+    };
     settle_draft(app, ui, &key, result);
 }
 
@@ -261,6 +291,7 @@ pub(super) fn expr_field(
     widget: Widget,
     current: String,
     node: Option<&SyntaxNode>,
+    hint: &'static str,
 ) -> Option<FieldState> {
     if current.contains('\n') {
         if let Some(n) = node {
@@ -274,7 +305,7 @@ pub(super) fn expr_field(
     } else {
         0.0
     };
-    let text = widgets::expr_edit(app, ui, key, &label, current, after)?;
+    let text = widgets::expr_edit(app, ui, key, &label, current, after, hint)?;
     // What is typed as ƒx stays ƒx, even when it reads back as a literal.
     app.here.inspector.expr_mode.insert(key.clone());
     Some(FieldState::Expr(text))
@@ -325,7 +356,7 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
             if current.contains('\n') {
                 read_only_value(app, ui, &cx.file, &current, value.text_range());
             } else if let Some(text) =
-                widgets::expr_edit(app, ui, &key, "value value", current, after)
+                widgets::expr_edit(app, ui, &key, "value value", current, after, "")
             {
                 app.typing_into(&cx.file, value_id(&key));
                 let at = cx.at;
@@ -364,7 +395,7 @@ fn decl_value(entry: &Entry) -> Option<SyntaxNode> {
 }
 
 /// What property `name` evaluates to, from the text the preview was built from.
-fn evaluated(app: &mut App, cx: &FormCx, name: &str) -> Option<Shown> {
+pub(super) fn evaluated(app: &mut App, cx: &FormCx, name: &str) -> Option<Shown> {
     let Some(entry) = &cx.refreshed else {
         return Some(Shown::Pending);
     };

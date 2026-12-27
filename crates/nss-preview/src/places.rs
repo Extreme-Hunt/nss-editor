@@ -2,7 +2,7 @@
 //! turns one of them on or off.
 
 use crate::columns::name_of;
-use crate::conditions::{always_hidden, conditions};
+use crate::conditions::{always_hidden, conditions, is_for_one};
 use crate::matchers::{TypeFilter, TypeWord, type_words};
 use crate::pipeline::{Prop, literal_text, prop_of};
 use nss_eval::{BackOf, DriveKind, Target};
@@ -47,6 +47,17 @@ pub struct Chain {
     pub entry: Entry,
     pub written_in: Vec<Entry>,
     pub lands_in: Option<Vec<Entry>>,
+}
+
+/// What a submenu around an entry decides besides its `type`.
+#[derive(Debug, Clone)]
+pub struct Around<'a> {
+    pub menu: &'a Entry,
+    pub name: String,
+    /// The properties that decide at each right-click whether it shows.
+    pub conditions: Vec<&'static str>,
+    /// It never shows for several selected things.
+    pub one_only: bool,
 }
 
 /// What to do with the entry's `type`.
@@ -158,6 +169,14 @@ fn own_name(target: &Target) -> &'static str {
     own.unwrap_or(&names[0])
 }
 
+/// Why the entry's `type` is of no use, when it is one Shell doesn't take.
+pub fn ignored_type(entry: &Entry) -> Option<&'static str> {
+    matches!(written_type(entry), Written::Computed).then_some(
+        "Its `type` is an expression, which Shell ignores. \
+         Write plain text to choose places.",
+    )
+}
+
 // ---- where it shows ----
 
 enum Written {
@@ -195,6 +214,27 @@ impl Chain {
 
     fn in_submenu(&self) -> bool {
         !self.written_in.is_empty()
+    }
+
+    /// What the submenus around the entry decide, each once.
+    pub fn around(&self) -> Vec<Around<'_>> {
+        let around = |(nested, menu)| Around {
+            menu,
+            name: name_of(menu),
+            conditions: conditions(menu),
+            one_only: is_for_one(menu, nested),
+        };
+        self.menus().map(around).collect()
+    }
+
+    /// The entry's own properties that decide at each right-click whether it shows.
+    pub fn conditions(&self) -> Vec<&'static str> {
+        conditions(&self.entry)
+    }
+
+    /// Whether the entry's `mode`, written or not, leaves out several selected things.
+    pub fn one_only(&self) -> bool {
+        is_for_one(&self.entry, self.in_submenu())
     }
 
     /// Whose `vis` always hides it: a submenu's name, or `None` for its own.
@@ -351,16 +391,12 @@ pub fn with_place(chain: &Chain, place: Place, on: bool) -> TypeEdit {
             _ => format!("The {who} have no {} in common.", place.phrase()),
         });
     }
+    if let Some(why) = ignored_type(&chain.entry) {
+        return TypeEdit::Refused(why.into());
+    }
     let text = match written_type(&chain.entry) {
-        Written::Absent => String::new(),
         Written::Text(text) => text,
-        Written::Computed => {
-            return TypeEdit::Refused(
-                "Its `type` is an expression, which Shell ignores. \
-                 Write plain text to choose places."
-                    .into(),
-            );
-        }
+        Written::Absent | Written::Computed => String::new(),
     };
     let nested = chain.in_submenu();
     let now = own_set(&chain.entry, nested);

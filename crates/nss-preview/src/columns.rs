@@ -43,6 +43,15 @@ pub struct Row {
     pub hidden: Option<String>,
 }
 
+/// The user's submenus around an entry, outermost first, each with its entry; all of one parse.
+/// Windows' own have none and are left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nesting {
+    pub written_in: Vec<(SourceRef, Entry)>,
+    /// Where it lands, when it or a submenu around it is moved by `menu=`.
+    pub lands_in: Option<Vec<(SourceRef, Entry)>>,
+}
+
 /// What the pipeline knows about where entries belong and the finished menu doesn't show.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Listing {
@@ -121,6 +130,8 @@ fn windows_key(origin: Option<&SysOrigin>, sys_id: Option<&String>, nth: usize) 
 /// An entry with the menu it is a row of.
 struct Listed {
     row: Row,
+    /// Of one of the user's.
+    entry: Option<Entry>,
     /// Index of that menu; `None` is the top level.
     home: Option<usize>,
     /// Index of the menu Windows or the text has it in.
@@ -206,6 +217,41 @@ impl Columns {
         self.by_key.get(key).map(|&i| &self.list[i].row)
     }
 
+    /// The submenus around the row `key`, as written and as they are in the menu.
+    pub fn menus_around(&self, key: &RowKey) -> Option<Nesting> {
+        let e = &self.list[*self.by_key.get(key)?];
+        let written = self.menus_from(e.written, |m| m.written);
+        let home = self.menus_from(e.home, |m| m.home);
+        let with_entries = |menus: &[usize]| {
+            let of = |&i: &usize| match &self.list[i].row.key {
+                Some(RowKey::Own { source, .. }) => {
+                    Some((source.clone(), self.list[i].entry.clone()?))
+                }
+                _ => None,
+            };
+            menus.iter().filter_map(of).collect()
+        };
+        Some(Nesting {
+            written_in: with_entries(&written),
+            lands_in: (home != written).then(|| with_entries(&home)),
+        })
+    }
+
+    /// `menu` and the menus around it, outermost first; `next` is the one around a menu.
+    fn menus_from(
+        &self,
+        mut menu: Option<usize>,
+        next: impl Fn(&Listed) -> Option<usize>,
+    ) -> Vec<usize> {
+        let mut menus = Vec::new();
+        while let Some(i) = menu {
+            menus.push(i);
+            menu = next(&self.list[i]);
+        }
+        menus.reverse();
+        menus
+    }
+
     fn path<'a>(&'a self, mut e: &'a Listed) -> Vec<RowKey> {
         let mut path = Vec::new();
         loop {
@@ -239,6 +285,7 @@ impl Columns {
                 conditional: false,
                 hidden: None,
             },
+            entry: None,
             home: menu,
             written: menu,
             rank: 0,
@@ -267,6 +314,7 @@ impl Columns {
             let untitled = untitled(&d.entry);
             let title = name_of(&d.entry);
             let i = self.add(Some(key), kind, title, menu);
+            self.list[i].entry = Some(d.entry.clone());
             self.list[i].untitled = Some(untitled);
             self.list[i].row.conditional = !conditions(&d.entry).is_empty();
             self.add_written(&d.kids, Some(i));

@@ -89,9 +89,6 @@ fn cursor_selects_the_row() {
     // The row is shown (its menu opened) and highlighted.
     assert!(is_selected_row(&mut harness, "git"));
     assert!(!is_selected_row(&mut harness, DEVELOP));
-    harness
-        .get_by_label("Inspector")
-        .get_by_label("menu  \"git\"");
     let title = harness
         .get_by_label("Inspector")
         .get_by_label("title")
@@ -106,7 +103,6 @@ fn inspector_lists_props_and_flags() {
         project(&[("shell.nss", b"item(title='x' admin cmd='notepad.exe')\n")]);
     click_row(&mut harness, "Columns", "x");
     let inspector = harness.get_by_label("Inspector");
-    inspector.get_by_label("item  \"x\"");
     let value = |row: &str| {
         inspector
             .get_by_label(row)

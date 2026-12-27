@@ -684,3 +684,57 @@ fn every_row_can_be_found_by_its_key() {
     }
     assert!(seen > 8, "Windows' entries and three of the user's: {seen}");
 }
+
+/// The submenus around the entry that starts with `text`, by title: where it is written, and where
+/// it lands when that is elsewhere. `None` when it is no row.
+type Around = (Vec<String>, Option<Vec<String>>);
+
+fn around(m: &Menu, text: &str) -> Option<Around> {
+    let columns = Columns::of(&m.project, &m.tree);
+    let path = columns.path_to(&m.source(text))?;
+    let nesting = columns.menus_around(path.last().unwrap()).unwrap();
+    let titles = |menus: &[(SourceRef, Entry)]| {
+        let title = |(source, entry): &(SourceRef, Entry)| {
+            assert_eq!(source.range, entry.syntax().text_range());
+            let title = entry.prop("title").unwrap().value_text().unwrap();
+            title.trim_matches('\'').to_string()
+        };
+        menus.iter().map(title).collect::<Vec<_>>()
+    };
+    // One in both lists is the same entry, so that it counts once.
+    for (source, entry) in nesting.lands_in.iter().flatten() {
+        let same = nesting.written_in.iter().find(|(s, _)| s == source);
+        assert!(same.is_none_or(|(_, e)| e == entry));
+    }
+    let lands_in = nesting.lands_in.as_deref().map(titles);
+    Some((titles(&nesting.written_in), lands_in))
+}
+
+#[test]
+fn the_submenus_around_an_entry() {
+    let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    // Through an import inside a submenu, and of a hidden entry.
+    let m = menu(
+        "File",
+        "item(title='top')\nmenu(title='a') {\n import 'b.nss'\n}\n",
+        &[("b.nss", "menu(title='b') { item(title='x' where=false) }")],
+    );
+    assert_eq!(around(&m, "item(title='top'"), Some((names(&[]), None)));
+    let inside = (names(&["a", "b"]), None);
+    assert_eq!(around(&m, "item(title='x'"), Some(inside));
+    assert_eq!(around(&m, "import"), None);
+
+    // Moved itself; in a submenu that is moved; to one of Windows' own, which has no entry.
+    let m = menu(
+        "File",
+        "menu(title='a') { item(title='x' menu='b') }\n\
+         menu(title='b') { item(title='y') }\n\
+         menu(title='c' menu='a') { item(title='z') }\n",
+        &[],
+    );
+    let moved = |from: &[&str], to: &[&str]| Some((names(from), Some(names(to))));
+    assert_eq!(around(&m, "item(title='x'"), moved(&["a"], &["b"]));
+    assert_eq!(around(&m, "item(title='y'"), Some((names(&["b"]), None)));
+    assert_eq!(around(&m, "item(title='z'"), moved(&["c"], &["a", "c"]));
+    assert_eq!(around(&m, "menu(title='c'"), moved(&[], &["a"]));
+}

@@ -347,8 +347,8 @@ fn mark_unapplied(app: &App, ui: &egui::Ui, key: &FieldKey, response: &Response)
 }
 
 /// The monospace, highlighted ƒx edit; the new text to commit when it changed (not when it is
-/// back to what is written, `current`). It fills its line but for
-/// `after`.
+/// back to what is written, `current`). It fills its line but for `after`; `hint` is in it while
+/// it is empty.
 pub(super) fn expr_edit(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -356,6 +356,7 @@ pub(super) fn expr_edit(
     label: &str,
     current: String,
     after: f32,
+    hint: &'static str,
 ) -> Option<String> {
     let id = value_id(key);
     let mut buf = match app.here.inspector.drafts.get(key) {
@@ -372,10 +373,13 @@ pub(super) fn expr_edit(
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
         .code_editor()
+        .hint_text(hint)
         .align(egui::Align2::LEFT_CENTER)
         .desired_width(field_width(ui, after))
         .layouter(&mut layouter);
-    let output = ui.name_inputs(label, |ui| edit.show(ui));
+    let output = edit.show(ui);
+    // Its hint would pass for its name.
+    ui.ctx().accesskit_node_builder(id, |n| n.set_label(label));
     let response = &output.response.response;
     focus_editor(app, ui, key, response);
     mark_unapplied(app, ui, key, response);
@@ -603,16 +607,27 @@ pub(super) fn image_picker(
     ui.ctx()
         .accesskit_node_builder(r.id, |n| n.set_label("pick image"));
     if r.clicked() {
-        app.end_typing();
-        let picker = ImagePicker::new(app, current);
-        app.here.inspector.picker = Some(OpenPicker {
-            field: key.clone(),
-            version: doc_version(app, &key.file),
-            picker,
-            drawn: false,
-        });
+        open_picker(app, key, current);
     }
-    let mut open = app.here.inspector.picker.take_if(|p| &p.field == key)?;
+    show_picker(app, ui, key)
+}
+
+pub(super) fn open_picker(app: &mut App, key: &FieldKey, current: &str) {
+    app.end_typing();
+    let picker = ImagePicker::new(app, current);
+    app.here.inspector.picker = Some(OpenPicker {
+        field: key.clone(),
+        version: doc_version(app, &key.file),
+        picker,
+        drawn: false,
+    });
+}
+
+/// The image picker while it is open for `key`; the choice made with OK. An entry's image has two
+/// buttons for it, and the first one to get here in a frame draws it.
+pub(super) fn show_picker(app: &mut App, ui: &egui::Ui, key: &FieldKey) -> Option<ImageChoice> {
+    let picker = &mut app.here.inspector.picker;
+    let mut open = picker.take_if(|p| &p.field == key && !p.drawn)?;
     match image_picker::show(app, ui.ctx(), &mut open.picker) {
         Outcome::Open => {
             open.drawn = true;

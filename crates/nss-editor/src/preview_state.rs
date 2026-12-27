@@ -12,7 +12,7 @@ use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenario};
 use nss_model::Entry;
 use nss_model::ast::PropValue;
 use nss_model::outline::as_label;
-use nss_preview::columns::{Columns, Row, RowKey};
+use nss_preview::columns::{Columns, Nesting, Row, RowKey};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
     PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme, shown_title,
@@ -369,6 +369,11 @@ impl PreviewState {
     /// The path to the row `key` is in the current build, itself included; `None` when it is gone.
     pub(crate) fn path_of(&self, key: &RowKey) -> Option<Vec<RowKey>> {
         self.columns.as_ref()?.path_of(key)
+    }
+
+    /// The submenus around the row `key` in the current build.
+    pub(crate) fn menus_around(&self, key: &RowKey) -> Option<Nesting> {
+        self.columns.as_ref()?.menus_around(key)
     }
 
     /// The row `key` is in the current build.

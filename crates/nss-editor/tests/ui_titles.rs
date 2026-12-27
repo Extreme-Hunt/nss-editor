@@ -1,4 +1,4 @@
-//! The names of rows and the inspector's heading: titles as the menu shows them.
+//! The names of rows, and of rules in the inspector's heading: titles as the menu shows them.
 
 mod common;
 
@@ -50,14 +50,15 @@ fn select(td: &tempfile::TempDir, h: &mut H, needle: &str) {
 }
 
 #[test]
-fn a_row_and_the_heading_show_the_evaluated_title() {
+fn a_row_and_the_details_show_the_evaluated_title() {
     let (td, mut h) = project(&[("shell.nss", b"$greet='Hello'\nitem(title=greet)\n")]);
     assert!(has_row(&mut h, "Hello"));
     assert!(!has_row(&mut h, "greet"));
     hover(&mut h, "Hello");
     assert!(has_text(&h, "Title: greet"));
     select(&td, &mut h, "item(");
-    h.get_by_label("Inspector").get_by_label("item  \"Hello\"");
+    let title = h.get_by_label("Inspector").get_by_label("title");
+    assert!(title.query_by_label("Hello").is_some());
 }
 
 #[test]
@@ -79,15 +80,15 @@ fn a_title_that_says_nothing_keeps_the_written_name() {
     assert!(has_row(&mut h, "nosuch.thing(1)"));
     hover(&mut h, "nosuch.thing(1)");
     assert!(has_text(&h, "Can't tell: "));
-    // Without a title and a command a row has its icon and what it is; the heading says which.
+    // Without a title and a command a row has its icon and what it is; the details say which.
     let rows = region(&mut h, "Columns")
         .query_all_by_role_and_label(Role::ListBoxOption, "item")
         .count();
     assert_eq!(rows, 2);
     for (entry, name) in [("item(title=''", "icon.copy"), ("item(image", "icon.cut")] {
         select(&td, &mut h, entry);
-        h.get_by_label("Inspector")
-            .get_by_label(&format!("item  \"{name}\""));
+        let image = h.get_by_label("Inspector").get_by_label("image value");
+        assert_eq!(image.value().as_deref(), Some(name));
     }
 }
 

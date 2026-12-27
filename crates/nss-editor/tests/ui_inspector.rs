@@ -342,6 +342,8 @@ fn type_grid_writes_list() {
     let path = develop(&td);
     let needle = "item(mode=\"single\" type='file|dir|back.dir|drive'";
     select_at(&mut harness, &path, needle);
+    harness.get_by_label("Other places").click();
+    harness.run();
     click_in_row(&mut harness, "type", "usb");
     assert!(text_of(&harness, &path).contains("type='file|dir|back.dir|drive|usb'"));
     // A second click excludes, a third removes.
@@ -359,8 +361,7 @@ fn where_shows_evaluated() {
     let inspector = harness.get_by_label("Inspector");
     assert!(
         inspector
-            .get_by_label("where")
-            .query_by_label("✓")
+            .query_by_label("True for the current right-click.")
             .is_some()
     );
     // Cached: further frames evaluate nothing.
@@ -553,7 +554,8 @@ fn typing_in_the_editor_then_a_field_is_two_undo_steps() {
     open_develop(&mut harness);
     harness.state_mut().set_cursor_byte(0);
     harness.run();
-    type_in_editor(&mut harness, "x");
+    // Nothing that is an error: the form of a file with errors writes nothing.
+    type_in_editor(&mut harness, " ");
     select_at(
         &mut harness,
         &path,
@@ -564,7 +566,7 @@ fn typing_in_the_editor_then_a_field_is_two_undo_steps() {
     assert!(undo(&mut harness, &path));
     let text = text_of(&harness, &path);
     assert!(
-        text.starts_with('x') && !text.contains("DevelopZ"),
+        text.starts_with(' ') && !text.contains("DevelopZ"),
         "{text}"
     );
     assert!(undo(&mut harness, &path));

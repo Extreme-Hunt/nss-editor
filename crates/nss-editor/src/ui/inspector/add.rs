@@ -76,10 +76,9 @@ fn found<'a>(choices: &'a [Choice], query: &str) -> Vec<(usize, &'a Choice)> {
 /// The button and its list; the index of the choice picked.
 pub(super) fn show(app: &mut App, ui: &mut egui::Ui, choices: &[Choice]) -> Option<usize> {
     let button = ui
-        .add_enabled(!choices.is_empty(), Button::new("+ Add property"))
+        .add_enabled(!choices.is_empty(), Button::new("Add property"))
         .on_disabled_hover_text("Everything is set");
     let ctx = ui.ctx().clone();
-    ctx.accesskit_node_builder(button.id, |n| n.set_label("Add property"));
     // A cleared field's row is gone: the focus comes here.
     if app
         .here

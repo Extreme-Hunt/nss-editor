@@ -1,7 +1,8 @@
 //! What an entry's own properties say about when it shows, read from the text alone.
 
+use crate::matchers::mode_matches;
 use crate::pipeline::{Prop, Vis, parse_vis, prop_of};
-use nss_eval::Value;
+use nss_eval::{Scenario, Target, Value};
 use nss_model::form::{FieldState, Literal, Widget, field_state, fields_for, value_state};
 use nss_model::{Entry, LiteralValue, literal_value};
 
@@ -35,15 +36,45 @@ fn choice(entry: &Entry, name: &str) -> Option<String> {
 /// Whether the entry's `mode` leaves out one selected thing, or may: nearly every submenu says
 /// "one or several", and that is no condition to a reader.
 fn has_narrow_mode(entry: &Entry) -> bool {
+    let narrow = |m: &str| matches!(m.trim(), "none" | "multi_unique" | "multi_single");
+    match written_mode(entry) {
+        Mode::Absent => false,
+        Mode::Word(word) => word.split('|').all(narrow),
+        Mode::Computed => true,
+    }
+}
+
+/// Whether the entry's `mode` leaves out several selected things. Without one it is for one thing
+/// at the top level, and follows its menu in a submenu.
+pub(crate) fn is_for_one(entry: &Entry, in_submenu: bool) -> bool {
+    let several = Scenario {
+        target: Target::File,
+        paths: vec!["a.x".into(), "b.x".into()],
+        ..Scenario::default()
+    };
+    match written_mode(entry) {
+        Mode::Absent => !in_submenu,
+        Mode::Word(word) => !mode_matches(Some(&word), &several),
+        Mode::Computed => false,
+    }
+}
+
+enum Mode {
+    Absent,
+    /// In lowercase.
+    Word(String),
+    Computed,
+}
+
+fn written_mode(entry: &Entry) -> Mode {
     let Prop::Val(value) = prop_of(entry, "mode") else {
-        return false;
+        return Mode::Absent;
     };
     let word = choice(entry, "mode").or_else(|| match literal_value(&value)? {
         LiteralValue::Str(s) => Some(s.to_lowercase()),
         _ => None,
     });
-    let narrow = |m: &str| matches!(m.trim(), "none" | "multi_unique" | "multi_single");
-    word.is_none_or(|w| w.split('|').all(narrow))
+    word.map_or(Mode::Computed, Mode::Word)
 }
 
 /// The value of `vis` when it is a plain one; `None` when it is computed, or not set.

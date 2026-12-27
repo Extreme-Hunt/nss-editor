@@ -228,7 +228,9 @@ fn variable_row(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode) {
                     .on_hover_text("Edit it in the text");
             }
             Some(v) => {
-                if let Some(text) = expr_edit(app, ui, &key, &label, v.text().to_string(), after) {
+                if let Some(text) =
+                    expr_edit(app, ui, &key, &label, v.text().to_string(), after, "")
+                {
                     commit(app, ui, start, &name, &key, &text);
                 }
             }

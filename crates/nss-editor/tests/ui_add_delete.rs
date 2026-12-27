@@ -260,10 +260,28 @@ fn edit_menu_delete_entry_follows_the_selection() {
 }
 
 #[test]
-fn inspector_add_button_adds() {
+fn the_details_add_below() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
     select_at(&mut harness, &f, "item(title='a')");
+    harness
+        .get_by_label("Inspector")
+        .get_by_label("Add below")
+        .click();
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Menu").click();
+    harness.run();
+    assert_eq!(
+        text(&harness, &f),
+        "item(title='a')\nmenu(title='New menu') {}\nitem(title='b')\n"
+    );
+}
+
+#[test]
+fn inspector_add_button_adds() {
+    let (td, mut harness) = project(&[("shell.nss", b"modify(find='a')\nitem(title='b')\n")]);
+    let f = shell(&td);
+    select_at(&mut harness, &f, "modify(");
     harness
         .get_by_label("Inspector")
         .get_by_label("Add ▾")
@@ -273,7 +291,7 @@ fn inspector_add_button_adds() {
     harness.run();
     assert_eq!(
         text(&harness, &f),
-        "item(title='a')\nmenu(title='New menu') {}\nitem(title='b')\n"
+        "modify(find='a')\nmenu(title='New menu') {}\nitem(title='b')\n"
     );
 }
 

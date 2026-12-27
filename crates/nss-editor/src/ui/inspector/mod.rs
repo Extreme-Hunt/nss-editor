@@ -1,14 +1,18 @@
-//! The inspector: the selected entry as a form. It has the fields that are set, each a bare flag,
-//! a literal value in a fitting widget or a raw expression (ƒx), with what it evaluates to in the
-//! preview's scenario next to it. "Add property" lists the others. Every change is a minimal text
-//! edit through [`App::edit_file`], planned on the live text; looking never edits.
+//! The inspector: the selected entry as a form (that of a menu entry is in `details`). It has the
+//! fields that are set, each a bare flag, a literal value in a fitting widget or a raw expression
+//! (ƒx), with what it evaluates to in the preview's scenario next to it. "Add property" lists the
+//! others. Every change is a minimal text edit through [`App::edit_file`], planned on the live text;
+//! looking never edits.
 
 mod add;
+mod details;
 mod fields;
 mod gradient;
 mod keys;
 mod lists;
+mod places;
 mod rows;
+mod when;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +29,7 @@ use nss_model::locate::entry_starting_at;
 use nss_model::outline::entry_label;
 use nss_model::{Entry, Root};
 use nss_preview::Explain;
+use nss_preview::columns::Nesting;
 use rowan::{TextRange, TextSize};
 
 use crate::app::{App, Selection, Tab};
@@ -59,6 +64,10 @@ pub(crate) struct InspectorState {
     add: add::AddList,
     /// The image picker, while open.
     picker: Option<OpenPicker>,
+    /// The submenus around the entry, as of the last build that saw it.
+    nesting: Option<Nesting>,
+    /// "Shows on" has all of `type` below its five places.
+    all_places: bool,
     /// The filter box of the variables and images lists.
     list_filter: String,
 }
@@ -198,6 +207,13 @@ impl InspectorState {
         note
     }
 
+    /// Forgets what is typed into `key`, which is about to be written another way.
+    fn drop_draft(&mut self, key: &FieldKey) {
+        self.drafts.remove(key);
+        self.expr_mode.remove(key);
+        self.opened.remove(key);
+    }
+
     /// Drops the unapplied text of the focused field, which then shows the value in the file
     /// again: what Undo does first. False when there is none.
     pub(crate) fn discard_unapplied(&mut self) -> bool {
@@ -335,7 +351,8 @@ impl FormCx {
 
 const NOTHING: &str = "Select an entry to see and change it";
 
-pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+/// The form for what is selected.
+pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
     // The entry at the selection's start in the live text: the selected entry itself, or for a
     // problem's range the entry the problem is in.
     let at = app.here.selection.as_ref().map(|s| s.range.start());
@@ -370,13 +387,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     if std::mem::take(&mut app.columns.to_fields)
         && let (Some((file, start)), _) = &app.here.inspector.entry
         && let Some((_, entry)) = &current
-        // A separator without any keeps the focus.
-        && let Some(spec) = first_field(entry)
     {
         let key = FieldKey {
             file: file.clone(),
             start: Some(*start),
-            name: spec.name,
+            name: details::first_field(entry),
         };
         app.here.inspector.focus_next = Some((key, rows::Part::Editor));
         ui.memory_mut(|m| {
@@ -388,14 +403,17 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
-            ui.horizontal(|ui| {
-                ui.label(subheading("INSPECTOR"));
-                // The columns have their own.
-                if app.tab() != Tab::Menu {
-                    crate::ui::add_button(app, ui);
-                }
-            });
-            ui.separator();
+            let menu_entry = matches!(&current, Some((_, e)) if details::is_menu_entry(e));
+            if !menu_entry {
+                ui.horizontal(|ui| {
+                    ui.label(subheading("INSPECTOR"));
+                    // The columns have their own.
+                    if app.tab() != Tab::Menu {
+                        crate::ui::add_button(app, ui);
+                    }
+                });
+                ui.separator();
+            }
             if let Some(group @ (lists::VARIABLES | lists::IMAGES)) = key_form {
                 lists::show(app, ui, group);
                 return;
@@ -416,9 +434,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 return;
             };
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());
-            let name = crate::ui::outline::shown_name(app, &file, refreshed.as_ref())
-                .unwrap_or_else(|| entry_label(&entry));
-            ui.heading(format!("{}  \"{name}\"", entry.kind_name()));
+            if !menu_entry {
+                let name = crate::ui::outline::shown_name(app, &file, refreshed.as_ref())
+                    .unwrap_or_else(|| entry_label(&entry));
+                ui.heading(format!("{}  \"{name}\"", entry.kind_name()));
+            }
             // What the preview's current scenario does with the entry (cached; not recomputed
             // per frame). Only once the preview was built from the live text: before that the
             // range would name what used to be there.
@@ -436,9 +456,15 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     clear_scroll_bar(ui);
+                    let explain = explain.as_ref().map(Option::as_ref);
+                    if menu_entry {
+                        details::form(app, ui, &cx, explain);
+                        return;
+                    }
                     form(app, ui, &cx);
                     ui.separator();
-                    preview_section(ui, explain.as_ref().map(Option::as_ref));
+                    ui.label(subheading("In the preview"));
+                    preview_section(ui, explain);
                 });
         },
     );
@@ -453,13 +479,7 @@ fn clear_scroll_bar(ui: &mut egui::Ui) {
 /// The form for the entry's kind.
 fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     match &cx.entry {
-        Entry::Item(_)
-        | Entry::Menu(_)
-        | Entry::Separator(_)
-        | Entry::Modify(_)
-        | Entry::Remove(_) => {
-            property_form(app, ui, cx);
-        }
+        Entry::Modify(_) | Entry::Remove(_) => property_form(app, ui, cx),
         Entry::VarDecl(_) | Entry::ImageDecl(_) => decl_form(app, ui, cx),
         Entry::Import(import) => {
             egui::Grid::new("inspector_import")
@@ -500,18 +520,20 @@ fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         Entry::Section(_) | Entry::Assign(_) | Entry::Error(_) => {
             read_only_grid(ui, &cx.entry);
         }
+        // These have the form in `details`.
+        Entry::Item(_) | Entry::Menu(_) | Entry::Separator(_) => {}
     }
 }
 
-/// Items, menus, separators and rules: the fields that are set, by section, and the rest in a
-/// list to add from.
+/// Rules: the fields that are set, by section, and the rest in a list to add from.
 fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let mut sections: Vec<(Section, Vec<&'static FieldSpec>)> = Vec::new();
     let mut unset = Vec::new();
     for spec in fields_for(cx.entry.kind_name()) {
         let set = cx.entry.prop(spec.name).is_some();
-        if !(set || always_shown(&cx.entry, spec) || app.here.inspector.in_use(&cx.key(spec.name)))
-        {
+        // What a rule changes most, shows before it is set.
+        let always = matches!(spec.name, "title" | "image");
+        if !(set || always || app.here.inspector.in_use(&cx.key(spec.name))) {
             unset.push(spec);
             continue;
         }
@@ -530,9 +552,15 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         rows::group(ui, id, section_name(section), set, true, open, |ui| {
             for spec in specs {
                 field_row(app, ui, cx, spec);
+                ui.add_space(2.0);
             }
         });
     }
+    add_property(app, ui, cx, &unset);
+}
+
+/// "Add property", with a list of the `unset` ones.
+fn add_property(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, unset: &[&'static FieldSpec]) {
     let choices: Vec<_> = unset
         .iter()
         .map(|spec| add::Choice {
@@ -546,50 +574,6 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     if let Some(i) = add::show(app, ui, &choices) {
         add_field(app, ui, cx, unset[i]);
     }
-    if let Entry::Item(item) = &cx.entry {
-        let groups = item.command_groups();
-        if !groups.is_empty() {
-            ui.separator();
-            ui.label(subheading("Body commands"));
-            for group in groups {
-                let (Some(first), Some(last)) = (group.first(), group.last()) else {
-                    continue;
-                };
-                let range = TextRange::new(
-                    first.syntax().text_range().start(),
-                    last.syntax().text_range().end(),
-                );
-                let text: Vec<String> = group
-                    .iter()
-                    .map(|p| p.syntax().text().to_string())
-                    .collect();
-                read_only_value(app, ui, &cx.file, &text.join(" "), range);
-            }
-        }
-    }
-}
-
-/// What an entry is known by, and what an item does, show before they are set.
-fn always_shown(entry: &Entry, spec: &FieldSpec) -> bool {
-    match (spec.name, entry) {
-        ("title" | "image", _) => true,
-        ("cmd", Entry::Item(item)) => {
-            item.command_groups().is_empty()
-                && !fields_for("item")
-                    .iter()
-                    .any(|s| s.name.starts_with("cmd-") && entry.prop(s.name).is_some())
-        }
-        _ => false,
-    }
-}
-
-/// The field that Enter on the entry's row goes to: its title, else the first one shown.
-fn first_field(entry: &Entry) -> Option<&'static FieldSpec> {
-    let is_shown = |s: &FieldSpec| entry.prop(s.name).is_some() || always_shown(entry, s);
-    let mut fields = fields_for(entry.kind_name());
-    fields.retain(|s| is_shown(s));
-    let title = fields.iter().position(|s| s.name == "title");
-    fields.get(title.unwrap_or(0)).copied()
 }
 
 fn section_name(section: Section) -> &'static str {
@@ -664,10 +648,9 @@ fn refreshed_entry(app: &mut App, file: &Path, start: TextSize) -> Option<Entry>
     entry_starting_at(&root, start)
 }
 
-/// "In the preview": whether the entry is in the menu for the current scenario, and why.
+/// Whether the entry is in the menu for the current scenario, and why.
 /// `None` while the preview is not built from the live text yet.
 fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
-    ui.label(subheading("In the preview"));
     let Some(explain) = explain else {
         ui.weak("…");
         return;

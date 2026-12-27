@@ -86,7 +86,7 @@ fn is_selected(h: &H, label: &str) -> bool {
 
 /// Where the details begin: up to there are the columns.
 fn details_left(h: &H) -> f32 {
-    h.get_by_label("INSPECTOR").rect().left() - 9.0
+    h.get_by_label("title value").rect().left() - 17.0
 }
 
 fn has_focus(node: &Node) -> bool {
@@ -940,15 +940,16 @@ fn a_submenu_that_cannot_be_selected_stays_open() {
 
 #[test]
 fn enter_and_escape_work_on_a_separator() {
-    // Nothing to fill in: the row keeps the focus.
+    // To its condition, and back.
     let (_td, mut h) = start("item(title='a')\nseparator\nitem(title='b')\n");
     click(&mut h, "separator");
     press(&mut h, Key::Enter);
+    assert!(h.ctx.text_edit_focused());
+    press(&mut h, Key::Escape);
     assert!(has_focus(&column_row(&h, "separator")));
     press(&mut h, Key::ArrowDown);
     assert!(is_selected(&h, "b"));
 
-    // Else to its first field, and back.
     let (_td, mut h) = start("item(title='a')\nseparator(where=sel.count>0)\nitem(title='b')\n");
     let row = "separator, only sometimes";
     click(&mut h, row);

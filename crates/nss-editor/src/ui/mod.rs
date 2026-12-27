@@ -211,19 +211,22 @@ impl App {
     /// Why nothing can be done with a row of `file`, if so: its range could point at another entry.
     /// With `preview` it is of the last build, which shows a file with errors as it last was.
     pub(crate) fn row_refusal(&self, file: &std::path::Path, preview: bool) -> Option<String> {
+        self.errors_note(file)
+            .filter(|_| preview)
+            .or_else(|| (!self.row_is_current(file, preview)).then(|| FILE_CHANGED.into()))
+    }
+
+    /// Why the entries of `file` can't be changed but in the text, when it has errors.
+    pub(crate) fn errors_note(&self, file: &std::path::Path) -> Option<String> {
         use nss_model::project::key_of;
-        if preview
-            && let Some(ws) = &self.ws
-            && let stale = ws.stale_files()
-            && stale.iter().any(|f| key_of(f) == key_of(file))
-        {
-            let shown = file.strip_prefix(ws.root()).unwrap_or(file);
-            return Some(format!(
-                "{} has errors; the menu shows its last good version",
-                shown.display()
-            ));
-        }
-        (!self.row_is_current(file, preview)).then(|| FILE_CHANGED.into())
+        let ws = self.ws.as_ref()?;
+        let stale = ws.stale_files();
+        stale.iter().find(|f| key_of(f) == key_of(file))?;
+        let shown = file.strip_prefix(ws.root()).unwrap_or(file);
+        Some(format!(
+            "{} has errors; the menu shows its last good version",
+            shown.display()
+        ))
     }
 
     /// A click on a row (or a right-click, for its menu) selects its entry and moves the text caret

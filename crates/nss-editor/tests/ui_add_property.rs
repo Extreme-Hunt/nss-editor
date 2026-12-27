@@ -104,30 +104,46 @@ impl Form {
 }
 
 const ITEM: &str = "item(title='x' cmd='y')\n";
+/// Its form has groups, and is without the fixed fields of an item's.
+const RULE: &str = "modify(find='y' title='x')\n";
 
 #[test]
 fn only_set_fields_and_the_fixed_ones_show() {
     let f = entry("item(title='x' cmd='y' where=1)\n");
-    for shown in ["title value", "cmd value", "where value", "Set Image"] {
+    for shown in ["title value", "cmd value", "args value", "where value"] {
         assert!(f.has(shown), "{shown}");
     }
-    for hidden in ["Set Tip", "Set Keys", "Placement", "State", "Set Arguments"] {
+    for hidden in [
+        "tip value",
+        "Set Tip",
+        "keys value",
+        "image value",
+        "Placement",
+    ] {
         assert!(!f.has(hidden), "{hidden}");
     }
     // Even without a title: it is what an entry is known by.
     let f = entry("item(image=\\uE001 cmd='y')\n");
-    assert!(f.has("Set Title"));
+    assert!(f.has("title value"));
     // A separator has no title.
     let f = entry("separator\n");
-    assert!(!f.has("Set Title") && f.has("Add property"));
+    assert!(!f.has("title value") && f.has("Add property"));
+    // A rule has "Set" for what it changes most.
+    let f = entry("modify(find='x' where=1)\n");
+    for shown in ["find value", "where value", "Set Title", "Set Image"] {
+        assert!(f.has(shown), "{shown}");
+    }
+    for hidden in ["Set Tip", "Set Keys", "Placement", "State"] {
+        assert!(!f.has(hidden), "{hidden}");
+    }
 }
 
 #[test]
 fn command_shows_until_there_is_one() {
-    assert!(entry("item(title='x')\n").has("Set Command"));
-    assert!(!entry("item(title='x' cmd-line='dir')\n").has("Set Command"));
-    assert!(!entry("item(title='x') { cmd='a' args='b', cmd='c' }\n").has("Set Command"));
-    assert!(!entry("menu(title='x')\n{\n}\n").has("Set Command"));
+    assert!(entry("item(title='x')\n").has("cmd value"));
+    assert!(!entry("item(title='x' cmd-line='dir')\n").has("cmd value"));
+    assert!(!entry("item(title='x') { cmd='a' args='b', cmd='c' }\n").has("cmd value"));
+    assert!(!entry("menu(title='x')\n{\n}\n").has("cmd value"));
 }
 
 #[test]
@@ -136,7 +152,8 @@ fn search_finds_label_name_alias_and_explanation() {
     // The label, the name in the text, another spelling, and words of the explanation.
     assert_eq!(f.search("run as")[0], "Run as admin, Command");
     assert_eq!(f.search("cmd-pwsh"), ["PowerShell Core, Command"]);
-    assert_eq!(f.search("condition")[0], "Where, Conditions");
+    let mut rule = entry(RULE);
+    assert_eq!(rule.search("condition")[0], "Where, Conditions");
     assert_eq!(f.search("pops pointed"), ["Tip, Basic"]);
     assert!(f.search("nothing like this").is_empty());
     // What starts with the words comes first.
@@ -189,10 +206,11 @@ fn keyboard_adds_a_property_with_its_editor_focused() {
 
 #[test]
 fn each_kind_of_property_opens_its_editor() {
-    let mut f = entry(ITEM);
+    let mut f = entry(RULE);
     add_property(&mut f.h, "Where, Conditions");
     assert_eq!(f.focused(), "where value");
-    assert_eq!(f.text(), ITEM);
+    assert_eq!(f.text(), RULE);
+    let mut f = entry(ITEM);
     add_property(&mut f.h, "Run as admin, Command");
     assert_eq!(f.text(), "item(title='x' cmd='y' admin=true)\n");
     assert_eq!(f.focused(), "admin value");
@@ -200,7 +218,7 @@ fn each_kind_of_property_opens_its_editor() {
 
 #[test]
 fn a_property_opens_its_closed_group() {
-    let mut f = entry(ITEM);
+    let mut f = entry(RULE);
     f.click("Basic");
     settle(&mut f.h);
     assert!(!f.has("title value"));
@@ -219,10 +237,12 @@ fn clearing_removes_the_row_and_focuses_add_property() {
     assert!(!f.has("tip value") && !f.has("Set Tip"));
     assert_eq!(f.focused(), "Add property");
     // A fixed one stays, and gets the focus itself.
-    f.h.get_by_label("Clear Title").focus();
-    f.h.run();
-    f.press(Key::Enter);
-    assert_eq!(f.focused(), "Set Title");
+    for (mut f, focused) in [(f, "title value"), (entry(RULE), "Set Title")] {
+        f.h.get_by_label("Clear Title").focus();
+        f.h.run();
+        f.press(Key::Enter);
+        assert_eq!(f.focused(), focused);
+    }
 }
 
 #[test]
@@ -238,10 +258,10 @@ fn undo_brings_it_back() {
 
 #[test]
 fn an_unapplied_draft_keeps_its_row() {
-    let mut f = entry(ITEM);
+    let mut f = entry(RULE);
     add_property(&mut f.h, "Where, Conditions");
     f.type_text("(1");
-    assert_eq!(f.text(), ITEM);
+    assert_eq!(f.text(), RULE);
     f.h.get_by_label("title value").focus();
     f.h.run();
     settle(&mut f.h);

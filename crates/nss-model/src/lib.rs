@@ -4,6 +4,7 @@ mod about;
 pub mod aliases;
 pub mod ast;
 pub mod complete;
+pub mod conditions;
 pub mod diagnostics;
 pub mod edit;
 pub mod edit_entries;

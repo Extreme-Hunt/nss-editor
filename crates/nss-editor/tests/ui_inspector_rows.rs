@@ -1,4 +1,5 @@
-//! The rows of the forms: an unset field that shows is one line with "Set"; a set one has its
+//! The rows of the forms: an unset field that shows is one line with "Set" (in the details of a menu
+//! entry, an empty editor; see `ui_details`); a set one has its
 //! editor, "ƒx" and "×". Where the focus goes, what is written and when, and that rows fit a narrow panel.
 
 mod common;
@@ -128,15 +129,16 @@ impl Form {
 }
 
 const ITEM: &str = "// ä\r\nitem(title='x' cmd='y')\r\n";
+const RULE: &str = "// ä\r\nmodify(title='x' find='y')\r\n";
 
 #[test]
 fn an_unset_field_is_one_line() {
-    let f = item(ITEM, "item");
+    let f = item(RULE, "modify");
     assert!(!f.has("image value"));
     assert!(!f.has("Image as expression"));
     assert!(!f.has("Clear Image"));
     assert!(f.has("Set Image"));
-    let g = item("item(cmd='y')\n", "item");
+    let g = item("modify(find='y')\n", "modify");
     let top = |control: &str| g.node(control).rect().min.y;
     let height = top("Set Image") - top("Set Title");
     // A button high; a second line would be another.
@@ -177,20 +179,21 @@ fn clearing_an_empty_editor_writes_nothing() {
 
 #[test]
 fn clear_is_one_undo_step_and_moves_the_focus_to_set() {
-    let mut f = item(ITEM, "item");
-    f.press("Clear Command");
-    assert_eq!(f.text(), ITEM.replace(" cmd='y'", ""));
-    assert_eq!(f.focused(), "Set Command");
+    let mut f = item(RULE, "modify");
+    let without = RULE.replace("title='x' ", "");
+    f.press("Clear Title");
+    assert_eq!(f.text(), without);
+    assert_eq!(f.focused(), "Set Title");
     settle(&mut f.h);
-    assert_eq!(f.focused(), "Set Command");
+    assert_eq!(f.focused(), "Set Title");
     assert!(f.undo());
-    assert_eq!(f.text(), ITEM);
+    assert_eq!(f.text(), RULE);
     assert!(!f.can_undo());
     // With the mouse too.
     f.h.run();
-    f.click("Clear Command");
-    assert_eq!(f.text(), ITEM.replace(" cmd='y'", ""));
-    assert_eq!(f.focused(), "Set Command");
+    f.click("Clear Title");
+    assert_eq!(f.text(), without);
+    assert_eq!(f.focused(), "Set Title");
 }
 
 #[test]
@@ -230,9 +233,9 @@ fn a_number_is_typed_over_right_after_set() {
 
 #[test]
 fn a_type_list_starts_with_the_focus_on_a_type() {
-    let mut f = item("item(title='x' mode=single)\n", "item(");
+    let mut f = item("modify(title='x' mode=single)\n", "modify(");
     f.add("Type, Conditions");
-    assert_eq!(f.text(), "item(title='x' mode=single type='file')\n");
+    assert_eq!(f.text(), "modify(title='x' mode=single type='file')\n");
     let focused = f.h.ctx.memory(|m| m.focused());
     assert!(focused.is_some());
     assert_ne!(f.focused(), "Add property");
@@ -240,11 +243,14 @@ fn a_type_list_starts_with_the_focus_on_a_type() {
 
 #[test]
 fn expression_only_fields_open_as_an_expression() {
-    let mut f = item("item(title='x' mode=single)\n", "item(");
+    let mut f = item("modify(title='x' mode=single)\n", "modify(");
     f.add("Where, Conditions");
     assert_eq!(f.focused(), "where value");
     f.type_text("sel.count>1");
-    assert_eq!(f.text(), "item(title='x' mode=single where=sel.count>1)\n");
+    assert_eq!(
+        f.text(),
+        "modify(title='x' mode=single where=sel.count>1)\n"
+    );
     let fx = f.node("Where as expression").accesskit_node();
     assert_eq!(fx.toggled(), Some(Toggled::True));
     assert!(fx.is_disabled());
@@ -315,13 +321,18 @@ fn the_ways_menu_reaches_the_word_and_the_expression() {
     assert_eq!(f.text(), "item(title='x' admin)\n");
     // An unset field that shows has the menu too.
     let mut f = item("item(title='x')\n", "item");
-    f.click("Other ways to set Command");
+    f.click("Other ways to write Command");
     f.h.get_by_label("Expression (ƒx)").click();
     f.h.run();
     assert_eq!(f.focused(), "cmd value");
     assert_eq!(f.text(), "item(title='x')\n");
     f.type_text("$a");
     assert_eq!(f.text(), "item(title='x' cmd=$a)\n");
+    let mut f = item("modify(title='x')\n", "modify");
+    f.click("Other ways to set Image");
+    f.h.get_by_label("The word image").click();
+    f.h.run();
+    assert_eq!(f.text(), "modify(title='x' image)\n");
 }
 
 #[test]
@@ -339,7 +350,7 @@ fn an_empty_editor_follows_its_entry_and_leaves_with_it() {
 
 #[test]
 fn a_closed_group_counts_its_set_fields() {
-    let mut f = item("item(title='x' tip='t' cmd='y')\n", "item");
+    let mut f = item("modify(title='x' tip='t' find='y')\n", "modify");
     let counted = "Basic · 2 set";
     assert!(f.has("Basic") && !f.has(counted));
     f.click("Basic");
@@ -437,10 +448,14 @@ fn rows_fit_the_narrowest_panel() {
     let mut f = item(text, "menu(");
     f.h.set_size(vec2(760.0, 1600.0));
     f.h.run();
-    // Drags the form's edge (the frame's margin left of its heading) as far as it goes.
+    let left = |h: &H| {
+        let heading = h.query_by_label("INSPECTOR");
+        let first = heading.unwrap_or_else(|| h.get_by_label("title value"));
+        first.rect().min.x
+    };
+    // Drags the form's edge (the frame's margin left of what it shows) as far as it goes.
     let narrow = |h: &mut H| {
-        let left = h.get_by_label("INSPECTOR").rect().min.x;
-        let edge = pos2(left - 8.0, 700.0);
+        let edge = pos2(left(h) - 16.0, 700.0);
         h.hover_at(edge);
         h.step();
         h.drag_at(edge);
@@ -453,7 +468,7 @@ fn rows_fit_the_narrowest_panel() {
         h.run();
     };
     let check = |f: &Form| {
-        let left = f.h.get_by_label("INSPECTOR").rect().min.x;
+        let left = left(&f.h);
         let right = f.h.ctx.content_rect().max.x;
         assert!(right - left < 260.0, "{left}");
         let mut controls = Vec::new();

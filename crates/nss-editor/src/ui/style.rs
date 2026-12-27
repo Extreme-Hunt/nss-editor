@@ -3,8 +3,9 @@
 //! preview are not here: they are the menu's own theme.
 
 use eframe::egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Frame, RichText, Stroke, Style, TextStyle,
-    Theme, ThemePreference, Visuals, containers::menu::MenuConfig, style::WidgetVisuals, vec2,
+    self, Color32, Context, CornerRadius, FontFamily, FontId, Frame, RichText, Stroke, Style,
+    TextStyle, Theme, ThemePreference, Visuals, containers::menu::MenuConfig, style::WidgetVisuals,
+    vec2,
 };
 
 use crate::config::Look;
@@ -165,7 +166,15 @@ pub(crate) fn outline_marks(style: &mut Style) {
 
 /// The frame of the panel with the details of what is selected.
 pub(crate) fn details_frame(style: &Style) -> Frame {
-    side_frame(style).fill(palette(&style.visuals).panel)
+    side_frame(style)
+        // On the right, the scroll bar has room of its own.
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 8,
+            top: 14,
+            bottom: 14,
+        })
+        .fill(palette(&style.visuals).panel)
 }
 
 /// The frame of a panel beside the middle: its content starts at the same height.

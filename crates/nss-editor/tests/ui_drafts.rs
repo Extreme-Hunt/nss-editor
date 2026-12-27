@@ -140,9 +140,10 @@ fn check_typing(harness: &mut H, path: &Path, field: &str, before: &str, after: 
 
 #[test]
 fn typing_a_property_changes_only_its_value() {
-    let before = "item(where=";
-    let after = " image=\\uE0F3 cmd='x')\nitem(title='second' cmd='y')\n";
-    let (td, mut harness) = opened(&format!("{before}sel.count>1{after}"), "item(where");
+    // An item's own condition goes with its last character (see `ui_details`).
+    let before = "modify(where=";
+    let after = " image=\\uE0F3 find='x')\nitem(title='second' cmd='y')\n";
+    let (td, mut harness) = opened(&format!("{before}sel.count>1{after}"), "modify(where");
     check_typing(&mut harness, &shell(&td), "where value", before, after);
 }
 
@@ -307,7 +308,7 @@ fn a_broken_value_is_left_to_the_text() {
     assert!(not_applied(&harness).unwrap().contains("syntax error"));
     // Nor does "Clear" take the text that followed.
     let row = harness.get_by_label("Inspector").get_by_label("where");
-    row.get_by_label("Clear Where").click();
+    row.get_by_label("Clear Only when").click();
     harness.run();
     assert_eq!(text_of(&harness, &shell(&td)), text);
     assert!(status_text(&harness).contains("Could not change where"));

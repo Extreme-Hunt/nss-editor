@@ -3,13 +3,18 @@
 
 mod common;
 
+use std::path::Path;
+
 use common::raster::shot;
 use common::*;
+use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers, vec2};
-use egui_kittest::kittest::Queryable;
-use nss_editor::app::{App, Tab};
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::{App, Selection, Tab};
 use nss_editor::config::Look;
 use nss_editor::install::{FoundBy, Install};
+use nss_model::locate::entry_at;
+use rowan::TextSize;
 
 /// A made-up project with a bit of everything: submenus, separators, conditions, a rule, a theme
 /// and a problem.
@@ -324,4 +329,104 @@ fn columns() {
         settle(&mut h);
         shot(&mut h, &format!("columns-nothing-{name}"));
     }
+}
+
+/// Entries whose details differ, by the name of the picture.
+const DETAILS: [(&str, &str, &str); 7] = [
+    (
+        "item",
+        "Copy several paths",
+        "item(title='Copy several paths' type='~taskbar' mode=\"multiple\" where=sel.count > 1 cmd=command.copy(sel(false, \"\\n\")))",
+    ),
+    (
+        "places",
+        "Every mark",
+        "item(title='Every mark' type='file|usb|desktop' cmd='a.exe' args='\"@sel.path\"')",
+    ),
+    (
+        "computed",
+        "Computed type",
+        "item(title='Computed type' type=if(key.shift(), 'file', 'dir') where=sel.count==1 cmd='a.exe')",
+    ),
+    (
+        "more",
+        "Much is set",
+        "item(title='Much is set' image=\\uE17C tip='What it does' keys='Ctrl+K' pos=top sep=both admin=true window=hidden vis=if(key.shift(), 'disable') cmd-line='/k dir')",
+    ),
+    ("submenu", "Tools", ""),
+    (
+        "inside",
+        "In a submenu",
+        "menu(title='Tools' type='file|dir' where=key.shift()) {\n\t\titem(title='In a submenu' where=sel.count>1 cmd='a.exe')\n\t}",
+    ),
+    ("separator", "separator", "separator"),
+];
+
+#[test]
+#[ignore = "writes pictures to look at"]
+fn details() {
+    for (look, name) in LOOKS {
+        let (td, mut h) = open(look);
+        let entries: Vec<&str> = DETAILS.iter().map(|d| d.2).collect();
+        let text = format!(
+            "import 'imports/theme.nss'\n\nmenu(title='File manage')\n{{\n\t{}\n}}\n",
+            entries.join("\n\t")
+        );
+        let file = td.path().join("My menu/shell.nss");
+        change_on_disk(&mut h, &file, &text);
+        settle(&mut h);
+        for (width, height) in [(1280.0, 800.0), (900.0, 700.0), (640.0, 400.0)] {
+            h.set_size(vec2(width, height));
+            for (what, title, _) in DETAILS {
+                let find = match title {
+                    "separator" => text.rfind("separator").unwrap(),
+                    _ => text.find(&format!("title='{title}'")).unwrap(),
+                };
+                select_at(&mut h, &file, find);
+                open_tab(&mut h, Tab::Preview);
+                open_tab(&mut h, Tab::Menu);
+                if width < 900.0 {
+                    if h.query_by_label("Columns").is_none() {
+                        h.get_by_label_contains("Back to").click();
+                        h.run();
+                    }
+                    // An opened submenu has no row: its column is what shows.
+                    if what == "submenu" {
+                        h.get_by_label_contains("Details of").click();
+                    } else {
+                        h.get_all_by_role(Role::ListBoxOption)
+                            .find(|n| n.accesskit_node().is_selected() == Some(true))
+                            .unwrap()
+                            .focus();
+                        h.run();
+                        h.key_press(Key::Enter);
+                    }
+                    h.run();
+                }
+                settle(&mut h);
+                shot(&mut h, &format!("details-{what}-{width}-{name}"));
+            }
+            if width < 900.0 {
+                h.get_by_label("Move up").scroll_to_me();
+                h.run();
+                shot(&mut h, &format!("details-end-{width}-{name}"));
+            }
+        }
+    }
+}
+
+/// Selects the entry around `at` in the text of `file`.
+fn select_at(h: &mut H, file: &Path, at: usize) {
+    let app = h.state_mut();
+    let doc = app.workspace_mut().unwrap().doc_mut(file).unwrap();
+    let at = TextSize::new(u32::try_from(at).unwrap());
+    let range = entry_at(&doc.parsed().root, at)
+        .unwrap()
+        .syntax()
+        .text_range();
+    app.select(Selection {
+        file: file.to_path_buf(),
+        range,
+    });
+    h.run();
 }

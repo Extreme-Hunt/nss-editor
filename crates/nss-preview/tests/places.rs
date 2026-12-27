@@ -4,7 +4,9 @@ use nss_eval::{BackOf, DriveKind, FakeSystem, Rgba, Scenario, Target};
 use nss_model::project::Project;
 use nss_model::schema::TYPE_NAMES;
 use nss_model::{Entry, Root};
-use nss_preview::places::{Cause, Chain, Place, Shows, TARGETS, TypeEdit, shows, with_place};
+use nss_preview::places::{
+    Cause, Chain, Place, Shows, TARGETS, TypeEdit, ignored_type, shows, with_place,
+};
 use nss_preview::{MenuNode, PreviewEnv, TypeFilter, build_menu_with_budget};
 use std::collections::BTreeSet;
 
@@ -624,4 +626,77 @@ fn click_each_place(text: Option<&str>, menu: &str, dest: Option<&str>) {
             assert_eq!(edit == TypeEdit::Clear, default, "{what}");
         }
     }
+}
+
+#[test]
+fn the_submenus_say_what_they_decide() {
+    let it = chain(
+        "menu(title='&A' where=1 find='x') { menu(title='B' mode=single) { \
+         menu(title='C') { item(title='a' find='b' where=2) } } }",
+    );
+    assert_eq!(it.conditions(), ["where", "find"]);
+    let around = it.around();
+    let said: Vec<_> = around
+        .iter()
+        .map(|a| (a.name.as_str(), &a.conditions[..], a.one_only))
+        .collect();
+    // Without a `mode`, one at the top level is for one thing and one in it follows.
+    assert_eq!(
+        said,
+        [
+            ("A", &["where", "find"][..], true),
+            ("B", &[], true),
+            ("C", &[], false),
+        ]
+    );
+    // One it is written in and lands in is there once.
+    let twice = Chain {
+        lands_in: Some(it.written_in.clone()),
+        ..it.clone()
+    };
+    assert_eq!(twice.around().len(), 3);
+}
+
+#[test]
+fn one_only_goes_by_the_mode() {
+    for (props, one_only) in [
+        ("", true),
+        ("mode", true),
+        ("mode=single", true),
+        ("mode='Single'", true),
+        ("mode=mode.none", true),
+        ("mode='none|single'", true),
+        ("mode=\"multiple\"", false),
+        ("mode=mode.multi_unique", false),
+        ("mode='multi_single'", false),
+        ("mode='single|multiple'", false),
+        // Worked out at each right-click: it may let several through.
+        ("mode=if(key.shift(), 'single')", false),
+    ] {
+        assert_eq!(item(props).one_only(), one_only, "{props}");
+    }
+    let inside = |props: &str| chain(&format!("menu(title='m') {{ item(title='a' {props}) }}"));
+    assert!(!inside("").one_only());
+    assert!(inside("mode=single").one_only());
+}
+
+#[test]
+fn a_type_that_is_ignored_says_why() {
+    for (props, ignored) in [
+        ("", false),
+        ("type='file|dir'", false),
+        ("type='nonsense'", false),
+        ("type", false),
+        ("type=a", true),
+        ("type='@a'", true),
+        ("type=if(key.shift(), 'file')", true),
+    ] {
+        let it = item(props);
+        assert_eq!(ignored_type(&it.entry).is_some(), ignored, "{props}");
+    }
+    let it = item("type=a");
+    assert_eq!(
+        ignored_type(&it.entry),
+        Some(refused(&it, Place::File, false).as_str())
+    );
 }
