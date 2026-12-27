@@ -9,7 +9,7 @@ use rowan::TextSize;
 
 use super::{App, Selection, Tab};
 use crate::ui::inspector::statement_at;
-use crate::ui::keys_tab;
+use crate::ui::{file_name, keys_tab};
 
 impl App {
     /// The active editor's caret, focused or not, as a byte offset.
@@ -49,8 +49,13 @@ impl App {
         }
         let sel = match self.tab.section().map(|_| statement_at(self, &sel)) {
             Some(Some(statement)) => statement,
-            // A section that sets nothing.
-            Some(None) => return keys_tab::show_none(self),
+            Some(None) => {
+                keys_tab::show_none(self);
+                let section = self.tab.section().unwrap_or_default();
+                let name = file_name(&sel.file);
+                self.status_note = Some(format!("This {section} section in {name} sets nothing"));
+                return;
+            }
             None => sel,
         };
         let file = sel.file.clone();

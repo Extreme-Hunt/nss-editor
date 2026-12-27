@@ -1666,3 +1666,79 @@ fn the_track_of_a_slider_stands_out() {
         }
     }
 }
+
+/// Ctrl+Z can leave the key that is typed into unset, which is only sure with the next build.
+#[test]
+fn undo_keeps_the_editor_that_has_the_focus() {
+    for built in [false, true] {
+        let (td, mut h) = look();
+        let look = td.path().join("look.nss");
+        show_key(&mut h, "font.name");
+        let field = |h: &H| h.query_by_label("font.name value").map(|n| n.is_focused());
+        h.get_by_label("font.name value").focus();
+        h.run();
+        if !built {
+            hold_refresh(&mut h);
+        }
+        h.get_by_label("font.name value").type_text("A");
+        h.run();
+        assert!(text_of(&h, &look).contains("font.name"));
+        if built {
+            settle(&mut h);
+            hold_refresh(&mut h);
+        }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(text_of(&h, &look), LOOK, "built: {built}");
+        assert_eq!(field(&h), Some(true), "built: {built}");
+        h.state_mut().workspace_mut().unwrap().refresh();
+        h.run();
+        settle(&mut h);
+        assert_eq!(field(&h), Some(true), "built: {built}");
+        h.get_by_label("font.name value").type_text("B");
+        h.run();
+        assert!(text_of(&h, &look).contains("'B'") || text_of(&h, &look).contains("\"B\""));
+    }
+}
+
+/// What is typed into one of them doesn't show in the other.
+#[test]
+fn two_statements_of_a_key_that_is_not_read_have_their_own_drafts() {
+    let (td, mut h) = with_unused();
+    let unused = td.path().join("unused.nss");
+    let twice = "theme.font.size = 1\ntheme.font.size = 2\n";
+    write(&mut h, &unused, twice);
+    settle(&mut h);
+    open_tab(&mut h, nss_editor::app::Tab::Theme);
+    select_at(&mut h, &unused, "theme.font.size = 1");
+    h.get_by_label("Size as expression").click();
+    h.run();
+    h.get_by_label("font.size value").focus();
+    h.run();
+    h.get_by_label("font.size value").type_text("+(");
+    h.run();
+    assert_eq!(text_of(&h, &unused), twice);
+    let typed = |h: &H| {
+        let field = h.get_by_label("font.size value").accesskit_node();
+        field.value().unwrap_or_default()
+    };
+    assert!(typed(&h).contains("+("), "{}", typed(&h));
+    select_at(&mut h, &unused, "theme.font.size = 2");
+    assert!(!typed(&h).contains("+("), "{}", typed(&h));
+    assert_eq!(text_of(&h, &unused), twice);
+}
+
+#[test]
+fn a_section_that_sets_nothing_says_so() {
+    let (td, mut h) = look();
+    let other = td.path().join("other.nss");
+    change_on_disk(&mut h, &other, "theme\n{\n}\n");
+    settle(&mut h);
+    select_at(&mut h, &other, "theme");
+    assert!(said(&h).contains("Choose a property"), "{}", said(&h));
+    let status = status_text(&h);
+    assert!(
+        status.contains("This theme section in other.nss sets nothing"),
+        "{status}"
+    );
+}

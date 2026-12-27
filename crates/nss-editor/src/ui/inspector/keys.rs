@@ -555,7 +555,8 @@ impl Row {
     pub(super) fn key(&self, field: &KeyField) -> FieldKey {
         FieldKey {
             file: self.file.clone(),
-            start: None,
+            // There can be another one of the same key, with a form of its own.
+            start: self.winner.filter(|_| self.alone),
             name: field.key,
         }
     }
@@ -860,6 +861,12 @@ fn is_built(app: &App) -> bool {
     ws.is_some_and(|ws| !ws.refresh_pending() && app.preview.built_for == ws.generation())
 }
 
+/// Whether the editor of a field, as last drawn, has the focus.
+fn has_focus(app: &App, ui: &egui::Ui) -> bool {
+    let editing = app.here.inspector.editing;
+    editing.is_some() && ui.memory(|m| m.focused()) == editing
+}
+
 /// The key's value: its editor, and below it what an expression comes to.
 fn key_value(
     app: &mut App,
@@ -871,8 +878,12 @@ fn key_value(
 ) {
     const WAITING: &str = "waiting for the preview to catch up with the text";
     let state = row.state(field);
-    // Another file may have gained the key since the last build.
-    let state = state.filter(|s| *s != FieldState::Unset || is_built(app));
+    // Another file may have gained the key since the last build. The editor that is typed into
+    // stays all the same: an undo can have taken what it wrote.
+    let state = match state {
+        None | Some(FieldState::Unset) if has_focus(app, ui) => Some(FieldState::Unset),
+        state => state.filter(|s| *s != FieldState::Unset || is_built(app)),
+    };
     let Some(state) = state else {
         ui.weak("…").on_hover_text(WAITING);
         return;
@@ -1149,6 +1160,15 @@ pub(super) fn commit(
     });
     if moved {
         app.status_note = Some(FILE_CHANGED.into());
+        if app.here.inspector.drafts.contains_key(&key) {
+            // What was typed isn't lost, and says that it isn't written.
+            settle_draft(
+                app,
+                ui,
+                &key,
+                Err(EditError::InvalidValue(FILE_CHANGED.into())),
+            );
+        }
         return;
     }
     if result.is_ok() {
