@@ -8,6 +8,8 @@ use crate::tree::{MenuNode, NodeKind, RuleLog, SourceRef};
 use nss_eval::Value;
 use nss_model::Entry;
 
+use std::collections::HashSet;
+
 use super::decls::literal_text;
 use super::props::{prop_of, raw};
 use super::{Applied, B, Builder, Cond, Decl, Info, Inherit, Prop, Rule, RuleState, Saved, join};
@@ -15,7 +17,8 @@ use super::{Applied, B, Builder, Cond, Decl, Info, Inherit, Prop, Rule, RuleStat
 pub(super) const RIGHT_CLICK_MENU: &str = "the right-click menu";
 
 /// An entry of Windows that a rule took out of the menu it was in.
-struct Gone {
+#[derive(Clone)]
+pub(super) struct Gone {
     n: MenuNode,
     info: Info,
     /// The rule: `shell.nss:3`.
@@ -34,13 +37,33 @@ impl Gone {
         }
     }
 
-    fn why(&self) -> String {
-        let (title, by) = (shown(original_title(&self.n)), &self.by);
-        match self.dest.as_deref().map(|d| d.trim().trim_matches('/')) {
-            None => format!("an earlier rule ({by}) hides '{title}'"),
-            Some("") => format!("an earlier rule ({by}) moved '{title}' to {RIGHT_CLICK_MENU}"),
-            Some(dest) => format!("an earlier rule ({by}) moved '{title}' to '{dest}'"),
+    /// What became of it, as `<rule> hides <title>` or `<rule> moved <title> to 'Mine'`.
+    fn told(&self, title: &str, no_menu: &HashSet<String>) -> String {
+        let by = format!("an earlier rule ({})", self.by);
+        let Some(dest) = &self.dest else {
+            return format!("{by} hides{title}");
+        };
+        let path = menu_path(dest);
+        match dest.trim().trim_matches('/') {
+            "" => format!("{by} moved{title} to {RIGHT_CLICK_MENU}"),
+            dest if no_menu.contains(&path) => {
+                format!("{by} moved{title} to '{dest}', which isn't in this menu")
+            }
+            dest => format!("{by} moved{title} to '{dest}'"),
         }
+    }
+
+    /// Why a rule that would change it comes too late.
+    pub(super) fn why(&self, no_menu: &HashSet<String>) -> String {
+        let title = shown(original_title(&self.n));
+        self.told(&format!(" '{title}'"), no_menu)
+    }
+
+    /// Why a rule whose `where` leaves it out doesn't change it.
+    pub(super) fn why_unmet(&self, no_menu: &HashSet<String>) -> String {
+        let title = shown(original_title(&self.n));
+        let told = self.told("", no_menu);
+        format!("its where isn't met for '{title}', which {told}")
     }
 }
 
@@ -57,7 +80,9 @@ fn shown(title: &str) -> String {
 /// was renamed.
 fn other_with_name(find: &FindPattern, nodes: &[MenuNode]) -> Option<String> {
     nodes.iter().find_map(|n| {
-        if n.kind != NodeKind::Separator && find.matches(&n.title) {
+        let is_named = n.kind != NodeKind::Separator && find.matches(&n.title);
+        // One of Windows that `find` does match is no other.
+        if is_named && (n.source.is_some() || !find.matches(original_title(n))) {
             let title = shown(&n.title);
             return Some(match n.source.is_some() {
                 true => {
@@ -94,6 +119,7 @@ impl<'a> Builder<'a> {
             reached: false,
             needs_find: false,
             too_late: None,
+            too_late_unmet: None,
             unreachable: None,
             where_counts: [0; 3],
         });
@@ -402,10 +428,25 @@ impl<'a> Builder<'a> {
             if let Some(this) = self.ctx.this.borrow_mut().as_mut() {
                 this.title = title.to_string();
             }
-            let where_node = rule.where_node.as_ref();
-            if where_node.is_none_or(|w| matches!(self.cond(w), Cond::Yes)) {
-                self.rules[rule.log].too_late = Some(g.why());
-                break;
+            let met = match &rule.where_node {
+                Some(w) => self.cond(w),
+                None => Cond::Yes,
+            };
+            let state = &mut self.rules[rule.log];
+            match met {
+                Cond::Yes => {
+                    state.too_late = Some(g.clone());
+                    break;
+                }
+                // Without a `find` it isn't about this entry.
+                Cond::No if state.has_find && state.too_late_unmet.is_none() => {
+                    state.too_late_unmet = Some(g.clone());
+                }
+                // It is gone whatever the `where` says.
+                Cond::Unknown(_) | Cond::SideEffect if state.has_find => {
+                    state.too_late = Some(g.clone());
+                }
+                _ => {}
             }
         }
         if let Some(ev) = ev {

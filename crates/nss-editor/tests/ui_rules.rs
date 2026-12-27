@@ -521,6 +521,30 @@ fn after_deleting_the_next_row_is_selected_in_another_file_too() {
     }
 }
 
+/// The rows inside a section go with it.
+#[test]
+fn after_deleting_a_section_the_next_one_is_selected() {
+    let (_td, mut h) = one(
+        "item(title='x')\ntheme\n{\n\tname = 'modern'\n\tdark = true\n}\n\
+         theme.view = view.small\n",
+    );
+    open_tab(&mut h, Tab::Theme);
+    assert_eq!(
+        names(&h, "Theme"),
+        ["theme", "theme.name", "theme.dark", "theme.view"]
+    );
+    click_row(&mut h, "theme");
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    settle(&mut h);
+    assert_eq!(names(&h, "Theme"), ["theme.view"]);
+    assert!(is_selected(&h, "theme.view"));
+    // The last one: what is beside it in the file is another tab's.
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    settle(&mut h);
+    assert_eq!(h.state().tab(), Tab::Theme);
+    assert!(h.state().selection().is_none());
+}
+
 /// A file that is imported twice has its rules twice.
 #[test]
 fn the_keys_go_past_a_rule_that_is_there_twice() {

@@ -33,7 +33,7 @@ use nss_model::{Entry, walk_entries};
 use nss_syntax::SyntaxNode;
 use props::target_label;
 use rowan::TextRange;
-use rules::RIGHT_CLICK_MENU;
+use rules::{Gone, RIGHT_CLICK_MENU};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -192,6 +192,8 @@ struct Builder<'a> {
     to_root: Vec<B>,
     /// Windows items a rule moved to the menu with this path.
     moved: Vec<(String, B)>,
+    /// The paths of those menus that there are none of.
+    no_menu: HashSet<String>,
     /// New entries with a `menu=`.
     moved_new: Vec<MovedNew>,
     /// Hidden entries with a `menu=`, for the columns.
@@ -281,8 +283,10 @@ struct RuleState {
     reached: bool,
     /// Of entries in a submenu, which it would move without a `find`.
     needs_find: bool,
-    /// An earlier rule took away what it would have found, as a sentence.
-    too_late: Option<String>,
+    /// An earlier rule took away what it would have changed.
+    too_late: Option<Gone>,
+    /// The same of what its `find` names, but its `where` leaves out.
+    too_late_unmet: Option<Gone>,
     /// Why it doesn't get at an entry its `find` names.
     unreachable: Option<String>,
     /// Entries the `where` was true, false and undetermined for.
@@ -290,8 +294,9 @@ struct RuleState {
 }
 
 impl RuleState {
-    /// Why it changed nothing.
-    fn idle(&self) -> Idle {
+    /// Why it changed nothing. `no_menu`: the menus that entries were moved to without there being
+    /// one.
+    fn idle(&self, no_menu: &HashSet<String>) -> Idle {
         const NOTHING: &str = "Changes nothing here";
         let idle = |short: &str, why: &str| Idle {
             short: capitalised(short),
@@ -311,15 +316,27 @@ impl RuleState {
             let why = format!("its where can't be evaluated for {unknown}");
             return idle("can't tell what it changes", &why);
         }
-        if let Some(why) = &self.too_late {
-            return idle(NOTHING, why);
+        if let Some(gone) = &self.too_late {
+            return idle(NOTHING, &gone.why(no_menu));
         }
         if self.needs_find {
-            return idle(NOTHING, "in a submenu a rule that moves needs a find");
+            const NEEDS_FIND: &str = "in a submenu a rule that moves needs a find";
+            // Only the top level was asked then.
+            return match no {
+                0 => idle(NOTHING, NEEDS_FIND),
+                _ => {
+                    let unmet = "its where isn't met for any entry of Windows in";
+                    let why = format!("{unmet} {RIGHT_CLICK_MENU}, and {NEEDS_FIND}");
+                    idle(NOTHING, &why)
+                }
+            };
         }
         if self.has_find && no > 0 {
             let why = format!("it finds {no}, but its where isn't met for any");
             return idle("left out by its where", &why);
+        }
+        if let Some(gone) = &self.too_late_unmet {
+            return idle(NOTHING, &gone.why_unmet(no_menu));
         }
         if self.has_find {
             let why = self.unreachable.as_deref();
@@ -342,9 +359,9 @@ impl RuleState {
         }
     }
 
-    fn finish(mut self) -> RuleLog {
+    fn finish(mut self, no_menu: &HashSet<String>) -> RuleLog {
         if self.log.applied.is_empty() {
-            self.log.idle = Some(self.idle());
+            self.log.idle = Some(self.idle(no_menu));
         }
         if self.has_find {
             let text = format!("matched {}", self.find_hits);
@@ -554,6 +571,7 @@ pub fn build_menu_with_budget(
         sys_menus: HashMap::new(),
         to_root: Vec::new(),
         moved: Vec::new(),
+        no_menu: HashSet::new(),
         moved_new: Vec::new(),
         hidden_new: Vec::new(),
         menus: Vec::new(),
@@ -616,11 +634,13 @@ pub fn build_menu_with_budget(
     let root = b.finish(roots);
     b.look_for_names(&rules, &root);
     b.place_hidden();
+    let no_menu = b.no_menu;
+    let rules = b.rules.into_iter().map(|r| r.finish(&no_menu)).collect();
 
     MenuTree {
         root,
         hidden: b.hidden,
-        rules: b.rules.into_iter().map(RuleState::finish).collect(),
+        rules,
         notes: b.notes,
         image_decls,
         global_decls,

@@ -240,9 +240,17 @@ fn actions(rule: &Entry, words: &mut dyn Words) -> Vec<Action> {
     if matches!(rule, Entry::Remove(_)) {
         return vec![act("Hide", "Hide")];
     }
+    // Only these mean something without a value.
+    let is_set = |p: &Property| {
+        let bare = matches!(p.value(), PropValue::Bare);
+        !bare
+            || (!p.has_assign()
+                && matches!(&*p.canonical(), "sep" | "image" | "checked" | "invoke"))
+    };
+    let prop = |name: &str| rule.prop(name).filter(is_set);
     let mut out = Vec::new();
-    let menu = rule.prop("menu").map(|p| value(&p, words));
-    let place = rule.prop("pos").and_then(|p| place(&p, words));
+    let menu = prop("menu").map(|p| value(&p, words));
+    let place = prop("pos").and_then(|p| place(&p, words));
     let to = menu.map(|menu| match menu.as_deref().map(|m| m.trim_matches('/')) {
         Some("") => "Move to the right-click menu".into(),
         Some(menu) => format!("Move to {menu}"),
@@ -255,7 +263,7 @@ fn actions(rule: &Entry, words: &mut dyn Words) -> Vec<Action> {
         (None, None) => {}
     }
     let mut others = Vec::new();
-    for p in rule.props() {
+    for p in rule.props().into_iter().filter(is_set) {
         let name = p.canonical();
         out.push(match &*name {
             "type" | "mode" | "where" | "find" | "in" | "clsid" | "menu" | "pos" => continue,

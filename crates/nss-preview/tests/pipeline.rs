@@ -1352,11 +1352,85 @@ fn an_idle_rule_names_the_rule_that_was_first() {
          modify(find='bluetooth device' in='send to' title='x')",
         "An earlier rule (shell.nss:1) hides 'Bluetooth device'",
     );
-    // Not when its own `where` leaves the entry out, or it was never to be found there.
-    assert_eq!(
-        why_idle("remove(find='share')\nmodify(find='share' where=false title='x')").1,
-        "No entry of this menu has such a name"
+}
+
+/// A `where` that can't be told changes nothing about that.
+#[test]
+fn what_is_gone_is_gone_for_an_unknown_where_too() {
+    check_idle(
+        "remove(find='share')\nmodify(find='share' where=nothing.known() tip='t')",
+        "An earlier rule (shell.nss:1) hides 'Share'",
     );
+}
+
+/// Where the entry is, what the `where` says and where the rule looks, in every combination.
+#[test]
+fn the_reason_fits_where_the_entry_is() {
+    const CHANGES: &str = "changes it";
+    const LEFT_OUT: &str = "It finds 1, but its where isn't met for any";
+    const ELSEWHERE: &str = "Windows has 'Share' in the right-click menu, not in 'Elsewhere'";
+    let moved = "An earlier rule (shell.nss:3) moved 'Share' to 'Mine'";
+    let moved_unmet =
+        "Its where isn't met for 'Share', which an earlier rule (shell.nss:3) moved to 'Mine'";
+    let hidden = "An earlier rule (shell.nss:3) hides 'Share'";
+    let hidden_unmet = "Its where isn't met for 'Share', which an earlier rule (shell.nss:3) hides";
+    let nowhere = "An earlier rule (shell.nss:3) moved 'Share' to 'Nope', which isn't in this menu";
+    let nowhere_unmet = "Its where isn't met for 'Share', which an earlier rule (shell.nss:3) \
+                         moved to 'Nope', which isn't in this menu";
+    let renamed = "Another rule renames 'Share' to 'Pass on'; rules find it as 'Share'";
+    let own = "'My tool' is an entry of your own; rules only change Windows' entries";
+    let deep = "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without in only \
+                finds entries of the right-click menu";
+    let deep_elsewhere =
+        "Windows has 'Bluetooth device' in the submenu 'Send to', not in 'Elsewhere'";
+    let rename = "modify(find='\"share\"' title='Pass on')";
+    // The earlier rule, what the later one finds and the menu that is in; then the sentence
+    // without `in`, also when its `where` isn't met, with the `in` that matches, the same, and
+    // with one that doesn't.
+    #[rustfmt::skip]
+    let table = [
+        ("", "\"share\"", "/", [CHANGES, LEFT_OUT, CHANGES, LEFT_OUT, ELSEWHERE]),
+        ("modify(find='\"share\"' menu='Mine')", "\"share\"", "/",
+            [moved, moved_unmet, moved, moved_unmet, ELSEWHERE]),
+        ("modify(find='\"share\"' menu='Mine')", "\"share\"", "mine",
+            [moved, moved_unmet, moved, moved_unmet, ELSEWHERE]),
+        ("remove(find='\"share\"')", "\"share\"", "/",
+            [hidden, hidden_unmet, hidden, hidden_unmet, ELSEWHERE]),
+        ("modify(find='\"share\"' menu='Nope')", "\"share\"", "/",
+            [nowhere, nowhere_unmet, nowhere, nowhere_unmet, ELSEWHERE]),
+        (rename, "\"share\"", "/", [CHANGES, LEFT_OUT, CHANGES, LEFT_OUT, ELSEWHERE]),
+        (rename, "pass on", "/", [renamed; 5]),
+        ("", "bluetooth device", "send to",
+            [deep, deep, CHANGES, LEFT_OUT, deep_elsewhere]),
+        ("", "my tool", "/", [own; 5]),
+    ];
+    for (earlier, find, home, says) in table {
+        for (i, says) in [says[0], says[1], says[2], says[3], says[4], says[4]]
+            .into_iter()
+            .enumerate()
+        {
+            let place = ["".into(), format!("in='{home}'"), "in='Elsewhere'".into()];
+            let wheres: &[&str] = match i % 2 {
+                0 => &["", "where=true"],
+                _ => &["where=false", "where=key.shift()"],
+            };
+            for condition in wheres {
+                let rule = format!("modify(find='{find}' {} {condition} tip='t')", place[i / 2]);
+                let text = format!(
+                    "item(title='My tool')\nmenu(title='Mine') {{ item(title='x') }}\n{earlier}\n\
+                     {rule}"
+                );
+                let t = build(&text, "File");
+                let log = t.rules.last().unwrap();
+                let said = match &log.idle {
+                    Some(idle) => idle.why.clone().unwrap_or_default(),
+                    None => CHANGES.into(),
+                };
+                assert_eq!(said, says, "{earlier} {rule}");
+                assert_eq!(log.applied.is_empty(), log.idle.is_some(), "{rule}");
+            }
+        }
+    }
 }
 
 /// Asking why evaluates nothing that counts.
@@ -1421,6 +1495,12 @@ fn an_idle_rule_says_that_a_submenu_wants_a_find() {
     check_idle(
         "modify(where=true in='send to' menu='/')",
         "In a submenu a rule that moves needs a find",
+    );
+    // At the top level it was asked.
+    check_idle(
+        "modify(where=false in='*' menu='/')",
+        "Its where isn't met for any entry of Windows in the right-click menu, and in a submenu \
+         a rule that moves needs a find",
     );
 }
 

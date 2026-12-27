@@ -96,6 +96,14 @@ fn rules_say_what_they_do() {
         ),
         ("modify(find='a' vis=normal)", "a", "Change nothing"),
         ("modify(find='a' vis=show)", "a", "Change nothing"),
+        // Without a value they are nothing to Shell.
+        ("modify(find='a' vis)", "a", "Change nothing"),
+        ("modify(find='a' vis=)", "a", "Change nothing"),
+        (
+            "modify(find='a' title menu pos tip='x')",
+            "a",
+            "Change the tooltip",
+        ),
         // Lines.
         (
             "modify(find='a' sep=none)",

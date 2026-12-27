@@ -483,7 +483,9 @@ impl App {
         let rows = &self.list.rows;
         let gone = &rows.get(i)?.sel;
         let mut near = rows[i + 1..].iter().chain(rows[..i].iter().rev());
-        near.find(|r| r.sel != *gone).map(|r| r.sel.clone())
+        // What is in a section goes with it.
+        let goes = |s: &Selection| s.file == gone.file && gone.range.contains_range(s.range);
+        near.find(|r| !goes(&r.sel)).map(|r| r.sel.clone())
     }
 
     /// Adds an entry of the shown kind, below the selected one or at the end of the file with the

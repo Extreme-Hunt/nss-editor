@@ -299,6 +299,7 @@ impl<'a> Builder<'a> {
         let rule = b.n.modified_by.last().filter(|_| b.n.source.is_none());
         let reason = match rule {
             Some(rule) => {
+                self.no_menu.insert(dest.to_string());
                 let label = self.label(&rule.file, rule.range);
                 format!("moved by modify ({label}) to '{dest}', which isn't in this menu")
             }
