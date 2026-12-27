@@ -66,7 +66,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, moved: &[Part]) {
 }
 
 /// A button per recent project; the one clicked.
-pub(crate) fn recent_items(app: &App, ui: &mut egui::Ui) -> Option<PathBuf> {
+fn recent_items(app: &App, ui: &mut egui::Ui) -> Option<PathBuf> {
     let mut pick = None;
     for path in &app.recent {
         let whole = path.display().to_string();
@@ -97,23 +97,27 @@ fn zoom_items(ui: &mut egui::Ui) {
     }
 }
 
+pub(crate) fn pick_folder() -> Option<PathBuf> {
+    rfd::FileDialog::new().pick_folder()
+}
+
 /// Asks for a folder and opens it as the project. A failure is shown in the status bar.
-pub(crate) fn open_folder(app: &mut App) {
-    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+fn open_folder(app: &mut App) {
+    if let Some(dir) = pick_folder() {
         let _ = app.open_project(&dir);
     }
 }
 
-/// Asks for a folder, makes a new project in it and opens that.
-pub(crate) fn create_project(app: &mut App) {
-    let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-        return;
-    };
+/// Asks for a folder and makes a new project in it; the folder, to be opened. A failure is shown in
+/// the status bar.
+pub(crate) fn create_project(app: &mut App) -> Option<PathBuf> {
+    let dir = pick_folder()?;
     match new_project(&dir) {
-        Ok(()) => {
-            let _ = app.open_project(&dir);
+        Ok(()) => Some(dir),
+        Err(e) => {
+            app.status_error = Some(format!("Could not create a project: {e}"));
+            None
         }
-        Err(e) => app.status_error = Some(format!("Could not create a project: {e}")),
     }
 }
 
@@ -135,6 +139,13 @@ pub(crate) fn open_active(app: &mut App) {
 
 fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     let has_project = app.ws.is_some();
+    let open = egui::Button::new("Open project…");
+    if ui.add_enabled(has_project, open).clicked() {
+        ui.close();
+        if !app.shows_start() {
+            app.toggle_start(None);
+        }
+    }
     if ui.button("Open folder…").clicked() {
         ui.close();
         open_folder(app);
@@ -150,7 +161,9 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     }
     if ui.button("New project…").clicked() {
         ui.close();
-        create_project(app);
+        if let Some(dir) = create_project(app) {
+            let _ = app.open_project(&dir);
+        }
     }
     let copy = egui::Button::new("Copy project…");
     if ui.add_enabled(has_project, copy).clicked()

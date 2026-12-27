@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenario};
+use nss_eval::{MemoSystem, Scenario, System, load_scenarios, remove_scenario, save_scenario};
 use nss_model::Entry;
 use nss_model::ast::PropValue;
 use nss_model::outline::as_label;
@@ -77,8 +77,9 @@ pub struct PreviewState {
     pub(crate) pictures_made: u64,
     /// The selection, its row and the build that the pinned chain was derived from.
     pinned_for: Option<(Chosen, Option<RowKey>, u64)>,
-    /// The scenario's first path as typed, and when it last changed, until it is applied.
-    pub(crate) path_draft: Option<(String, Instant)>,
+    /// A path of the scenario as typed (which, the text, when it last changed), until it is
+    /// applied.
+    pub(crate) path_draft: Option<(usize, String, Instant)>,
     /// The open chain of the selected entry: it stays open while the user hovers elsewhere.
     pub(crate) pinned: Vec<NodePath>,
     /// The row of the selected entry.
@@ -90,10 +91,6 @@ pub struct PreviewState {
     /// What is wrong with the current theme's fonts, and the fonts that would not load.
     font_notes: Vec<String>,
     unloadable_fonts: Vec<String>,
-    /// The "Save scenario as…" name prompt, while shown.
-    pub(crate) save_name: Option<String>,
-    /// The settings that the bar has no button for are unfolded.
-    pub(crate) scenario_open: bool,
     /// The notes about the menu's build are unfolded.
     pub(crate) notes_open: bool,
     /// The marks of the entries; rebuilt with the tree.
@@ -176,8 +173,6 @@ impl PreviewState {
             extra_notes: Vec::new(),
             font_notes: Vec::new(),
             unloadable_fonts: Vec::new(),
-            save_name: None,
-            scenario_open: false,
             notes_open: false,
             marks: BuildMarks::default(),
             explained: ExplainCache::default(),
@@ -476,11 +471,11 @@ impl PreviewState {
 
     /// A path that is still being typed counts as finished.
     pub(crate) fn finish_path(&mut self) {
-        let Some((path, _)) = self.path_draft.take() else {
+        let Some((i, path, _)) = self.path_draft.take() else {
             return;
         };
         let mut sc = self.scenario().clone();
-        set_first_path(&mut sc, path);
+        set_path(&mut sc, i, path);
         self.edit_scenario(sc);
     }
 
@@ -592,7 +587,7 @@ impl PreviewState {
 
         let mut notes = Vec::new();
         if let Some(e) = &self.load_error {
-            notes.push(format!("scenarios: {e}"));
+            notes.push(format!("saved situations: {e}"));
         }
         for path in ws.stale_files() {
             let shown = path.strip_prefix(ws.root()).unwrap_or(&path);
@@ -758,28 +753,43 @@ impl PreviewState {
     pub fn save_as(&mut self, root: &Path, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("a scenario needs a name".into());
+            return Err("a situation needs a name".into());
         }
         let mut scenario = self.scenario().clone();
         scenario.name = name.to_string();
         let moved =
-            save_scenario(root, &scenario).map_err(|e| format!("scenario not saved: {e}"))?;
+            save_scenario(root, &scenario).map_err(|e| format!("situation not saved: {e}"))?;
         if let Some(backup) = moved {
             self.add_note(format!("moved the unreadable scenarios.toml to {backup}"));
         }
+        self.load(root);
+        self.select_scenario_named(name);
+        Ok(())
+    }
+
+    /// Takes the current scenario, a saved one, out of the file. Its settings stay as a copy.
+    pub(crate) fn delete_saved(&mut self, root: &Path) -> Result<(), String> {
+        let scenario = self.scenario().clone();
+        remove_scenario(root, &scenario.name).map_err(|e| format!("situation not deleted: {e}"))?;
+        self.load(root);
+        self.edit_scenario(scenario);
+        Ok(())
+    }
+
+    /// Reads the file again. The first scenario is current then.
+    fn load(&mut self, root: &Path) {
         (self.scenarios, self.load_error) = load_scenarios(root);
         self.current = 0;
         self.unsaved = None;
-        self.select_scenario_named(name);
         self.dirty = true;
-        Ok(())
     }
 }
 
-pub(crate) fn set_first_path(sc: &mut Scenario, path: String) {
-    match sc.paths.first_mut() {
+/// Sets path number `i` of `sc`; one that has none gets a first.
+pub(crate) fn set_path(sc: &mut Scenario, i: usize, path: String) {
+    match sc.paths.get_mut(i) {
         Some(slot) => *slot = path,
-        None if !path.is_empty() => sc.paths.push(path),
+        None if i == 0 && !path.is_empty() => sc.paths.push(path),
         None => {}
     }
 }

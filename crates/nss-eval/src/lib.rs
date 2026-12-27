@@ -23,6 +23,6 @@ pub use names::builtin_names;
 pub use scenario::{
     BackOf, DEFAULT_INSTALL_DIR, DriveKind, Keys, Scenario, Target, builtin_scenarios,
 };
-pub use store::{load_scenarios, same_scenario_name, save_scenario};
+pub use store::{load_scenarios, remove_scenario, same_scenario_name, save_scenario};
 pub use system::{FakeSystem, MemoSystem, NoSystem, System, is_network_path};
 pub use value::{IconRef, Rgba, Value};

@@ -136,12 +136,8 @@ fn marks_in_menus_have_their_line() {
         let entry = h.get_by_role_and_label(Role::Button, "Exit");
         assert_eq!(outlines(&h, entry.rect()), []);
         close_menus(&mut h);
-        h.get_by_label_contains("Right-click on").click();
-        h.run();
-        let now = h.state().preview().scenario().name.clone();
-        let other = h.state().preview().scenarios.iter().find(|s| s.name != now);
-        let other = other.unwrap().name.clone();
-        assert!(has_mark(&h, Role::RadioButton, &other, line), "{other}");
+        open_more(&mut h, &["Edit", "Indent"]);
+        assert!(has_mark(&h, Role::RadioButton, "Tabs", line));
     }
 }
 

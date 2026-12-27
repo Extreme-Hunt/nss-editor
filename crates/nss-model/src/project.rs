@@ -419,6 +419,56 @@ impl Project {
         })
     }
 
+    /// The project with only the files that its `shell.nss` reaches by imports. The rest of the
+    /// folder is not looked at, however large it is, and what is imported from outside of it is
+    /// not read (it is no file of the project). `None` when `stop` says so between two files.
+    pub fn open_reached(root: &Path, stop: &dyn Fn() -> bool) -> io::Result<Option<Project>> {
+        let root = std::path::absolute(root)?;
+        let shell = root.join("shell.nss");
+        let mut project = Project {
+            files: BTreeMap::from([(shell.clone(), SourceFile::load(&shell)?)]),
+            imports: Vec::new(),
+            unresolved: Vec::new(),
+            errors: Vec::new(),
+            root,
+        };
+        let inside = key_of(&project.root);
+        let is_ours = |path: &Path| {
+            let is_nss = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case("nss");
+            Path::new(&key_of(path)).starts_with(&inside) && path.extension().is_some_and(is_nss)
+        };
+        let mut looked_at = HashSet::from([key_of(&shell)]);
+        let mut next = vec![shell];
+        while let Some(path) = next.pop() {
+            if stop() {
+                return Ok(None);
+            }
+            let text = &project.files[&path].text;
+            let (edges, unresolved) = edges_of(&path, text, &|_| false);
+            for to in edges.iter().map(|e| &e.to).filter(|to| is_ours(to)) {
+                if !looked_at.insert(key_of(to)) {
+                    continue;
+                }
+                match SourceFile::load(to) {
+                    Ok(file) => {
+                        project.files.insert(to.clone(), file);
+                        next.push(to.clone());
+                    }
+                    // Its edge says that it isn't there.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => project.errors.push((to.clone(), e)),
+                }
+            }
+            project.imports.extend(edges);
+            project.unresolved.extend(unresolved);
+        }
+        let read: HashSet<OsString> = project.files.keys().map(|p| key_of(p)).collect();
+        for edge in &mut project.imports {
+            edge.exists = read.contains(&key_of(&edge.to));
+        }
+        Ok(Some(project))
+    }
+
     /// The stored key of `path` (case-insensitive on Windows).
     fn stored_key(&self, path: &Path) -> Option<PathBuf> {
         let k = key_of(path);

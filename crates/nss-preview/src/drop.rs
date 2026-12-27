@@ -519,7 +519,7 @@ fn plan_preview_entry(
         return Err("a menu can't go inside itself".into());
     }
     let is_dragged = |n: &MenuNode| n.source.as_ref().is_some_and(|s| is_entry(s, from));
-    let path = path_to(tree, &is_dragged).ok_or("the entry isn't shown in this scenario")?;
+    let path = path_to(tree, &is_dragged).ok_or("the entry isn't shown in this situation")?;
     let to = (slot.parent, slot.index);
     let promise = Promise::new(project, env, tree, &path, to, e.prop("sep").is_some())?;
 

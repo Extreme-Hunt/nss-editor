@@ -745,7 +745,7 @@ fn more_refreshes_the_active_marker() {
 fn open_active_project_without_an_install() {
     let mut h = harness_for(App::new(None, None));
     menu_item(&mut h, "Open active project");
-    h.get_by_label("No Shell install was found");
+    assert!(common::status_text(&h).contains("No Shell install was found"));
     assert!(h.query_by_label_contains("holds real files").is_none());
 }
 

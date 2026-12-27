@@ -1,6 +1,6 @@
 use nss_eval::{
     DriveKind, Evaluator, FakeSystem, Outcome, Rgba, Scenario, ScenarioCtx, Target, Value,
-    builtin_scenarios, load_scenarios, save_scenario,
+    builtin_scenarios, load_scenarios, remove_scenario, save_scenario,
 };
 use std::collections::HashMap;
 
@@ -556,7 +556,7 @@ fn one_bad_scenario_does_not_hide_the_others() {
     assert_eq!(names, ["A", "C"]);
     let warn = warn.unwrap();
     assert!(warn.contains("'B'") && warn.contains("future"), "{warn}");
-    assert!(warn.contains("scenario 3 has no name"), "{warn}");
+    assert!(warn.contains("situation 3 has no name"), "{warn}");
 }
 
 #[test]
@@ -636,4 +636,28 @@ fn the_default_install_folder_is_not_saved() {
     };
     save_scenario(dir.path(), &set).unwrap();
     assert!(load_scenarios(dir.path()).0.contains(&set));
+}
+
+#[test]
+fn a_removed_scenario_is_gone_and_the_rest_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".nss-editor/scenarios.toml");
+    // Nothing saved yet: nothing is written.
+    remove_scenario(dir.path(), "x").unwrap();
+    assert!(!file.exists());
+    std::fs::create_dir(dir.path().join(".nss-editor")).unwrap();
+    let saved = "other = 1\n[[scenario]]\nname = 'A'\nnew_key = 2\n[[scenario]]\nname = 'B'\n[[scenario]]\nname = 'b'\n";
+    std::fs::write(&file, saved).unwrap();
+    remove_scenario(dir.path(), "none").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    remove_scenario(dir.path(), "B").unwrap();
+    let left: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    let wanted: toml::Table = "other = 1\n[[scenario]]\nname = 'A'\nnew_key = 2\n"
+        .parse()
+        .unwrap();
+    assert_eq!(left, wanted);
+    // One that can't be read is not written over.
+    std::fs::write(&file, "[[scenario").unwrap();
+    assert!(remove_scenario(dir.path(), "A").is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[[scenario");
 }

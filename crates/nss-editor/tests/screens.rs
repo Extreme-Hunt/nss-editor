@@ -135,21 +135,73 @@ fn a_full_bar() {
     }
 }
 
-/// The settings above the preview unfolded, which leaves the menu the least height.
+/// The page of the simulated right-click: a file, several, the desktop, a saved one, that one
+/// changed and being saved again, and the menu that a narrow window has for itself.
 #[test]
 #[ignore = "writes pictures to look at"]
-fn edit_scenario() {
+fn situation() {
+    let saved = "[[scenario]]\nname = 'Two photos'\ntarget = 'file'\n\
+paths = ['C:\\Users\\example\\Pictures\\lake.png', 'C:\\Users\\example\\Pictures\\hill.png']\n\n\
+[[scenario]]\nname = 'Old laptop'\ntarget = 'dir'\npaths = ['D:\\Work']\nwindows_build = 19045\n";
     for (look, name) in LOOKS {
-        let (_td, mut h) = open(look);
-        open_tab(&mut h, Tab::Preview);
-        h.get_by_label_contains("Right-click on").click();
-        h.run();
-        h.get_by_label("Other settings…").click();
-        h.run();
-        for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
+        let (_td, mut h) = open_with(look, |app| {
+            let root = app.workspace().unwrap().root().to_path_buf();
+            std::fs::write(root.join("shell.nss"), DEEP).unwrap();
+            std::fs::create_dir(root.join(".nss-editor")).unwrap();
+            std::fs::write(root.join(".nss-editor/scenarios.toml"), saved).unwrap();
+            App::new(Some(root), None)
+        });
+        for size in SIZES {
             h.set_size(size);
             h.run();
-            shot(&mut h, &format!("scenario-{}-{name}", size.x));
+            let narrow = size.x < 900.0;
+            let back = |h: &mut H| {
+                if narrow {
+                    h.get_by_label("Back").click();
+                    h.run();
+                }
+            };
+            let look_at = |h: &mut H, what: &str| {
+                settle(h);
+                shot(h, &format!("situation-{what}-{}-{name}", size.x));
+            };
+            let press = |h: &mut H, what: &str| {
+                h.get_by_label(what).scroll_to_me();
+                h.run();
+                h.get_by_label(what).click();
+                h.run();
+            };
+            h.get_by_label("Top bar")
+                .get_by_label_contains("Right-click on")
+                .click();
+            h.run();
+            if narrow {
+                look_at(&mut h, "places");
+            }
+            click_in_list(&mut h, "Right-click on", "File");
+            look_at(&mut h, "file");
+            back(&mut h);
+            click_in_list(&mut h, "Right-click on", "Desktop");
+            look_at(&mut h, "desktop");
+            back(&mut h);
+            click_in_list(&mut h, "Saved", "Two photos");
+            look_at(&mut h, "saved");
+            press(&mut h, "Shift");
+            look_at(&mut h, "unsaved");
+            if narrow {
+                press(&mut h, "See the menu");
+                look_at(&mut h, "menu");
+                back(&mut h);
+            }
+            press(&mut h, "Save as…");
+            press(&mut h, "Save");
+            look_at(&mut h, "replace");
+            press(&mut h, "Cancel");
+            press(&mut h, "Return to 'Two photos'");
+            h.get_by_label("Top bar")
+                .get_by_label_contains("Right-click on")
+                .click();
+            h.run();
         }
     }
 }
@@ -199,7 +251,7 @@ fn preview() {
             open_tab(&mut h, Tab::Preview);
             h.state_mut().set_scenario("File");
             h.run();
-            let bar = "Scenario bar";
+            let bar = "Situation bar";
             let shot = |h: &mut H, what: &str| {
                 settle(h);
                 shot(h, &format!("preview-{what}-{}-{name}", size.x));
@@ -235,15 +287,86 @@ fn preview() {
     }
 }
 
+/// The ways to open a project: a recent one, one that is gone, the active one, the first start, and
+/// the page over an open project. The projects are in `target`, whose path has no name in it.
 #[test]
 #[ignore = "writes pictures to look at"]
 fn the_start() {
+    let td = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let cfg = td.path().join("cfg");
+    let project = |name: &str| {
+        let root = td.path().join("Projects").join(name);
+        for (rel, text) in FILES {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        std::fs::write(root.join("shell.nss"), DEEP).unwrap();
+        root
+    };
+    let live = project("Everyday menu");
+    let old = project("Old laptop menu");
+    for path in [&old, &live, &project("My menu")] {
+        nss_editor::config::push_recent(&cfg, path).unwrap();
+    }
+    std::fs::remove_dir_all(&old).unwrap();
+    let install = Install {
+        dir: td.path().join("install"),
+        found_by: FoundBy::Manual,
+        config_override: Some(live.join("shell.nss")),
+    };
+    let look_at = |h: &mut H, what: &str| {
+        for _ in 0..10 {
+            settle(h);
+        }
+        assert!(h.query_by_label_contains("being read").is_none());
+        shot(h, &format!("start-{what}"));
+    };
     for (look, name) in LOOKS {
-        let mut h = harness_as_started(App::new(None, None));
-        h.set_size(vec2(1280.0, 800.0));
-        h.state_mut().set_look(look);
-        h.run();
-        shot(&mut h, &format!("start-{name}"));
+        for size in SIZES {
+            let narrow = size.x < 900.0;
+            let start = |cfg: Option<&Path>, install: Option<Install>| {
+                let app = App::new(None, cfg.map(Path::to_path_buf)).with_install(install);
+                let mut h = harness_with_icons(app);
+                h.set_size(size);
+                h.state_mut().set_look(look);
+                h.run();
+                h
+            };
+            let at = format!("{}-{name}", size.x);
+            let mut h = start(Some(&cfg), Some(install.clone()));
+            look_at(&mut h, &format!("recent-{at}"));
+            if narrow {
+                click_in_list(&mut h, "Open a project", "Recent");
+                look_at(&mut h, &format!("list-{at}"));
+            }
+            click_in_list(&mut h, "Recent", "My menu");
+            look_at(&mut h, &format!("project-{at}"));
+            if narrow {
+                h.get_by_label("Back").click();
+                h.run();
+            }
+            click_in_list(&mut h, "Recent", "Old laptop menu");
+            look_at(&mut h, &format!("missing-{at}"));
+            if narrow {
+                for _ in 0..2 {
+                    h.get_by_label("Back").click();
+                    h.run();
+                }
+            }
+            click_in_list(&mut h, "Open a project", "Active project");
+            look_at(&mut h, &format!("active-{at}"));
+            let mut h = start(Some(&cfg), None);
+            click_in_list(&mut h, "Open a project", "Active project");
+            look_at(&mut h, &format!("no-install-{at}"));
+            let mut h = start(None, None);
+            look_at(&mut h, &format!("welcome-{at}"));
+            h.state_mut().open_project(&live).unwrap();
+            h.run();
+            h.get_by_label("Project Everyday menu").click();
+            h.run();
+            look_at(&mut h, &format!("page-{at}"));
+        }
     }
 }
 
@@ -276,10 +399,6 @@ fn menus() {
         h.run();
         open_more(&mut h, &["Edit"]);
         shot(&mut h, &format!("menu-narrow-{name}"));
-        let (_td, mut h) = open(look);
-        h.get_by_label_contains("Right-click on").click();
-        h.run();
-        shot(&mut h, &format!("menu-situation-{name}"));
         let (_td, mut h) = open(look);
         menu_row(&mut h, "Copy path").focus();
         h.run();
@@ -633,14 +752,7 @@ fn deep(look: Look, needle: &str) -> (tempfile::TempDir, H) {
 #[ignore = "writes pictures to look at"]
 fn adding_a_property() {
     for (look, name) in LOOKS {
-        let choose = |h: &mut H, row: &str| {
-            // A narrow window hasn't room for all of them.
-            h.get_by_role_and_label(Role::ListBoxOption, row)
-                .scroll_to_me();
-            settle(h);
-            h.get_by_role_and_label(Role::ListBoxOption, row).click();
-            h.run();
-        };
+        let list = "Properties to add";
         for size in SIZES {
             let (_td, mut h) = deep(look, "item(title='Copy several");
             h.get_by_label("Add property").scroll_to_me();
@@ -651,9 +763,9 @@ fn adding_a_property() {
             h.run();
             let take = |h: &mut H, what: &str| shot(h, &format!("add-{what}-{}-{name}", size.x));
             take(&mut h, "open");
-            choose(&mut h, "Command");
+            click_in_list(&mut h, "Groups", "Command");
             take(&mut h, "group");
-            choose(&mut h, "Run as admin, Command");
+            click_in_list(&mut h, list, "Run as admin, Command");
             take(&mut h, "boolean");
             let narrow = size.x < 900.0;
             if narrow {
@@ -661,7 +773,7 @@ fn adding_a_property() {
                 h.run();
                 take(&mut h, "back");
             }
-            choose(&mut h, "Directory, Command");
+            click_in_list(&mut h, list, "Directory, Command");
             h.get_by_label("Value as expression").click();
             h.run();
             h.get_by_label("dir value").focus();

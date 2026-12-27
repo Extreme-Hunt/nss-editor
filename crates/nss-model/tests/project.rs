@@ -374,3 +374,35 @@ fn repeated_imports_do_not_multiply_without_end() {
     nss_model::walk_entries(&p, &mut |_, _, _| entries += 1);
     assert!((n..20_000).contains(&entries), "{entries}");
 }
+
+#[test]
+fn only_the_reached_files_are_read() {
+    let root = fixtures().join("user");
+    let all = Project::open(&root).unwrap();
+    let reached = Project::open_reached(&root, &|| false).unwrap().unwrap();
+    assert!(all.files.len() > reached.files.len());
+    assert_eq!(reached.reachable(), all.reachable());
+    assert_eq!(reached.files.len(), reached.reachable().len());
+
+    let td = tempfile::tempdir().unwrap();
+    let root = td.path().join("p");
+    std::fs::create_dir(&root).unwrap();
+    // Around in a circle, twice the same, from outside, missing, and no config.
+    write(
+        &root,
+        "shell.nss",
+        "import 'a.nss'\nimport 'A.nss'\nimport '../out.nss'\nimport 'gone.nss'\nimport 'x.txt'\nimport 'bad.nss'\n",
+    );
+    write(&root, "a.nss", "import 'shell.nss'\n");
+    write(&root, "x.txt", "item(title='x')\n");
+    write(td.path(), "out.nss", "item(title='x')\n");
+    std::fs::write(root.join("bad.nss"), [0xC3, 0x28]).unwrap();
+    std::fs::write(root.join("not-reached.nss"), [0xC3, 0x28]).unwrap();
+    let p = Project::open_reached(&root, &|| false).unwrap().unwrap();
+    let names: Vec<_> = p.files.keys().map(|f| f.file_name().unwrap()).collect();
+    assert_eq!(names, ["a.nss", "shell.nss"]);
+    assert_eq!(p.errors.len(), 1);
+    assert_eq!(p.errors[0].0, root.join("bad.nss"));
+    assert!(Project::open_reached(&root, &|| true).unwrap().is_none());
+    assert!(Project::open_reached(td.path(), &|| false).is_err());
+}

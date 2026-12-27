@@ -588,17 +588,7 @@ fn value_bar(app: &mut App, ui: &mut egui::Ui, section: &str) {
 
 fn backdrop(app: &mut App, ui: &mut egui::Ui) {
     let label = over::field_label(ui, "Behind the menu");
-    let current = app.backdrop.choice().clone();
-    let width = ui.available_width();
-    let picked = ui
-        .horizontal(|ui| scenario_bar::backdrop_picker(ui, label, &current, Some(width)))
-        .inner;
-    if let Some(picked) = picked {
-        app.set_backdrop(picked);
-    }
-    if let Some(why) = app.backdrop.note().filter(|n| !n.is_empty()) {
-        ui.label(RichText::new(why).color(ui.visuals().warn_fg_color));
-    }
+    scenario_bar::backdrop_setting(app, ui, label);
 }
 
 fn menu(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
@@ -616,5 +606,5 @@ fn menu(app: &mut App, ui: &mut egui::Ui, narrow: bool) {
             ui.ctx().request_repaint();
         }
     }
-    preview::menu(app, ui);
+    preview::menu(app, ui, true);
 }

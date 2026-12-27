@@ -1,90 +1,496 @@
-//! What the window shows while no project is open: ways to open one.
+//! The ways to open a project: the ones opened before, the one Shell loads, a folder, a new one. It
+//! is what the window shows while no project is open, and a page when one is.
+//!
+//! Choosing a project only looks at it: the picture of its menu is read in the background (see
+//! [`ProjectPicture`]). Nothing is opened or written before "Open".
+
+use std::path::{Path, PathBuf};
 
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Button};
+use eframe::egui::{
+    self, Align, Button, Key, Label, Layout, Modifiers, RichText, TextStyle, UiBuilder, vec2,
+};
 
 use crate::app::App;
-use crate::ui::more_menu;
+use crate::config::remove_recent;
+use crate::projects::same_folder;
+use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over, TALL_ROW};
+use crate::ui::project_picture::ProjectPicture;
 use crate::ui::status::shorten_path;
-use crate::ui::style::subheading;
+use crate::ui::style::{self, palette};
+use crate::ui::top_bar::flat;
+use crate::ui::{file_name, more_menu, preview, shown_path};
 
-const WIDTH: f32 = 440.0;
-/// Between a project's name and its path.
-const GAP: f32 = 12.0;
+pub(crate) const PAGE: &str = "Projects";
+const WAYS: &str = "Open a project";
+const RECENT: &str = "Recent";
+const ACTIVE: &str = "Active project";
+const NO_INSTALL: &str = "No Shell install was found";
+const OWN_FILES: &str = "Shell loads its own files now";
 
-pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    let width = WIDTH.min(ui.available_width());
-    let left = (ui.available_width() - width) / 2.0;
-    let top = (ui.available_height() * 0.12).min(80.0);
-    egui::ScrollArea::vertical()
-        .id_salt("start")
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            ui.add_space(top);
-            ui.horizontal_top(|ui| {
-                ui.add_space(left);
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    content(app, ui);
-                });
-            });
-        });
+/// The picture's share of the last column, its most, and the least that is worth drawing.
+const PICTURE_SHARE: f32 = 0.55;
+const PICTURE: f32 = 420.0;
+const MIN_PICTURE: f32 = 60.0;
+/// The room of what is below it.
+const BELOW_PICTURE: f32 = 144.0;
+
+/// Where the projects to choose from are from.
+#[derive(Clone, Copy, PartialEq)]
+enum From {
+    Recent,
+    Active,
 }
 
-fn content(app: &mut App, ui: &mut egui::Ui) {
-    ui.heading("Open a project");
-    ui.label("A project is a folder with a shell.nss file.");
-    ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Open folder…").clicked() {
-            more_menu::open_folder(app);
+/// The column a narrow window shows.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Step {
+    #[default]
+    Ways,
+    Projects,
+    Project,
+}
+
+/// What is chosen here, and what is known of it.
+#[derive(Default)]
+pub(crate) struct StartState {
+    /// What was chosen; at first the recent ones, if there are any.
+    from: Option<From>,
+    /// The chosen one of the recent projects; the first, when it isn't one of them.
+    project: Option<PathBuf>,
+    step: Step,
+    /// The chosen row of the step's column gets the keyboard focus.
+    focus: bool,
+    picture: ProjectPicture,
+}
+
+impl StartState {
+    fn from(&self, app: &App) -> From {
+        self.from.unwrap_or(match app.recent.is_empty() {
+            true => From::Active,
+            false => From::Recent,
+        })
+    }
+
+    /// The row of the chosen recent project.
+    fn row(&self, app: &App) -> usize {
+        let is_it = |p: &PathBuf| Some(p) == self.project.as_ref();
+        app.recent.iter().position(is_it).unwrap_or(0)
+    }
+
+    fn chosen(&self, app: &App) -> Option<PathBuf> {
+        match self.from(app) {
+            From::Recent => app.recent.get(self.row(app)).cloned(),
+            From::Active => app.active_project.clone(),
         }
-        let active = Button::new("Open active project");
-        if ui
-            .add_enabled(app.install.is_some(), active)
-            .on_hover_text("The project Shell loads now")
-            .on_disabled_hover_text("No Shell install was found")
-            .clicked()
-        {
-            more_menu::open_active(app);
+    }
+
+    fn go_to(&mut self, step: Step) {
+        (self.step, self.focus) = (step, true);
+    }
+
+    fn back(&mut self) -> bool {
+        match self.step {
+            Step::Ways => return false,
+            Step::Projects => self.go_to(Step::Ways),
+            Step::Project => self.go_to(Step::Projects),
+        }
+        true
+    }
+}
+
+impl App {
+    /// Opens the page, or closes it when it is open. `opener` gets the focus back. Without a
+    /// project it is there: its list gets the focus.
+    pub(crate) fn toggle_start(&mut self, opener: impl Into<Option<egui::Id>>) {
+        if self.ws.is_none() {
+            return self.start.go_to(Step::Ways);
+        }
+        if self.shows_start() {
+            self.close_over();
+            return;
+        }
+        self.drop_over();
+        self.refresh_active();
+        self.start = StartState {
+            focus: true,
+            ..StartState::default()
+        };
+        self.open_over(Over::Start, opener);
+    }
+
+    pub(crate) fn shows_start(&self) -> bool {
+        matches!(self.over, Some(Over::Start))
+    }
+}
+
+/// The window without a project.
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    let steps_back = over::is_narrow(ui.ctx()) && app.start.step != Step::Ways;
+    if steps_back {
+        let escape = |i: &mut egui::InputState| i.consume_key(Modifiers::NONE, Key::Escape);
+        let free = !app.modal_open() && !egui::Popup::is_any_open(ui.ctx());
+        if free && ui.input_mut(escape) {
+            app.start.back();
+            ui.ctx().request_repaint();
+        }
+    }
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    let mut rest = ui.available_rect_before_wrap();
+    if steps_back {
+        let top;
+        (top, rest) = rest.split_top_bottom_at_y(rest.top() + over::HEADING);
+        if over::heading(ui, top, PAGE) {
+            app.start.back();
+            ui.ctx().request_repaint();
+        }
+    }
+    let mut ui = ui.new_child(UiBuilder::new().id_salt("start").max_rect(rest));
+    body(app, &mut ui);
+}
+
+/// The page over a tab.
+pub(crate) fn page(app: &mut App, ui: &mut egui::Ui) -> Next {
+    match body(app, ui) {
+        Opened::No => Next::Stay(Over::Start),
+        Opened::Was => Next::Leave,
+        Opened::Now => Next::Done,
+    }
+}
+
+/// One step back in the page: the column before in a narrow window, else out of it.
+pub(crate) fn back(app: &mut App, narrow: bool) -> Next {
+    match narrow && app.start.back() {
+        true => Next::Stay(Over::Start),
+        false => Next::Leave,
+    }
+}
+
+/// Whether the project to open is open.
+#[derive(Clone, Copy, PartialEq)]
+enum Opened {
+    /// It isn't, or it asks first.
+    No,
+    /// It was already.
+    Was,
+    Now,
+}
+
+fn body(app: &mut App, ui: &mut egui::Ui) -> Opened {
+    app.warm_fonts(ui.ctx());
+    // Another program may have changed the projects, or which one Shell loads.
+    if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+        app.start.picture.forget();
+        app.refresh_active();
+    }
+    if app.recent.is_empty() && app.active_project.is_none() {
+        return match welcome(app, ui) {
+            Some(path) => open_project(app, &path),
+            None => Opened::No,
+        };
+    }
+    let mut state = std::mem::take(&mut app.start);
+    let width = ui.available_width();
+    let widths = [
+        (width * 0.275).clamp(240.0, 352.0),
+        (width * 0.323).clamp(280.0, 414.0),
+    ];
+    let mut open = None;
+    over::columns(ui, &widths, state.step as usize, |ui, i| match i {
+        0 => ways(&mut state, app, ui, &mut open),
+        1 => projects(&mut state, app, ui, &mut open),
+        _ => project(&mut state, app, ui, &mut open),
+    });
+    app.start = state;
+    match open {
+        Some(path) => open_project(app, &path),
+        None => Opened::No,
+    }
+}
+
+fn open_project(app: &mut App, path: &Path) -> Opened {
+    let is_open = |app: &App| {
+        let ws = app.ws.as_ref();
+        ws.is_some_and(|ws| same_folder(ws.root(), path))
+    };
+    if is_open(app) {
+        return Opened::Was;
+    }
+    // A failure is shown in the status bar.
+    match app.open_project(path).is_ok() && is_open(app) {
+        true => {
+            app.start = StartState::default();
+            Opened::Now
+        }
+        false => Opened::No,
+    }
+}
+
+/// The first start: nothing to choose from yet. The project to open, once there is one.
+fn welcome(app: &mut App, ui: &mut egui::Ui) -> Option<PathBuf> {
+    let mut open = None;
+    let width = ui.available_width().min(440.0);
+    let place = ui.available_rect_before_wrap();
+    let left = place.center().x - width / 2.0;
+    let top = place.top() + (place.height() * 0.2).min(140.0);
+    let place = egui::Rect::from_min_max(egui::pos2(left, top), place.max);
+    let place = place.with_max_x(left + width).shrink2(vec2(20.0, 0.0));
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
+    ui.spacing_mut().item_spacing = vec2(INSET, 6.0);
+    ui.heading(WAYS);
+    ui.add(Label::new("A project is a folder with a shell.nss file.").wrap());
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        let folder = ui.scope(|ui| {
+            style::primary(ui.style_mut());
+            ui.button("Open folder…")
+        });
+        if folder.inner.clicked() {
+            open = more_menu::pick_folder();
         }
         if ui.button("New project…").clicked() {
-            more_menu::create_project(app);
+            open = more_menu::create_project(app);
         }
     });
-    if app.recent.is_empty() {
+    ui.add_space(12.0);
+    let muted = palette(ui.visuals()).muted;
+    let why = no_active(app);
+    ui.add(Label::new(RichText::new(why).color(muted)).wrap());
+    open
+}
+
+/// Why there is no active project.
+fn no_active(app: &App) -> &'static str {
+    match app.install {
+        Some(_) => OWN_FILES,
+        None => NO_INSTALL,
+    }
+}
+
+/// Where a project can come from.
+fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
+    over::column_heading(ui, WAYS);
+    let about_active = match app.active_project {
+        Some(_) => "The project Shell loads now",
+        None => no_active(app),
+    };
+    let rows = [
+        (From::Recent, RECENT, "Projects you opened before"),
+        (From::Active, ACTIVE, about_active),
+    ];
+    let items = rows.map(|(_, title, about)| Item {
+        title,
+        name: title.into(),
+        description: about.into(),
+        about: Some(about),
+        ..Item::default()
+    });
+    let from = state.from(app);
+    let chosen = rows.iter().position(|(f, ..)| *f == from);
+    let all = ui.available_rect_before_wrap();
+    let height = (rows.len() as f32 * TALL_ROW + INSET).min(all.height() * 0.5);
+    let (top, bottom) = all.split_top_bottom_at_y(all.top() + height);
+    let focus = takes_focus(state, ui, Step::Ways, !over::is_narrow(ui.ctx()));
+    let mut list = ui.new_child(UiBuilder::new().id_salt("ways").max_rect(top));
+    let did = over::list(&mut list, WAYS, &items, chosen, focus);
+    if let Some((from, ..)) = did.chosen.and_then(|i| rows.get(i)) {
+        state.from = Some(*from);
+        ui.ctx().request_repaint();
+    }
+    if (did.click || did.enter) && over::is_narrow(ui.ctx()) {
+        state.go_to(Step::Projects);
+        ui.ctx().request_repaint();
+    }
+
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(bottom.shrink2(vec2(INSET, 0.0))));
+    if way(&mut ui, "Open folder…", "A folder with a shell.nss file") {
+        *open = more_menu::pick_folder();
+    }
+    if way(&mut ui, "New project…", "An empty folder to start in") {
+        *open = more_menu::create_project(app);
+    }
+}
+
+/// Whether the keyboard focus goes to the list of `step` now. In a wide window (`wide_skips`) the
+/// first list leaves it to the projects. Not in the frame of a click, which takes it away again.
+fn takes_focus(state: &mut StartState, ui: &egui::Ui, step: Step, wide_skips: bool) -> bool {
+    let narrow = over::is_narrow(ui.ctx());
+    if !state.focus || wide_skips || (narrow && state.step != step) {
+        return false;
+    }
+    if ui.input(|i| i.pointer.any_click()) {
+        ui.ctx().request_repaint();
+        return false;
+    }
+    state.focus = false;
+    true
+}
+
+/// A button that looks like the rows above it; whether it was pressed.
+fn way(ui: &mut egui::Ui, title: &str, about: &str) -> bool {
+    let look = palette(ui.visuals());
+    let mut text = LayoutJob::default();
+    for (line, style, color) in [
+        (title, TextStyle::Body, look.text),
+        ("\n", TextStyle::Small, look.muted),
+        (about, TextStyle::Small, look.muted),
+    ] {
+        text.append(
+            line,
+            0.0,
+            TextFormat::simple(style.resolve(ui.style()), color),
+        );
+    }
+    ui.spacing_mut().button_padding.x = MARGIN;
+    let size = vec2(ui.available_width(), TALL_ROW);
+    let button = Button::new(text).frame_when_inactive(false).min_size(size);
+    let button = ui
+        .with_layout(Layout::top_down_justified(Align::Min), |ui| ui.add(button))
+        .inner;
+    ui.ctx().accesskit_node_builder(button.id, |n| {
+        n.set_label(title);
+        n.set_description(about);
+    });
+    button.clicked()
+}
+
+/// The projects from there.
+fn projects(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
+    let from = state.from(app);
+    let (name, projects, chosen) = match from {
+        From::Recent => (RECENT, app.recent.clone(), state.row(app)),
+        From::Active => (ACTIVE, app.active_project.iter().cloned().collect(), 0),
+    };
+    over::column_heading(ui, name);
+    let focus = takes_focus(state, ui, Step::Projects, false);
+    if projects.is_empty() {
+        let why = match from {
+            From::Recent => "No project was opened yet",
+            From::Active => no_active(app),
+        };
+        let muted = palette(ui.visuals()).muted;
+        let place = ui.available_rect_before_wrap();
+        let place = place.shrink2(vec2(INSET + MARGIN, 0.0));
+        ui.new_child(UiBuilder::new().max_rect(place))
+            .add(Label::new(RichText::new(why).color(muted)).wrap());
         return;
     }
-    ui.add_space(20.0);
-    ui.label(subheading("Recent"));
-    ui.add_space(4.0);
-    let mut open = None;
-    for path in &app.recent {
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        let name = name.to_string_lossy().into_owned();
-        let whole = path.display().to_string();
-        // One text, so what does not fit is cut off and does not widen the row. The path keeps
-        // its last folders: they tell projects apart.
-        let mut text = LayoutJob::default();
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let format = |color| TextFormat::simple(font.clone(), color);
-        text.append(&name, 0.0, format(ui.visuals().strong_text_color()));
-        let name_width = ui.fonts_mut(|f| f.layout_job(text.clone())).size().x;
-        let room = ui.available_width() - name_width - GAP - 2.0 * ui.spacing().button_padding.x;
-        let shown = shorten_path(ui, &whole, room);
-        text.append(&shown, GAP, format(ui.visuals().weak_text_color()));
-        let row = Button::selectable(false, text)
-            .truncate()
-            .min_size(egui::vec2(ui.available_width(), 28.0));
-        let row = ui.add(row).on_hover_text(&whole);
-        ui.ctx()
-            .accesskit_node_builder(row.id, |n| n.set_label(format!("Open {name}")));
-        if row.clicked() {
-            open = Some(path.clone());
+    // The end of a path says more than its start.
+    let room = ui.available_width() - 2.0 * (INSET + MARGIN) - 4.0;
+    let text = |path: &PathBuf| {
+        let whole = shown_path(path);
+        (file_name(path), shorten_path(ui, &whole, room), whole)
+    };
+    let texts: Vec<_> = projects.iter().map(text).collect();
+    let items: Vec<Item> = texts
+        .iter()
+        .map(|(title, short, whole)| Item {
+            title,
+            name: title.clone(),
+            description: whole.clone(),
+            about: Some(short),
+            hint: (short != whole).then_some(whole.as_str()),
+            ..Item::default()
+        })
+        .collect();
+    let did = over::list(ui, name, &items, Some(chosen), focus);
+    if let Some(path) = did.chosen.and_then(|i| projects.get(i)) {
+        state.project = Some(path.clone());
+        ui.ctx().request_repaint();
+    }
+    if did.enter {
+        *open = projects.get(did.chosen.unwrap_or(chosen)).cloned();
+    } else if did.click && over::is_narrow(ui.ctx()) {
+        state.go_to(Step::Project);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The chosen project: its menu, where it is, and what can be done with it.
+fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
+    let Some(path) = state.chosen(app) else {
+        return;
+    };
+    let look = palette(ui.visuals());
+    let budget = app.preview.build_budget();
+    let menu = state.picture.of(&path, budget, ui.ctx());
+    let all = ui.available_height();
+    let height = (all * PICTURE_SHARE).min(PICTURE).min(all - BELOW_PICTURE);
+    let mut note = None;
+    match menu {
+        Some(Ok(menu)) if height >= MIN_PICTURE => {
+            let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
+            preview::paint_project(app, ui, area, menu, &path);
+            note = menu.note.as_deref();
+        }
+        Some(Ok(_)) => {}
+        // In the place of the picture.
+        Some(Err(text)) => sentence(ui, height, RichText::new(text).color(look.text)),
+        None => {
+            let text = RichText::new("The menu is being read…").color(look.muted);
+            sentence(ui, height, text);
         }
     }
-    if let Some(path) = open {
-        // A failure is shown in the status bar.
-        let _ = app.open_project(&path);
+
+    let place = ui.available_rect_before_wrap().shrink2(vec2(20.0, 14.0));
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
+    ui.spacing_mut().item_spacing = vec2(INSET, 4.0);
+    over::above_buttons(&mut ui, "start_project", |ui| {
+        ui.set_max_width(ui.available_width() - 8.0);
+        ui.add(Label::new(style::subheading(file_name(&path))).wrap());
+        let muted = |text: &str| Label::new(RichText::new(text).color(look.muted)).wrap();
+        ui.add(muted(&shown_path(&path)));
+        let mut is_open = app.ws.iter().map(|ws| ws.root());
+        if is_open.any(|root| root == path) {
+            ui.add(muted("This project is open"));
+        }
+        if let Some(note) = note {
+            ui.add(muted(note));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.scope(|ui| {
+            style::primary(ui.style_mut());
+            if ui.button("Open").clicked() {
+                *open = Some(path.clone());
+            }
+        });
+        let is_recent = state.from(app) == From::Recent;
+        if is_recent && ui.add(flat("Remove from the list")).clicked() {
+            remove(state, app, &path);
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
+fn sentence(ui: &mut egui::Ui, height: f32, text: RichText) {
+    let height = height.max(MIN_PICTURE);
+    let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
+    let line = egui::Stroke::new(1.0, palette(ui.visuals()).hairline);
+    ui.painter()
+        .hline(area.x_range(), area.bottom() - 0.5, line);
+    let place = area.shrink2(vec2(20.0, 14.0));
+    ui.new_child(UiBuilder::new().max_rect(place))
+        .add(Label::new(text).wrap());
+}
+
+/// Takes `path` off the list of recent projects; the project itself stays as it is.
+fn remove(state: &mut StartState, app: &mut App, path: &Path) {
+    let row = state.row(app);
+    let list = match &app.config_dir {
+        Some(dir) => remove_recent(dir, path),
+        None => Ok(app.recent.iter().filter(|p| *p != path).cloned().collect()),
+    };
+    match list {
+        Ok(list) => {
+            app.succeeded();
+            state.project = list.get(row).or(list.last()).cloned();
+            state.go_to(Step::Projects);
+            if list.is_empty() {
+                *state = StartState::default();
+            }
+            app.recent = list;
+        }
+        Err(e) => app.status_error = Some(format!("Could not save the recent list: {e}")),
     }
 }

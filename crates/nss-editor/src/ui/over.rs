@@ -26,9 +26,10 @@ use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
 use crate::document::EditKind;
 use crate::ui::image_picker::IconPage;
 use crate::ui::inspector::{AddPage, doc_version};
+use crate::ui::situation::{self, SituationPage};
 use crate::ui::style::{self, palette, subheading};
 use crate::ui::top_bar::flat;
-use crate::ui::{find, focus_ring};
+use crate::ui::{find, focus_ring, start};
 
 /// The heights of a page's own heading and of that of a column.
 pub(crate) const HEADING: f32 = 52.0;
@@ -46,6 +47,9 @@ pub(crate) enum Over {
     Icon(Box<IconPage>),
     /// Find in the project. What is searched for stays in the app, for the next time.
     Find,
+    Situation(Box<SituationPage>),
+    /// Another project to open. What is chosen is in the app, as without a project it is no page.
+    Start,
 }
 
 /// How a page goes on after a frame.
@@ -65,7 +69,7 @@ impl Over {
         match self {
             Over::AddProperty(p) => Some(p.file()),
             Over::Icon(p) => Some(p.file()),
-            Over::Find => None,
+            Over::Find | Over::Situation(_) | Over::Start => None,
         }
     }
 
@@ -80,7 +84,7 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.follow(root, edits),
             Over::Icon(p) => p.follow(root, edits),
-            Over::Find => true,
+            Over::Find | Over::Situation(_) | Over::Start => true,
         }
     }
 
@@ -90,16 +94,19 @@ impl Over {
             Over::AddProperty(p) => format!("Add to '{}'", p.name()),
             Over::Icon(p) => format!("Icon for '{}'", p.name()),
             Over::Find => find::PAGE.into(),
+            Over::Situation(_) => situation::PAGE.into(),
+            Over::Start => start::PAGE.into(),
         }
     }
 
-    /// Whether a text field of its own takes this Esc, which empties it.
+    /// Whether a text field of its own takes this Esc, which empties it, or a prompt, which closes.
     fn empties_a_field(&mut self) -> bool {
         match self {
             Over::AddProperty(p) => p.empty_search(),
             Over::Icon(p) => p.empty_filter(),
             // What was searched for is kept.
-            Over::Find => false,
+            Over::Find | Over::Start => false,
+            Over::Situation(p) => p.stop_saving(),
         }
     }
 
@@ -109,6 +116,8 @@ impl Over {
             Over::AddProperty(p) => p.back(app, narrow),
             Over::Icon(p) => p.back(narrow),
             Over::Find => find::back(app, narrow),
+            Over::Situation(p) => p.back(app, narrow),
+            Over::Start => start::back(app, narrow),
         }
     }
 
@@ -117,7 +126,8 @@ impl Over {
         match self {
             Over::AddProperty(p) => p.forget(app),
             Over::Icon(p) => p.forget(app),
-            Over::Find => {}
+            Over::Find | Over::Start => {}
+            Over::Situation(p) => p.forget(app),
         }
     }
 
@@ -126,6 +136,8 @@ impl Over {
             Over::AddProperty(p) => p.show(app, ui),
             Over::Icon(p) => p.show(app, ui),
             Over::Find => find::page(app, ui),
+            Over::Situation(p) => p.show(app, ui),
+            Over::Start => start::page(app, ui),
         }
     }
 }
@@ -275,7 +287,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// "Back" and what the page is about; whether Back was pressed.
-fn heading(ui: &mut egui::Ui, rect: Rect, text: &str) -> bool {
+pub(crate) fn heading(ui: &mut egui::Ui, rect: Rect, text: &str) -> bool {
     let line = Stroke::new(1.0, palette(ui.visuals()).hairline);
     ui.painter()
         .hline(rect.x_range(), rect.bottom() - 0.5, line);

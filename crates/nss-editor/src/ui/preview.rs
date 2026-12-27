@@ -11,6 +11,7 @@
 //! open panel means "before it" and the lower half "after it", and hovering a menu row opens it
 //! as usual.
 
+use std::path::{Component, Path};
 use std::time::Instant;
 
 use eframe::egui::accesskit::Role;
@@ -40,6 +41,7 @@ use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::columns::evaluated_title;
+use crate::ui::project_picture::ProjectMenu;
 use crate::ui::scenario_bar;
 use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
 use crate::ui::{
@@ -71,11 +73,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let lines = lines_above(app, ui);
     let low = scenario_bar::is_low(ui);
     let padded = Frame::new().inner_margin(Margin::symmetric(12, if low { 4 } else { 8 }));
-    if app.preview.scenario_open || !lines.is_empty() {
+    if !lines.is_empty() {
         padded.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            scenario_bar::settings(app, ui);
-            if low && !lines.is_empty() {
+            if low {
                 // As high as the text, not as a button.
                 ui.spacing_mut().interact_size.y = 0.0;
                 ui.spacing_mut().item_spacing = Vec2::new(18.0, 2.0);
@@ -85,7 +86,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     }
-    menu(app, ui);
+    menu(app, ui, false);
 }
 
 fn said(ui: &mut egui::Ui, line: RichText) {
@@ -133,9 +134,9 @@ fn not_shown(app: &mut App) -> Option<String> {
     })
 }
 
-/// The menu on its backdrop and the notes about it, in all of the room there is. Beside the theme
-/// it is only to look at: pointing at it opens its submenus, and nothing in it can be selected.
-pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui) {
+/// The menu on its backdrop and the notes about it, in all of the room there is. `looks_only`:
+/// pointing at it opens its submenus, but nothing in it can be selected.
+pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui, looks_only: bool) {
     if app.preview.tree.is_none() {
         return;
     }
@@ -149,7 +150,6 @@ pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui) {
     };
     let payload = drag_payload(&ctx);
     let dragging = payload.is_some();
-    let looks_only = app.tab() == Tab::Theme;
     let p = &mut app.preview;
     let backdrop = &mut app.backdrop;
     let fonts = resolve_fonts(&ctx, p);
@@ -341,18 +341,27 @@ pub(crate) fn glyph_font_named(
     }
 }
 
+/// The fonts of the menu's theme; what is wrong with them is said in the notes.
+fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
+    let (fonts, missing) = fonts_of(ctx, p.theme.as_ref());
+    if p.theme.is_some() && FontIndex::ready().is_some() {
+        p.set_font_notes(missing, take_gave_up(ctx));
+    }
+    fonts
+}
+
 /// The theme's font and the glyph font, once the font index is ready and egui has them;
 /// until then (and in tests, which never scan) the default proportional font. Shell's own glyph
-/// font needs no index.
-fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
+/// font needs no index. With them, what is said of a text font that isn't there.
+fn fonts_of(ctx: &Context, theme: Option<&ResolvedTheme>) -> (Fonts, Option<String>) {
     let shell = shell_glyphs(ctx).filter(|g| usable(ctx, g.family().clone()).is_some());
-    let fallback = Fonts {
-        text: FontFamily::Proportional,
-        glyph: None,
-        shell: shell.clone(),
-    };
-    let (Some(index), Some(theme)) = (FontIndex::ready(), p.theme.as_ref()) else {
-        return fallback;
+    let (Some(index), Some(theme)) = (FontIndex::ready(), theme) else {
+        let fallback = Fonts {
+            text: FontFamily::Proportional,
+            glyph: None,
+            shell,
+        };
+        return (fallback, None);
     };
     let (text, note) = ensure_font(
         ctx,
@@ -372,12 +381,8 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
             .into_iter()
             .find_map(|n| glyph_font_named(ctx, Some(index), n))
     });
-    p.set_font_notes(note, take_gave_up(ctx));
-    Fonts {
-        text,
-        glyph,
-        shell: if themed.is_some() { None } else { shell },
-    }
+    let shell = if themed.is_some() { None } else { shell };
+    (Fonts { text, glyph, shell }, note)
 }
 
 /// `family` once egui has it (a font registered this frame becomes active next frame).
@@ -595,7 +600,6 @@ fn paint_menu(
     let Some(tree) = p.tree.as_ref() else {
         return MenuOut::default();
     };
-    let font_size = list_font_size(theme);
     let mut out = MenuOut::default();
     for panel in &list.panels {
         let prect = rect(panel.rect, origin);
@@ -610,11 +614,9 @@ fn paint_menu(
                 && (p.hover.as_ref() == Some(&row.path) || p.open.contains(&row.path));
             let selected = p.selected.as_ref() == Some(&row.path);
             let style = RowStyle {
-                theme,
-                fonts,
-                font_size,
                 active: active || selected,
                 selected,
+                ..RowStyle::plain(theme, fonts)
             };
             paint_row(&painter, r, row, &style, icons, origin);
             if selected && p.reveal {
@@ -799,47 +801,108 @@ impl Picture {
         let Some((panel, theme, entry)) = &self.shown else {
             return;
         };
-        let ctx = ui.ctx().clone();
-        let fonts = resolve_fonts(&ctx, &mut app.preview);
-        let painter = ui.painter_at(area);
-        app.backdrop
-            .paint(&ctx, &painter, area, app.system.as_ref());
-        let row = &panel.rows[*entry].rect;
-        let room = area.height() - 2.0 * MARGIN;
-        let y = if panel.rect.h <= room {
-            (area.height() - panel.rect.h) / 2.0
-        } else {
+        let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
+        paint_still(
+            app,
+            ui,
+            area,
+            panel,
+            &RowStyle::plain(theme, &fonts),
+            Some(*entry),
+        );
+    }
+}
+
+/// A panel at the origin in `area`, over the Preview's backdrop: the row `marked` is in the middle
+/// when the menu is larger, else its top shows.
+fn paint_still(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    area: Rect,
+    panel: &Panel,
+    style: &RowStyle,
+    marked: Option<usize>,
+) {
+    let theme = style.theme;
+    let ctx = ui.ctx().clone();
+    let painter = ui.painter_at(area);
+    app.backdrop
+        .paint(&ctx, &painter, area, app.system.as_ref());
+    let room = area.height() - 2.0 * MARGIN;
+    let y = match marked.map(|i| &panel.rows[i].rect) {
+        _ if panel.rect.h <= room => (area.height() - panel.rect.h) / 2.0,
+        Some(row) => {
             let middle = area.height() / 2.0 - (row.y + row.h / 2.0);
             middle.clamp(area.height() - MARGIN - panel.rect.h, MARGIN)
-        };
-        // A wide one shows its start, where the icons are.
-        let x = ((area.width() - panel.rect.w) / 2.0).max(MARGIN);
-        let origin = area.min.to_vec2() + Vec2::new(x, y);
-        paint_panel(&painter, rect(panel.rect, origin), theme, &app.backdrop);
-        for (i, row) in panel.rows.iter().enumerate() {
-            let r = rect(row.rect, origin);
-            if row.kind == NodeKind::Separator {
-                painter.rect_filled(r, 0.0, color(theme.separator.color));
-                continue;
-            }
-            let style = RowStyle {
-                theme,
-                fonts: &fonts,
-                font_size: list_font_size(theme),
-                active: i == *entry,
-                selected: false,
-            };
-            paint_row(&painter, r, row, &style, &mut app.icons, origin);
         }
-        let id = Id::unique("icon_menu_picture");
-        ui.interact(area, id, Sense::hover())
-            .widget_info(|| WidgetInfo::labeled(Role::Image, true, "Picture of the menu"));
-        ctx.accesskit_node_builder(id, |node| {
-            let titles = panel.rows.iter().map(|row| row.text.as_str());
-            let titles: Vec<&str> = titles.filter(|text| !text.is_empty()).collect();
-            node.set_description(titles.join(", "));
-        });
+        None => MARGIN,
+    };
+    // A wide one shows its start, where the icons are.
+    let x = ((area.width() - panel.rect.w) / 2.0).max(MARGIN);
+    let origin = area.min.to_vec2() + Vec2::new(x, y);
+    paint_panel(&painter, rect(panel.rect, origin), theme, &app.backdrop);
+    for (i, row) in panel.rows.iter().enumerate() {
+        let r = rect(row.rect, origin);
+        if row.kind == NodeKind::Separator {
+            painter.rect_filled(r, 0.0, color(theme.separator.color));
+            continue;
+        }
+        let style = RowStyle {
+            active: Some(i) == marked,
+            ..*style
+        };
+        paint_row(&painter, r, row, &style, &mut app.icons, origin);
     }
+    let id = Id::unique("icon_menu_picture");
+    ui.interact(area, id, Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Image, true, "Picture of the menu"));
+    ctx.accesskit_node_builder(id, |node| {
+        let titles = panel.rows.iter().map(|row| row.text.as_str());
+        let titles: Vec<&str> = titles.filter(|text| !text.is_empty()).collect();
+        node.set_description(titles.join(", "));
+    });
+}
+
+/// The right-click menu of a project in the folder `root` that isn't open, in `area`. Icon files
+/// from elsewhere are left out: nothing but the project is read for it.
+pub(crate) fn paint_project(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    area: Rect,
+    menu: &ProjectMenu,
+    root: &Path,
+) {
+    let (fonts, _) = fonts_of(ui.ctx(), Some(&menu.theme));
+    let measure = EguiMeasure {
+        ctx: ui.ctx().clone(),
+        family: fonts.text.clone(),
+    };
+    let mut images = |name: &str| menu.images.get(name).cloned();
+    let mut list = layout_with_icons(
+        &menu.tree,
+        &menu.theme,
+        &[],
+        (0.0, 0.0),
+        &measure,
+        &mut images,
+    );
+    let Some(panel) = list.panels.first_mut() else {
+        return;
+    };
+    let is_ours = |path: &str| {
+        let path = Path::new(path);
+        path.starts_with(root) && !path.components().any(|c| c == Component::ParentDir)
+    };
+    for row in &mut panel.rows {
+        row.icon
+            .take_if(|icon| matches!(icon, IconSource::File { path, .. } if !is_ours(path)));
+    }
+    let style = RowStyle {
+        // An SVG file has the colours of this menu, not of the one in the Preview.
+        image_colors: Some(menu.theme.image_colors),
+        ..RowStyle::plain(&menu.theme, &fonts)
+    };
+    paint_still(app, ui, area, panel, &style, None);
 }
 
 /// The panel `entry` is in, at the origin, with `icon` on its row.
@@ -1057,6 +1120,21 @@ struct RowStyle<'a> {
     active: bool,
     /// The selected entry has a ring around it.
     selected: bool,
+    /// For an SVG file's `@image.color1`..`3`, when not those of the Preview's theme.
+    image_colors: Option<[Rgba; 3]>,
+}
+
+impl<'a> RowStyle<'a> {
+    fn plain(theme: &'a ResolvedTheme, fonts: &'a Fonts) -> RowStyle<'a> {
+        RowStyle {
+            theme,
+            fonts,
+            font_size: list_font_size(theme),
+            active: false,
+            selected: false,
+            image_colors: None,
+        }
+    }
 }
 
 fn side_effect_rect(r: Rect) -> Rect {
@@ -1111,7 +1189,7 @@ fn paint_row(
             s,
             icons,
             color(pick(&t.symbol)),
-            None,
+            s.image_colors,
         );
     }
     if row.check != 0 {
@@ -1231,11 +1309,8 @@ pub(crate) fn paint_icon_on(
         return;
     };
     let style = RowStyle {
-        theme,
-        fonts: &fonts,
         font_size: rect.height(),
-        active: false,
-        selected: false,
+        ..RowStyle::plain(theme, &fonts)
     };
     let icons = &mut app.icons;
     paint_icon(ui.painter(), rect, &icon, &style, icons, text, Some(colors));

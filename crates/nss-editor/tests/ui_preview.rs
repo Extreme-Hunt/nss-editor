@@ -438,26 +438,15 @@ fn save_scenario_never_overwrites_a_broken_file() {
     let mut harness = harness(td.path());
     let notes = &harness.state().preview().notes;
     assert!(
-        notes.iter().any(|n| n.starts_with("scenarios:")),
+        notes.iter().any(|n| n.starts_with("saved situations:")),
         "{notes:?}"
     );
 
     edit_scenario(&mut harness);
-    harness
-        .get_by_label("Scenario settings")
-        .get_by_label("Save scenario as…")
-        .scroll_to_me();
-    harness.run();
-    harness
-        .get_by_label("Scenario settings")
-        .get_by_label("Save scenario as…")
-        .click();
-    harness.run();
-    harness
-        .get_by_label("Scenario settings")
-        .get_by_label("Save")
-        .click();
-    harness.run();
+    for name in ["Save as…", "Save"] {
+        harness.get_by_label(name).click();
+        harness.run();
+    }
 
     assert_eq!(
         std::fs::read_to_string(dir.join("scenarios.toml.bad")).unwrap(),
@@ -522,17 +511,18 @@ fn rebuild_keeps_hover_opened_chain() {
     assert_eq!(harness.state().preview().open, open);
 }
 
-/// Unfolds the settings that the bar has no button for, or folds them again.
+/// Opens the page with every setting of the situation, or closes it again.
 fn edit_scenario(harness: &mut H) {
-    harness.get_by_label_contains("Right-click on").click();
-    harness.run();
-    harness.get_by_label("Other settings…").click();
+    harness
+        .get_by_label("Top bar")
+        .get_by_label_contains("Right-click on")
+        .click();
     harness.run();
 }
 
-/// Folding the settings right after typing a path keeps what was typed.
+/// Closing the page right after typing a path keeps what was typed.
 #[test]
-fn folding_the_scenario_keeps_a_typed_path() {
+fn closing_the_situation_keeps_a_typed_path() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("File");
     harness.run();
@@ -651,6 +641,7 @@ fn windows_selector_decides_copy_as_path() {
     harness.run();
     harness.get_by_label("Windows 10").click();
     harness.run();
+    edit_scenario(&mut harness);
     assert!(!copy_as_path_shown(&mut harness), "Windows 10, no Shift");
 
     press(&mut harness, "Shift held");
@@ -681,7 +672,7 @@ fn preview_with(files: &[(&str, &str)]) -> (tempfile::TempDir, H) {
 
 /// A button of the bar above the menu.
 fn bar<'h>(h: &'h H, name: &'h str) -> Node<'h> {
-    h.get_by_label("Scenario bar")
+    h.get_by_label("Situation bar")
         .get_by_role_and_label(Role::Button, name)
 }
 
@@ -714,10 +705,14 @@ fn situation(h: &H) -> String {
 }
 
 fn choose_situation(h: &mut H, name: &str) {
-    h.get_by_label_contains("Right-click on: ").click();
-    h.run();
-    h.get_by_role_and_label(Role::RadioButton, name).click();
-    h.run();
+    let builtin = nss_eval::builtin_scenarios();
+    let list = match builtin.iter().any(|s| s.name == name) {
+        true => "Right-click on",
+        false => "Saved",
+    };
+    edit_scenario(h);
+    click_in_list(h, list, name);
+    edit_scenario(h);
 }
 
 fn select_title(h: &mut H, file: &std::path::Path, title: &str) {
@@ -760,13 +755,11 @@ fn the_bar_changes_the_situation_of_the_top_bar() {
     assert_eq!(scenario(&h).sel_count(), 1);
     assert!(is_pressed(&h, "Shift held"), "it stays held");
     assert_eq!(situation(&h), "Drive, not saved");
-    // The list has it as the current one; choosing another drops it.
-    h.get_by_label_contains("Right-click on: ").click();
+    // The page has the way back to the one it was made from.
+    edit_scenario(&mut h);
+    h.get_by_label("Return to 'File'").click();
     h.run();
-    let copy = h.get_by_role_and_label(Role::RadioButton, "Drive, not saved");
-    assert_eq!(copy.accesskit_node().toggled(), Some(Toggled::True));
-    h.get_by_role_and_label(Role::RadioButton, "File").click();
-    h.run();
+    edit_scenario(&mut h);
     assert_eq!(
         (pressed_places(&h), situation(&h).as_str()),
         (vec!["File"], "File")
@@ -791,7 +784,7 @@ fn the_bar_is_for_the_menu_shown() {
 fn another_place_keeps_what_fits() {
     let (_td, mut h) = preview_of("item(title='a')\n");
     edit_scenario(&mut h);
-    for name in ["Dark theme", "Ctrl"] {
+    for name in ["Light theme", "Ctrl"] {
         h.get_by_label(name).click();
         h.run();
     }
@@ -864,10 +857,8 @@ fn a_custom_situation_marks_no_place() {
     // A changed target gives the copy its name.
     press(&mut h, "File");
     edit_scenario(&mut h);
-    h.get_by_label("Target").click();
-    h.run();
-    h.get_by_role_and_label(Role::Button, "Drive (USB)").click();
-    h.run();
+    click_in_list(&mut h, "Right-click on", "Drive (USB)");
+    edit_scenario(&mut h);
     assert_eq!(pressed_places(&h), [""; 0]);
     assert_eq!(situation(&h), "Drive (USB), not saved");
 }
@@ -1230,6 +1221,7 @@ fn a_typed_path_counts_for_the_next_press() {
         h.get_by_label("Path").type_text("C:\\typed.png");
         h.step();
         assert_ne!(scenario(&h).paths[0], "C:\\typed.png", "still being typed");
+        edit_scenario(&mut h);
         bar(&h, name).click();
         h.run();
         assert!(is_pressed(&h, name));

@@ -213,6 +213,10 @@ pub struct App {
     look: Look,
     /// Whether Shell loads the open project (see `refresh_active`).
     live: Live,
+    /// The project Shell loads (see `refresh_active`).
+    pub(crate) active_project: Option<PathBuf>,
+    /// The page to open a project from, which the window shows while there is none.
+    pub(crate) start: ui::start::StartState,
     /// The install is the one the elevated helper finds (see `install_is_detected`).
     install_detected: bool,
     /// More was open last frame (it refreshes the install's state as it opens).
@@ -331,6 +335,8 @@ impl App {
             styled: false,
             look: settings.look,
             live: Live::default(),
+            active_project: None,
+            start: ui::start::StartState::default(),
             install_detected: false,
             more_open: false,
             preview: PreviewState::new(None),

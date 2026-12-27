@@ -134,6 +134,7 @@ fn every_old_menu_command_is_reachable() {
         (
             "File",
             &[
+                "Open project…",
                 "Open folder…",
                 "Recent",
                 "New project…",
@@ -326,7 +327,8 @@ fn the_project_name_opens_other_projects() {
     click(&mut h, "Project Second");
     h.get_by_label("Open folder…");
     h.get_by_label("New project…");
-    h.get_by_label_contains("First").click();
+    click_in_list(&mut h, "Recent", "First");
+    h.get_by_role_and_label(Role::Button, "Open").click();
     h.run();
     assert_eq!(h.state().workspace().unwrap().root(), first);
     h.get_by_label("Project First");
@@ -441,17 +443,6 @@ fn bar_parts(h: &H) -> Vec<(String, Rect)> {
             Some((name, n.rect()))
         })
         .collect()
-}
-
-/// Edits `file` as a form does.
-fn insert_at_start(h: &mut H, file: &Path, text: &str) {
-    let edit = nss_model::edit::TextEdit {
-        range: rowan::TextRange::empty(0.into()),
-        insert: text.into(),
-    };
-    h.state_mut()
-        .edit_file(file, nss_editor::document::EditKind::Other, |_| vec![edit])
-        .unwrap();
 }
 
 #[test]
@@ -714,8 +705,13 @@ fn the_situation_can_be_changed_from_every_tab() {
             .get_by_label_contains("Right-click on: ")
             .click();
         h.run();
-        h.get_by_role_and_label(Role::RadioButton, name).click();
-        h.run();
+        click_in_list(&mut h, "Right-click on", name);
+        // Esc is back in the tab.
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(
+            h.query_by_role_and_label(Role::ListBox, "Right-click on")
+                .is_none()
+        );
         assert_eq!(&h.state().preview().scenario().name, name, "{tab:?}");
         let button = format!("Right-click on: {name}");
         h.get_by_label("Top bar").get_by_label(&button);

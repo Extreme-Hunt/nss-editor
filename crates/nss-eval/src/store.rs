@@ -61,13 +61,13 @@ pub fn load_scenarios(project_root: &Path) -> (Vec<Scenario>, Option<String>) {
     for (i, entry) in entries.into_iter().enumerate() {
         let name = name_of(&entry).to_string();
         if name.trim().is_empty() {
-            bad.push(format!("scenario {} has no name", i + 1));
+            bad.push(format!("situation {} has no name", i + 1));
             continue;
         }
         let s: Scenario = match entry.try_into() {
             Ok(s) => s,
             Err(e) => {
-                bad.push(format!("scenario '{name}': {}", e.to_string().trim_end()));
+                bad.push(format!("situation '{name}': {}", e.to_string().trim_end()));
                 continue;
             }
         };
@@ -107,7 +107,7 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
         .entry(LIST)
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| io::Error::other("not a list of scenarios"))?;
+        .ok_or_else(|| io::Error::other("not a list of situations"))?;
     // The last one of a name is the one that is loaded.
     let found = entries
         .iter_mut()
@@ -161,6 +161,24 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
     std::fs::create_dir_all(&dir)?;
     write(&dir, &path, &text)?;
     Ok(moved)
+}
+
+/// Takes the scenario of that name out of the file as it is now; everything else in it stays, but
+/// for comments. A file that can't be read is an error and stays as it is.
+pub fn remove_scenario(project_root: &Path, name: &str) -> io::Result<()> {
+    let dir = project_root.join(DIR);
+    let path = dir.join(FILE);
+    let mut table = read(&path)?.1.map_err(io::Error::other)?;
+    let Some(Value::Array(entries)) = table.get_mut(LIST) else {
+        return Ok(());
+    };
+    let before = entries.len();
+    entries.retain(|e| !same_scenario_name(name_of(e), name));
+    if entries.len() == before {
+        return Ok(());
+    }
+    let text = toml::to_string(&table).map_err(io::Error::other)?;
+    write(&dir, &path, &text)
 }
 
 /// Moves the scenarios file to the first free `.bad` name (a rename would replace an earlier

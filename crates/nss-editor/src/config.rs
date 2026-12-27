@@ -81,6 +81,14 @@ pub fn push_recent(dir: &Path, project: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(list)
 }
 
+/// Takes `project` out of the saved list and returns the new one.
+pub fn remove_recent(dir: &Path, project: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut list = read_recent(dir)?;
+    list.retain(|p| !same(p, project));
+    write_json(&dir.join(FILE_NAME), &list)?;
+    Ok(list)
+}
+
 /// Whether the app is light or dark; saved in `settings.json`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Look {

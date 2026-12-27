@@ -54,11 +54,16 @@ impl App {
         }
         self.preview
             .set_install_dir(self.install.as_ref().map(|i| i.dir.as_path()));
+        self.warm_fonts(ctx);
+        self.build_preview();
+    }
+
+    /// Has the fonts of the machine listed in the background, once.
+    pub(crate) fn warm_fonts(&self, ctx: &egui::Context) {
         if self.real_system {
             let wake = ctx.clone();
             FontIndex::warm_in_background(move || wake.request_repaint());
         }
-        self.build_preview();
     }
 
     /// [`Self::update_preview`] in the middle of a frame.
@@ -138,7 +143,9 @@ impl App {
             if !self.shell_log.lines.is_empty() {
                 self.show_problems(ui);
             }
-            egui::CentralPanel::default().show(ui, |ui| ui::start::show(self, ui));
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new())
+                .show(ui, |ui| ui::start::show(self, ui));
         } else {
             self.show_page_or_tab(ui, now);
         }

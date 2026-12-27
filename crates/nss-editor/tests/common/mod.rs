@@ -123,10 +123,13 @@ pub fn reach_in_list(h: &mut H, list: &str, name: &str) {
     };
     let at = |h: &H| {
         let list = h.get_by_role_and_label(Role::ListBox, list);
-        let mut rows = list.query_all_by_role(Role::ListBoxOption);
-        // One that is only there for the keyboard can be out of sight.
+        let rows = list.query_all_by_role(Role::ListBoxOption);
+        let rows: Vec<egui::Rect> = rows.map(|n| n.rect()).collect();
+        // The middle one: those at the ends can be behind what is beside the list, and one that is
+        // only there for the keyboard anywhere.
         let seen = h.ctx.content_rect().shrink(60.0);
-        let row = rows.find_map(|n| Some(n.rect()).filter(|r| seen.contains(r.center())));
+        let seen: Vec<_> = rows.iter().filter(|r| seen.contains(r.center())).collect();
+        let row = seen.get(seen.len() / 2);
         row.expect("a row in sight").center()
     };
     // From the top, down.
@@ -593,4 +596,15 @@ pub fn outlines(harness: &H, rect: egui::Rect) -> Vec<egui::Stroke> {
         })
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// Edits `file` as a form does.
+pub fn insert_at_start(h: &mut H, file: &Path, text: &str) {
+    let edit = nss_model::edit::TextEdit {
+        range: rowan::TextRange::empty(0.into()),
+        insert: text.into(),
+    };
+    h.state_mut()
+        .edit_file(file, nss_editor::document::EditKind::Other, |_| vec![edit])
+        .unwrap();
 }
