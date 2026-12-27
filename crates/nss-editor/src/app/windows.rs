@@ -3,7 +3,7 @@
 use nss_preview::columns::RowKey;
 use nss_preview::{DropPlan, Wish, drop_edits, plan_rule};
 
-use super::{App, Tab};
+use super::App;
 use crate::drop::FILE_CHANGED;
 
 impl App {
@@ -52,12 +52,7 @@ impl App {
         if let Some(why) = self.row_refusal(&file, true) {
             return Err(why);
         }
-        self.edit_files(change.files).map_err(|e| e.to_string())?;
-        // What Ctrl+Z acts on. The text that is open stays.
-        if self.tab() != Tab::Text {
-            self.open_file(&file);
-        }
-        Ok(())
+        self.edit_files(change.files).map_err(|e| e.to_string())
     }
 
     /// How often rules were tried for what is said of one of Windows' entries.

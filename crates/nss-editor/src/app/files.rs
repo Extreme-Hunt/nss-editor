@@ -114,6 +114,7 @@ impl App {
         self.caret = None;
         self.synced_cursor = None;
         self.cursor_fix = None;
+        self.changed.clear();
         self.typing_target = None;
         self.key_targets.clear();
         self.dialogs.diff = None;
@@ -123,16 +124,22 @@ impl App {
         Ok(())
     }
 
-    /// Opens a tab for a project file (or activates its tab).
+    /// Opens a tab for a project file (or activates its tab), as the user's choice: Undo, Redo and
+    /// Save are for it then.
     pub fn open_file(&mut self, path: &Path) {
-        let Some(doc) = self.ws.as_ref().and_then(|ws| ws.doc(path)) else {
-            return;
-        };
-        let path = doc.path().to_path_buf();
+        if let Some(path) = self.show_file(path) {
+            self.turn_to(&path);
+        }
+    }
+
+    /// [`Self::open_file`] on the way to something else. The file, if there is one.
+    pub(super) fn show_file(&mut self, path: &Path) -> Option<PathBuf> {
+        let path = self.ws.as_ref()?.doc(path)?.path().to_path_buf();
         if !self.tabs.contains(&path) {
             self.tabs.push(path.clone());
         }
-        self.active = Some(path);
+        self.active = Some(path.clone());
+        Some(path)
     }
 
     pub(crate) fn close_tab(&mut self, path: &Path) {
@@ -206,16 +213,18 @@ impl App {
         (!list.is_empty()).then(|| format!("Could not save {}", list.join("; ")))
     }
 
-    /// Save (or Save all) as the user asked for it: when that saved changes of the project
+    /// Save (the files of the last change) or Save all as the user asked for it: when that saved
+    /// changes of the project
     /// Shell loads, the Reload Shell prompt opens (unless ticked off for the session).
     pub(crate) fn user_save(&mut self, all: bool) {
-        // What is meant: a title that is written makes the file with its rule the active one.
-        let mut meant: Vec<PathBuf> = self.active.iter().cloned().collect();
+        // What is meant: a title that is written is the last change then, in the file with its rule.
+        let mut meant = self.acts_on();
         // Refused, it stays in its field with the reason, and the rest is saved.
         let refused = !ui::inspector::finish_title(self);
         let refused = self.status_note.clone().filter(|_| refused);
-        let other = self.active.iter().filter(|f| !meant.contains(f));
-        meant.extend(other.cloned().collect::<Vec<_>>());
+        let mut others = self.acts_on();
+        others.retain(|f| !meant.contains(f));
+        meant.extend(others);
         // Formatted first, so a file only formatting changed counts as saved changes.
         let files = match &self.ws {
             Some(ws) if all => ws.dirty_files(),

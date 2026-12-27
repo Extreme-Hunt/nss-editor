@@ -1,6 +1,6 @@
 //! The one way text changes outside the code editor, and undo and redo.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{self};
@@ -10,9 +10,11 @@ use nss_model::edit_entries::FileMove;
 use nss_model::locate::entry_at;
 
 use crate::document::{EditKind, History};
+use crate::ui::file_name;
+use crate::ui::inspector::relative;
 use crate::workspace::Workspace;
 
-use super::{App, Selection};
+use super::{App, Selection, Tab};
 
 /// Where the byte offset `byte` lands after `edits` (non-overlapping, any order). An insert at
 /// `byte` counts as before it. Inside a replaced range it keeps its distance from that edit's
@@ -58,6 +60,78 @@ fn follow_selection(
 }
 
 impl App {
+    /// The files Undo, Redo and Save act on: those of the last change. Without one the file of the
+    /// selected entry, in Text the one that is open.
+    pub(crate) fn acts_on(&self) -> Vec<PathBuf> {
+        let is_there = |f: &&PathBuf| self.ws.as_ref().is_some_and(|ws| ws.doc(f).is_some());
+        let changed: Vec<PathBuf> = self.changed.iter().filter(is_there).cloned().collect();
+        if !changed.is_empty() {
+            return changed;
+        }
+        let selected = self.here.selection.as_ref().map(|s| &s.file);
+        let selected = selected.filter(|_| self.tab != Tab::Text);
+        let file = selected.or(self.active.as_ref()).filter(is_there);
+        file.into_iter().cloned().collect()
+    }
+
+    /// The user opened `file`, selected an entry in it or went into its text: Undo, Redo and Save
+    /// are for it now. A move between two files stays one step from both.
+    pub(crate) fn turn_to(&mut self, file: &Path) {
+        match self.changed.iter().position(|f| f == file) {
+            Some(i) => self.changed.swap(0, i),
+            None => self.changed.clear(),
+        }
+    }
+
+    /// [`Self::turn_to`] for the entry that is selected.
+    pub(crate) fn turn_to_selected(&mut self) {
+        if let Some(file) = self.here.selection.as_ref().map(|s| s.file.clone()) {
+            self.turn_to(&file);
+        }
+    }
+
+    /// The last change was in `files`.
+    pub(crate) fn changed_in(&mut self, files: Vec<PathBuf>) {
+        self.changed = files;
+    }
+
+    /// Formats files with `format`. That the editor did it on the way does not make them what Undo
+    /// and Save are for: the last change of the user stays that.
+    pub(crate) fn formatting<T>(&mut self, format: impl FnOnce(&mut App) -> T) -> T {
+        let changed = self.changed.clone();
+        let done = format(self);
+        self.changed = changed;
+        done
+    }
+
+    /// Whether `file` is what the user looks at: its text, or the entry whose form is shown.
+    fn is_in_sight(&self, file: &Path) -> bool {
+        let shown = match self.tab {
+            Tab::Text => self.active.as_ref(),
+            _ => self.here.selection.as_ref().map(|s| &s.file),
+        };
+        shown.is_some_and(|f| f == file)
+    }
+
+    /// `files` by their places in the project: "shell.nss and imports/a.nss".
+    fn named(&self, files: &[PathBuf]) -> String {
+        let name = |f: &PathBuf| match &self.ws {
+            Some(ws) => relative(ws.root(), f),
+            None => file_name(f),
+        };
+        files.iter().map(name).collect::<Vec<_>>().join(" and ")
+    }
+
+    /// Whether Undo or Redo has something to take back.
+    pub(crate) fn can_step(&self, way: History) -> bool {
+        if way == History::Undo && self.here.inspector.has_unapplied() {
+            return true;
+        }
+        let file = self.acts_on().into_iter().next();
+        let doc = file.and_then(|f| self.ws.as_ref()?.doc(&f));
+        doc.is_some_and(|d| d.can_step(way))
+    }
+
     /// The one way to edit a file from the UI: `plan` sees the document's current parse (never
     /// the refresh's, up to 150 ms old), its edits are applied as one undo step (`Typing` ones
     /// coalesce), and the selection follows its entry. No edits: nothing happens.
@@ -107,11 +181,18 @@ impl App {
             && let Some(ws) = self.ws.as_mut()
         {
             ws.link_move(source, target);
+            let paths = [target, source].map(|f| ws.doc(f).map(|d| d.path().to_path_buf()));
+            self.changed = paths.into_iter().flatten().collect();
         }
-        self.status_note = Some("moved between files: undo takes it back in both".into());
+        let names = self.named(&[source.to_path_buf(), target.to_path_buf()]);
+        self.status_note = Some(format!(
+            "moved between files: undo takes it back in {names}"
+        ));
         Ok(())
     }
 
+    /// What every edit outside the text goes through. The file is what Undo, Redo and Save act on
+    /// from then on; the status line names it when it is out of sight.
     pub(crate) fn apply_planned(
         &mut self,
         file: &Path,
@@ -124,11 +205,21 @@ impl App {
         if edits.is_empty() {
             return Ok(());
         }
+        let before = doc.version();
         doc.apply_as(edits, kind, now)?;
         let path = doc.path().to_path_buf();
+        let has_changed = doc.version() != before;
         ws.edited(now);
         self.edited();
+        let in_sight = self.is_in_sight(&path);
         self.follow_edits(&path, edits, true);
+        if has_changed {
+            if !in_sight && self.status_note.is_none() {
+                let name = self.named(std::slice::from_ref(&path));
+                self.status_note = Some(format!("Changed {name}"));
+            }
+            self.changed = vec![path];
+        }
         Ok(())
     }
 
@@ -239,12 +330,17 @@ impl App {
         self.history_step(now, History::Redo);
     }
 
-    /// Undoes or redoes the active file's next step, in both files when it is a move between two.
+    /// Undoes or redoes the next step of the file of the last change, in both files when it is a move
+    /// between two.
     pub(super) fn history_step(&mut self, now: Instant, way: History) {
-        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.as_ref()) else {
+        let Some(path) = self.acts_on().into_iter().next() else {
             return;
         };
-        let changes = match ws.step_history(path, way) {
+        // Other than an edit it can be made far from where it shows, so only the text itself says
+        // enough.
+        let in_text = self.tab == Tab::Text && self.is_in_sight(&path);
+        let Some(ws) = self.ws.as_mut() else { return };
+        let changes = match ws.step_history(&path, way) {
             Ok(changes) => changes,
             Err(why) => {
                 self.status_note = Some(why);
@@ -252,22 +348,34 @@ impl App {
             }
         };
         if changes.is_empty() {
+            if !in_text {
+                let verb = if way == History::Undo { "undo" } else { "redo" };
+                let name = self.named(&[path]);
+                self.status_note = Some(format!("Nothing to {verb} in {name}"));
+            }
             return;
         }
         ws.edited(now);
         self.edited();
-        if let [_, (other, ..)] = changes.as_slice() {
-            let verb = if way == History::Undo {
-                "Undid"
-            } else {
-                "Redid"
-            };
-            let name = other.file_name().unwrap_or_default().to_string_lossy();
-            self.status_note = Some(format!("{verb} the move in {name} too"));
-        }
+        let verb = if way == History::Undo {
+            "Undid"
+        } else {
+            "Redid"
+        };
+        let files: Vec<PathBuf> = changes.iter().map(|(file, ..)| file.clone()).collect();
+        let done = match files.as_slice() {
+            [_, other] if in_text => Some(format!("{verb} the move in {} too", file_name(other))),
+            [_] if in_text => None,
+            [_] => Some(format!("{verb} a change in {}", self.named(&files))),
+            _ => Some(format!("{verb} the move in {}", self.named(&files))),
+        };
+        self.changed = files;
         for (file, old, new) in changes {
             let edits: Vec<TextEdit> = diff_edit(&old, &new).into_iter().collect();
             self.follow_edits(&file, &edits, true);
         }
+        // Typed text can have gone with it.
+        let notes: Vec<String> = done.into_iter().chain(self.status_note.take()).collect();
+        self.status_note = (!notes.is_empty()).then(|| notes.join("; "));
     }
 }

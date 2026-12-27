@@ -140,6 +140,9 @@ pub struct App {
     /// Where an edit outside the editor moved the active editor's caret (a byte offset in the
     /// new text): the editor puts it there without taking focus or scrolling.
     pub(crate) cursor_fix: Option<(PathBuf, usize)>,
+    /// The files the last change was in, two after a move between them: Undo, Redo and Save act on
+    /// them (see `acts_on`) until the user turns to another file (`turn_to`). None: not known.
+    changed: Vec<PathBuf>,
     /// What the last `Typing` edit typed into: a document coalesces typing into one undo step
     /// only while the target stays the same.
     typing_target: Option<(PathBuf, egui::Id)>,
@@ -300,6 +303,7 @@ impl App {
             caret: None,
             synced_cursor: None,
             cursor_fix: None,
+            changed: Vec::new(),
             typing_target: None,
             key_targets: HashMap::new(),
             column_path: Vec::new(),

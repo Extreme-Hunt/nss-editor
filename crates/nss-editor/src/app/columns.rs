@@ -592,7 +592,7 @@ impl App {
             Ok(()) => {
                 let (file, at) = add.entry;
                 self.select_after_edit(&file, at);
-                self.status_note = add.note;
+                self.status_note = add.note.or(self.status_note.take());
                 // There is only its title to give. A submenu's own column is what matters.
                 self.columns.details = kind != NewEntry::Menu;
             }

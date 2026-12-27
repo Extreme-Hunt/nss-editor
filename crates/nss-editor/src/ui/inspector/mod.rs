@@ -178,6 +178,12 @@ impl InspectorState {
         self.expr_mode.remove(key);
     }
 
+    /// Whether [`Self::discard_unapplied`] has something to drop.
+    pub(crate) fn has_unapplied(&self) -> bool {
+        let is_open = |d: &Draft| d.focused && d.unapplied.is_some();
+        self.windows.shows_title() || self.drafts.values().any(is_open)
+    }
+
     /// Drops the unapplied text of the focused field, which then shows the value in the file
     /// again: what Undo does first. False when there is none.
     pub(crate) fn discard_unapplied(&mut self) -> bool {

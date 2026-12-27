@@ -45,7 +45,7 @@ fn open_files(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     if let Some(tab) = activate {
-        app.active = Some(tab);
+        app.open_file(&tab);
     }
     if let Some(tab) = close {
         app.close_tab(&tab);

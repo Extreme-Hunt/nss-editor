@@ -271,6 +271,8 @@ fn rows(app: &mut App, ui: &mut egui::Ui, of: RuleKind) {
         ui.ctx().request_repaint();
     }
     if out.click || out.enter {
+        // Also when it was selected already, for the one that was deleted before it.
+        app.turn_to_selected();
         app.columns.details = app.here.selection.is_some();
         app.columns.to_fields = out.enter && app.columns.details;
         ui.ctx().request_repaint();

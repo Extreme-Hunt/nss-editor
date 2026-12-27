@@ -376,7 +376,7 @@ impl App {
         match applied {
             Ok((entry, renamed)) => {
                 self.select_after_edit(file, entry);
-                self.status_note = renamed_note(&renamed);
+                self.status_note = renamed_note(&renamed).or(self.status_note.take());
             }
             Err(why) => self.status_error = Some(format!("Could not {what}: {why}")),
         }

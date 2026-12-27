@@ -134,7 +134,7 @@ impl App {
                     continue;
                 }
             }
-            if let Err(e) = self.formatted(&file, &edits, now) {
+            if let Err(e) = self.formatting(|app| app.formatted(&file, &edits, now)) {
                 skipped.push(format!("{name} ({})", e.why()));
                 continue;
             }
@@ -175,7 +175,7 @@ impl App {
         let now = Instant::now();
         let mut refused = Vec::new();
         for file in files {
-            if let Err(e) = self.format_file(file, now) {
+            if let Err(e) = self.formatting(|app| app.format_file(file, now)) {
                 refused.push((file, e));
             }
         }

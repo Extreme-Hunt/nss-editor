@@ -102,8 +102,7 @@ pub(crate) struct TabState {
     pub files: FilesState,
     /// The inspector form's drafts and chosen modes.
     pub inspector: InspectorState,
-    /// The active file when the tab was left: Undo and Save act on it again. A form makes its
-    /// file active without a caret there.
+    /// The active file when the tab was left; it is that again.
     pub(super) active: Option<PathBuf>,
     /// The editor's caret in `active` when the tab was left; it goes back there.
     pub(super) caret: Option<(PathBuf, usize)>,

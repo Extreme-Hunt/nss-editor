@@ -187,11 +187,11 @@ impl App {
         }
     }
 
-    /// Selects `next` after the selected entry of `file` went.
+    /// Selects `next` after the selected entry of `file` went. Undo and Save stay for that file.
     pub(super) fn select_next(&mut self, file: &Path, next: Option<Selection>) {
         match next {
             Some(sel) if sel.file == file => self.select_neighbour(file, sel.range.start()),
-            Some(sel) => self.select(sel),
+            Some(sel) => _ = self.show_entry(sel),
             None => self.here.selection = None,
         }
     }

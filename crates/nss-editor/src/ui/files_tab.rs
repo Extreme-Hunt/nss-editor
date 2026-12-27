@@ -1202,8 +1202,6 @@ fn import_box(app: &mut App, ui: &mut egui::Ui, at: &ImportAt, text: &str) {
     let mut on = at.line.enabled;
     if ui.add(Checkbox::new(&mut on, text)).changed() {
         app.toggle_import(&at.file, at.index, &at.line.path, on);
-        // What Ctrl+Z acts on.
-        app.open_file(&at.file);
         if app.here.files.new_file.is_none() && !matches!(on_file(app), Some(true)) {
             // An import that is off is of no file when there is none.
             app.here.files.chosen = Some(import_key(at));
@@ -1235,8 +1233,8 @@ fn buttons(app: &mut App, ui: &mut egui::Ui, row: &FileRow, shell: &str) {
             let button = ui.button("Remove the import");
             let place = app.ws.as_ref().map(|ws| place_of(ws, at));
             let place = place.unwrap_or_default();
-            if button.on_hover_text(place).clicked() && app.remove_import(at) {
-                app.open_file(&at.file);
+            if button.on_hover_text(place).clicked() {
+                app.remove_import(at);
             }
         }
         return;

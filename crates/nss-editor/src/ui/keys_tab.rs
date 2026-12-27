@@ -480,6 +480,7 @@ fn keys(app: &mut App, ui: &mut egui::Ui, section: &'static str, list: &KeyList)
         ui.ctx().request_repaint();
     }
     if did.click || did.enter {
+        app.turn_to_selected();
         app.here.keys.step = Step::Value;
         if did.enter
             && let Some(field) = app.here.keys.key

@@ -523,9 +523,10 @@ impl Workspace {
                         .insert(half.id, UnsavedMove { into, out_of });
                 }
                 Some((other, _)) => {
-                    let name = other.file_name().unwrap_or_default().to_string_lossy();
+                    let [this, name] =
+                        [&key, other].map(|f| f.file_name().unwrap_or_default().to_string_lossy());
                     return Err(format!(
-                        "An entry was moved between this file and {name}; {verb} the later changes in {name} first"
+                        "An entry was moved between {this} and {name}; {verb} the later changes in {name} first"
                     ));
                 }
                 None if gains => {

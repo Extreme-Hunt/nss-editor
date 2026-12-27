@@ -116,7 +116,7 @@ impl WindowsState {
         shown
     }
 
-    fn shows_title(&self) -> bool {
+    pub(super) fn shows_title(&self) -> bool {
         matches!(&self.open, Some(Open::Rename(r)) if r.shown)
     }
 

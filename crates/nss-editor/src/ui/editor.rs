@@ -130,7 +130,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         ui.ctx().fonts_mut(|f| f.layout_job(job))
     };
     let text_ui = egui::UiBuilder::new().max_rect(text_rect);
-    let (output, behind) = ui
+    let (output, behind, went) = ui
         .scope_builder(text_ui, |ui| {
             egui::ScrollArea::both()
                 .id_salt(("nss_editor_scroll", &path))
@@ -149,6 +149,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
                     });
                     let moved = output.response.changed() || output.cursor_range != before;
                     let caret = output.cursor_range.filter(|_| moved).map(|r| r.primary);
+                    let went = jump.is_none() && caret.is_some();
                     if let Some(cursor) = jump {
                         scroll_to(ui, &output, cursor, Some(egui::Align::Center));
                     } else if let Some(cursor) = caret {
@@ -156,7 +157,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
                     }
                     // Scrolling goes half a page past the last line.
                     ui.add_space(behind.viewport.height() / 2.0);
-                    (output, behind)
+                    (output, behind, went)
                 })
                 .inner
         })
@@ -239,8 +240,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let byte_of = |r: CCursorRange| (path.clone(), char_to_byte(&buf, r.primary.index.0));
     app.cursor = range.map(byte_of);
     app.caret = caret.map(byte_of);
+    if went {
+        app.turn_to(&path);
+    }
     if edited {
         app.typing_into(&path, id);
+        app.changed_in(vec![path.clone()]);
         let mut edits = Vec::new();
         if let Some(ws) = app.ws.as_mut()
             && let Some(doc) = ws.doc_mut(&path)

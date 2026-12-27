@@ -28,20 +28,22 @@ impl App {
         }
     }
 
+    /// [`Self::show_entry`] as the user's choice: Undo, Redo and Save are for its file then.
+    pub fn select(&mut self, sel: Selection) {
+        if let Some(file) = self.show_entry(sel) {
+            self.turn_to(&file);
+        }
+    }
+
     /// Selects an entry (or any range, e.g. a problem's): opens its file and
     /// moves the text caret to the range's start (clamped to the text), scrolled
     /// into view. The editor does not take keyboard focus. When the open tab's list has no
     /// entries of its kind, the tab whose list has opens. Theme and Settings show one key at a
     /// time: of a whole section, that is its first one, and only that gets selected.
-    pub fn select(&mut self, sel: Selection) {
-        let Some(file) = self
-            .ws
-            .as_ref()
-            .and_then(|ws| ws.doc(&sel.file))
-            .map(|d| d.path().to_path_buf())
-        else {
-            return;
-        };
+    /// The file, unless nothing was selected.
+    pub(super) fn show_entry(&mut self, sel: Selection) -> Option<PathBuf> {
+        let doc = self.ws.as_ref()?.doc(&sel.file)?;
+        let file = doc.path().to_path_buf();
         let sel = Selection { file, ..sel };
         if !self.tab_shows(&sel) {
             let tab = self.tab_of(&sel);
@@ -54,23 +56,24 @@ impl App {
                 let section = self.tab.section().unwrap_or_default();
                 let name = file_name(&sel.file);
                 self.status_note = Some(format!("This {section} section in {name} sets nothing"));
-                return;
+                return None;
             }
             None => sel,
         };
         let file = sel.file.clone();
-        self.open_file(&file);
+        self.show_file(&file);
         let byte = usize::from(sel.range.start());
         self.pending_cursor = Some((file.clone(), byte));
         self.pending_anchor = None;
         self.pending_focus = false;
         // The cursor arriving there must not re-derive the selection.
-        self.synced_cursor = Some((file, byte));
+        self.synced_cursor = Some((file.clone(), byte));
         self.here.selection = Some(sel);
         self.here.windows = None;
         self.here.new_rule = None;
         self.list.in_list |= self.tab == Tab::Rules;
         self.here.keys.arrived = self.tab.section().is_some();
+        Some(file)
     }
 
     /// Selects one of Windows' own entries.
@@ -91,13 +94,15 @@ impl App {
         }
     }
 
-    /// With no file open: opens the main one, for the text to show something.
+    /// With no file open: opens the one of the last change, else the main one, for the text to show
+    /// something.
     pub(crate) fn open_some_file(&mut self) {
         if self.active.is_none()
             && let Some(ws) = &self.ws
         {
             let main = ws.root().join("shell.nss");
-            self.open_file(&main);
+            let file = self.acts_on().into_iter().next();
+            self.show_file(&file.unwrap_or(main));
         }
     }
 
@@ -156,7 +161,7 @@ impl App {
     /// a tab that can show it; clears the selection when none is.
     pub fn select_after_edit(&mut self, file: &Path, offset: TextSize) {
         match self.live_entry(file, offset) {
-            Some(sel) => self.select(sel),
+            Some(sel) => _ = self.show_entry(sel),
             None => self.here.selection = None,
         }
     }
@@ -165,7 +170,9 @@ impl App {
     /// In Theme and Settings the key stays chosen, and is not set now.
     pub(super) fn select_neighbour(&mut self, file: &Path, offset: TextSize) {
         match self.live_entry(file, offset) {
-            Some(sel) if self.tab.section().is_none() && self.tab_shows(&sel) => self.select(sel),
+            Some(sel) if self.tab.section().is_none() && self.tab_shows(&sel) => {
+                self.show_entry(sel);
+            }
             _ => self.here.selection = None,
         }
     }

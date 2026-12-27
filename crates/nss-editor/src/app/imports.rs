@@ -91,12 +91,17 @@ impl App {
 
     /// [`Self::import_file`] for a file that was just made: that it isn't imported is said of both.
     pub(crate) fn import_new_file(&mut self, file: &Path) {
-        if let Err(why) = self.add_import(file) {
-            self.status_note = None;
-            self.status_error = Some(format!(
-                "{} was made, but shell.nss doesn't import it: {why}",
-                file_name(file)
-            ));
+        let made = self.acts_on();
+        match self.add_import(file) {
+            // Saved without the file, the import would be of nothing.
+            Ok(()) => self.changed_in(self.acts_on().into_iter().chain(made).collect()),
+            Err(why) => {
+                self.status_note = None;
+                self.status_error = Some(format!(
+                    "{} was made, but shell.nss doesn't import it: {why}",
+                    file_name(file)
+                ));
+            }
         }
     }
 
@@ -120,10 +125,7 @@ impl App {
                 Vec::new()
             })
         });
-        refused.map_or(result, Err).map_err(|e| e.to_string())?;
-        // What Ctrl+Z acts on.
-        self.open_file(&shell);
-        Ok(())
+        refused.map_or(result, Err).map_err(|e| e.to_string())
     }
 
     /// Makes an empty project file, which saving writes. Whether there is one now.
@@ -132,6 +134,9 @@ impl App {
             return false;
         };
         let made = ws.restore(path, "", None, Instant::now());
+        if made {
+            self.changed_in(vec![path.to_path_buf()]);
+        }
         self.status_note = Some(match made {
             true => "Save writes the new file".into(),
             false => {

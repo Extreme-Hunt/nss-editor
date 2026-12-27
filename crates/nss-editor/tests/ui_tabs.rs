@@ -869,7 +869,7 @@ fn two_files() -> (tempfile::TempDir, H) {
 }
 
 /// A form edits the file its value is in, without a caret there: Undo and Save are for that file
-/// when its tab opens again.
+/// until another is changed or something in another is chosen. Another tab alone changes nothing.
 #[test]
 fn undo_and_save_act_on_the_file_a_form_edited() {
     let (td, mut h) = two_files();
@@ -900,8 +900,13 @@ fn undo_and_save_act_on_the_file_a_form_edited() {
 
     open_tab(&mut h, Tab::Theme);
     press(&mut h, Modifiers::COMMAND, Key::S);
+    assert_eq!(on_disk("look.nss"), before);
+    assert_eq!(on_disk("shell.nss").matches("'one'").count(), 2);
+    // A rule in the other file.
+    open_tab(&mut h, Tab::Rules);
+    row(&mut h, "Cut");
+    press(&mut h, Modifiers::COMMAND, Key::S);
     assert_eq!(on_disk("look.nss"), edited);
-    assert_eq!(on_disk("shell.nss").matches("'one'").count(), 1);
     press(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(theme(&h), before);
     assert_eq!(text(&h).matches("'one'").count(), 2);

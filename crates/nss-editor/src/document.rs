@@ -165,6 +165,14 @@ impl Document {
         !self.undo.is_empty()
     }
 
+    /// Whether there is a step to go `way`.
+    pub fn can_step(&self, way: History) -> bool {
+        match way {
+            History::Undo => self.can_undo(),
+            History::Redo => !self.redo.is_empty(),
+        }
+    }
+
     /// Undoes this file's last step, whatever it belongs to (`Workspace::step_history` keeps the
     /// two halves of a move together).
     pub fn undo(&mut self) -> bool {

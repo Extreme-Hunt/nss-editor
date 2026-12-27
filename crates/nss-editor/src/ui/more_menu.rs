@@ -10,11 +10,14 @@ use eframe::egui;
 
 use crate::app::App;
 use crate::config::{IndentSetting, Look};
+use crate::document::History;
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
 use crate::ui::status::shorten_path;
 use crate::ui::top_bar::{Part, other_look};
-use crate::ui::{apply, entry_action_buttons, install_folder, reload, style, switch_back};
+use crate::ui::{
+    apply, entry_action_buttons, file_name, install_folder, reload, style, switch_back,
+};
 
 /// What a menu leaves of the window's height: the top bar and a margin.
 const ABOVE_AND_BELOW: f32 = 80.0;
@@ -210,8 +213,11 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
         export(app, "zip", |root| export_zip(root, &file));
     }
     ui.separator();
-    let save = egui::Button::new("Save").shortcut_text("Ctrl+S");
-    if ui.add_enabled(app.active.is_some(), save).clicked() {
+    let files = app.acts_on();
+    let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+    let save = format!("Save {}", names.join(" and "));
+    let save = egui::Button::new(save.trim_end()).shortcut_text("Ctrl+S");
+    if ui.add_enabled(!files.is_empty(), save).clicked() {
         ui.close();
         app.user_save(false);
     }
@@ -226,13 +232,13 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
     let now = Instant::now();
     let has_doc = app.active.is_some();
     let undo = egui::Button::new("Undo").shortcut_text("Ctrl+Z");
-    if ui.add_enabled(has_doc, undo).clicked() {
+    if ui.add_enabled(app.can_step(History::Undo), undo).clicked() {
         ui.close();
         app.undo(now);
     }
     let redo = egui::Button::new("Redo").shortcut_text("Ctrl+Y");
     if ui
-        .add_enabled(has_doc, redo)
+        .add_enabled(app.can_step(History::Redo), redo)
         .on_hover_text("Also Ctrl+Shift+Z")
         .clicked()
     {
