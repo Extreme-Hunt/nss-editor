@@ -26,39 +26,48 @@ pub(super) fn inherit_images(list: &mut [B], parent: Option<&Value>) {
     }
 }
 
-/// Collapses consecutive separators and trims leading and trailing ones from one level.
-pub(super) fn collapse_nodes(list: &mut Vec<MenuNode>) {
+/// Collapses consecutive separators and trims leading and trailing ones from one level. Returns
+/// those it took out, each with the reason.
+pub(super) fn collapse_nodes(list: &mut Vec<MenuNode>) -> Vec<(MenuNode, &'static str)> {
+    let mut dropped = Vec::new();
     let mut kept: Vec<MenuNode> = Vec::new();
     for n in std::mem::take(list) {
-        let doubled = kept.last().is_none_or(|p| p.kind == NodeKind::Separator);
-        if n.kind == NodeKind::Separator && doubled {
-            // A written separator outlasts one drawn for `sep=`.
-            if let Some(p) = kept.last_mut().filter(|p| p.generated && !n.generated) {
-                *p = n;
-            }
+        if n.kind != NodeKind::Separator {
+            kept.push(n);
             continue;
         }
-        kept.push(n);
+        match kept.last_mut() {
+            None => dropped.push((n, "nothing shows above this line")),
+            // A written separator outlasts one drawn for `sep=`.
+            Some(p) if p.generated && !n.generated => *p = n,
+            Some(p) if p.kind == NodeKind::Separator => {
+                dropped.push((n, "there already is a line above it"));
+            }
+            Some(_) => kept.push(n),
+        }
     }
-    while kept.last().is_some_and(|n| n.kind == NodeKind::Separator) {
-        kept.pop();
+    while let Some(n) = kept.pop_if(|n| n.kind == NodeKind::Separator) {
+        dropped.push((n, "nothing shows below this line"));
     }
     *list = kept;
+    dropped
 }
 
-pub(super) fn collapse_separators(list: &mut Vec<B>) {
+/// The same for Windows' items at every level, before the config's join them.
+pub(super) fn collapse_separators(list: &mut Vec<B>, dropped: &mut Vec<MenuNode>) {
     let mut kept: Vec<B> = Vec::new();
     for mut b in std::mem::take(list) {
-        collapse_separators(&mut b.kids);
+        collapse_separators(&mut b.kids, dropped);
         let sep = b.n.kind == NodeKind::Separator;
         let after_sep_or_start = kept.last().is_none_or(|p| p.n.kind == NodeKind::Separator);
         if sep && after_sep_or_start {
+            dropped.push(b.n);
             continue;
         }
         kept.push(b);
     }
-    while kept.last().is_some_and(|b| b.n.kind == NodeKind::Separator) {
-        kept.pop();
+    while let Some(b) = kept.pop_if(|b| b.n.kind == NodeKind::Separator) {
+        dropped.push(b.n);
     }
     *list = kept;
 }
@@ -217,6 +226,7 @@ impl<'a> Builder<'a> {
             .partition(|m| !spot.ids.is_empty() && m.ids == spot.ids);
         self.moved_new = rest;
         for m in here {
+            self.listing.land(&m.b.n, spot.menu.clone());
             if let Some(menu) = &m.written_in {
                 self.notes.push(format!(
                     "'{}' shows in '{}' only once '{menu}', where it is written, was opened",
@@ -225,6 +235,19 @@ impl<'a> Builder<'a> {
                 ));
             }
             new.push(m.b);
+        }
+        if !spot.ids.is_empty() {
+            for (_, key) in self.hidden_new.extract_if(.., |(ids, _)| *ids == spot.ids) {
+                self.listing.landed.insert(key, spot.menu.clone());
+            }
+        }
+        for b in &arrived {
+            self.listing.land(&b.n, spot.menu.clone());
+        }
+        for b in &sys {
+            if !matches!(b.place.pos, None | Some(Pos::Auto)) {
+                self.listing.placed.extend(b.n.key());
+            }
         }
         new.extend(arrived);
         for b in sys.iter_mut().chain(&mut new) {
@@ -247,6 +270,7 @@ impl<'a> Builder<'a> {
             let inner = Spot {
                 ids: spot.ids.clone(),
                 prefix: title,
+                menu: spot.menu.clone(),
             };
             let mut kids = kids;
             for k in &mut kids {
@@ -269,6 +293,7 @@ impl<'a> Builder<'a> {
         let inner = Spot {
             ids: [spot.ids.as_slice(), &[id]].concat(),
             prefix: path,
+            menu: b.n.key(),
         };
         let arrived = here.into_iter().map(|(_, b)| b).collect();
         let (sys, new) = if system {
@@ -330,7 +355,12 @@ impl<'a> Builder<'a> {
             }
             out.push(b.n);
         }
-        collapse_nodes(&mut out);
+        for (n, why) in collapse_nodes(&mut out) {
+            // Windows' own follow from what the rules did to the entries around them.
+            if let Some(source) = &n.source {
+                self.hide(source.clone(), why.to_string(), &n);
+            }
+        }
         out
     }
 }

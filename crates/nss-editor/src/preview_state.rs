@@ -11,6 +11,8 @@ use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenario};
 use nss_model::Entry;
 use nss_model::ast::PropValue;
 use nss_model::outline::as_label;
+use nss_model::project::Project;
+use nss_preview::columns::{self, Row, RowKey};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
     PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme, shown_title,
@@ -95,6 +97,10 @@ pub struct PreviewState {
     titles: HashMap<(String, u32), Option<ShownTitle>>,
     /// The theme and settings keys of the last build; `None` before the first.
     keys: Option<BuildKeys>,
+    /// The project the tree was built from: the text can be newer after a failed build.
+    built_project: Option<Project>,
+    /// The columns looked at since the last build, by the path of their menu.
+    columns: HashMap<Vec<RowKey>, Option<Vec<Row>>>,
 }
 
 /// An entry's title as the menu shows it in the current scenario.
@@ -165,6 +171,8 @@ impl PreviewState {
             cache: PreviewCache::default(),
             titles: HashMap::new(),
             keys: None,
+            built_project: None,
+            columns: HashMap::new(),
         }
     }
 
@@ -328,6 +336,17 @@ impl PreviewState {
     /// and effective values. `None` before the first build.
     pub(crate) fn keys(&self, section: &str) -> Option<&SectionKeys> {
         self.keys.as_ref()?.section(section)
+    }
+
+    /// The rows of the menu at `path` in the current build (empty: the right-click menu), worked
+    /// out once per build. `None` when the menu isn't there any more, or before the first build.
+    pub fn column(&mut self, path: &[RowKey]) -> Option<&[Row]> {
+        let (project, tree) = (self.built_project.as_ref()?, self.tree.as_ref()?);
+        if !self.columns.contains_key(path) {
+            let rows = columns::rows(project, tree, path);
+            self.columns.insert(path.to_vec(), rows);
+        }
+        self.columns.get(path)?.as_deref()
     }
 
     /// The submenu hover delay: the effective `settings.showdelay` of the last build.
@@ -499,6 +518,8 @@ impl PreviewState {
         // Evaluated fields belong to one build.
         self.cache.clear();
         self.titles.clear();
+        self.columns.clear();
+        self.built_project = Some(project.into_owned());
         self.provisional = false;
     }
 

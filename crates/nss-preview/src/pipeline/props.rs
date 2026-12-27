@@ -8,9 +8,16 @@ use nss_model::{Entry, PropValue};
 use nss_syntax::SyntaxNode;
 
 use super::decls::literal_text;
-use super::{B, Builder, Cond, Place, Pos, Prop, Vis};
+use super::{B, Builder, Cond, Place, Pos, Vis};
 
-pub(super) fn prop_of(entry: &Entry, name: &str) -> Prop {
+/// A property as written.
+pub(crate) enum Prop {
+    Absent,
+    Bare,
+    Val(SyntaxNode),
+}
+
+pub(crate) fn prop_of(entry: &Entry, name: &str) -> Prop {
     match entry.prop(name).map(|p| (p.has_assign(), p.value())) {
         None => Prop::Absent,
         Some((_, PropValue::Expr(n) | PropValue::Block(n))) => Prop::Val(n),
@@ -19,7 +26,7 @@ pub(super) fn prop_of(entry: &Entry, name: &str) -> Prop {
     }
 }
 
-pub(super) fn raw(n: &SyntaxNode) -> String {
+pub(crate) fn raw(n: &SyntaxNode) -> String {
     n.text().to_string().trim().to_string()
 }
 

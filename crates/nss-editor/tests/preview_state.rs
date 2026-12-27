@@ -2,6 +2,7 @@ use nss_editor::document::EditKind;
 use nss_editor::preview_state::PreviewState;
 use nss_editor::workspace::Workspace;
 use nss_eval::{FakeSystem, System, Value};
+use nss_preview::columns::Row;
 use rowan::{TextRange, TextSize};
 use std::time::Instant;
 
@@ -93,6 +94,37 @@ fn after_a_failed_build_the_rows_are_still_of_the_old_text() {
     p.rebuild(&ws, &Panicky);
     assert_eq!(p.built_for, built_for);
     assert!(!p.needs_rebuild(&ws), "nor is it retried");
+}
+
+#[test]
+fn a_column_is_worked_out_once_per_build_from_the_text_of_the_build() {
+    let (td, mut ws) = open("menu(title='m' where=sys.name != '') { item(title='a') }");
+    let system = FakeSystem::new().with_env("COMPUTERNAME", "pc");
+    let mut p = PreviewState::new(Some(ws.root()));
+    assert_eq!(p.column(&[]), None, "nothing is built yet");
+    p.rebuild(&ws, &system);
+    let find = |rows: &[Row]| rows.iter().find(|r| r.title == "m").cloned();
+    let menu = find(p.column(&[]).unwrap()).unwrap();
+    let path = [menu.key.unwrap()];
+    let inside = |p: &mut PreviewState| {
+        let rows = p.column(&path).expect("m is there");
+        let titles: Vec<String> = rows.iter().map(|r| r.title.clone()).collect();
+        (rows.as_ptr(), titles)
+    };
+    let first = inside(&mut p);
+    assert_eq!(first.1, ["a"]);
+    assert_eq!(inside(&mut p), first, "kept until the next build");
+
+    let text = "item(title='b' where=sys.name != '')".to_string();
+    let file = td.path().join("shell.nss");
+    ws.doc_mut(&file)
+        .unwrap()
+        .set_text(text, EditKind::Other, Instant::now());
+    ws.refresh();
+    p.rebuild(&ws, &Panicky);
+    assert_eq!(inside(&mut p).1, ["a"], "a failed build keeps the menu");
+    p.rebuild(&ws, &system);
+    assert_eq!(p.column(&path), None, "m is gone");
 }
 
 #[test]

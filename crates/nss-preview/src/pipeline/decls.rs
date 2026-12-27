@@ -4,27 +4,46 @@ use nss_eval::Value;
 use nss_model::project::Project;
 use nss_model::{AstNode, Entry, LiteralValue, Root, literal_value};
 use nss_syntax::{SyntaxKind, SyntaxNode};
+use rowan::TextRange;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use super::values::var_value;
 use super::{Builder, Decl, Flat, GlobalDecl, ImageDecls, Saved};
 
+/// How often each entry was met so far.
+pub(super) type Numbers = HashMap<(PathBuf, TextRange), usize>;
+
 pub(super) fn nest(
     flat: &mut std::iter::Peekable<std::vec::IntoIter<(PathBuf, Entry, usize)>>,
     depth: usize,
+    numbers: &mut Numbers,
 ) -> Vec<Decl> {
     let mut out = Vec::new();
     while flat.peek().is_some_and(|(_, _, d)| *d >= depth) {
         let Some((file, entry, _)) = flat.next() else {
             break;
         };
+        let nth = match entry {
+            Entry::Item(_) | Entry::Menu(_) | Entry::Separator(_) => {
+                let key = (file.clone(), entry.syntax().text_range());
+                let met = numbers.entry(key).or_default();
+                *met += 1;
+                *met - 1
+            }
+            _ => 0,
+        };
         let kids = if matches!(entry, Entry::Menu(_)) {
-            nest(flat, depth + 1)
+            nest(flat, depth + 1, numbers)
         } else {
             Vec::new()
         };
-        out.push(Decl { file, entry, kids });
+        out.push(Decl {
+            file,
+            entry,
+            nth,
+            kids,
+        });
     }
     out
 }

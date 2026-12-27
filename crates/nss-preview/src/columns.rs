@@ -1,0 +1,443 @@
+//! What the columns list: the entries of one submenu, those the simulated menu shows and those it
+//! leaves out, each at its place.
+//!
+//! The menu gives the order. What it leaves out goes after the nearest shown entry before it: in
+//! the user's text for their own, in Windows' order for Windows'.
+
+use crate::layout::{NodePath, shown_title};
+use crate::pipeline::{Decl, Prop, declarations, prop_of, raw};
+use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry};
+use nss_model::form::{FieldState, Literal, Widget, field_state, fields_for, value_state};
+use nss_model::outline::as_label;
+use nss_model::project::Project;
+use nss_model::{Entry, LiteralValue, PropValue, Property, literal_value};
+use nss_syntax::SyntaxNode;
+use std::collections::{HashMap, HashSet};
+
+/// Which entry a row is, also after the menu was built again.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    /// An entry in the user's files. `nth`: which one, when a file that is imported twice gives
+    /// the same entry twice.
+    Own { source: SourceRef, nth: usize },
+    /// One of Windows' own. `nth`: which one, as the separators of a menu are otherwise alike.
+    Windows {
+        origin: SysOrigin,
+        sys_id: Option<String>,
+        nth: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// `None` only for a separator Shell draws itself, for a neighbour's `sep=`.
+    pub key: Option<RowKey>,
+    /// Its place in the tree, when it shows.
+    pub node: Option<NodePath>,
+    pub kind: NodeKind,
+    /// As the menu shows it. For a hidden entry, or one without a title: the written title, else
+    /// the command, else the kind.
+    pub title: String,
+    /// The entry itself has a condition; those of the submenus around it are theirs.
+    pub conditional: bool,
+    /// Why it doesn't show.
+    pub hidden: Option<String>,
+}
+
+/// The rows of the menu at `path` (empty: the right-click menu); `None` when it isn't there any
+/// more. `tree` is the menu built from `project`.
+pub fn rows(project: &Project, tree: &MenuTree, path: &[RowKey]) -> Option<Vec<Row>> {
+    let all = Entries::of(project, tree);
+    let mut menu = None;
+    for key in path {
+        let i = *all.by_key.get(key)?;
+        let e = &all.list[i];
+        if e.row.kind != NodeKind::Menu || e.home != menu {
+            return None;
+        }
+        menu = Some(i);
+    }
+    Some(all.column(menu))
+}
+
+/// The path to `source`, through hidden menus too: the menus it is in from the outside in, then
+/// the entry itself. Of an entry that is there twice, the one that shows. `None` for what isn't
+/// a row, such as a rule.
+pub fn path_to(project: &Project, tree: &MenuTree, source: &SourceRef) -> Option<Vec<RowKey>> {
+    let all = Entries::of(project, tree);
+    let is_source = |e: &&Listed| match &e.row.key {
+        Some(RowKey::Own { source: s, .. }) => is_entry(s, source),
+        _ => false,
+    };
+    let mut found = all.list.iter().filter(is_source);
+    let first = found.next()?;
+    let mut e = match first.row.node {
+        Some(_) => first,
+        None => found.find(|e| e.row.node.is_some()).unwrap_or(first),
+    };
+    let mut path = Vec::new();
+    loop {
+        path.extend(e.row.key.clone());
+        match e.home {
+            Some(menu) => e = &all.list[menu],
+            None => break,
+        }
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// What the pipeline knows about where entries belong and the finished menu doesn't show.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Listing {
+    /// Windows' entries as Windows has them, each menu before what is in it.
+    windows: Vec<WindowsEntry>,
+    /// The menu each entry with a `menu=` that was found went to; `None` is the top level.
+    pub(crate) landed: HashMap<RowKey, Option<RowKey>>,
+    /// Windows' entries a rule gave a position in their menu.
+    pub(crate) placed: HashSet<RowKey>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct WindowsEntry {
+    key: RowKey,
+    kind: NodeKind,
+    /// Index of the menu it is in.
+    parent: Option<usize>,
+}
+
+impl Listing {
+    /// Adds Windows' entry `n` and numbers it; returns its index, for the entries in it.
+    pub(crate) fn add_windows(&mut self, n: &mut MenuNode, parent: Option<usize>) -> usize {
+        while let Some(key) = n.key() {
+            if self.windows.iter().any(|w| w.key == key) {
+                n.nth += 1;
+                continue;
+            }
+            self.windows.push(WindowsEntry {
+                key,
+                kind: n.kind,
+                parent,
+            });
+            break;
+        }
+        self.windows.len() - 1
+    }
+
+    pub(crate) fn land(&mut self, n: &MenuNode, menu: Option<RowKey>) {
+        if let Some(key) = n.key() {
+            self.landed.insert(key, menu);
+        }
+    }
+}
+
+impl MenuNode {
+    pub(crate) fn key(&self) -> Option<RowKey> {
+        let own = self.source.as_ref().map(|source| RowKey::Own {
+            source: source.clone(),
+            nth: self.nth,
+        });
+        own.or_else(|| windows_key(self.origin.as_ref(), self.sys_id.as_ref(), self.nth))
+    }
+}
+
+impl Hidden {
+    fn key(&self) -> Option<RowKey> {
+        if self.system {
+            return windows_key(self.origin.as_ref(), self.sys_id.as_ref(), self.nth);
+        }
+        Some(RowKey::Own {
+            source: self.source.clone(),
+            nth: self.nth,
+        })
+    }
+}
+
+fn windows_key(origin: Option<&SysOrigin>, sys_id: Option<&String>, nth: usize) -> Option<RowKey> {
+    Some(RowKey::Windows {
+        origin: origin?.clone(),
+        sys_id: sys_id.cloned(),
+        nth,
+    })
+}
+
+/// An entry with the menu it is a row of.
+struct Listed {
+    row: Row,
+    /// Index of that menu; `None` is the top level.
+    home: Option<usize>,
+    /// Index of the menu Windows or the text has it in.
+    written: Option<usize>,
+    /// Its place among all that shows, top to bottom.
+    rank: usize,
+    /// A Windows entry that a rule gave a position.
+    placed: bool,
+}
+
+struct Entries {
+    /// Windows' entries, then the user's in the order of the text, then the lines Shell draws.
+    list: Vec<Listed>,
+    by_key: HashMap<RowKey, usize>,
+}
+
+impl Entries {
+    fn of(project: &Project, tree: &MenuTree) -> Entries {
+        let mut all = Entries {
+            list: Vec::new(),
+            by_key: HashMap::new(),
+        };
+        for w in &tree.listing.windows {
+            let title = match &w.key {
+                RowKey::Windows { origin, .. } if w.kind != NodeKind::Separator => {
+                    shown_title(&origin.title)
+                }
+                _ => "separator".to_string(),
+            };
+            let i = all.add(Some(w.key.clone()), w.kind, title, w.parent);
+            all.list[i].placed = tree.listing.placed.contains(&w.key);
+        }
+        all.add_written(&declarations(project), None, "single");
+        all.show(&tree.root, None, &mut Vec::new(), &mut 0);
+        all.settle(tree);
+        all
+    }
+
+    fn add(
+        &mut self,
+        key: Option<RowKey>,
+        kind: NodeKind,
+        title: String,
+        menu: Option<usize>,
+    ) -> usize {
+        let i = self.list.len();
+        if let Some(key) = &key {
+            self.by_key.insert(key.clone(), i);
+        }
+        self.list.push(Listed {
+            row: Row {
+                key,
+                node: None,
+                kind,
+                title,
+                conditional: false,
+                hidden: None,
+            },
+            home: menu,
+            written: menu,
+            rank: 0,
+            placed: false,
+        });
+        i
+    }
+
+    /// `mode`: what an entry without one follows.
+    fn add_written(&mut self, decls: &[Decl], menu: Option<usize>, mode: &str) {
+        for d in decls {
+            let kind = match &d.entry {
+                Entry::Item(_) => NodeKind::Item,
+                Entry::Menu(_) => NodeKind::Menu,
+                Entry::Separator(_) => NodeKind::Separator,
+                _ => continue,
+            };
+            let key = RowKey::Own {
+                source: SourceRef {
+                    file: d.file.clone(),
+                    range: d.entry.syntax().text_range(),
+                },
+                nth: d.nth,
+            };
+            let own_mode = written_mode(&d.entry);
+            let i = self.add(Some(key), kind, written_title(&d.entry), menu);
+            self.list[i].row.conditional = own_mode.as_ref().is_some_and(|m| m != mode)
+                || ["where", "find"]
+                    .iter()
+                    .any(|name| matches!(prop_of(&d.entry, name), Prop::Val(_)))
+                || has_computed_vis(&d.entry);
+            self.add_written(&d.kids, Some(i), own_mode.as_deref().unwrap_or(mode));
+        }
+    }
+
+    /// Notes what shows of `nodes`, which are in `menu`, and where.
+    fn show(
+        &mut self,
+        nodes: &[MenuNode],
+        menu: Option<usize>,
+        at: &mut Vec<usize>,
+        rank: &mut usize,
+    ) {
+        for (i, n) in nodes.iter().enumerate() {
+            at.push(i);
+            let known = n.key().and_then(|k| self.by_key.get(&k).copied());
+            let e = known.unwrap_or_else(|| self.add(n.key(), n.kind, "separator".into(), menu));
+            let listed = &mut self.list[e];
+            listed.rank = *rank;
+            listed.row.node = Some(NodePath(at.clone()));
+            let title = shown_title(&n.title);
+            if !title.is_empty() {
+                listed.row.title = title;
+            }
+            *rank += 1;
+            self.show(&n.children, Some(e), at, rank);
+            at.pop();
+        }
+    }
+
+    /// Finds each entry's menu, and why the ones that don't show are left out.
+    fn settle(&mut self, tree: &MenuTree) {
+        let mut reasons: HashMap<usize, &str> = HashMap::new();
+        for h in &tree.hidden {
+            if let Some(i) = h.key().and_then(|k| self.by_key.get(&k)) {
+                reasons.entry(*i).or_insert(&h.reason);
+            }
+        }
+        // The menu each went to, which for a Windows entry that is hidden isn't its place.
+        for (key, menu) in &tree.listing.landed {
+            if let Some(&i) = self.by_key.get(key) {
+                let menu = menu.as_ref().and_then(|m| self.by_key.get(m));
+                self.list[i].home = menu.copied();
+            }
+        }
+        let why: Vec<Option<String>> = (0..self.list.len())
+            .map(|i| {
+                if self.list[i].row.node.is_some() {
+                    return None;
+                }
+                if let Some(reason) = reasons.get(&i) {
+                    return Some(reason.to_string());
+                }
+                let mut menu = self.list[i].home;
+                while let Some(m) = menu {
+                    if reasons.contains_key(&m) {
+                        let title = &self.list[m].row.title;
+                        return Some(format!("inside hidden menu '{title}'"));
+                    }
+                    menu = self.list[m].home;
+                }
+                // A line of Windows' own that ended up beside another one is no loss.
+                let e = &self.list[i].row;
+                let is_line = e.kind == NodeKind::Separator;
+                let windows = matches!(e.key, Some(RowKey::Windows { .. }));
+                (!(windows && is_line)).then(|| "it isn't in this menu".to_string())
+            })
+            .collect();
+        for (e, why) in self.list.iter_mut().zip(why) {
+            e.row.hidden = why;
+            if e.row.node.is_none() && matches!(e.row.key, Some(RowKey::Windows { .. })) {
+                e.home = e.written;
+            }
+        }
+    }
+
+    /// The rows of `menu`.
+    fn column(&self, menu: Option<usize>) -> Vec<Row> {
+        let mut shown: Vec<usize> = (0..self.list.len())
+            .filter(|&i| self.list[i].home == menu && self.list[i].row.node.is_some())
+            .collect();
+        shown.sort_by_key(|&i| self.list[i].rank);
+        self.drop_strays(&mut shown);
+
+        // What is hidden, by the shown entry it goes after; `None` is before all.
+        let mut after: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+        let (mut own, mut windows) = (None, None);
+        for (i, e) in self.list.iter().enumerate() {
+            let is_own = matches!(e.row.key, Some(RowKey::Own { .. }));
+            let last = if is_own { &mut own } else { &mut windows };
+            if e.home != menu {
+                continue;
+            }
+            if e.row.hidden.is_some() {
+                after.entry(*last).or_default().push(i);
+            } else if e.row.node.is_some() && (is_own || (e.written == menu && !e.placed)) {
+                *last = Some(i);
+            }
+        }
+        let mut order = after.remove(&None).unwrap_or_default();
+        for i in shown {
+            order.push(i);
+            order.extend(after.remove(&Some(i)).unwrap_or_default());
+        }
+        order.iter().map(|&i| self.list[i].row.clone()).collect()
+    }
+
+    /// An entry of an `expanded` menu that has a position of its own is drawn away from it, among
+    /// the rows of the menu around it. Without it, the lines of its `sep=` are left over there.
+    fn drop_strays(&self, shown: &mut Vec<usize>) {
+        let sep = |i: &usize| self.list[*i].row.kind == NodeKind::Separator;
+        let drawn = |i: &usize| self.list[*i].row.key.is_none();
+        let mut kept: Vec<usize> = Vec::new();
+        for i in shown.drain(..) {
+            if drawn(&i) && kept.last().is_none_or(sep) {
+                continue;
+            }
+            if sep(&i) {
+                kept.pop_if(|last| drawn(last));
+            }
+            kept.push(i);
+        }
+        kept.pop_if(|last| drawn(last));
+        *shown = kept;
+    }
+}
+
+/// The value of `p` as a label: `text` of a string, else as written.
+fn label(p: &Property, text: impl Fn(&str) -> String) -> Option<String> {
+    let (PropValue::Expr(value) | PropValue::Block(value)) = p.value() else {
+        return None;
+    };
+    let label = match literal_value(&value) {
+        Some(LiteralValue::Str(s)) => text(&s),
+        _ => raw(&value),
+    };
+    Some(as_label(&label)).filter(|l| !l.is_empty())
+}
+
+/// The written title, else the first command, else the kind.
+fn written_title(entry: &Entry) -> String {
+    let title = || label(&entry.prop("title")?, shown_title);
+    let command = || {
+        let Entry::Item(item) = entry else {
+            return None;
+        };
+        let in_body = item.command_groups().into_iter().flatten();
+        let mut props = entry.props().into_iter().chain(in_body);
+        props.find_map(|p| {
+            let name = p.canonical();
+            let is_command = name == "cmd" || name.starts_with("cmd-");
+            is_command.then(|| label(&p, str::to_string)).flatten()
+        })
+    };
+    let named = match entry {
+        Entry::Separator(_) => None,
+        _ => title().or_else(command),
+    };
+    named.unwrap_or_else(|| entry.kind_name().to_string())
+}
+
+/// The value of `name` when it is one of the words the form offers for it, in lowercase.
+fn choice(entry: &Entry, name: &str) -> Option<String> {
+    let spec = fields_for("item").into_iter().find(|f| f.name == name)?;
+    match field_state(entry, spec) {
+        FieldState::Literal(Literal::Choice(word, _)) => Some(word.to_lowercase()),
+        _ => None,
+    }
+}
+
+/// The entry's own `mode`: one of its words, else as written.
+fn written_mode(entry: &Entry) -> Option<String> {
+    let Prop::Val(value) = prop_of(entry, "mode") else {
+        return None;
+    };
+    Some(choice(entry, "mode").unwrap_or_else(|| raw(&value)))
+}
+
+fn has_computed_vis(entry: &Entry) -> bool {
+    let fixed = |value: &SyntaxNode| {
+        choice(entry, "vis").is_some()
+            || literal_value(value).is_some()
+            || matches!(
+                value_state(Some(value), &Widget::Bool, false),
+                FieldState::Literal(_)
+            )
+    };
+    matches!(prop_of(entry, "vis"), Prop::Val(value) if !fixed(&value))
+}

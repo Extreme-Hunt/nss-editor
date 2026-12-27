@@ -1,5 +1,6 @@
 //! The simulated menu: what [`crate::build_menu`] returns.
 
+use crate::columns::Listing;
 use crate::pipeline::{
     GlobalDecl, Info, PreviewEnv, eval_field, eval_global_vars, eval_image_decl, this_item,
 };
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// A place in the user's files.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceRef {
     pub file: PathBuf,
     pub range: TextRange,
@@ -32,7 +33,7 @@ pub enum VisState {
 }
 
 /// Where Windows put one of its own items, before any rule: what a rule's `find` and `in` see.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SysOrigin {
     pub title: String,
     /// The titles of the submenus holding it, outermost first.
@@ -67,6 +68,9 @@ pub struct MenuNode {
     pub sys_id: Option<String>,
     /// Set for a Windows item.
     pub origin: Option<SysOrigin>,
+    /// Which one it is of those with this `source` (a file that is imported twice gives its entries
+    /// twice) or with this `origin` and id (Windows' separators have no title).
+    pub nth: usize,
     /// A separator drawn for a neighbour's `sep=`; it goes where that entry goes.
     pub generated: bool,
     /// Why an expression could not be decided. Non-empty means the preview draws a dashed outline.
@@ -97,6 +101,7 @@ impl MenuNode {
             modified_by: Vec::new(),
             sys_id: None,
             origin: None,
+            nth: 0,
             generated: false,
             undetermined: Vec::new(),
             side_effect: false,
@@ -116,6 +121,10 @@ pub struct Hidden {
     pub sys_id: Option<String>,
     /// A Windows item: `source` is then what removed it, not the item itself.
     pub system: bool,
+    /// The Windows item that was left out.
+    pub origin: Option<SysOrigin>,
+    /// As on [`MenuNode::nth`].
+    pub nth: usize,
     /// The filters evaluated before the entry was left out, as on [`MenuNode::evaluated`].
     pub evaluated: Vec<(String, String)>,
 }
@@ -151,7 +160,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 pub(crate) fn is_entry(s: &SourceRef, source: &SourceRef) -> bool {
-    same_file(&s.file, &source.file) && s.range.start() == source.range.start()
+    s.range.start() == source.range.start() && same_file(&s.file, &source.file)
 }
 
 /// What the tree says about the entry at `source` (same file, same range start): shown (with
@@ -248,6 +257,7 @@ pub struct MenuTree {
     /// The `loc.key` texts the global variables may read.
     pub(crate) loc: HashMap<String, String>,
     pub(crate) memo: RefCell<ImageMemo>,
+    pub(crate) listing: Listing,
 }
 
 /// The inputs of image declarations that can change between calls. The scenario and system are
@@ -345,6 +355,7 @@ impl PartialEq for MenuTree {
             && decls(self) == decls(other)
             && globals(self) == globals(other)
             && self.loc == other.loc
+            && self.listing == other.listing
     }
 }
 

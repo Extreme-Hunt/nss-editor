@@ -286,6 +286,7 @@ impl<'a> Builder<'a> {
                     Applied::Move(dest) => {
                         let b = list.remove(i);
                         if dest.is_empty() {
+                            self.listing.land(&b.n, None);
                             self.to_root.push(b);
                         } else {
                             self.moved.push((dest, b));

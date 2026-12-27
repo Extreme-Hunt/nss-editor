@@ -13,13 +13,15 @@ mod rules;
 mod system;
 mod values;
 
+pub(crate) use props::{Prop, prop_of, raw};
 pub(crate) use values::{eval_field, eval_global_vars, eval_image_decl, project_globals};
 
+use crate::columns::{Listing, RowKey};
 use crate::matchers::{FindPattern, plain_title};
 use crate::system_items::lookup;
 use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
 use assemble::inherit_images;
-use decls::{collect_loc, nest};
+use decls::{Numbers, collect_loc, nest};
 use nss_eval::{
     Context, EvalError, Evaluator, Rgba, Scenario, ScenarioCtx, System, ThisItem, Value,
 };
@@ -78,10 +80,12 @@ impl Context for PreviewCtx<'_> {
 }
 
 /// An entry with the entries of its menu body.
-struct Decl {
-    file: PathBuf,
-    entry: Entry,
-    kids: Vec<Decl>,
+pub(crate) struct Decl {
+    pub(crate) file: PathBuf,
+    pub(crate) entry: Entry,
+    /// As on [`MenuNode::nth`]; 0 for what isn't a row.
+    pub(crate) nth: usize,
+    pub(crate) kids: Vec<Decl>,
 }
 
 /// A top-level `$name = expr` (the expression is absent for `$name =`).
@@ -148,13 +152,6 @@ pub(crate) fn this_item(n: &MenuNode, info: &Info) -> ThisItem {
     }
 }
 
-/// A property as written.
-enum Prop {
-    Absent,
-    Bare,
-    Val(SyntaxNode),
-}
-
 enum Vis {
     Normal,
     Disabled,
@@ -193,6 +190,9 @@ struct Builder<'a> {
     moved: Vec<(String, B)>,
     /// New entries with a `menu=`.
     moved_new: Vec<MovedNew>,
+    /// Hidden entries with a `menu=`: the ids of the menu it names, from the root.
+    hidden_new: Vec<(Vec<String>, RowKey)>,
+    listing: Listing,
     /// The new submenus being filled, outermost first.
     popups: Vec<String>,
     /// Where the new top-level entries go, and how many items the top level holds while they
@@ -243,6 +243,8 @@ struct Spot {
     ids: Vec<String>,
     /// What the paths of the submenus in it start with.
     prefix: String,
+    /// The menu itself; `None` is the top level.
+    menu: Option<RowKey>,
 }
 
 /// The literal `type` and `mode` a menu passes to the rules written inside it.
@@ -354,6 +356,8 @@ impl<'a> Builder<'a> {
             title: n.title.clone(),
             sys_id: n.sys_id.clone(),
             system: n.source.is_none(),
+            origin: n.origin.clone(),
+            nth: n.nth,
             evaluated: n.evaluated.clone(),
         });
     }
@@ -389,6 +393,24 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
     build_menu_with_budget(project, env, Some(BUILD_BUDGET))
 }
 
+/// Every entry of the project in import order.
+fn flat_entries(project: &Project) -> Flat {
+    let mut flat = Vec::new();
+    walk_entries(project, &mut |file, entry, depth| {
+        flat.push((file.to_path_buf(), entry.clone(), depth));
+    });
+    flat
+}
+
+/// The project's entries as the pipeline reads them, each with those of its menu body.
+pub(crate) fn declarations(project: &Project) -> Vec<Decl> {
+    nested(flat_entries(project))
+}
+
+fn nested(flat: Flat) -> Vec<Decl> {
+    nest(&mut flat.into_iter().peekable(), 0, &mut Numbers::new())
+}
+
 /// [`build_menu`] with an explicit overall time budget. `None` is no overall deadline (the
 /// per-expression caps still apply), so the result does not depend on the machine's speed.
 pub fn build_menu_with_budget(
@@ -396,10 +418,7 @@ pub fn build_menu_with_budget(
     env: &PreviewEnv,
     budget: Option<Duration>,
 ) -> MenuTree {
-    let mut flat: Flat = Vec::new();
-    walk_entries(project, &mut |file, entry, depth| {
-        flat.push((file.to_path_buf(), entry.clone(), depth));
-    });
+    let flat = flat_entries(project);
     let loc = collect_loc(project, &flat);
     let ctx = PreviewCtx {
         env,
@@ -421,6 +440,8 @@ pub fn build_menu_with_budget(
         to_root: Vec::new(),
         moved: Vec::new(),
         moved_new: Vec::new(),
+        hidden_new: Vec::new(),
+        listing: Listing::default(),
         popups: Vec::new(),
         top_at: 0,
         top_count: 0,
@@ -428,7 +449,7 @@ pub fn build_menu_with_budget(
     b.ev.set_overall_deadline(budget.map(|d| Instant::now() + d));
 
     let (image_decls, global_decls) = b.globals(&flat);
-    let decls = nest(&mut flat.into_iter().peekable(), 0);
+    let decls = nested(flat);
 
     let items = lookup(
         &env.scenario.target,
@@ -442,7 +463,7 @@ pub fn build_menu_with_budget(
         ));
         Vec::new()
     });
-    let mut roots = b.system_nodes(&items, &[]);
+    let mut roots = b.system_nodes(&items, &[], None);
     let remove_duplicate = b.settings_cleanup(&mut roots);
     if b.switches.modify {
         let mut rules = Vec::new();
@@ -461,6 +482,7 @@ pub fn build_menu_with_budget(
     let top = Spot {
         ids: Vec::new(),
         prefix: String::new(),
+        menu: None,
     };
     let mut roots = b.assemble(roots, new, Vec::new(), &top);
     for (dest, lost) in std::mem::take(&mut b.moved) {
@@ -484,6 +506,7 @@ pub fn build_menu_with_budget(
         notes: b.notes,
         image_decls,
         global_decls,
+        listing: b.listing,
         loc,
         ..MenuTree::default()
     }

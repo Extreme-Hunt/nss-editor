@@ -3,11 +3,12 @@
 use crate::matchers::{TypeFilter, menu_path, mode_matches, title_id};
 use crate::tree::{MenuNode, NodeKind};
 use nss_model::Entry;
+use nss_syntax::{SyntaxKind, SyntaxNode};
 
 use super::assemble::first_group_end;
 use super::decls::literal_text;
 use super::props::{prop_of, raw, target_label};
-use super::{B, Builder, Cond, Decl, Info, MovedNew, Prop, Saved, no_source};
+use super::{B, Builder, Cond, Decl, Info, MovedNew, Prop, Saved, no_source, this_item};
 
 /// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
 pub(super) fn menu_ids(dest: &str) -> Vec<String> {
@@ -64,6 +65,7 @@ impl<'a> Builder<'a> {
             let source = Self::source_of(&d.file, &d.entry);
             let mut n = MenuNode::new(kind, title);
             n.source = Some(source.clone());
+            n.nth = d.nth;
             self.hide(source, why.to_string(), &n);
         }
     }
@@ -104,6 +106,7 @@ impl<'a> Builder<'a> {
         let source = Self::source_of(&d.file, entry);
         let mut n = MenuNode::new(kind, "");
         n.source = Some(source.clone());
+        n.nth = d.nth;
         let mut b = self.node(n);
         // The written title names the entry if a filter leaves it out; it is replaced below.
         let written_title = match prop_of(entry, "title") {
@@ -149,7 +152,7 @@ impl<'a> Builder<'a> {
         if !type_ok {
             let shown = type_filter.map_or_else(|| "(default)".to_string(), |(_, t)| t);
             let reason = format!("type '{shown}' doesn't match {}", target_label(target));
-            self.hide(source, reason, &b.n);
+            self.leave_out(entry, reason, &b.n, &info);
             return;
         }
 
@@ -168,11 +171,11 @@ impl<'a> Builder<'a> {
                 "mode '{text}' doesn't match selection ({})",
                 self.scenario.sel_mode()
             );
-            self.hide(source, reason, &b.n);
+            self.leave_out(entry, reason, &b.n, &info);
             return;
         }
         if let Some(reason) = self.apply_find(entry, &mut b) {
-            self.hide(source, reason, &b.n);
+            self.leave_out(entry, reason, &b.n, &info);
             return;
         }
 
@@ -187,7 +190,7 @@ impl<'a> Builder<'a> {
                 Cond::No => {
                     b.n.evaluated.push(("where".into(), "✗".into()));
                     let reason = format!("where: {} is false", raw(&w));
-                    self.hide(source, reason, &b.n);
+                    self.leave_out(entry, reason, &b.n, &info);
                     return;
                 }
                 Cond::Unknown(r) => {
@@ -204,7 +207,7 @@ impl<'a> Builder<'a> {
         }
 
         if let Some(why) = self.apply_props(entry, &mut b, false, true) {
-            self.hide(source, why, &b.n);
+            self.leave_out(entry, why, &b.n, &info);
             return;
         }
         if let Entry::Menu(_) = entry {
@@ -233,6 +236,31 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Hides the new entry `n`, and notes the menu its `menu=` names for the columns.
+    fn leave_out(&mut self, entry: &Entry, reason: String, n: &MenuNode, info: &Info) {
+        let source = n.source.clone().unwrap_or_else(no_source);
+        self.hide(source, reason, n);
+        let Prop::Val(menu) = prop_of(entry, "menu") else {
+            return;
+        };
+        // Shell doesn't move separators, and doesn't get as far as this value: it may not change
+        // a variable the entries after this one read.
+        let assigns = |n: SyntaxNode| n.kind() == SyntaxKind::ASSIGN_EXPR;
+        if n.kind == NodeKind::Separator || menu.descendants().any(assigns) {
+            return;
+        }
+        let before = self.ctx.this.replace(Some(this_item(n, info)));
+        let out = self.ev.eval(&menu);
+        self.ctx.this.replace(before);
+        let dest = out.value.to_text();
+        if out.undetermined.is_none()
+            && !menu_path(&dest).is_empty()
+            && let Some(key) = n.key()
+        {
+            self.hidden_new.push((menu_ids(&dest), key));
+        }
+    }
+
     // ---- step 6: placement ----
 
     /// Puts the items rules moved into Windows' own submenus where they go; the rest of
@@ -253,7 +281,10 @@ impl<'a> Builder<'a> {
                     .find_map(|(_, m)| menu_mut(std::slice::from_mut(m), uid))
             });
             match home {
-                Some(m) => m.kids.push(b),
+                Some(m) => {
+                    self.listing.land(&b.n, m.n.key());
+                    m.kids.push(b);
+                }
                 None => self.lost(&b, &dest),
             }
         }
