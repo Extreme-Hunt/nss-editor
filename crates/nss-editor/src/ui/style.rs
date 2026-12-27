@@ -4,7 +4,7 @@
 
 use eframe::egui::{
     Color32, Context, CornerRadius, FontFamily, FontId, Frame, RichText, Stroke, Style, TextStyle,
-    Theme, ThemePreference, Visuals, style::WidgetVisuals, vec2,
+    Theme, ThemePreference, Visuals, containers::menu::MenuConfig, style::WidgetVisuals, vec2,
 };
 
 use crate::config::Look;
@@ -103,6 +103,8 @@ static DARK: Palette = Palette {
 /// lies on the menu's theme and a wallpaper.
 pub(crate) const PREVIEW_RING: Color32 = hex(0xf2c14e);
 pub(crate) const PREVIEW_RING_EDGE: Color32 = hex(0x16191d);
+/// The "⚠" on a preview row, on the menu's theme as well.
+pub(crate) const PREVIEW_WARNING: Color32 = hex(0xe6a000);
 
 /// The height of buttons and fields.
 const CONTROL_HEIGHT: f32 = 36.0;
@@ -136,6 +138,30 @@ pub(crate) fn subheading(text: impl Into<String>) -> RichText {
 pub(crate) fn compact(style: &mut Style) {
     style.spacing.interact_size.y = 20.0;
     style.spacing.button_padding = vec2(4.0, 2.0);
+}
+
+/// Menus: egui's own style for them also takes the ring off the entry with the keyboard focus. Every
+/// menu gets this one: `Popup::style`, or [`menu_config`] for one behind a `MenuButton`.
+///
+/// Entries have no line until they are pointed at. Boxes to tick would lose theirs with it, so a
+/// menu that has any calls [`outline_marks`].
+pub(crate) fn menu(style: &mut Style) {
+    style.spacing.button_padding = vec2(2.0, 0.0);
+    let entry = &mut style.visuals.widgets.inactive;
+    entry.weak_bg_fill = Color32::TRANSPARENT;
+    entry.bg_stroke = Stroke::NONE;
+}
+
+/// [`menu`] for the menus of a `MenuBar` or a `MenuButton`.
+pub(crate) fn menu_config() -> MenuConfig {
+    MenuConfig::new().style(menu)
+}
+
+/// The line around check boxes, radio buttons and the current choice in a [`menu`]. egui draws
+/// plain entries with the same colours, so only around the part that has these.
+pub(crate) fn outline_marks(style: &mut Style) {
+    let line = Stroke::new(1.0, palette(&style.visuals).control_line);
+    style.visuals.widgets.inactive.bg_stroke = line;
 }
 
 /// The frame of the panel with the details of what is selected.
@@ -289,6 +315,37 @@ mod tests {
             );
             assert!(text >= weak + 1.0, "{look}: text {text}, weak {weak}");
         }
+    }
+
+    /// egui's own menu style takes these lines away; what is left is 1.2:1.
+    #[test]
+    fn marks_in_menus_are_clear_in_both_looks() {
+        let ctx = Context::default();
+        apply(&ctx);
+        let mut found = Vec::new();
+        for (look, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
+            let mut style = (*ctx.style_of(theme)).clone();
+            menu(&mut style);
+            assert!(style.visuals.widgets.inactive.bg_stroke.is_empty());
+            outline_marks(&mut style);
+            let w = &style.visuals.widgets;
+            assert!(w.active.bg_stroke.width >= 2.0, "{look}: the focus ring");
+            let lines = [
+                ("a box", w.inactive.bg_stroke),
+                ("a box pointed at", w.hovered.bg_stroke),
+                ("the focus", w.active.bg_stroke),
+                ("an open submenu", w.open.bg_stroke),
+            ];
+            assert!(lines.iter().all(|(_, line)| line.width >= 1.0));
+            let lines = lines.map(|(name, line)| (name, line.color));
+            found.extend(faint(
+                look,
+                &lines,
+                &[("a menu", style.visuals.window_fill)],
+                3.0,
+            ));
+        }
+        assert!(found.is_empty(), "{found:#?}");
     }
 
     /// Every colour egui's widgets and the code are drawn in, on every background they are drawn

@@ -17,6 +17,7 @@ use super::fields::{Mode, Shown, shown_text, value_id};
 use super::widgets::Numbers;
 use super::{FieldKey, InspectorState};
 use crate::app::App;
+use crate::ui::style;
 
 /// The widths of the controls at the right end; both pairs are equally wide.
 const FX: f32 = 24.0;
@@ -409,7 +410,8 @@ fn ways_menu(
         ctx.data_mut(|d| d.insert_temp(by_keyboard, true));
     }
     let mut picked = None;
-    egui::Popup::menu(button).show(|ui| {
+    egui::Popup::menu(button).style(style::menu).show(|ui| {
+        style::outline_marks(ui.style_mut());
         for (i, (mode, text)) in ways.iter().enumerate() {
             let r = ui.add(Button::selectable(*mode == current, text));
             if i == 0 && opening {

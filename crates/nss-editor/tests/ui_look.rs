@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Color32, Theme};
+use eframe::egui::{Color32, Key, Modifiers, Shape, Stroke, Theme};
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::App;
 use nss_editor::config::{Look, Settings, load_settings, save_settings};
@@ -114,4 +114,71 @@ fn buttons_and_fields_are_36_high() {
     h.run();
     assert_eq!(h.get_by_label("title value").rect().height(), 36.0);
     assert_eq!(h.get_by_label("Hide text").rect().height(), 36.0);
+}
+
+/// The line around controls, and the ring around what has the keyboard focus.
+fn line_and_ring(h: &H) -> (Stroke, Stroke) {
+    let v = &h.ctx.global_style().visuals;
+    (v.widgets.inactive.bg_stroke, v.widgets.active.bg_stroke)
+}
+
+/// Whether a box or a circle with `line` around it is drawn within the widget `label`.
+fn has_mark(h: &H, role: Role, label: &str, line: Stroke) -> bool {
+    let at = h.get_by_role_and_label(role, label).rect().expand(1.0);
+    h.output().shapes.iter().any(|s| match &s.shape {
+        Shape::Rect(r) => r.stroke == line && r.rect.width() < 20.0 && at.contains_rect(r.rect),
+        Shape::Circle(c) => c.stroke == line && at.contains(c.center),
+        _ => false,
+    })
+}
+
+#[test]
+fn marks_in_menus_have_their_line() {
+    for look in [Look::Light, Look::Dark] {
+        let (_td, mut h) = project(&[("shell.nss", b"item(title='a' cmd='b')\n")]);
+        h.state_mut().set_look(look);
+        h.run();
+        let (line, _) = line_and_ring(&h);
+        h.get_by_label("View").click();
+        h.run();
+        for label in ["Project panel", "Preview"] {
+            assert!(has_mark(&h, Role::CheckBox, label, line), "{label}");
+        }
+        // Pointed at, too.
+        h.get_by_role_and_label(Role::CheckBox, "Preview").hover();
+        h.run();
+        assert!(has_mark(&h, Role::CheckBox, "Preview", line), "hovered");
+        // An entry that is no box has no line of its own.
+        let entry = h.get_by_role_and_label(Role::Button, "Zoom in Ctrl++");
+        assert_eq!(outlines(&h, entry.rect()), []);
+        h.get_by_label("Look").click();
+        h.run();
+        let other = Look::ALL.into_iter().find(|l| *l != look).unwrap();
+        assert!(has_mark(&h, Role::RadioButton, other.label(), line));
+    }
+}
+
+#[test]
+fn menus_show_the_keyboard_focus() {
+    let (_td, mut h) = project(&[("shell.nss", b"item(title='a' cmd='b')\n")]);
+    let check = |h: &mut H, label: &str| {
+        h.get_by_role_and_label(Role::Button, label).focus();
+        h.run();
+        let (_, ring) = line_and_ring(h);
+        let rect = h.get_by_role_and_label(Role::Button, label).rect();
+        assert!(outlines(h, rect).contains(&ring), "{label}");
+    };
+    // The menu bar and its menus.
+    check(&mut h, "View");
+    h.get_by_label("View").click();
+    h.run();
+    check(&mut h, "Zoom in Ctrl++");
+    h.key_press(Key::Escape);
+    h.run();
+    // A row's menu.
+    h.get_by_label("Outline").get_by_label("a").focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+    h.run();
+    check(&mut h, "Duplicate Ctrl+D");
 }

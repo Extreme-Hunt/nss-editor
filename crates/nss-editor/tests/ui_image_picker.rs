@@ -455,6 +455,18 @@ fn picker_cells_tell_their_state() {
     }
     let selected = |c: &&_| NodeT::accesskit_node(*c).toggled() == Some(Toggled::True);
     assert_eq!(cells.iter().filter(selected).count(), 1);
+    // Its fill alone is too faint to see.
+    let line = harness
+        .ctx
+        .global_style()
+        .visuals
+        .widgets
+        .inactive
+        .bg_stroke;
+    for cell in &cells {
+        let lines = outlines(&harness, cell.rect());
+        assert_eq!(lines.contains(&line), selected(&cell));
+    }
 }
 
 #[test]

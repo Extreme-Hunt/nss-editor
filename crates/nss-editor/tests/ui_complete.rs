@@ -421,3 +421,17 @@ fn escape_in_an_expression_field_only_closes_the_list() {
     assert!(inspector_field(&h).accesskit_node().is_focused());
     assert_eq!(active_text(&h), before);
 }
+
+/// The chosen row's fill alone is too faint to see.
+#[test]
+fn the_chosen_row_has_a_line() {
+    let (_td, mut h) = open("item(title='a' |)\n");
+    press(&mut h, Modifiers::CTRL, Key::Space);
+    let line = h.ctx.global_style().visuals.widgets.inactive.bg_stroke;
+    let rows: Vec<_> = h.query_all_by_role(Role::ListBoxOption).collect();
+    assert!(rows.len() > 1);
+    for row in rows {
+        let chosen = row.accesskit_node().is_selected() == Some(true);
+        assert_eq!(outlines(&h, row.rect()).contains(&line), chosen);
+    }
+}

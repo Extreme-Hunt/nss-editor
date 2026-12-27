@@ -463,7 +463,12 @@ fn key_row(
     let shown = unapplied(app, &key).or(shown);
     let mut frame = egui::Frame::new().inner_margin(2.0);
     if highlighted {
-        frame = frame.fill(ui.visuals().selection.bg_fill.gamma_multiply(0.35));
+        let v = ui.visuals();
+        // The fill alone is too faint to see. The line takes its room from the margin.
+        frame = frame
+            .fill(v.selection.bg_fill.gamma_multiply(0.35))
+            .stroke(v.widgets.inactive.bg_stroke)
+            .inner_margin(1.0);
     }
     let inner = ui.scope_builder(UiBuilder::new().accessibility_label(field.key), |ui| {
         frame

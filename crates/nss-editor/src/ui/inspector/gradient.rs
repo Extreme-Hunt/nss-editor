@@ -8,7 +8,7 @@
 
 use eframe::egui::{
     self, Button, Checkbox, Color32, EventFilter, Key, Modifiers, Pos2, Rect, Sense, Shape, Slider,
-    SliderClamping, Vec2, WidgetInfo,
+    SliderClamping, Stroke, Vec2, WidgetInfo,
 };
 use nss_eval::Rgba;
 use nss_model::form::{Literal, Stop};
@@ -23,6 +23,7 @@ use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::focus_ring;
 use crate::ui::preview::gradient_mesh;
+use crate::ui::style::palette;
 
 const BAR_HEIGHT: f32 = 22.0;
 const HANDLE: Vec2 = Vec2::new(12.0, 14.0);
@@ -231,14 +232,16 @@ fn handles(
         }
         let rgba = stop_rgba(stop);
         let fill = Color32::from_rgb(rgba.r, rgba.g, rgba.b);
-        let ring = if i == *select {
-            ui.visuals().selection.stroke
-        } else {
-            ui.visuals().widgets.noninteractive.fg_stroke
-        };
-        let painter = ui.painter();
+        let (painter, inside) = (ui.painter(), egui::StrokeKind::Inside);
         painter.rect_filled(rect, 2.0, fill);
-        painter.rect_stroke(rect, 2.0, ring, egui::StrokeKind::Inside);
+        if i == *select {
+            // With a gap: the stop may have the ring's own colour.
+            let p = palette(ui.visuals());
+            painter.rect_stroke(rect, 2.0, Stroke::new(2.0, p.accent), inside);
+            painter.rect_stroke(rect.shrink(2.0), 1.0, Stroke::new(1.0, p.field), inside);
+        } else {
+            painter.rect_stroke(rect, 2.0, ui.visuals().widgets.inactive.bg_stroke, inside);
+        }
         focus_ring(ui, &response);
     }
     change

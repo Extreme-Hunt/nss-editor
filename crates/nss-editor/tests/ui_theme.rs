@@ -12,6 +12,7 @@ use eframe::egui::accesskit::Toggled;
 use eframe::egui::{self, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
+use nss_editor::config::Look;
 use nss_model::outline::OutlineNode;
 use nss_model::project::SourceFile;
 
@@ -519,6 +520,22 @@ fn two_quick_edits_in_one_file_both_land() {
     assert!(!status_text(&harness).contains("The file changed"));
 }
 
+/// Selects the entry where `needle` is in `file`.
+fn select_at(harness: &mut H, file: &Path, needle: &str) {
+    let app = harness.state_mut();
+    let doc = app.workspace_mut().unwrap().doc_mut(file).unwrap();
+    let at = doc.text().find(needle).unwrap();
+    let offset = rowan::TextSize::new(u32::try_from(at).unwrap());
+    let entry = nss_model::locate::entry_at(&doc.parsed().root, offset).unwrap();
+    let range = entry.syntax().text_range();
+    app.select(Selection {
+        file: file.to_path_buf(),
+        range,
+    });
+    harness.run();
+    settle(harness);
+}
+
 #[test]
 fn editing_above_the_selected_key_keeps_the_form() {
     // `font.size` sits above the selected `font.name`: typing into it moves `font.name`.
@@ -526,20 +543,7 @@ fn editing_above_the_selected_key_keeps_the_form() {
     let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
     let path = td.path().join("shell.nss");
     file_scenario(&mut harness);
-    let at = text.find("font.name").unwrap();
-    let range = {
-        let app = harness.state_mut();
-        let doc = app.workspace_mut().unwrap().doc_mut(&path).unwrap();
-        let offset = rowan::TextSize::new(u32::try_from(at).unwrap());
-        let entry = nss_model::locate::entry_at(&doc.parsed().root, offset).unwrap();
-        entry.syntax().text_range()
-    };
-    harness.state_mut().select(Selection {
-        file: path.clone(),
-        range,
-    });
-    harness.run();
-    settle(&mut harness);
+    select_at(&mut harness, &path, "font.name");
     click_in_row(&mut harness, "font.size", "Size as expression");
     for ch in ["3", "4", "5"] {
         type_in_row(&mut harness, "font.size", "font.size value", ch);
@@ -838,4 +842,53 @@ fn gradient_stop_moves_with_the_arrow_keys() {
     let after = text_of(&harness, &path);
     assert!(after.contains("[0.02, #ff0000]"), "{after}");
     assert_eq!(stop(&harness), Some(2.0));
+}
+
+#[test]
+fn the_selected_gradient_stop_stands_out() {
+    for look in [Look::Light, Look::Dark] {
+        let (_td, mut harness) = gradient_project(GRADIENT);
+        harness.state_mut().set_look(look);
+        harness.run();
+        let v = harness.ctx.global_style().visuals.clone();
+        let of = |h: &H, name: &str| {
+            let row = h.get_by_label("Inspector");
+            let row = row.get_by_label("background.gradient.stop");
+            outlines(h, row.get_by_label(name).rect())
+        };
+        // The first is selected until another one is.
+        // The gap shows the ring on a stop of its own colour.
+        let ring = egui::Stroke::new(2.0, v.hyperlink_color);
+        let gap = egui::Stroke::new(1.0, v.extreme_bg_color);
+        let other = v.widgets.inactive.bg_stroke;
+        assert_eq!(of(&harness, "gradient stop 1"), [ring, gap], "{look:?}");
+        assert_eq!(of(&harness, "gradient stop 2"), [other], "{look:?}");
+    }
+}
+
+#[test]
+fn the_selected_key_has_a_line() {
+    let (td, mut harness) = project(&[(
+        "shell.nss",
+        b"theme{\n\tfont.size = 12\n\tfont.name = \"Arial\"\n}\n",
+    )]);
+    file_scenario(&mut harness);
+    select_at(&mut harness, &td.path().join("shell.nss"), "font.size");
+    let line = harness
+        .ctx
+        .global_style()
+        .visuals
+        .widgets
+        .inactive
+        .bg_stroke;
+    let marked = |key: &str| {
+        let row = harness.get_by_label("Inspector").get_by_label(key);
+        let value = row.get_by_label(&format!("{key} value")).rect().expand(1.0);
+        harness.output().shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Rect(r)
+                if r.stroke == line && r.rect.contains_rect(value))
+        })
+    };
+    assert!(marked("font.size"));
+    assert!(!marked("font.name"));
 }

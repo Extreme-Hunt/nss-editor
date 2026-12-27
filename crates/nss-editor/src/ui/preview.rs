@@ -36,7 +36,7 @@ use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::scenario_bar;
-use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE};
+use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING};
 use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu};
 
 /// Space around the root panel inside the preview area.
@@ -1001,7 +1001,7 @@ fn paint_row(
             egui::Align2::CENTER_CENTER,
             "⚠",
             FontId::proportional(11.0),
-            Color32::from_rgb(230, 160, 0),
+            PREVIEW_WARNING,
         );
     }
     if s.selected {

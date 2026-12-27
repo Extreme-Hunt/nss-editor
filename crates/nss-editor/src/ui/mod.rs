@@ -27,6 +27,7 @@ pub(crate) mod tabs;
 
 use std::path::Path;
 
+use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{self, Key, Modifiers};
 
 use nss_model::templates::NewEntry;
@@ -70,7 +71,8 @@ fn add_kind_buttons(ui: &mut egui::Ui) -> Option<NewEntry> {
 /// The "Add ▾" button of a header; the kind chosen.
 pub(crate) fn add_menu(ui: &mut egui::Ui, enabled: bool) -> Option<NewEntry> {
     ui.add_enabled_ui(enabled, |ui| {
-        ui.menu_button("Add ▾", add_kind_buttons).inner.flatten()
+        let button = MenuButton::new("Add ▾").config(style::menu_config());
+        button.ui(ui, add_kind_buttons).1?.inner
     })
     .inner
 }
@@ -143,6 +145,7 @@ pub(crate) fn row_menu(ui: &egui::Ui, row: &egui::Response, is_menu: bool) -> Ro
     } else {
         egui::Popup::context_menu(row)
     };
+    let popup = popup.style(style::menu);
     popup.show(|ui| out.action = row_menu_entries(ui, is_menu, key));
     if keyboard && !egui::Popup::is_id_open(ctx, popup_id) {
         ctx.data_mut(|d| d.remove::<bool>(by_keyboard));
@@ -280,13 +283,18 @@ pub(crate) fn drop_feedback(
         egui::Order::Foreground,
         egui::Id::unique("nss-drop-mark"),
     ));
-    let stroke = egui::Stroke::new(2.0, color);
+    // On an edge that contrasts with it: the preview's colours are the user's own theme.
+    let edge = egui::Stroke::new(4.0, ui.visuals().panel_fill);
+    let line = egui::Stroke::new(2.0, color);
     match mark {
         DropMark::Line { x, y } => {
-            painter.hline(x, y, stroke);
+            painter.hline(x, y, edge);
+            painter.hline(x, y, line);
         }
         DropMark::Into(r) => {
-            painter.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Outside);
+            let outside = egui::StrokeKind::Outside;
+            painter.rect_stroke(r.shrink(1.0), 2.0, edge, outside);
+            painter.rect_stroke(r, 2.0, line, outside);
         }
     }
     egui::Tooltip::always_open(

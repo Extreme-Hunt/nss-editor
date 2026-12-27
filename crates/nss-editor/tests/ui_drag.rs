@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, Stroke, vec2};
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::Selection;
+use nss_editor::config::Look;
 
 const THREE_ITEMS: &[u8] = b"item(title='a')\nitem(title='b')\nitem(title='c')\n";
 const ITEM_AND_MENU: &[u8] = b"item(title='a')\nmenu(title='m') {\n    item(title='b')\n}\n";
@@ -368,4 +369,63 @@ fn a_refresh_during_the_drag_refuses_the_drop() {
     assert!(hint(&harness, "The file changed; try again"));
     release(&mut harness, lower(c));
     assert_eq!(text(&harness, &f), edited);
+}
+
+/// The lines drawn along the bottom of `row`, widest first.
+fn drop_lines(harness: &H, row: Rect) -> Vec<Stroke> {
+    let mut lines: Vec<_> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::LineSegment { points, stroke }
+                if points[0].y == points[1].y
+                    && (points[0].y - row.bottom()).abs() <= 3.0
+                    && stroke.width >= 2.0 =>
+            {
+                Some(*stroke)
+            }
+            _ => None,
+        })
+        .collect();
+    lines.sort_by(|a, b| b.width.total_cmp(&a.width));
+    lines
+}
+
+/// The preview's menu has colours of its own, so the mark is a line on an edge that contrasts
+/// with it, in both looks.
+#[test]
+fn the_drop_mark_shows_on_any_menu() {
+    for look in [Look::Light, Look::Dark] {
+        let (_td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
+        harness.state_mut().set_look(look);
+        harness.run();
+        let v = harness.ctx.global_style().visuals.clone();
+        let (a, c) = (preview_row(&harness, "a"), preview_row(&harness, "c"));
+        start_drag(&mut harness, a.center());
+        for (row, color) in [(c, v.selection.stroke.color), (a, v.error_fg_color)] {
+            pointer_to(&mut harness, lower(row));
+            let refused = hint(&harness, "Can't drop here");
+            assert_eq!(refused, color == v.error_fg_color);
+            assert_eq!(
+                drop_lines(&harness, row),
+                [Stroke::new(4.0, v.panel_fill), Stroke::new(2.0, color)],
+                "{look:?}, refused: {refused}"
+            );
+        }
+    }
+}
+
+/// The mark for a drop into a menu, on the same edge.
+#[test]
+fn a_menu_dropped_into_has_an_edged_ring() {
+    let (_td, mut harness) = project(&[("shell.nss", ITEM_AND_MENU)]);
+    let v = harness.ctx.global_style().visuals.clone();
+    let (a, m) = (outline_row(&harness, "a"), outline_row(&harness, "m"));
+    start_drag(&mut harness, a.center());
+    pointer_to(&mut harness, m.center());
+    let edge = Stroke::new(4.0, v.panel_fill);
+    let line = Stroke::new(2.0, v.selection.stroke.color);
+    let drawn = outlines(&harness, m);
+    assert!(drawn.ends_with(&[edge, line]), "{drawn:?}");
 }

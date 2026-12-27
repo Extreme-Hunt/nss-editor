@@ -639,6 +639,12 @@ fn candidate_row(
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, 2.0, fill);
     }
+    if selected {
+        // The fill alone is too faint to see.
+        let line = ui.visuals().widgets.inactive.bg_stroke;
+        ui.painter()
+            .rect_stroke(rect, 2.0, line, egui::StrokeKind::Inside);
+    }
     let layout = |text: &str, font: FontId, color, max_width: f32| {
         let format = TextFormat {
             font_id: font,

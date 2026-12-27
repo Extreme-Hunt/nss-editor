@@ -396,6 +396,12 @@ fn cell(ui: &mut egui::Ui, label: &str, hover: &str, selected: bool) -> (Rect, b
     if selected || response.hovered() {
         ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
     }
+    if selected {
+        // The fill alone is too faint to see.
+        let line = visuals.bg_stroke;
+        ui.painter()
+            .rect_stroke(rect, 3.0, line, egui::StrokeKind::Inside);
+    }
     focus_ring(ui, &response);
     let clicked = response.on_hover_text(hover).clicked();
     (rect, clicked)

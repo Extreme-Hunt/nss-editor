@@ -12,7 +12,7 @@ use eframe::egui::{self, Key, Modifiers};
 use crate::app::{App, Selection};
 use crate::drop::FILE_CHANGED;
 use crate::import_places::{ImportAt, NoRow};
-use crate::ui::{file_label, file_name};
+use crate::ui::{file_label, file_name, style};
 
 /// What the tree leaves the outline below it: its header and the first menus. And what the tree
 /// keeps in a panel too low for that: three rows.
@@ -181,6 +181,7 @@ fn import_menu(ui: &egui::Ui, row: &egui::Response, at: &ImportAt, asked: &mut A
         });
     let open = key || row.secondary_clicked();
     egui::Popup::menu(row)
+        .style(style::menu)
         .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
         .show(|ui| {
             let button = ui.button(format!("Go to import in {}", file_name(&at.file)));

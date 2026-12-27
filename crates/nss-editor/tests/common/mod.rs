@@ -260,3 +260,18 @@ pub fn add_property(h: &mut H, name: &str) {
     h.get_by_label(name).click();
     h.run();
 }
+
+/// The outlines drawn around `rect`, a widget's place: within the 3 points a ring may be off it.
+pub fn outlines(harness: &H, rect: egui::Rect) -> Vec<egui::Stroke> {
+    let near = |a: egui::Pos2, b: egui::Pos2| (a - b).abs().max_elem() <= 3.0;
+    let shapes = harness.output().shapes.iter();
+    shapes
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if near(r.rect.min, rect.min) && near(r.rect.max, rect.max) => {
+                Some(r.stroke)
+            }
+            _ => None,
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}

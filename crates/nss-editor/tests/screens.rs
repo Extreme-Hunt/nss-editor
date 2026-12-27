@@ -5,7 +5,7 @@ mod common;
 
 use common::raster::shot;
 use common::*;
-use eframe::egui::vec2;
+use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
 use nss_editor::config::Look;
 
@@ -108,5 +108,71 @@ fn a_dialog() {
         request_close(&mut h);
         h.run();
         shot(&mut h, &format!("dialog-{name}"));
+    }
+}
+
+/// Boxes to tick, and a row's menu with the ring around the entry that has the keyboard focus.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn menus() {
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open(look);
+        h.get_by_label("View").click();
+        h.run();
+        h.get_by_label("Look").click();
+        h.run();
+        shot(&mut h, &format!("menu-{name}"));
+        let (_td, mut h) = open(look);
+        h.get_by_label("Outline").get_by_label("Copy path").focus();
+        h.run();
+        h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+        h.run();
+        shot(&mut h, &format!("menu-row-{name}"));
+    }
+}
+
+/// The drop mark over the preview: allowed, and refused (where the entry already is).
+#[test]
+#[ignore = "writes pictures to look at"]
+fn a_drag() {
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open(look);
+        let row = |h: &H, label: &str| h.get_by_label("Preview").get_by_label(label).rect();
+        let (from, to) = (row(&h, "Copy path"), row(&h, "New"));
+        h.hover_at(from.center());
+        h.step();
+        h.drag_at(from.center());
+        h.step();
+        for (what, at) in [
+            ("allowed", to.center_top() + vec2(0.0, 4.0)),
+            ("refused", from.center_bottom() - vec2(0.0, 4.0)),
+        ] {
+            h.hover_at(at);
+            // The tooltip is laid out before it is drawn.
+            for _ in 0..4 {
+                h.step();
+            }
+            shot(&mut h, &format!("drag-{what}-{name}"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes pictures to look at"]
+fn a_gradient() {
+    let theme =
+        b"theme\n{\n\tbackground.gradient.stop=[[0, #ff0000], [0.5, #808080], [1, #0a53a0]]\n}\n";
+    for (look, name) in LOOKS {
+        let (td, mut h) = open(look);
+        change_on_disk(&mut h, &td.path().join("My menu/imports/theme.nss"), {
+            std::str::from_utf8(theme).unwrap()
+        });
+        open_in_tree(&mut h, "theme.nss");
+        h.state_mut().set_cursor_byte(12);
+        h.run();
+        settle(&mut h);
+        h.get_by_label("gradient stop 1").scroll_to_me();
+        h.run();
+        shot(&mut h, &format!("gradient-{name}"));
     }
 }

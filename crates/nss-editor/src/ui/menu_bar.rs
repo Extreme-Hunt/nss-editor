@@ -11,11 +11,12 @@ use crate::app::App;
 use crate::config::{IndentSetting, Look, PreviewPos};
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
-use crate::ui::{apply, entry_action_buttons, install_folder, reload, switch_back};
+use crate::ui::{apply, entry_action_buttons, install_folder, reload, style, switch_back};
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::top("menu_bar").show(ui, |ui| {
-        egui::MenuBar::new().ui(ui, |ui| {
+        let bar = egui::MenuBar::new().style(style::menu);
+        bar.config(style::menu_config()).ui(ui, |ui| {
             ui.menu_button("File", |ui| file_menu(app, ui));
             ui.menu_button("Edit", |ui| edit_menu(app, ui));
             let project = ui.menu_button("Project", |ui| {
@@ -31,24 +32,30 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.project_menu_open = false;
             }
             ui.menu_button("View", |ui| {
-                ui.checkbox(&mut app.panels.left, "Project panel");
-                ui.checkbox(&mut app.panels.right, "Inspector panel");
-                ui.checkbox(&mut app.panels.bottom, "Problems panel");
-                let preview = ui.checkbox(&mut app.panels.preview, "Preview");
-                if preview.clicked() && !app.panels.preview {
-                    // The text is all there is now.
-                    app.open_some_file();
-                }
-                let mut text = app.text_shown();
-                let toggle = egui::Checkbox::new(&mut text, "Text");
-                let toggle = ui
-                    .add_enabled(app.ws.is_some() && app.panels.preview, toggle)
-                    .on_hover_text("Ctrl+E")
-                    .on_disabled_hover_text("The text always shows while the preview is hidden");
-                if toggle.clicked() {
-                    app.set_text_shown(text);
-                }
+                ui.scope(|ui| {
+                    style::outline_marks(ui.style_mut());
+                    ui.checkbox(&mut app.panels.left, "Project panel");
+                    ui.checkbox(&mut app.panels.right, "Inspector panel");
+                    ui.checkbox(&mut app.panels.bottom, "Problems panel");
+                    let preview = ui.checkbox(&mut app.panels.preview, "Preview");
+                    if preview.clicked() && !app.panels.preview {
+                        // The text is all there is now.
+                        app.open_some_file();
+                    }
+                    let mut text = app.text_shown();
+                    let toggle = egui::Checkbox::new(&mut text, "Text");
+                    let toggle = ui
+                        .add_enabled(app.ws.is_some() && app.panels.preview, toggle)
+                        .on_hover_text("Ctrl+E")
+                        .on_disabled_hover_text(
+                            "The text always shows while the preview is hidden",
+                        );
+                    if toggle.clicked() {
+                        app.set_text_shown(text);
+                    }
+                });
                 ui.menu_button("Preview position", |ui| {
+                    style::outline_marks(ui.style_mut());
                     for pos in PreviewPos::ALL {
                         let current = app.preview_pos();
                         if ui.radio(current == pos, pos.label()).clicked() {
@@ -61,6 +68,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 });
                 ui.menu_button("Look", |ui| {
+                    style::outline_marks(ui.style_mut());
                     for look in Look::ALL {
                         if ui.radio(app.look() == look, look.label()).clicked() {
                             app.set_look(look);
@@ -227,10 +235,14 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
         app.format_all();
     }
     let mut on_save = app.format_on_save();
-    if ui.checkbox(&mut on_save, "Format on save").changed() {
-        app.set_format_on_save(on_save);
-    }
+    ui.scope(|ui| {
+        style::outline_marks(ui.style_mut());
+        if ui.checkbox(&mut on_save, "Format on save").changed() {
+            app.set_format_on_save(on_save);
+        }
+    });
     ui.menu_button("Indent", |ui| {
+        style::outline_marks(ui.style_mut());
         for indent in IndentSetting::ALL {
             if ui.radio(app.indent() == indent, indent.label()).clicked() {
                 app.set_indent(indent);
