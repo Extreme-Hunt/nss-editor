@@ -7,8 +7,9 @@ select an entry and change it in a form, or edit the `.nss` text. Your comments 
 
 ## What it does
 
-- **Shows the real menu in columns.** Your entries and those of Windows, in the order they show. What is hidden is there
-  too, marked "Not shown", and a half circle marks what only shows under a condition.
+- **Shows the menu in columns.** Your entries and the usual ones of Windows, in the order they show. Entries that other
+  programs add can be missing. What is hidden is there too, marked "Not shown", and a half circle marks what only shows
+  under a condition.
 - **Forms instead of syntax.** Set an entry's title, icon and command, the places it shows on and when. **Add property**
   finds the rest by name or by what it does.
 - **Changes Windows' entries too.** Hide, rename or move them; the editor writes the rule.
@@ -65,7 +66,7 @@ Find text in the open file (Ctrl+F) or in the whole project (Ctrl+Shift+F).
 
 There is no download yet: [build it](#build) first. You need Windows x64, and Nilesoft Shell to use the result.
 
-1. Start NSS Editor and choose **Active project** to open the config Shell uses now, or **New project**.
+1. Start NSS Editor and open the **Active project**, the config Shell uses now, or choose **New project**.
    A project is a folder with a `shell.nss` in it.
 2. To try things out safely, use **More > File > Copy project** and work in the copy.
 3. Select an entry in the columns, change it, and save with Ctrl+S.

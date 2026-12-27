@@ -106,7 +106,7 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
   (click a marker to select the problem). More > Edit > "Format document" (Shift+Alt+F) formats the
   open file as one undo step; "Format all project files" formats every `.nss` file of the project: files with unsaved changes are
   formatted in the editor and stay unsaved, the others are formatted and saved. A file with
-  parse errors is never formatted (the status bar says how many errors to fix). The Edit menu
+  parse errors is never formatted (the status bar says how many errors to fix). More > Edit
   also has "Format on save" (off by default) and "Indent": Detect (the file's own), Tabs, 2
   spaces or 4 spaces; both are saved in `settings.json`.
   - **House style** (there is no official `.nss` standard, D1; formatting changes whitespace
@@ -724,6 +724,5 @@ so the menu had other sizes. Without a limit for the build there is none for its
 
 **Known gaps**
 - Hiding a Windows entry is refused when that would shift another one, and says which. "Hide it anyway" could be added.
-- "Inside hidden menu" doesn't say why that menu is hidden when `where` or `find` does it.
 - Adding to a list written as `scenario = [...]` writes the whole file of situations anew.
 - A rule that finds nothing because an earlier one took its entry doesn't name that entry.
