@@ -36,6 +36,7 @@ use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::scenario_bar;
+use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE};
 use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu};
 
 /// Space around the root panel inside the preview area.
@@ -83,6 +84,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 backdrop.paint(&ctx, ui.painter(), area, app.system.as_ref());
                 let backdrop = &*backdrop;
                 ui.scope_builder(UiBuilder::new().accessibility_label("Preview"), |ui| {
+                    // It fades to the window's colour, which is not what is behind the menu.
+                    ui.spacing_mut().scroll.fade.strength = 0.0;
                     egui::ScrollArea::both()
                         .id_salt("nss_preview_scroll")
                         .auto_shrink(false)
@@ -560,7 +563,6 @@ fn paint_menu(
         return MenuOut::default();
     };
     let font_size = list_font_size(theme);
-    let ring = ui.visuals().selection.stroke.color;
     let mut out = MenuOut::default();
     for panel in &list.panels {
         let prect = rect(panel.rect, origin);
@@ -579,7 +581,7 @@ fn paint_menu(
                 fonts,
                 font_size,
                 active: active || selected,
-                ring: selected.then_some(ring),
+                selected,
             };
             paint_row(&painter, r, row, &style, icons, origin);
 
@@ -854,8 +856,8 @@ struct RowStyle<'a> {
     font_size: f32,
     /// Hovered, the parent of an open submenu, or the selected entry.
     active: bool,
-    /// The focus ring colour of the selected entry.
-    ring: Option<Color32>,
+    /// The selected entry has a ring around it.
+    selected: bool,
 }
 
 fn side_effect_rect(r: Rect) -> Rect {
@@ -1002,8 +1004,11 @@ fn paint_row(
             Color32::from_rgb(230, 160, 0),
         );
     }
-    if let Some(ring) = s.ring {
-        painter.rect_stroke(r, rad, Stroke::new(2.0, ring), StrokeKind::Outside);
+    if s.selected {
+        // Dark on both sides of the ring, so it shows on any menu and wallpaper.
+        let edge = Stroke::new(4.0, PREVIEW_RING_EDGE);
+        painter.rect_stroke(r.shrink(1.0), rad, edge, StrokeKind::Outside);
+        painter.rect_stroke(r, rad, Stroke::new(2.0, PREVIEW_RING), StrokeKind::Outside);
     }
 }
 
@@ -1019,7 +1024,7 @@ pub(crate) fn paint_icon_at(app: &mut App, ui: &egui::Ui, rect: Rect, icon: &Ico
         fonts: &fonts,
         font_size: rect.height(),
         active: false,
-        ring: None,
+        selected: false,
     };
     let symbol = color(theme.symbol.normal);
     paint_icon(ui.painter(), rect, icon, &style, &mut app.icons, symbol);

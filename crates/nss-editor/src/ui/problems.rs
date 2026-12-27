@@ -8,6 +8,7 @@ use nss_model::diagnostics::{Diagnostic, Severity};
 
 use crate::app::{App, Selection};
 use crate::highlight::{byte_to_char, char_to_byte};
+use crate::ui::style::subheading;
 
 /// A diagnostic's message, with its suggestion if it has one.
 pub(crate) fn describe(d: &Diagnostic) -> String {
@@ -94,9 +95,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         egui::UiBuilder::new().accessibility_label("Problems"),
         |ui| {
             let count = unreadable.len() + rows.len() + app.shell_log.lines.len();
-            ui.strong(format!("Problems ({count})"));
+            ui.label(subheading(format!("Problems ({count})")));
+            let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
             egui::ScrollArea::vertical()
                 .id_salt("problems")
+                .min_scrolled_height(2.0 * row)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for line in &app.shell_log.lines {

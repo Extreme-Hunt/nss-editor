@@ -426,6 +426,11 @@ fn save_scenario_never_overwrites_a_broken_file() {
     harness
         .get_by_label("Scenario bar")
         .get_by_label("Save scenario as…")
+        .scroll_to_me();
+    harness.run();
+    harness
+        .get_by_label("Scenario bar")
+        .get_by_label("Save scenario as…")
         .click();
     harness.run();
     harness

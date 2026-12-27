@@ -23,6 +23,7 @@ use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::ui::focus_ring;
 use crate::ui::image_picker::{NEW_IMAGES_PER_FRAME, Painted, paint_budgeted};
+use crate::ui::style::subheading;
 
 /// The group names the inspector routes here (`App::key_form`).
 pub(super) const VARIABLES: &str = "variables";
@@ -44,7 +45,11 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, group: &str) {
     };
     let nodes = nodes_of(app, variables);
     ui.horizontal(|ui| {
-        ui.strong(format!("{} ({})", noun.to_uppercase(), nodes.len()));
+        ui.label(subheading(format!(
+            "{} ({})",
+            noun.to_uppercase(),
+            nodes.len()
+        )));
         if ui.button("Add").clicked() {
             add(app, kind);
         }

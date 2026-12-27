@@ -22,7 +22,7 @@ use eframe::egui::{self, ViewportCommand};
 use nss_eval::System;
 use rowan::TextRange;
 
-use crate::config::{IndentSetting, PreviewPos, Settings, load_recent, read_settings};
+use crate::config::{IndentSetting, Look, PreviewPos, Settings, load_recent, read_settings};
 use crate::fonts::ShellFont;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
@@ -206,8 +206,10 @@ pub struct App {
     pub(crate) format_note: Option<String>,
     /// The title last sent to the window (it is sent only when it changes).
     sent_title: String,
-    /// The text colours are set (once, on the first frame).
+    /// The fonts and both looks are set (once, on the first frame).
     styled: bool,
+    /// Light, dark or as Windows (View menu; saved in `settings.json`).
+    look: Look,
     /// Whether Shell loads the open project (see `refresh_active`).
     live: Live,
     /// The install is the one the elevated helper finds (see `install_is_detected`).
@@ -327,6 +329,7 @@ impl App {
             format_note: None,
             sent_title: String::new(),
             styled: false,
+            look: settings.look,
             live: Live::default(),
             install_detected: false,
             project_menu_open: false,

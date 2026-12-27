@@ -323,6 +323,7 @@ fn text_edit(
     };
     let mut edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
+        .align(egui::Align2::LEFT_CENTER)
         .desired_width(field_width(ui, after));
     if monospace {
         edit = edit.font(egui::TextStyle::Monospace);
@@ -362,11 +363,7 @@ pub(super) fn expr_edit(
         _ => current.clone(),
     };
     let accepted = complete::accept_in_field(app, ui, id, &mut buf);
-    let theme = if ui.visuals().dark_mode {
-        HighlightTheme::dark()
-    } else {
-        HighlightTheme::light()
-    };
+    let theme = HighlightTheme::of(ui.visuals());
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap: f32| {
         let job = expr_job(text.as_str(), &theme, font.clone());
@@ -375,6 +372,7 @@ pub(super) fn expr_edit(
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
         .code_editor()
+        .align(egui::Align2::LEFT_CENTER)
         .desired_width(field_width(ui, after))
         .layouter(&mut layouter);
     let output = ui.name_inputs(label, |ui| edit.show(ui));

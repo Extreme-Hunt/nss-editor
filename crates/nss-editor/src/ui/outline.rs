@@ -17,6 +17,7 @@ use nss_preview::{Dragged, DropTarget, SourceRef};
 
 use crate::app::{App, OutlineMode, Selection};
 use crate::preview_state::{PreviewState, ShownTitle};
+use crate::ui::style::subheading;
 use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu};
 
 struct Rows<'a> {
@@ -134,7 +135,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         egui::UiBuilder::new().accessibility_label("Outline"),
         |ui| {
             ui.horizontal(|ui| {
-                ui.strong("OUTLINE");
+                ui.label(subheading("OUTLINE"));
                 ui.selectable_value(mode, OutlineMode::Project, "Project");
                 ui.selectable_value(mode, OutlineMode::File, "File");
                 add = add_menu(ui, ws.is_some());

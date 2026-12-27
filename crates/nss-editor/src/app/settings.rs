@@ -1,10 +1,22 @@
 //! What `settings.json` keeps, and changing it.
 
-use crate::config::{Backdrop, IndentSetting, PreviewPos, Settings, read_settings, save_settings};
+use crate::config::{
+    Backdrop, IndentSetting, Look, PreviewPos, Settings, read_settings, save_settings,
+};
 
 use super::App;
 
 impl App {
+    /// Shows the app in `look` from the next frame on and saves the choice in `settings.json`.
+    pub fn set_look(&mut self, look: Look) {
+        self.look = look;
+        self.save_setting(|s| s.look = look);
+    }
+
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
     /// Draws `backdrop` behind the preview's menu and saves the choice in `settings.json`.
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
         self.backdrop.set(backdrop.clone());

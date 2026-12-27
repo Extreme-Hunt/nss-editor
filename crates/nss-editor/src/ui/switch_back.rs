@@ -12,6 +12,7 @@ use crate::install::plan::is_timestamp;
 use crate::install::state::shown;
 use crate::install::{Action, build_restore_plan};
 use crate::projects::same_folder;
+use crate::ui::style::subheading;
 use crate::ui::{apply, dialog};
 
 /// The history as the dialog lists it.
@@ -116,7 +117,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                             restore = Some(set.clone());
                         }
                         ui.vertical(|ui| {
-                            ui.strong(&s.time);
+                            ui.label(subheading(&s.time));
                             ui.label(&s.project);
                             ui.weak(&s.diff);
                         });

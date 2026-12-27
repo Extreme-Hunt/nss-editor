@@ -109,6 +109,28 @@ impl PreviewPos {
     }
 }
 
+/// Whether the app is light or dark; saved in `settings.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Look {
+    /// What Windows is set to for apps.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Look {
+    pub const ALL: [Look; 3] = [Look::System, Look::Light, Look::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Look::System => "Same as Windows",
+            Look::Light => "Light",
+            Look::Dark => "Dark",
+        }
+    }
+}
+
 /// The indent "Format document" uses; saved in `settings.json`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IndentSetting {
@@ -167,6 +189,9 @@ where
 pub struct Settings {
     /// A Shell install folder the user picked by hand; tried before the registry.
     pub install_dir: Option<PathBuf>,
+    /// The app's own look; the menu in the preview has the situation's.
+    #[serde(deserialize_with = "or_default")]
+    pub look: Look,
     /// What the preview draws behind the menu.
     #[serde(deserialize_with = "Backdrop::lenient")]
     pub preview_backdrop: Backdrop,

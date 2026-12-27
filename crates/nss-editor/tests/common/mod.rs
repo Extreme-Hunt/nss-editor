@@ -2,6 +2,8 @@
 //! uses a different subset.
 #![allow(dead_code)]
 
+pub mod raster;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -46,12 +48,16 @@ pub fn harness_as_started(mut app: App) -> H {
     app.set_system(Box::new(FakeSystem::new()));
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);
+    let textures = raster::Textures::default();
+    let shared = textures.clone();
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
         // A refresh now also rebuilds the preview (~100 ms in a debug build), so the frame
         // after one can outlast the refresh debounce and `run` needs a few more steps to settle.
         .with_max_steps(8)
-        .with_context_setup(|ctx| {
+        .renderer(textures)
+        .with_context_setup(move |ctx| {
+            shared.share(ctx);
             // eframe's default font fallback; egui's bundled font has no `●`.
             ctx.add_font_provider(Arc::new(SystemFontProvider::new()));
             // Tooltips show at once, so a hover can be checked in one step.

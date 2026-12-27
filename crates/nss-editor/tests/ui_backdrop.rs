@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::*;
-use eframe::egui::{Color32, Rect, Shape};
+use eframe::egui::{Color32, Rect, Shape, vec2};
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::App;
 use nss_editor::config::{Backdrop, load_settings, save_settings};
@@ -135,6 +135,8 @@ fn backdrop_setting_roundtrips() {
 #[test]
 fn missing_image_falls_back() {
     let (td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+    // The size the window opens in: the bar has room for the backdrop.
+    harness.set_size(vec2(1280.0, 800.0));
 
     harness
         .state_mut()
@@ -167,6 +169,8 @@ fn missing_image_falls_back() {
 #[test]
 fn switching_backdrop_changes_the_colour_under_the_menu() {
     let (_td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+    harness.set_size(vec2(1280.0, 800.0));
+    harness.run();
     assert_eq!(harness.state().backdrop(), &Backdrop::Dark);
     assert!(painted_under(&harness, "Alpha", DARK));
     assert!(!painted_under(&harness, "Alpha", LIGHT));

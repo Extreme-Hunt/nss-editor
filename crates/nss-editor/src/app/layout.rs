@@ -111,6 +111,12 @@ impl App {
             self.zoom = ctx.zoom_factor();
             self.save_setting(|s| s.zoom = Some(ctx.zoom_factor()));
         }
+        ctx.set_theme(ui::style::theme(self.look));
+        // `ui` was made before that, with the style of the last frame.
+        ui.set_style(ctx.global_style());
+        if ctx.content_rect().width() < SPLIT_WIDTH {
+            ui::style::compact(ui.style_mut());
+        }
         let dialog = self.modal_open() || self.inspector.picker_open();
         if !dialog && !self.restore_focus {
             self.focus_before_dialog = ctx.memory(|m| m.focused());
@@ -239,7 +245,7 @@ impl App {
                 default: Some(INSPECTOR_WIDTH),
                 range: Rangef::new(MIN_SIDE.min(max), max),
                 whole: None,
-                frame: None,
+                frame: Some(ui::style::details_frame(ui.style())),
             };
             self.show_sized(ui, panel, ui::inspector::show);
         }

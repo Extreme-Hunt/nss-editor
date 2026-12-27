@@ -6,6 +6,7 @@ use eframe::egui::{self, Button};
 use crate::app::App;
 use crate::ui::menu_bar;
 use crate::ui::status::shorten_path;
+use crate::ui::style::subheading;
 
 const WIDTH: f32 = 440.0;
 /// Between a project's name and its path.
@@ -55,7 +56,7 @@ fn content(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     ui.add_space(20.0);
-    ui.strong("Recent");
+    ui.label(subheading("Recent"));
     ui.add_space(4.0);
     let mut open = None;
     for path in &app.recent {

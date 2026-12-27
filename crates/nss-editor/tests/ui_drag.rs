@@ -209,6 +209,9 @@ fn preview_drag_into_a_windows_submenu_sets_menu_pos() {
 #[test]
 fn preview_drag_system_item_adds_modify_rule() {
     let (td, mut harness) = fixture_file();
+    // Without the text the preview shows both rows at once.
+    harness.state_mut().set_text_shown(false);
+    harness.run();
     let modify = td.path().join("imports").join("modify.nss");
     let before = text(&harness, &modify);
     drag_to_top_of(&mut harness, "More options", "Cut");

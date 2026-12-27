@@ -49,10 +49,15 @@ fn check(harness: &mut H, path: &str) {
 }
 
 fn toggle(harness: &mut H, label: &str) {
-    harness
-        .get_by_label("Files")
-        .get_by_role_and_label(Role::CheckBox, label)
-        .click();
+    let checkbox = |h: &H, act: fn(&egui_kittest::Node<'_>)| {
+        act(&h
+            .get_by_label("Files")
+            .get_by_role_and_label(Role::CheckBox, label));
+    };
+    // The list may be longer than its share of the panel.
+    checkbox(harness, |n| n.scroll_to_me());
+    harness.run();
+    checkbox(harness, |n| n.click());
     harness.run();
     settle(harness);
 }

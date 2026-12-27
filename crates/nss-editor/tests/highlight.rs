@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{Color32, FontId};
+use eframe::egui::{Color32, FontId, Visuals};
 use nss_editor::highlight::{
     HighlightTheme, Highlighter, TokenClass, byte_to_char, char_to_byte, classify, layout_job,
 };
@@ -86,7 +86,7 @@ fn classes_misc() {
 
 #[test]
 fn stale_diagnostic_ranges_are_clamped() {
-    let theme = HighlightTheme::dark();
+    let theme = HighlightTheme::of(&Visuals::dark());
     let font = FontId::monospace(12.0);
     let text = "item(";
     let (root, _) = Root::parse(text);
@@ -120,7 +120,7 @@ fn stale_diagnostic_ranges_are_clamped() {
 
 #[test]
 fn underline_marks_diagnostic() {
-    let theme = HighlightTheme::dark();
+    let theme = HighlightTheme::of(&Visuals::dark());
     let text = "item(title='a')";
     let (root, _) = Root::parse(text);
     let classes = classify(&root);
@@ -144,7 +144,7 @@ fn underline_marks_diagnostic() {
 
 #[test]
 fn highlighter_caches() {
-    let theme = HighlightTheme::dark();
+    let theme = HighlightTheme::of(&Visuals::dark());
     let font = FontId::monospace(12.0);
     let mut h = Highlighter::default();
     let a = h.job("item(title='a')", &[], &theme, font.clone());

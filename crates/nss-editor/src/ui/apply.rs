@@ -23,6 +23,7 @@ use crate::install::{
     build_plan, build_restore_plan, entry_state, is_linkable, unlinkable_entries, write_plan,
 };
 use crate::projects::copy_project;
+use crate::ui::style::subheading;
 use crate::ui::{dialog, reload, switch_back};
 
 /// What the dialog changes the install to.
@@ -547,7 +548,7 @@ fn entries(ui: &mut egui::Ui, d: &ApplyDialog, plan: &RelinkPlan) -> Option<Stri
     let changes = |s: &Step| s.action != Action::Keep;
     let mut toggled = None;
     ui.separator();
-    ui.strong(if plan.changes_anything() {
+    ui.label(subheading(if plan.changes_anything() {
         let n = plan.steps.iter().filter(|s| changes(s)).count();
         format!("{} will change", plural(n, "entry", "entries"))
     } else {
@@ -556,7 +557,7 @@ fn entries(ui: &mut egui::Ui, d: &ApplyDialog, plan: &RelinkPlan) -> Option<Stri
             Source::Restore(_) => "Nothing to change: the install is already as it was then",
         }
         .into()
-    });
+    }));
     let mut steps: Vec<(&Step, bool)> = plan.steps.iter().map(|s| (s, d.removable(s))).collect();
     // Those with a tick keep their place when it is clicked.
     steps.sort_by_key(|(s, removable)| match (removable, changes(s)) {
@@ -567,7 +568,7 @@ fn entries(ui: &mut egui::Ui, d: &ApplyDialog, plan: &RelinkPlan) -> Option<Stri
     for (step, removable) in steps {
         ui.add_space(4.0);
         ui.push_id(&step.name, |ui| {
-            ui.strong(&step.name);
+            ui.label(subheading(&step.name));
             let line = |ui: &mut egui::Ui, what: &str, text: String| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {

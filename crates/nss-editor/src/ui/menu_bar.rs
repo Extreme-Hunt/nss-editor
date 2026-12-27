@@ -8,7 +8,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::app::App;
-use crate::config::{IndentSetting, PreviewPos};
+use crate::config::{IndentSetting, Look, PreviewPos};
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
 use crate::ui::{apply, entry_action_buttons, install_folder, reload, switch_back};
@@ -58,6 +58,14 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                     if app.preview_stacked {
                         ui.weak("Above the editor while the window is narrow");
+                    }
+                });
+                ui.menu_button("Look", |ui| {
+                    for look in Look::ALL {
+                        if ui.radio(app.look() == look, look.label()).clicked() {
+                            app.set_look(look);
+                            ui.close();
+                        }
                     }
                 });
                 ui.separator();

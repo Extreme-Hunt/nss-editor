@@ -23,6 +23,7 @@ use crate::search::{Match, find_all};
 use crate::ui::editor;
 use crate::ui::focus_ring;
 use crate::ui::gutter::Behind;
+use crate::ui::style::subheading;
 
 const FIND: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const FIND_IN_PROJECT: KeyboardShortcut =
@@ -700,7 +701,7 @@ pub(crate) fn search_panel(app: &mut App, ui: &mut egui::Ui) {
         let target = move_to(app, ui);
         let mut close = false;
         ui.horizontal(|ui| {
-            ui.strong("Find in project");
+            ui.label(subheading("Find in project"));
             let count = summary(&app.search);
             let after = row_width(ui, &["Aa", "×"])
                 + row_width(ui, &[&count]).max(COUNT_WIDTH)
@@ -725,7 +726,7 @@ pub(crate) fn search_panel(app: &mut App, ui: &mut egui::Ui) {
                 let mut n = 0;
                 for file in &app.search.files {
                     ui.horizontal(|ui| {
-                        ui.strong(&file.name);
+                        ui.label(subheading(&file.name));
                         ui.weak(format!("({})", file.hits.len()));
                     });
                     let last = file.hits.last().map_or(1, |h| h.line);

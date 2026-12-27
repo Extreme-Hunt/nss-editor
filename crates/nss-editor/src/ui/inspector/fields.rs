@@ -21,7 +21,7 @@ use super::{
 };
 use crate::app::App;
 use crate::document::EditKind;
-use crate::ui::style::ok_color;
+use crate::ui::style::palette;
 
 /// How a field is shown and edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,7 +407,7 @@ pub(super) fn shown_text(v: &egui::Visuals, shown: Shown) -> (RichText, Option<S
                 "The file keeps the old value until this is complete: {why}"
             )),
         ),
-        Shown::Value(FieldValue::Yes) => (colored("✓", ok_color(v)), None),
+        Shown::Value(FieldValue::Yes) => (colored("✓", palette(v).accent), None),
         Shown::Value(FieldValue::No) => (colored("✗", v.error_fg_color), None),
         Shown::Value(FieldValue::Text(t)) => {
             let t = visible(&t);

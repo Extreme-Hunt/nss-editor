@@ -10,6 +10,8 @@ use nss_model::{AstNode, Root};
 use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use rowan::TextRange;
 
+use crate::ui::style::palette;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenClass {
     Plain,
@@ -181,70 +183,35 @@ pub struct HighlightTheme {
 }
 
 impl HighlightTheme {
-    /// The theme that goes with egui's.
+    /// The theme that goes with the look `visuals` are from. Strings, keywords, comments and
+    /// numbers have a colour of their own, the rest is plain.
     pub fn of(visuals: &eframe::egui::Visuals) -> Self {
-        if visuals.dark_mode {
-            Self::dark()
-        } else {
-            Self::light()
-        }
-    }
-
-    pub fn dark() -> Self {
+        let p = palette(visuals);
         Self {
-            plain: Color32::from_rgb(212, 212, 212),
-            comment: Color32::from_rgb(106, 153, 85),
-            string: Color32::from_rgb(206, 145, 120),
-            number: Color32::from_rgb(181, 206, 168),
-            color: Color32::from_rgb(220, 220, 170),
-            keyword: Color32::from_rgb(86, 156, 214),
-            property: Color32::from_rgb(156, 220, 254),
-            key: Color32::from_rgb(78, 201, 176),
-            variable: Color32::from_rgb(197, 134, 192),
-            operator: Color32::from_rgb(212, 212, 212),
-            punct: Color32::from_rgb(150, 150, 150),
-            error: Color32::from_rgb(244, 71, 71),
-            underline_error: Color32::from_rgb(244, 71, 71),
-            underline_warning: Color32::from_rgb(230, 170, 40),
-            underline_info: Color32::from_rgb(80, 150, 240),
-            line_number: Color32::from_rgb(128, 136, 147),
-            line_number_current: Color32::from_rgb(204, 204, 204),
-            gutter_divider: Color32::from_rgb(60, 60, 60),
-            current_line: Color32::from_white_alpha(10),
-            bracket_match: Color32::from_white_alpha(20),
-            bracket_match_stroke: Color32::from_rgb(120, 120, 120),
-            find_match: Color32::from_rgb(46, 29, 0),
-            find_outline: Color32::from_rgb(150, 110, 40),
-            find_current: Color32::from_rgb(255, 190, 60),
-        }
-    }
-
-    pub fn light() -> Self {
-        Self {
-            plain: Color32::from_rgb(40, 40, 40),
-            comment: Color32::from_rgb(0, 128, 0),
-            string: Color32::from_rgb(163, 21, 21),
-            number: Color32::from_rgb(8, 128, 84),
-            color: Color32::from_rgb(121, 94, 38),
-            keyword: Color32::from_rgb(0, 0, 255),
-            property: Color32::from_rgb(0, 16, 128),
-            key: Color32::from_rgb(35, 121, 146),
-            variable: Color32::from_rgb(175, 0, 219),
-            operator: Color32::from_rgb(40, 40, 40),
-            punct: Color32::from_rgb(110, 110, 110),
-            error: Color32::from_rgb(205, 49, 49),
-            underline_error: Color32::from_rgb(205, 49, 49),
-            underline_warning: Color32::from_rgb(190, 120, 0),
-            underline_info: Color32::from_rgb(30, 110, 220),
-            line_number: Color32::from_rgb(110, 110, 110),
-            line_number_current: Color32::from_rgb(30, 30, 30),
-            gutter_divider: Color32::from_rgb(220, 220, 220),
-            current_line: Color32::from_black_alpha(10),
-            bracket_match: Color32::from_black_alpha(18),
-            bracket_match_stroke: Color32::from_rgb(170, 170, 170),
-            find_match: Color32::from_rgb(255, 244, 205),
-            find_outline: Color32::from_rgb(190, 145, 50),
-            find_current: Color32::from_rgb(150, 80, 0),
+            plain: p.text,
+            comment: p.comment,
+            string: p.string,
+            number: p.number,
+            color: p.number,
+            keyword: p.keyword,
+            property: p.text,
+            key: p.text,
+            variable: p.text,
+            operator: p.text,
+            punct: p.text,
+            error: p.danger,
+            underline_error: p.danger,
+            underline_warning: p.sometimes,
+            underline_info: p.accent,
+            line_number: p.muted,
+            line_number_current: p.text,
+            gutter_divider: p.hairline,
+            current_line: p.text.gamma_multiply(0.05),
+            bracket_match: p.text.gamma_multiply(0.08),
+            bracket_match_stroke: p.control_line,
+            find_match: p.field.lerp_to_gamma(p.sometimes, 0.15),
+            find_outline: p.field.lerp_to_gamma(p.sometimes, 0.7),
+            find_current: p.sometimes,
         }
     }
 

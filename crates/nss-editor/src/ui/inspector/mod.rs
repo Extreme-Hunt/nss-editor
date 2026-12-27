@@ -30,6 +30,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection};
 use crate::document::EditKind;
 use crate::ui::image_picker::ImagePicker;
+use crate::ui::style::subheading;
 use crate::workspace::norm;
 use fields::{Mode, Shown, add_field, decl_form, field_row, value_id};
 
@@ -354,7 +355,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
             ui.horizontal(|ui| {
-                ui.strong("INSPECTOR");
+                ui.label(subheading("INSPECTOR"));
                 crate::ui::add_button(app, ui);
             });
             ui.separator();
@@ -508,7 +509,7 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         let groups = item.command_groups();
         if !groups.is_empty() {
             ui.separator();
-            ui.strong("Body commands");
+            ui.label(subheading("Body commands"));
             for group in groups {
                 let (Some(first), Some(last)) = (group.first(), group.last()) else {
                     continue;
@@ -616,7 +617,7 @@ fn refreshed_entry(app: &mut App, file: &Path, start: TextSize) -> Option<Entry>
 /// "In the preview": whether the entry is in the menu for the current scenario, and why.
 /// `None` while the preview is not built from the live text yet.
 fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
-    ui.strong("In the preview");
+    ui.label(subheading("In the preview"));
     let Some(explain) = explain else {
         ui.weak("…");
         return;

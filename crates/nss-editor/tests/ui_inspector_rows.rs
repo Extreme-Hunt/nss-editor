@@ -139,7 +139,8 @@ fn an_unset_field_is_one_line() {
     let g = item("item(cmd='y')\n", "item");
     let top = |control: &str| g.node(control).rect().min.y;
     let height = top("Set Image") - top("Set Title");
-    assert!(height > 0.0 && height < 28.0, "{height}");
+    // A button high; a second line would be another.
+    assert!(height > 0.0 && height < 48.0, "{height}");
     // A set one has its editor, and no "Set".
     assert!(f.has("title value"));
     assert!(!f.has("Set Title"));

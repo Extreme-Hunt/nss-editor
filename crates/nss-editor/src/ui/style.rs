@@ -1,40 +1,210 @@
-//! Text colours that differ from egui's defaults, whose weak text (hints, evaluated values,
-//! hidden rows), errors, warnings and links are too faint on the panels in one or both themes.
+//! The app's light and dark look: every colour, size and text style the window is drawn with.
+//! egui's own style is filled from them, so its widgets follow. The colours of the menu in the
+//! preview are not here: they are the menu's own theme.
 
-use eframe::egui::{Color32, Context, Theme, Visuals};
+use eframe::egui::{
+    Color32, Context, CornerRadius, FontFamily, FontId, Frame, RichText, Stroke, Style, TextStyle,
+    Theme, ThemePreference, Visuals, style::WidgetVisuals, vec2,
+};
 
-/// Weak text and normal text per theme. Weak text keeps at least 4.5:1 on the panel background;
-/// in the dark theme normal text is raised with it, so the two still tell apart.
-const DARK_WEAK: Color32 = Color32::from_gray(140);
-const DARK_TEXT: Color32 = Color32::from_gray(190);
-const LIGHT_WEAK: Color32 = Color32::from_gray(108);
+use crate::config::Look;
+use crate::fonts;
 
-/// Errors, warnings, links and "yes", at least 4.5:1 too. egui's own warning and link colours do
-/// in the dark theme.
-const DARK_ERROR: Color32 = Color32::from_rgb(255, 105, 105);
-const DARK_OK: Color32 = Color32::from_rgb(63, 185, 80);
-const LIGHT_ERROR: Color32 = Color32::from_rgb(196, 0, 0);
-const LIGHT_WARN: Color32 = Color32::from_rgb(158, 76, 0);
-const LIGHT_LINK: Color32 = Color32::from_rgb(0, 98, 180);
-const LIGHT_OK: Color32 = Color32::from_rgb(20, 122, 50);
-
-/// The colour of a check mark, which egui's visuals have no field for.
-pub(crate) fn ok_color(visuals: &Visuals) -> Color32 {
-    if visuals.dark_mode { DARK_OK } else { LIGHT_OK }
+/// The colours of one look. Text in any of them has a contrast of at least 4.5:1 on what it is
+/// drawn on, marks and control lines 3:1.
+#[derive(Debug)]
+pub(crate) struct Palette {
+    pub background: Color32,
+    /// Behind the details of what is selected.
+    pub panel: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    /// Behind text that can be typed in.
+    pub field: Color32,
+    /// Around buttons and fields.
+    pub control_line: Color32,
+    /// Between panels and groups.
+    pub hairline: Color32,
+    pub focus_ring: Color32,
+    pub accent: Color32,
+    #[allow(
+        dead_code,
+        reason = "the solid buttons and rows of the columns window use it"
+    )]
+    pub on_accent: Color32,
+    /// Behind what is selected.
+    pub soft_accent: Color32,
+    pub hover: Color32,
+    pub danger: Color32,
+    /// Warnings, and what only shows sometimes.
+    pub sometimes: Color32,
+    #[allow(dead_code, reason = "the rows of the columns window use it")]
+    pub windows_entry: Color32,
+    #[allow(dead_code, reason = "the dialogs of the columns window use it")]
+    pub behind_dialogs: Color32,
+    pub string: Color32,
+    pub keyword: Color32,
+    pub comment: Color32,
+    pub number: Color32,
 }
 
+/// `0xRRGGBB`
+const fn hex(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+static LIGHT: Palette = Palette {
+    background: hex(0xffffff),
+    panel: hex(0xf3f5f7),
+    text: hex(0x16191d),
+    muted: hex(0x4a535d),
+    field: hex(0xffffff),
+    control_line: hex(0x7a848f),
+    hairline: hex(0xcdd3d9),
+    focus_ring: hex(0x16191d),
+    accent: hex(0x0a53a0),
+    on_accent: hex(0xffffff),
+    soft_accent: hex(0xdfeaf6),
+    hover: hex(0xe4e7eb),
+    danger: hex(0xa01c1c),
+    sometimes: hex(0x8a5a00),
+    windows_entry: hex(0x59636e),
+    behind_dialogs: hex(0xe6eaee),
+    string: hex(0x8f3a14),
+    keyword: hex(0x0a53a0),
+    comment: hex(0x476a35),
+    number: hex(0x74359b),
+};
+
+static DARK: Palette = Palette {
+    background: hex(0x1a1d21),
+    panel: hex(0x23272c),
+    text: hex(0xeef1f4),
+    muted: hex(0xb1bac3),
+    field: hex(0x121518),
+    control_line: hex(0x8590a0),
+    hairline: hex(0x3a4047),
+    focus_ring: hex(0xffffff),
+    accent: hex(0x7ab8ff),
+    on_accent: hex(0x0b1c2c),
+    soft_accent: hex(0x1c3f61),
+    hover: hex(0x2e343a),
+    danger: hex(0xffaaa5),
+    sometimes: hex(0xf2c14e),
+    windows_entry: hex(0xa3adb7),
+    behind_dialogs: hex(0x14171a),
+    string: hex(0xf0b48c),
+    keyword: hex(0x8cc2ff),
+    comment: hex(0xa3c08c),
+    number: hex(0xd3a9ee),
+};
+
+/// The ring around the selected entry in the preview, and its edges. The same in both looks: it
+/// lies on the menu's theme and a wallpaper.
+pub(crate) const PREVIEW_RING: Color32 = hex(0xf2c14e);
+pub(crate) const PREVIEW_RING_EDGE: Color32 = hex(0x16191d);
+
+/// The height of buttons and fields.
+const CONTROL_HEIGHT: f32 = 36.0;
+const CORNERS: CornerRadius = CornerRadius::same(4);
+
+/// The palette that goes with egui's current visuals.
+pub(crate) fn palette(visuals: &Visuals) -> &'static Palette {
+    if visuals.dark_mode { &DARK } else { &LIGHT }
+}
+
+/// The theme egui picks its style by for `look`.
+pub(crate) fn theme(look: Look) -> ThemePreference {
+    match look {
+        Look::System => ThemePreference::System,
+        Look::Light => ThemePreference::Light,
+        Look::Dark => ThemePreference::Dark,
+    }
+}
+
+fn subheading_style() -> TextStyle {
+    TextStyle::Name("subheading".into())
+}
+
+/// `text` as the heading of a panel or a group, one step below `ui.heading`.
+pub(crate) fn subheading(text: impl Into<String>) -> RichText {
+    RichText::new(text).text_style(subheading_style())
+}
+
+/// Lower controls, for a window too narrow to show the panels side by side: with the full height
+/// they would leave the menu and the code no room.
+pub(crate) fn compact(style: &mut Style) {
+    style.spacing.interact_size.y = 20.0;
+    style.spacing.button_padding = vec2(4.0, 2.0);
+}
+
+/// The frame of the panel with the details of what is selected.
+pub(crate) fn details_frame(style: &Style) -> Frame {
+    Frame::side_top_panel(style).fill(palette(&style.visuals).panel)
+}
+
+/// Sets the fonts and both looks; which one shows is egui's theme preference.
 pub(crate) fn apply(ctx: &Context) {
-    ctx.style_mut_of(Theme::Dark, |s| {
-        s.visuals.weak_text_color = Some(DARK_WEAK);
-        s.visuals.widgets.noninteractive.fg_stroke.color = DARK_TEXT;
-        s.visuals.error_fg_color = DARK_ERROR;
-    });
-    ctx.style_mut_of(Theme::Light, |s| {
-        s.visuals.weak_text_color = Some(LIGHT_WEAK);
-        s.visuals.error_fg_color = LIGHT_ERROR;
-        s.visuals.warn_fg_color = LIGHT_WARN;
-        s.visuals.hyperlink_color = LIGHT_LINK;
-    });
+    let semibold = fonts::set_ui_fonts(ctx);
+    ctx.style_mut_of(Theme::Light, |s| fill(s, &LIGHT, &semibold));
+    ctx.style_mut_of(Theme::Dark, |s| fill(s, &DARK, &semibold));
+}
+
+fn fill(style: &mut Style, p: &Palette, semibold: &FontFamily) {
+    style.text_styles = [
+        (TextStyle::Small, FontId::proportional(13.0)),
+        (TextStyle::Body, FontId::proportional(14.0)),
+        (TextStyle::Button, FontId::proportional(14.0)),
+        (TextStyle::Monospace, FontId::monospace(13.0)),
+        (TextStyle::Heading, FontId::new(18.0, semibold.clone())),
+        (subheading_style(), FontId::new(14.0, semibold.clone())),
+    ]
+    .into();
+
+    let spacing = &mut style.spacing;
+    spacing.interact_size.y = CONTROL_HEIGHT;
+    // So high that text is in the middle of a field too: egui puts it at the top.
+    spacing.button_padding = vec2(10.0, 8.0);
+    spacing.icon_width = 16.0;
+    spacing.icon_width_inner = 10.0;
+    spacing.icon_spacing = 6.0;
+
+    let widget = |back: Color32, line: Stroke| WidgetVisuals {
+        weak_bg_fill: back,
+        bg_fill: back,
+        bg_stroke: line,
+        corner_radius: CORNERS,
+        fg_stroke: Stroke::new(1.5, p.text),
+        expansion: 0.0,
+    };
+    let v = &mut style.visuals;
+    let line = Stroke::new(1.0, p.control_line);
+    v.widgets.noninteractive = widget(p.background, Stroke::new(1.0, p.hairline));
+    v.widgets.inactive = WidgetVisuals {
+        // Slider rails and check boxes have to stand out from the panel.
+        bg_fill: p.hover,
+        ..widget(p.background, line)
+    };
+    v.widgets.hovered = widget(p.hover, line);
+    // Pressed, or it has the keyboard focus.
+    v.widgets.active = widget(p.soft_accent, Stroke::new(2.0, p.focus_ring));
+    v.widgets.open = widget(p.soft_accent, line);
+    v.selection.bg_fill = p.soft_accent;
+    // Also the outline of the field being typed in.
+    v.selection.stroke = Stroke::new(2.0, p.focus_ring);
+
+    v.panel_fill = p.background;
+    v.window_fill = p.background;
+    v.window_stroke = line;
+    v.window_corner_radius = CORNERS;
+    v.menu_corner_radius = CORNERS;
+    v.extreme_bg_color = p.field;
+    v.faint_bg_color = p.panel;
+    v.weak_text_color = Some(p.muted);
+    v.hyperlink_color = p.accent;
+    v.warn_fg_color = p.sometimes;
+    v.error_fg_color = p.danger;
+    v.text_cursor.stroke.color = p.text;
 }
 
 #[cfg(test)]
@@ -59,37 +229,86 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    const PALETTES: [(&str, &Palette); 2] = [("light", &LIGHT), ("dark", &DARK)];
+
+    /// The pairs of `front` and `back` below `least`, as text.
+    fn faint(
+        look: &str,
+        front: &[(&str, Color32)],
+        back: &[(&str, Color32)],
+        least: f32,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        for (name, f) in front {
+            for (on, b) in back {
+                let ratio = contrast(*f, *b);
+                if ratio < least {
+                    out.push(format!("{look}: {name} on {on}: {ratio:.2}"));
+                }
+            }
+        }
+        out
+    }
+
     #[test]
-    fn weak_text_is_readable_in_both_themes() {
-        let ctx = Context::default();
-        apply(&ctx);
-        for theme in [Theme::Dark, Theme::Light] {
-            let v = ctx.style_of(theme).visuals.clone();
-            let weak = contrast(v.weak_text_color(), v.panel_fill);
-            assert!(weak >= 4.5, "{theme:?}: {weak}");
-            let text = contrast(v.text_color(), v.panel_fill);
-            assert!(text >= weak + 1.0, "{theme:?}: text {text}, weak {weak}");
+    fn both_palettes_are_readable() {
+        let mut found = Vec::new();
+        for (look, p) in PALETTES {
+            let still = [
+                ("background", p.background),
+                ("panel", p.panel),
+                ("field", p.field),
+            ];
+            let pointed = [("hover", p.hover), ("soft accent", p.soft_accent)];
+            let everywhere = [&still[..], &pointed[..]].concat();
+            let text = [
+                ("text", p.text),
+                ("muted", p.muted),
+                ("accent", p.accent),
+                ("danger", p.danger),
+                ("sometimes", p.sometimes),
+                ("Windows entry", p.windows_entry),
+            ];
+            found.extend(faint(look, &text, &everywhere, 4.5));
+            let on_accent = [("on accent", p.on_accent)];
+            found.extend(faint(look, &on_accent, &[("accent", p.accent)], 4.5));
+            let marks = [("control line", p.control_line), ("ring", p.focus_ring)];
+            found.extend(faint(look, &marks, &still, 3.0));
+        }
+        assert!(found.is_empty(), "{found:#?}");
+        let ring = contrast(PREVIEW_RING, PREVIEW_RING_EDGE);
+        assert!(ring >= 3.0, "the ring on its edge: {ring}");
+    }
+
+    #[test]
+    fn weak_text_differs_from_text_in_both_looks() {
+        for (look, p) in PALETTES {
+            let (text, weak) = (
+                contrast(p.text, p.background),
+                contrast(p.muted, p.background),
+            );
+            assert!(text >= weak + 1.0, "{look}: text {text}, weak {weak}");
         }
     }
 
-    /// Every other colour text is drawn in, on every background it is drawn on: panels, windows
-    /// and (hints, code in the form) text fields.
+    /// Every colour egui's widgets and the code are drawn in, on every background they are drawn
+    /// on: panels, windows, the details, and (hints, code in the form) text fields.
     #[test]
-    fn coloured_text_is_readable_in_both_themes() {
+    fn coloured_text_is_readable_in_both_looks() {
         let ctx = Context::default();
         apply(&ctx);
-        let mut faint = Vec::new();
-        for (theme, code) in [
-            (Theme::Dark, HighlightTheme::dark()),
-            (Theme::Light, HighlightTheme::light()),
-        ] {
+        let mut found = Vec::new();
+        for (look, theme) in [("light", Theme::Light), ("dark", Theme::Dark)] {
             let v = ctx.style_of(theme).visuals.clone();
-            let colors = [
+            let code = HighlightTheme::of(&v);
+            let widgets = [
+                ("text", v.text_color()),
                 ("weak", v.weak_text_color()),
                 ("error", v.error_fg_color),
                 ("warning", v.warn_fg_color),
                 ("link", v.hyperlink_color),
-                ("ok", ok_color(&v)),
+            ];
+            let code_colors = [
                 ("code", code.plain),
                 ("comment", code.comment),
                 ("string", code.string),
@@ -105,24 +324,33 @@ mod tests {
                 ("line number", code.line_number),
                 ("current line number", code.line_number_current),
             ];
-            for (name, c) in colors {
-                for back in [v.panel_fill, v.window_fill, v.text_edit_bg_color()] {
-                    let ratio = contrast(c, back);
-                    if ratio < 4.5 {
-                        faint.push(format!("{theme:?} {name} on {back:?}: {ratio:.2}"));
-                    }
-                }
+            let backs = [
+                ("a panel", v.panel_fill),
+                ("a window", v.window_fill),
+                ("the details", palette(&v).panel),
+                ("a field", v.text_edit_bg_color()),
+            ];
+            let all = [&widgets[..], &code_colors[..]].concat();
+            found.extend(faint(look, &all, &backs, 4.5));
+            // Code on a find match, and a match in the search results; selected code.
+            let marked = [
+                ("a match", code.find_match),
+                ("a selection", v.selection.bg_fill),
+            ];
+            found.extend(faint(look, &code_colors, &marked, 4.5));
+            for (state, w) in [
+                ("at rest", v.widgets.inactive),
+                ("hovered", v.widgets.hovered),
+                ("active", v.widgets.active),
+                ("open", v.widgets.open),
+            ] {
+                let text = [(state, w.text_color())];
+                let backs = [("its button", w.weak_bg_fill), ("its box", w.bg_fill)];
+                found.extend(faint(look, &text, &backs, 4.5));
             }
-            // Code on a find match, and a match in the search results.
-            for (name, c) in &colors[5..] {
-                let ratio = contrast(*c, code.find_match);
-                if ratio < 4.5 {
-                    faint.push(format!("{theme:?} {name} on a match: {ratio:.2}"));
-                }
-            }
-            let selected = contrast(v.selection.stroke.color, v.selection.bg_fill);
-            assert!(selected >= 4.5, "{theme:?} selected: {selected}");
+            let selected = [("selected", v.selection.stroke.color)];
+            found.extend(faint(look, &selected, &[("it", v.selection.bg_fill)], 4.5));
         }
-        assert!(faint.is_empty(), "{faint:#?}");
+        assert!(found.is_empty(), "{found:#?}");
     }
 }

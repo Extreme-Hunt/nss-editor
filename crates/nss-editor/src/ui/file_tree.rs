@@ -148,8 +148,8 @@ fn place(at: &ImportAt) -> String {
 
 /// The room of a row's checkbox.
 fn checkbox_slot(ui: &mut egui::Ui) -> egui::Rect {
-    let size = egui::vec2(20.0, ui.spacing().interact_size.y);
-    ui.allocate_space(size).1
+    ui.allocate_space(egui::Vec2::splat(ui.spacing().interact_size.y))
+        .1
 }
 
 fn import_checkbox(
