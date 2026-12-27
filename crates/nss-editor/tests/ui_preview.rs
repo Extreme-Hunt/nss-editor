@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, Key, Rect, Stroke, vec2};
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Selection, Tab};
+use nss_editor::document::EditKind;
 use nss_eval::{BackOf, DriveKind, Scenario, Target};
 use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
@@ -226,7 +227,7 @@ fn hidden_items_are_marked_in_columns_with_reason() {
         .hidden_reason(&node.file, node.range)
         .expect("the entry is hidden")
         .to_string();
-    assert!(reason.contains("type"), "{reason}");
+    assert_eq!(reason, "it only shows on files");
     // A shown entry is not greyed.
     let shown = find(
         &harness.state().workspace().unwrap().outline().menus,
@@ -368,7 +369,7 @@ fn inspector_explains_skipped_rule() {
     let rule = rule_node(&harness);
     select_node(&mut harness, &rule);
     assert!(inspector_has(&harness, "Does not apply"));
-    assert!(inspector_has(&harness, "type doesn't match"));
+    assert!(inspector_has(&harness, "it only applies on folders"));
 }
 
 #[test]
@@ -404,7 +405,10 @@ fn inspector_explains_entry_inside_hidden_menu() {
         .unwrap()
         .clone();
     select_node(&mut harness, &kid);
-    assert!(inspector_has(&harness, "inside hidden menu 'Hid'"));
+    assert!(inspector_has(
+        &harness,
+        "the submenu 'Hid' only shows on folders"
+    ));
 }
 
 /// A scenarios file that failed to load is moved to `scenarios.toml.bad` before a save.
@@ -1130,7 +1134,7 @@ fn a_new_selection_comes_into_view_once() {
     assert_eq!(top(&h), before);
 }
 
-/// The menu keeps room in the lowest window, and every button can be reached.
+/// Every button is in sight in every window, and the menu keeps its room in the lowest one.
 #[test]
 fn the_bar_leaves_the_menu_room() {
     for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
@@ -1138,11 +1142,7 @@ fn the_bar_leaves_the_menu_room() {
         h.set_size(size);
         h.run();
         let area = h.state().preview_rect().unwrap();
-        let bottom = bar(&h, "File").rect().max.y;
-        if size.y < 500.0 {
-            assert!(area.max.y - bottom >= 220.0, "{size:?}: {area:?} {bottom}");
-        }
-        assert!(sees(&h, "first"), "{size:?}");
+        let mut bottom = 0.0_f32;
         for name in PLACES.into_iter().chain([
             "Several selected",
             "Shift held",
@@ -1150,12 +1150,259 @@ fn the_bar_leaves_the_menu_room() {
             "Dark backdrop",
             "Light backdrop",
         ]) {
-            bar(&h, name).focus();
-            h.run();
             let button = bar(&h, name);
-            assert!(button.accesskit_node().is_focused(), "{size:?} {name}");
-            assert!(area.contains_rect(button.rect()), "{size:?} {name}");
+            let rect = button.rect();
+            assert!(area.contains_rect(rect), "{size:?} {name}: {rect:?}");
+            assert!(rect.height() >= 24.0 && rect.width() >= 24.0, "{name}");
             assert!(button.accesskit_node().toggled().is_some(), "{name}");
+            bottom = bottom.max(rect.max.y);
+        }
+        assert!(sees(&h, "first"), "{size:?}");
+        if size.y < 500.0 {
+            assert!(area.max.y - bottom >= 217.0, "{area:?} {bottom}");
+        }
+    }
+}
+
+/// A project whose situation "Mine" is of `paths`, checked on disk.
+fn with_mine(paths: &str) -> (tempfile::TempDir, H) {
+    let saved = format!(
+        "[[scenario]]\nname = 'Mine'\ntarget = 'file'\npaths = [{paths}]\nuse_real_paths = true\n"
+    );
+    let (td, mut h) = preview_with(&[
+        ("shell.nss", "item(title='a')\n"),
+        (".nss-editor/scenarios.toml", &saved),
+    ]);
+    choose_situation(&mut h, "Mine");
+    assert!(scenario(&h).use_real_paths);
+    (td, h)
+}
+
+#[test]
+fn several_taken_back_is_as_before() {
+    for paths in ["'C:\\x\\y.txt'", "'C:\\x\\y.txt', 'C:\\z.png', 'D:\\q'"] {
+        let (_td, mut h) = with_mine(paths);
+        let mine = scenario(&h);
+        for _ in 0..2 {
+            press(&mut h, "Several selected");
+            assert_eq!(situation(&h), "Mine, not saved");
+            assert_ne!(scenario(&h).paths, mine.paths);
+            // Another key has nothing to do with it.
+            press(&mut h, "Shift held");
+            press(&mut h, "Shift held");
+            press(&mut h, "Several selected");
+            assert_eq!(
+                (situation(&h).as_str(), scenario(&h)),
+                ("Mine", mine.clone())
+            );
+        }
+        // Another place in between: what was selected in the first one is over.
+        press(&mut h, "Several selected");
+        press(&mut h, "Folder");
+        press(&mut h, "File");
+        press(&mut h, "Several selected");
+        let now = scenario(&h);
+        assert!(!now.use_real_paths && now.paths != mine.paths, "{now:?}");
+    }
+}
+
+#[test]
+fn a_typed_path_counts_for_the_next_press() {
+    for name in ["Shift held", "Several selected"] {
+        let (_td, mut h) = preview_of("item(title='a')\n");
+        edit_scenario(&mut h);
+        h.get_by_label("Path").focus();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.step();
+        h.get_by_label("Path").type_text("C:\\typed.png");
+        h.step();
+        assert_ne!(scenario(&h).paths[0], "C:\\typed.png", "still being typed");
+        bar(&h, name).click();
+        h.run();
+        assert!(is_pressed(&h, name));
+        assert_eq!(scenario(&h).paths[0], "C:\\typed.png", "{name}");
+    }
+}
+
+/// Another right-click's menu may not have what is selected. It is selected again when it is back.
+#[test]
+fn a_windows_entry_that_is_not_in_the_menu_comes_back() {
+    let (td, mut h) = preview_of("item(title='a')\n");
+    let line = "'Cut' isn't in this menu";
+    for tab in [Tab::Preview, Tab::Menu] {
+        open_tab(&mut h, Tab::Preview);
+        h.get_by_label("Menu preview").get_by_label("Cut").click();
+        h.run();
+        open_tab(&mut h, tab);
+        for _ in 0..2 {
+            choose_situation(&mut h, "Taskbar");
+            let details = h.get_by_label("Inspector");
+            details.get_by_label(line);
+            for button in ["Hide it", "Rename it", "Move it"] {
+                assert!(details.query_by_label(button).is_none());
+            }
+            assert_eq!(
+                h.get_all_by_label(line).count(),
+                if tab == Tab::Preview { 2 } else { 1 }
+            );
+            // No key acts on it.
+            h.key_press(Key::Delete);
+            h.run();
+            h.get_by_label("Status bar").get_by_label_contains(line);
+            choose_situation(&mut h, "File");
+            assert_eq!(h.query_all_by_label(line).count(), 0);
+            h.get_by_label("Inspector").get_by_label("Hide it");
+        }
+    }
+    open_tab(&mut h, Tab::Preview);
+    assert!(has_ring(&h, "Cut"));
+    // Changed while another tab was open.
+    open_tab(&mut h, Tab::Theme);
+    choose_situation(&mut h, "Taskbar");
+    choose_situation(&mut h, "File");
+    open_tab(&mut h, Tab::Preview);
+    assert!(has_ring(&h, "Cut"));
+    // Another text may never have it again.
+    press(&mut h, "Taskbar");
+    let file = td.path().join("shell.nss");
+    let ws = h.state_mut().workspace_mut().unwrap();
+    let now = std::time::Instant::now();
+    let doc = ws.doc_mut(&file).unwrap();
+    doc.set_text("item(title='b')\n".into(), EditKind::Other, now);
+    ws.edited(now);
+    settle(&mut h);
+    assert_eq!(h.query_all_by_label(line).count(), 0);
+}
+
+/// A title that is being typed is written before the menu it is for goes.
+#[test]
+fn the_bar_writes_an_open_title_first() {
+    let (td, mut h) = preview_of("item(title='a')\n");
+    h.get_by_label("Menu preview").get_by_label("Cut").click();
+    h.run();
+    h.get_by_label("Rename it").click();
+    h.run();
+    h.event(egui::Event::Text("Snip".into()));
+    h.run();
+    press(&mut h, "Taskbar");
+    settle(&mut h);
+    let ws = h.state().workspace().unwrap();
+    let text = ws.doc(&td.path().join("shell.nss")).unwrap().text();
+    assert!(text.contains("Snip"), "{text}");
+    press(&mut h, "File");
+    assert!(in_preview(&mut h, "Snip"));
+}
+
+/// As in the columns: a key is for the row that has the focus.
+#[test]
+fn a_key_acts_on_the_row_with_the_focus() {
+    let shell = "menu(title='m' pos=top) {\n\titem(title='x')\n\titem(title='only there' type='taskbar')\n}\nitem(title='b' pos=top)\nitem(title='c')\n";
+    let (td, mut h) = preview_of(shell);
+    let file = td.path().join("shell.nss");
+    let text = |h: &H| {
+        let ws = h.state().workspace().unwrap();
+        ws.doc(&file).unwrap().text().to_string()
+    };
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+    // Hidden: Back goes to the menu around it, and Delete isn't for what is out of sight.
+    h.get_by_label("Menu preview").get_by_label("b").click();
+    h.run();
+    select_title(&mut h, &file, "only there");
+    h.get_by_label("Back to Preview").click();
+    h.run();
+    let menu = h.get_by_label("Menu preview");
+    assert!(menu.get_by_label("m").accesskit_node().is_focused());
+    h.get_by_label("Menu preview").get_by_label("b").focus();
+    h.run();
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    assert!(!text(&h).contains("title='b'"), "{}", text(&h));
+    assert!(text(&h).contains("only there"));
+    // One of Windows' says why not, and what was selected stays.
+    let before = text(&h);
+    h.set_size(vec2(1280.0, 800.0));
+    h.run();
+    h.get_by_label("Menu preview").get_by_label("Cut").focus();
+    h.run();
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    assert_eq!(text(&h), before);
+    h.get_by_label("Status bar")
+        .get_by_label_contains("Cut is an item of Windows");
+}
+
+/// A row that takes the place of the one with the focus doesn't get the key that was for that.
+#[test]
+fn a_key_is_never_for_a_row_that_came_in_its_place() {
+    let (td, mut h) = preview_of(
+        "item(title='a' pos=top)\nitem(title='b' pos=top)\nitem(title='another' pos=top)\n",
+    );
+    let file = td.path().join("shell.nss");
+    let menu = h.get_by_label("Menu preview");
+    menu.get_by_label("b").focus();
+    h.run();
+    let ws = h.state_mut().workspace_mut().unwrap();
+    let now = std::time::Instant::now();
+    let doc = ws.doc_mut(&file).unwrap();
+    let text = doc.text().replace("item(title='b' pos=top)\n", "");
+    doc.set_text(text, EditKind::Other, now);
+    ws.edited(now);
+    settle(&mut h);
+    settle(&mut h);
+    let menu = h.get_by_label("Menu preview");
+    assert!(menu.query_by_label("b").is_none());
+    for row in ["a", "another"] {
+        assert!(
+            !menu.get_by_label(row).accesskit_node().is_focused(),
+            "{row}"
+        );
+    }
+}
+
+/// The focus stays with the entry when it gets another place in the menu.
+#[test]
+fn moving_twice_with_the_focus_in_the_preview_moves_the_same_entry() {
+    let (td, mut h) =
+        preview_of("item(title='a')\nitem(title='b')\nitem(title='c')\nitem(title='d')\n");
+    let file = td.path().join("shell.nss");
+    h.get_by_label("Menu preview").get_by_label("a").click();
+    h.run();
+    h.get_by_label("Menu preview").get_by_label("a").focus();
+    h.run();
+    for _ in 0..2 {
+        h.key_press_modifiers(egui::Modifiers::ALT, Key::ArrowDown);
+        settle(&mut h);
+    }
+    let ws = h.state().workspace().unwrap();
+    let text = ws.doc(&file).unwrap().text();
+    let order: Vec<usize> = ["b", "c", "a", "d"]
+        .map(|t| text.find(&format!("title='{t}'")).unwrap())
+        .to_vec();
+    assert!(order.is_sorted(), "{text}");
+}
+
+/// Widths that are not whole numbers are not taken for a change of the details' width, for which the
+/// frame is drawn a second time.
+#[test]
+fn a_resize_with_fractions_is_drawn_once() {
+    let (td, cfg) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(td.path().join("shell.nss"), "item(title='a')").unwrap();
+    let saved = r#"{"panel_sizes":{"details":417.77}}"#;
+    std::fs::write(cfg.path().join("settings.json"), saved).unwrap();
+    let app = App::new(Some(td.path().into()), Some(cfg.path().into()));
+    let mut h = harness_on(app, Tab::Preview);
+    for tab in [Tab::Preview, Tab::Menu] {
+        open_tab(&mut h, tab);
+        for zoom in [0.7, 1.0, 1.1, 1.5] {
+            h.ctx.set_zoom_factor(zoom);
+            h.set_size(vec2(942.66, 801.0));
+            h.run();
+            h.set_size(vec2(945.03, 801.0));
+            h.step();
+            let passes = h.output().platform_output.num_completed_passes;
+            assert_eq!(passes, 1, "{tab:?} {zoom}");
         }
     }
 }

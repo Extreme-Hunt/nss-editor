@@ -363,6 +363,10 @@ pub(crate) fn row_menu_entries(
 const NOT_SHOWN: &str = "It has to show for that";
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
+    if let Some(note) = app.absent_windows() {
+        ui.weak(note);
+        return;
+    }
     let Some(facts) = facts(app, key, false) else {
         ui.weak("The menu is being built…");
         return;

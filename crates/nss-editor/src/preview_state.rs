@@ -37,6 +37,9 @@ pub struct PreviewState {
     pub current: usize,
     /// The current scenario when it was changed: a copy that only Save as keeps.
     unsaved: Option<Scenario>,
+    /// The paths before "Several selected" was pressed, and whether they were checked on disk:
+    /// pressed again, they are back.
+    before_several: Option<(Vec<String>, bool)>,
     pub tree: Option<MenuTree>,
     pub theme: Option<ResolvedTheme>,
     /// The open submenus, outermost first; each is the path of a `Menu` node.
@@ -144,6 +147,7 @@ impl PreviewState {
             scenarios,
             current: 0,
             unsaved: None,
+            before_several: None,
             tree: None,
             theme: None,
             open: Vec::new(),
@@ -427,6 +431,7 @@ impl PreviewState {
         if i < self.scenarios.len() && (i != self.current || self.is_unsaved()) {
             self.current = i;
             self.unsaved = None;
+            self.before_several = None;
             self.path_draft = None;
             self.scenario_changed();
         }
@@ -454,11 +459,38 @@ impl PreviewState {
         }
     }
 
+    /// Selects one thing or several instead: `sc`, or what was selected before the last time when
+    /// only that was changed since.
+    pub(crate) fn switch_several(&mut self, mut sc: Scenario) {
+        let now = self.scenario();
+        let before = (now.paths.clone(), now.use_real_paths);
+        if let Some((paths, real)) = self.before_several.take() {
+            (sc.paths, sc.use_real_paths) = (paths, real);
+        }
+        self.edit_scenario(sc);
+        self.before_several = Some(before);
+    }
+
+    /// A path that is still being typed counts as finished.
+    pub(crate) fn finish_path(&mut self) {
+        let Some((path, _)) = self.path_draft.take() else {
+            return;
+        };
+        let mut sc = self.scenario().clone();
+        set_first_path(&mut sc, path);
+        self.edit_scenario(sc);
+    }
+
     /// Makes a copy with these settings the current scenario. One of the list that is the same but
     /// for its name is selected instead, the one the copy was made from before others.
     pub fn edit_scenario(&mut self, scenario: Scenario) {
-        if *self.scenario() == scenario {
+        let now = self.scenario();
+        if *now == scenario {
             return;
+        }
+        let selected = |s: &Scenario| (s.target, s.paths.clone(), s.use_real_paths);
+        if selected(now) != selected(&scenario) {
+            self.before_several = None;
         }
         let is_same = |s: &Scenario| {
             let named = Scenario {
@@ -692,17 +724,29 @@ impl PreviewState {
         self.pinned_for = Some(now);
     }
 
+    /// The first entry in the open menus that `is_it`.
+    pub(crate) fn shown_row(&self, is_it: impl Fn(&RowKey) -> bool) -> Option<RowKey> {
+        let menus = self.open.iter().filter_map(|p| self.node(p));
+        let rows = menus.flat_map(|menu| &menu.children);
+        let rows = self.tree.iter().flat_map(|t| &t.root).chain(rows);
+        let mut entries = rows.filter(|n| n.kind != NodeKind::Separator);
+        entries.find_map(|n| n.key().filter(&is_it))
+    }
+
+    fn node(&self, path: &NodePath) -> Option<&nss_preview::MenuNode> {
+        node_at(self.tree.as_ref()?, path)
+    }
+
     /// Opens the menus around the selected row again, after others were looked at, and has it
-    /// scrolled to. Returns it or, when nothing that shows is selected, the first row.
-    pub(crate) fn return_to_selected(&mut self) -> Option<NodePath> {
-        if self.selected.is_some() {
-            self.open = self.pinned.clone();
-            self.reveal = true;
-            return self.selected.clone();
+    /// scrolled to. Returns it or, when it doesn't show, the last menu around it that does, or the
+    /// first row.
+    pub(crate) fn return_to_selected(&mut self) -> Option<RowKey> {
+        self.open = self.pinned.clone();
+        self.reveal |= self.selected.is_some();
+        match self.selected.as_ref().or(self.pinned.last()) {
+            Some(path) => self.node(path)?.key(),
+            None => self.shown_row(|_| true),
         }
-        let nodes = &self.tree.as_ref()?.root;
-        let first = nodes.iter().position(|n| n.kind != NodeKind::Separator)?;
-        Some(NodePath(vec![first]))
     }
 
     /// Saves the current scenario under `name` (replacing a saved one of that name) into the file
@@ -726,6 +770,14 @@ impl PreviewState {
         self.select_scenario_named(name);
         self.dirty = true;
         Ok(())
+    }
+}
+
+pub(crate) fn set_first_path(sc: &mut Scenario, path: String) {
+    match sc.paths.first_mut() {
+        Some(slot) => *slot = path,
+        None if !path.is_empty() => sc.paths.push(path),
+        None => {}
     }
 }
 

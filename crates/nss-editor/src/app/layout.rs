@@ -249,7 +249,8 @@ impl App {
             details = all;
             details.min.x = ui.available_rect_before_wrap().max.x;
             let now = details.min.x - all.min.x;
-            if width != now {
+            // Sums of fractions are not exact.
+            if (width - now).abs() > 0.5 {
                 ctx.request_discard("the width of the details");
             }
             self.columns.details_width = Some(all.width() - now);

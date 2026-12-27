@@ -1,12 +1,13 @@
 //! The entries of the config, made into rows.
 
 use crate::matchers::{TypeFilter, menu_path, mode_matches, title_id};
+use crate::places::{Does, mode_reason, type_reason};
 use crate::tree::{MenuNode, NodeKind};
 use nss_model::Entry;
 
 use super::assemble::first_group_end;
 use super::decls::literal_text;
-use super::props::{prop_of, raw, target_label};
+use super::props::{prop_of, raw};
 use super::{B, Builder, Cond, Decl, HiddenNew, Info, MovedNew, Prop, Saved, no_source, this_item};
 
 /// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
@@ -143,9 +144,9 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         };
-        if !TypeFilter::written(types.as_deref(), level > 0).matches(&target) {
-            let shown = types.unwrap_or_else(|| "(default)".to_string());
-            let reason = format!("type '{shown}' doesn't match {}", target_label(target));
+        let filter = TypeFilter::written(types.as_deref(), level > 0);
+        if !filter.matches(&target) {
+            let reason = format!("it {}", type_reason(&filter, target, Does::Show));
             self.leave_out(entry, reason, &b.n, &info);
             return;
         }
@@ -161,10 +162,7 @@ impl<'a> Builder<'a> {
         if let Some(text) = mode
             && !mode_matches(Some(&text), self.scenario)
         {
-            let reason = format!(
-                "mode '{text}' doesn't match selection ({})",
-                self.scenario.sel_mode()
-            );
+            let reason = format!("it {}", mode_reason(&text, self.scenario, Does::Show));
             self.leave_out(entry, reason, &b.n, &info);
             return;
         }

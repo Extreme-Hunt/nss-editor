@@ -36,8 +36,10 @@ pub(crate) struct ColumnsState {
     edits: Vec<(PathBuf, Vec<TextEdit>)>,
     /// The row that was gone to last, when it can't be selected: its file has errors, or was
     /// edited since the build. Nothing else is selected meanwhile, and it is as soon as it can be,
-    /// while the Menu tab is open.
+    /// while the tab is open.
     refused: Option<RowKey>,
+    /// Windows' entry that was last selected and found.
+    windows: Option<Found>,
     /// Scroll to this row, and to the last column.
     pub(crate) reveal_row: Option<RowKey>,
     pub(crate) reveal_column: bool,
@@ -57,6 +59,20 @@ pub(crate) struct ColumnsState {
     pub(crate) windows_lookups: u64,
     /// The keyboard focus was in the details in the last frame, so that Escape leads back.
     in_details: bool,
+}
+
+/// One of Windows' entries as the menu had it.
+struct Found {
+    key: RowKey,
+    /// `'Cut'`, or "The separator".
+    name: String,
+    /// The text of that menu. Another situation's menu of the same text may not have the entry; it
+    /// stays selected, for when one has it again.
+    generation: u64,
+}
+
+fn not_in_menu(name: &str) -> String {
+    format!("{name} isn't in this menu")
 }
 
 /// The app's selection: an entry of the files, or one of Windows'.
@@ -117,7 +133,7 @@ impl App {
     /// keyboard focus follow with that build.
     fn held_row(&self) -> Option<&RowKey> {
         let pending = |ws: &Workspace| ws.refresh_pending() || self.preview.needs_rebuild(ws);
-        let waits = || self.tab == Tab::Menu && self.ws.as_ref().is_some_and(pending);
+        let waits = || self.tab.shows_menu() && self.ws.as_ref().is_some_and(pending);
         self.selected_row()
             .or_else(|| self.columns.selected.as_ref().filter(|_| waits()))
     }
@@ -200,16 +216,29 @@ impl App {
         let is_open = self.tab.group() == Group::Entry;
         if is_open && (rebuilt || self.columns.synced.as_ref() != Some(&self.chosen())) {
             self.find_selected();
+        } else if rebuilt && self.columns.selected.is_none() {
+            // To be looked for once their tab is open.
+            self.columns.synced = None;
         }
-        if self.tab == Tab::Menu {
+        if self.tab.shows_menu() {
             self.select_refused();
         }
         // The row has another place now: the keyboard focus goes along.
         if let (Some(old), Some(new)) = (before, reached(&self.columns))
             && old != new
-            && ctx.memory(|m| m.focused()) == Some(row_id(&old))
+            && let Some(widget) = self.row_widget()
+            && ctx.memory(|m| m.focused()) == Some(widget(&old))
         {
-            ctx.memory_mut(|m| m.request_focus(row_id(&new)));
+            ctx.memory_mut(|m| m.request_focus(widget(&new)));
+        }
+    }
+
+    /// The widget a row is in the open tab.
+    fn row_widget(&self) -> Option<fn(&RowKey) -> egui::Id> {
+        match self.tab {
+            Tab::Menu => Some(row_id),
+            Tab::Preview => Some(crate::ui::preview::row_id),
+            _ => None,
         }
     }
 
@@ -238,7 +267,7 @@ impl App {
         }
     }
 
-    /// Call when the Menu tab is left: what is chosen elsewhere counts then.
+    /// Call when Menu or Preview is left: what is chosen elsewhere counts then.
     pub(super) fn forget_refused(&mut self) {
         if self
             .refused_note()
@@ -252,7 +281,7 @@ impl App {
     /// Why nothing is selected, when a row was gone to that can't be.
     pub(crate) fn refused_note(&self) -> Option<String> {
         let key = self.columns.refused.as_ref()?;
-        let here = self.tab == Tab::Menu && self.chosen() == (None, None);
+        let here = self.tab.shows_menu() && self.chosen() == (None, None);
         here.then(|| self.refusal(key).unwrap_or_else(|| FILE_CHANGED.into()))
     }
 
@@ -260,12 +289,15 @@ impl App {
     /// Tab, a screen reader or a right-click may have given it without selecting it. When that
     /// can't be selected nothing is, and the status line says why.
     pub(super) fn select_focused(&mut self, ctx: &egui::Context) {
-        let Some(focused) = ctx
-            .memory(|m| m.focused())
-            .filter(|_| self.tab == Tab::Menu)
-        else {
+        let Some(focused) = ctx.memory(|m| m.focused()) else {
             return;
         };
+        if self.tab == Tab::Preview {
+            self.select_focused_shown(focused);
+        }
+        if self.tab != Tab::Menu {
+            return;
+        }
         if self.held_row().map(row_id) == Some(focused) {
             return;
         }
@@ -280,14 +312,61 @@ impl App {
         }
     }
 
+    /// [`Self::select_focused`] for the menu in the preview.
+    fn select_focused_shown(&mut self, focused: egui::Id) {
+        let Some(key) = self
+            .preview
+            .shown_row(|key| crate::ui::preview::row_id(key) == focused)
+        else {
+            return;
+        };
+        if self.held_row() == Some(&key) || self.select_shown(key.clone()) {
+            return;
+        }
+        self.select_nothing();
+        self.columns.selected = None;
+        self.columns.refused = Some(key);
+        self.columns.synced = Some(self.chosen());
+    }
+
+    fn select_nothing(&mut self) {
+        self.here.selection = None;
+        self.here.windows = None;
+        self.here.key_form = None;
+    }
+
+    /// What is said of the selected entry of Windows when this right-click's menu doesn't have it.
+    pub(crate) fn absent_windows(&self) -> Option<String> {
+        let key = self.here.windows.as_ref()?;
+        let found = self.columns.windows.as_ref().filter(|f| f.key == *key)?;
+        let is_absent =
+            found.generation == self.preview.built_for && self.preview.row(key).is_none();
+        is_absent.then(|| not_in_menu(&found.name))
+    }
+
     /// Finds the row of the app's selection, and opens the menus it is in. When the build doesn't
     /// show the text the selection is of, that waits for the next one, and no row that isn't the
     /// selection's stands for it meanwhile.
     fn find_selected(&mut self) {
-        if let Some(key) = &self.here.windows {
-            match self.preview.path_of(key) {
-                Some(path) => self.open_to(path),
-                None => self.here.windows = None,
+        if let Some(key) = self.here.windows.clone() {
+            let row = self.preview.row(&key);
+            let name = row.map(|r| match r.kind {
+                NodeKind::Separator => "The separator".to_string(),
+                _ => format!("'{}'", r.title.trim()),
+            });
+            if let (Some(name), Some(path)) = (name, self.preview.path_of(&key)) {
+                let absent = not_in_menu(&name);
+                self.status_note.take_if(|note| *note == absent);
+                self.columns.windows = Some(Found {
+                    key,
+                    name,
+                    generation: self.preview.built_for,
+                });
+                self.open_to(path);
+            } else if self.absent_windows().is_some() {
+                self.columns.selected = None;
+            } else {
+                self.here.windows = None;
             }
         }
         if self.here.windows.is_none() {
@@ -364,9 +443,7 @@ impl App {
             }
         };
         if !selected {
-            self.here.selection = None;
-            self.here.windows = None;
-            self.here.key_form = None;
+            self.select_nothing();
         }
         self.columns.selected = selected.then(|| key.clone());
         self.columns.refused = (!selected).then(|| key.clone());
@@ -413,6 +490,7 @@ impl App {
                 self.status_note = None;
             }
         }
+        self.columns.refused = None;
         // Of an entry that is there twice, the one that was clicked.
         self.columns.reveal_row = Some(key.clone());
         self.columns.selected = Some(key);

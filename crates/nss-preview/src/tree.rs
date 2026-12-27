@@ -4,6 +4,7 @@ use crate::columns::{Listing, RowKey};
 use crate::pipeline::{
     GlobalDecl, Info, PreviewEnv, eval_field, eval_global_vars, eval_image_decl, this_item,
 };
+use crate::places::inside_hidden;
 use nss_eval::{Rgba, ThisItem, Value};
 use nss_syntax::SyntaxNode;
 use rowan::TextRange;
@@ -240,7 +241,7 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     Some(Explain {
         shown: false,
         rule: false,
-        reasons: vec![format!("inside hidden menu '{}'", menu.title)],
+        reasons: vec![inside_hidden(&menu.title, &menu.reason)],
         evaluated: Vec::new(),
         side_effect: false,
     })

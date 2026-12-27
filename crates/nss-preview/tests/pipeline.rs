@@ -1,7 +1,8 @@
-use nss_eval::{FakeSystem, Keys, Rgba, Scenario, builtin_scenarios};
+use nss_eval::{DriveKind, FakeSystem, Keys, Rgba, Scenario, Target, builtin_scenarios};
 use nss_model::project::Project;
 use nss_preview::{
-    BUILD_BUDGET, MenuNode, MenuTree, NodeKind, PreviewEnv, VisState, build_menu_with_budget,
+    BUILD_BUDGET, MenuNode, MenuTree, NodeKind, PreviewEnv, SourceRef, VisState,
+    build_menu_with_budget, explain,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -106,7 +107,7 @@ fn new_items_follow_type_and_where() {
     );
     assert_eq!(user_titles(&t), ["a"]);
     let h = t.hidden.iter().find(|h| h.title == "b").expect("b hidden");
-    assert!(h.reason.contains("type"), "{}", h.reason);
+    assert_eq!(h.reason, "it only shows on folders");
 
     let t = build("item(title='c' where=sel.count>5)", "File");
     assert!(user_titles(&t).is_empty());
@@ -663,7 +664,7 @@ fn user_file_scenario() {
     assert!(
         t.hidden
             .iter()
-            .any(|h| h.reason == "type 'taskbar' doesn't match File")
+            .any(|h| h.reason == "it only shows on the taskbar")
     );
     // Nothing is dashed except where the empty FakeSystem cannot answer (user.name, sys.name, ...).
     fn assert_determined(nodes: &[MenuNode]) {
@@ -1059,4 +1060,162 @@ fn this_count_and_duplicates_after_new_entries() {
     // Inside a new menu: the entries already added to it.
     let m = t.root.iter().find(|n| n.title == "M").unwrap();
     assert_eq!(titles(&m.children), ["a", "b"]);
+}
+
+/// Why an entry with these properties doesn't show, in words.
+#[test]
+fn type_and_mode_say_in_words_why_not() {
+    let build_with = |text: &str, sc: &Scenario| build_with(&tmp_project(text, &[]).1, sc);
+    let two = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+    let file = scenario("File");
+    let same = Scenario {
+        paths: two(r"C:\a.txt", r"C:\b.txt"),
+        ..file.clone()
+    };
+    let mixed = Scenario {
+        paths: two(r"C:\a.txt", r"C:\b.png"),
+        ..file.clone()
+    };
+    let on = |target| Scenario {
+        target,
+        ..file.clone()
+    };
+    let nothing = Scenario {
+        paths: Vec::new(),
+        ..file.clone()
+    };
+    let folder = on(Target::Dir);
+    let usb = on(Target::Drive(DriveKind::Usb));
+    let taskbar = scenario("Taskbar");
+    let bin = on(Target::RecycleBin);
+    let start = on(Target::Start);
+    for (props, sc, why) in [
+        ("type='taskbar'", &file, "it only shows on the taskbar"),
+        (
+            "type='file|dir'",
+            &taskbar,
+            "it only shows on files and folders",
+        ),
+        ("type='drive'", &file, "it only shows on drives"),
+        ("type='usb'", &file, "it only shows on USB drives"),
+        ("type='fixed'", &usb, "it only shows on fixed drives"),
+        ("", &taskbar, "it doesn't show on the taskbar"),
+        ("type='~file'", &file, "it doesn't show on files"),
+        ("type='~drive'", &usb, "it doesn't show on drives"),
+        ("type='~usb'", &usb, "it doesn't show on USB drives"),
+        (
+            "type='~recyclebin'",
+            &bin,
+            "it doesn't show on the recycle bin",
+        ),
+        ("type='~start'", &start, "it doesn't show on Start"),
+        ("type='nonsense'", &file, "it doesn't show anywhere"),
+        ("", &same, "it isn't shown when more than one is selected"),
+        (
+            "mode='single'",
+            &mixed,
+            "it isn't shown when more than one is selected",
+        ),
+        (
+            "mode='none'",
+            &same,
+            "it only shows when nothing is selected",
+        ),
+        (
+            "mode='none'",
+            &file,
+            "it only shows when nothing is selected",
+        ),
+        (
+            "mode='multi_single'",
+            &file,
+            "it only shows when several are selected",
+        ),
+        (
+            "mode='multi_unique'",
+            &file,
+            "it only shows when several of one type are selected",
+        ),
+        (
+            "mode='multi_unique'",
+            &mixed,
+            "it only shows when several of one type are selected",
+        ),
+        (
+            "mode='multiple'",
+            &nothing,
+            "it only shows when something is selected",
+        ),
+        (
+            "mode='none|multi_single'",
+            &file,
+            "it isn't shown when only one is selected",
+        ),
+        (
+            "mode='single|multi_unique'",
+            &mixed,
+            "it isn't shown when several of different types are selected",
+        ),
+        // An expression, of which the value counts.
+        (
+            "mode=if(true, 'none', 'single')",
+            &folder,
+            "it only shows when nothing is selected",
+        ),
+    ] {
+        let t = build_with(&format!("item(title='x' {props})"), sc);
+        let h = t.hidden.iter().find(|h| h.title == "x");
+        assert_eq!(
+            h.map(|h| h.reason.as_str()),
+            Some(why),
+            "{props}, {}",
+            sc.name
+        );
+    }
+    // A submenu around it is named.
+    for (text, why) in [
+        (
+            "menu(title='M' type='taskbar') { item(title='x') }",
+            "the submenu 'M' only shows on the taskbar",
+        ),
+        (
+            "menu(title='M' where=false) { item(title='x') }",
+            "inside hidden menu 'M'",
+        ),
+    ] {
+        let t = build_with(text, &file);
+        let at = text.find("item").unwrap() as u32;
+        let source = SourceRef {
+            file: t.hidden[0].source.file.clone(),
+            range: rowan::TextRange::empty(at.into()),
+        };
+        assert_eq!(explain(&t, &source).unwrap().reasons, [why]);
+    }
+    // A rule does something, instead of showing.
+    for (props, sc, why) in [
+        ("type='dir'", &file, "it only applies on folders"),
+        ("type='~file'", &file, "it doesn't apply on files"),
+        (
+            "mode='single'",
+            &same,
+            "it isn't applied when more than one is selected",
+        ),
+        (
+            "mode='multi_single'",
+            &file,
+            "it only applies when several are selected",
+        ),
+    ] {
+        let t = build_with(&format!("remove({props} find='cut')"), sc);
+        assert_eq!(t.rules[0].skipped.as_deref(), Some(why), "{props}");
+        let t = build_with(
+            &format!("menu(title='M' {props}) {{ remove(find='cut') }}"),
+            sc,
+        );
+        let why = why
+            .replace("it ", "the submenu 'M' ")
+            .replace("applies", "shows");
+        let why = why.replace("applied", "shown").replace("apply", "show");
+        assert_eq!(t.rules[0].skipped.as_deref(), Some(why.as_str()), "{props}");
+    }
 }

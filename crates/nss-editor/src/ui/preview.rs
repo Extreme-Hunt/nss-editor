@@ -57,9 +57,10 @@ const RADIO: char = '\u{E915}';
 /// How many notes unfold, so the menu keeps its room.
 const MAX_NOTES_SHOWN: usize = 6;
 
-/// The widget of the row at `path`.
-pub(crate) fn row_id(path: &NodePath) -> Id {
-    Id::unique(("nss-preview-row", &path.0))
+/// The widget of the row `key`: an entry keeps its own when it gets another place, so the keyboard
+/// focus is never on another one unasked.
+pub(crate) fn row_id(key: &RowKey) -> Id {
+    Id::unique(("nss-preview-row", key))
 }
 
 /// The Preview tab without the details beside it.
@@ -68,17 +69,27 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 0.0;
     scenario_bar::quick(app, ui);
     let lines = lines_above(app, ui);
-    let padded = Frame::new().inner_margin(Margin::symmetric(12, 8));
+    let low = scenario_bar::is_low(ui);
+    let padded = Frame::new().inner_margin(Margin::symmetric(12, if low { 4 } else { 8 }));
     if app.preview.scenario_open || !lines.is_empty() {
         padded.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             scenario_bar::settings(app, ui);
-            for line in lines {
-                ui.add(egui::Label::new(line).wrap());
+            if low && !lines.is_empty() {
+                // As high as the text, not as a button.
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.spacing_mut().item_spacing = Vec2::new(18.0, 2.0);
+                ui.horizontal_wrapped(|ui| lines.into_iter().for_each(|line| said(ui, line)));
+            } else {
+                lines.into_iter().for_each(|line| said(ui, line));
             }
         });
     }
     menu(app, ui);
+}
+
+fn said(ui: &mut egui::Ui, line: RichText) {
+    ui.add(egui::Label::new(line).wrap());
 }
 
 /// What is said above the menu: that the selected entry isn't in it and why, and why the chosen
@@ -91,6 +102,9 @@ fn lines_above(app: &mut App, ui: &egui::Ui) -> Vec<RichText> {
 }
 
 fn not_shown(app: &mut App) -> Option<String> {
+    if let Some(note) = app.absent_windows() {
+        return Some(note);
+    }
     if let Some(key) = app.selected_row().cloned() {
         let row = app
             .preview
@@ -608,8 +622,12 @@ fn paint_menu(
             } else {
                 row.text.clone()
             };
+            let node = node_at(tree, &row.path);
             // Stable across frames: the row's context menu is remembered under it.
-            let id = row_id(&row.path);
+            let id = match node.and_then(MenuNode::key) {
+                Some(key) => row_id(&key),
+                None => Id::unique(("nss-preview-row", &row.path.0)),
+            };
             let sense = if ok {
                 Sense::click_and_drag()
             } else {
@@ -622,7 +640,6 @@ fn paint_menu(
                 ctx.accesskit_node_builder(resp.id, |n| n.set_expanded(open));
             }
             focus_ring(ui, &resp);
-            let node = node_at(tree, &row.path);
             let tip = node
                 .and_then(|n| n.tip.clone())
                 .filter(|_| theme.tip.enabled);

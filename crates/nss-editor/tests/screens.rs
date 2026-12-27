@@ -199,6 +199,8 @@ fn preview() {
         for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
             h.set_size(size);
             open_tab(&mut h, Tab::Preview);
+            h.state_mut().set_scenario("File");
+            h.run();
             let bar = "Scenario bar";
             let shot = |h: &mut H, what: &str| {
                 settle(h);
@@ -228,6 +230,9 @@ fn preview() {
             h.run();
             press(&mut h, "Menu preview", "Cut");
             shot(&mut h, "windows");
+            h.state_mut().set_scenario("Taskbar");
+            h.run();
+            shot(&mut h, "windows-absent");
         }
     }
 }

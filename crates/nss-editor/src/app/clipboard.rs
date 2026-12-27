@@ -192,6 +192,9 @@ impl App {
 
     /// Why nothing can be done to the selected entry, when it is one of Windows' own.
     pub(crate) fn windows_item_note(&self) -> Option<String> {
+        if let Some(note) = self.absent_windows() {
+            return self.cursor_byte().is_none().then_some(note);
+        }
         // With the focus in the code the caret says what is meant, not the last click.
         let RowKey::Windows { origin, .. } = self.here.windows.as_ref()? else {
             return None;

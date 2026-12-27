@@ -55,6 +55,11 @@ impl Tab {
         }
     }
 
+    /// Whether its rows are those of the built menu.
+    pub(super) fn shows_menu(self) -> bool {
+        matches!(self, Tab::Menu | Tab::Preview)
+    }
+
     pub(super) fn group(self) -> Group {
         match self {
             Tab::Menu | Tab::Preview | Tab::Files | Tab::Text => Group::Entry,
@@ -130,7 +135,7 @@ impl App {
         } else {
             self.before_text = self.tab;
         }
-        if self.tab == Tab::Menu {
+        if self.tab.shows_menu() {
             self.forget_refused();
         }
         if self.tab == Tab::Preview || tab == Tab::Preview {

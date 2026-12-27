@@ -212,7 +212,7 @@ fn a_hidden_menu_opens_with_all_its_entries() {
     assert_eq!(m.column(&["M", "N"]), ["(b)"]);
     // The menu that was left out is the reason, not the one it is directly in.
     let why = m.row(&["M", "N", "b"]).hidden.unwrap();
-    assert_eq!(why, "inside hidden menu 'M'");
+    assert_eq!(why, "the submenu 'M' only shows on files");
 
     // One without a shown entry is left out too, and so is a whole switched-off config.
     let m = taskbar("menu(title='E' type='*') { separator item(title='a' where=false) }");

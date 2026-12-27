@@ -199,7 +199,7 @@ fn a_hidden_entry_is_listed_with_its_reason() {
     column_row(&h, "gone, not shown here").hover();
     h.run();
     assert_eq!(count(&h, "Not shown here: "), 1);
-    assert!(count(&h, "type") > 0, "the reason");
+    assert!(count(&h, "it only shows on the taskbar") > 0, "the reason");
     // It is an entry like the others.
     click(&mut h, "gone, not shown here");
     assert!(selected(&mut h).unwrap().contains("'gone'"));

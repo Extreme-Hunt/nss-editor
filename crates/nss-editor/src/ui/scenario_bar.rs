@@ -10,7 +10,8 @@ use nss_eval::{BackOf, DriveKind, Scenario, Target, builtin_scenarios};
 
 use crate::app::App;
 use crate::config::Backdrop;
-use crate::preview_state::PreviewState;
+use crate::preview_state::{PreviewState, set_first_path};
+use crate::ui::inspector::finish_title;
 use crate::ui::style::palette;
 use crate::ui::top_bar::button_width;
 use crate::workspace::REFRESH_DELAY;
@@ -157,8 +158,10 @@ fn windows_name(build: u32) -> String {
 
 /// Between two groups of the bar's buttons.
 const GROUP_GAP: f32 = 18.0;
-/// In a lower window the bar is one row that scrolls: it would take the menu's room.
-const MIN_HEIGHT_TO_WRAP: f32 = 560.0;
+/// In a lower window the bar's rows are tighter, for the menu to keep its room.
+const LOW_WINDOW: f32 = 560.0;
+/// How high its buttons are then.
+const LOW_BUTTON: f32 = 32.0;
 /// What the unfolded settings leave for the menu, and what they get at least.
 const MIN_MENU_HEIGHT: f32 = 120.0;
 const MIN_DETAILS_HEIGHT: f32 = 50.0;
@@ -169,24 +172,19 @@ const NAME_WIDTH: f32 = 64.0;
 /// behind the menu.
 pub(crate) fn quick(app: &mut App, ui: &mut egui::Ui) {
     let look = palette(ui.visuals());
+    let low = is_low(ui);
     let frame = Frame::new()
         .fill(look.panel)
-        .inner_margin(Margin::symmetric(12, 6));
-    let wraps = ui.ctx().content_rect().height() >= MIN_HEIGHT_TO_WRAP;
+        .inner_margin(Margin::symmetric(12, if low { 4 } else { 6 }));
     let bar = frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.spacing_mut().item_spacing = vec2(2.0, 6.0);
+        ui.spacing_mut().item_spacing = vec2(2.0, if low { 2.0 } else { 6.0 });
+        if low {
+            ui.spacing_mut().interact_size.y = LOW_BUTTON;
+            ui.spacing_mut().button_padding.y = 4.0;
+        }
         ui.scope_builder(UiBuilder::new().accessibility_label("Scenario bar"), |ui| {
-            if wraps {
-                ui.horizontal_wrapped(|ui| groups(app, ui));
-                return;
-            }
-            // By the wheel, too.
-            ui.style_mut().always_scroll_the_only_direction = true;
-            ScrollArea::horizontal()
-                .id_salt("nss_scenario_bar")
-                .auto_shrink([false, true])
-                .show(ui, |ui| ui.horizontal(|ui| groups(app, ui)));
+            ui.horizontal_wrapped(|ui| groups(app, ui));
         });
     });
     let edge = bar.response.rect;
@@ -195,28 +193,40 @@ pub(crate) fn quick(app: &mut App, ui: &mut egui::Ui) {
         .hline(edge.x_range(), edge.bottom() - 0.5, line);
 }
 
+/// Whether the window is so low that what is above the menu takes less room.
+pub(crate) fn is_low(ui: &egui::Ui) -> bool {
+    ui.ctx().content_rect().height() < LOW_WINDOW
+}
+
+/// What was pressed that changes the right-click.
+enum Press {
+    Place((Target, &'static str)),
+    /// To several, or back to one.
+    Several(bool),
+    Shift,
+}
+
 fn groups(app: &mut App, ui: &mut egui::Ui) {
-    let now = app.preview.scenario().clone();
-    let mut new = None;
+    let now = app.preview.scenario();
+    let (target, count, shift) = (now.target, now.paths.len(), now.keys.shift);
+    let mut press = None;
     group(ui, true, &PLACES.map(|(_, name)| name), |ui| {
         for place in PLACES {
-            let pressed = now.target == place.0;
+            let pressed = target == place.0;
             if toggle(ui, pressed, place.1, place.1, None).clicked() && !pressed {
-                new = Some(for_place(&now, place));
+                press = Some(Press::Place(place));
             }
         }
     });
     group(ui, false, &["Several selected", "Shift held"], |ui| {
-        let (name, why) = ("Several selected", no_several(now.target));
-        let several = why.is_none() && now.paths.len() > 1;
+        let (name, why) = ("Several selected", no_several(target));
+        let several = why.is_none() && count > 1;
         if toggle(ui, several, name, name, why).clicked() {
-            new = Some(with_several(&now, !several));
+            press = Some(Press::Several(!several));
         }
         let name = "Shift held";
-        if toggle(ui, now.keys.shift, name, name, None).clicked() {
-            let mut sc = now.clone();
-            sc.keys.shift = !sc.keys.shift;
-            new = Some(sc);
+        if toggle(ui, shift, name, name, None).clicked() {
+            press = Some(Press::Shift);
         }
     });
     let backdrops = [Backdrop::Wallpaper, Backdrop::Dark, Backdrop::Light];
@@ -231,12 +241,33 @@ fn groups(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
-    if let Some(sc) = new {
-        // A path that is being typed was for what was right-clicked before.
-        app.preview.path_draft = None;
-        app.preview.edit_scenario(sc);
+    if let Some(press) = press {
+        change(app, press);
         // The build happens at the start of the next frame.
         ui.ctx().request_repaint();
+    }
+}
+
+fn change(app: &mut App, press: Press) {
+    // It is for an entry that the next menu may not have.
+    finish_title(app);
+    let p = &mut app.preview;
+    match press {
+        Press::Place(place) => {
+            // A path that is being typed was for what was right-clicked before.
+            p.path_draft = None;
+            p.edit_scenario(for_place(p.scenario(), place));
+        }
+        Press::Several(several) => {
+            p.finish_path();
+            p.switch_several(with_several(p.scenario(), several));
+        }
+        Press::Shift => {
+            p.finish_path();
+            let mut sc = p.scenario().clone();
+            sc.keys.shift = !sc.keys.shift;
+            p.edit_scenario(sc);
+        }
     }
 }
 
@@ -245,7 +276,7 @@ fn group(ui: &mut egui::Ui, first: bool, names: &[&str], buttons: impl FnOnce(&m
     if !first {
         let gap = ui.spacing().item_spacing.x;
         let width: f32 = names.iter().map(|n| button_width(ui, *n) + gap).sum();
-        if ui.layout().main_wrap() && ui.available_size_before_wrap().x < GROUP_GAP + width {
+        if ui.available_size_before_wrap().x < GROUP_GAP + width {
             ui.end_row();
         } else {
             ui.add_space(GROUP_GAP);
@@ -269,9 +300,6 @@ fn toggle(
             n.set_description(why);
         }
     });
-    if button.gained_focus() {
-        button.scroll_to_me(None);
-    }
     button.on_disabled_hover_text(why_not.unwrap_or_default())
 }
 
@@ -279,11 +307,8 @@ fn toggle(
 pub(crate) fn unfold(app: &mut App, open: bool) {
     let p = &mut app.preview;
     p.scenario_open = open;
-    if !open && let Some((draft, _)) = p.path_draft.take() {
-        // Folded while a path was being typed: it counts as finished.
-        let mut sc = p.scenario().clone();
-        set_first_path(&mut sc, draft);
-        p.edit_scenario(sc);
+    if !open {
+        p.finish_path();
     }
 }
 
@@ -330,14 +355,6 @@ pub(crate) fn settings(app: &mut App, ui: &mut egui::Ui) {
     }
     if done {
         unfold(app, false);
-    }
-}
-
-fn set_first_path(sc: &mut Scenario, path: String) {
-    match sc.paths.first_mut() {
-        Some(slot) => *slot = path,
-        None if !path.is_empty() => sc.paths.push(path),
-        None => {}
     }
 }
 

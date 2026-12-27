@@ -3,9 +3,9 @@
 
 use crate::columns::name_of;
 use crate::conditions::{always_hidden, conditions, is_for_one, mode_allows};
-use crate::matchers::{TypeFilter, TypeWord, type_words};
+use crate::matchers::{TypeFilter, TypeWord, mode_matches, type_words};
 use crate::pipeline::{Prop, literal_text, prop_of};
-use nss_eval::{BackOf, DriveKind, Target};
+use nss_eval::{BackOf, DriveKind, Scenario, Target};
 use nss_model::Entry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +333,109 @@ pub fn only_elsewhere(chain: &Chain) -> Option<String> {
         .map(|(_, target)| word(target))
         .collect();
     (!names.is_empty()).then(|| and_list(&names))
+}
+
+// ---- why it doesn't show ----
+
+/// What an entry does where its `type` and `mode` allow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Does {
+    Show,
+    /// A rule.
+    Apply,
+}
+
+impl Does {
+    /// "shows", "show" and "shown".
+    fn forms(self) -> [&'static str; 3] {
+        match self {
+            Does::Show => ["shows", "show", "shown"],
+            Does::Apply => ["applies", "apply", "applied"],
+        }
+    }
+}
+
+/// How many places are named at most, when a `type` is said by what it allows.
+const MAX_NAMED: usize = 3;
+
+/// Why `filter` leaves out `target`, as it follows "it": "only shows on the taskbar".
+pub(crate) fn type_reason(filter: &TypeFilter, target: Target, does: Does) -> String {
+    let [shows, show, _] = does.forms();
+    let set = set_of(|t| filter.matches(t));
+    let places = phrases(set);
+    match places.len() {
+        0 => format!("doesn't {show} anywhere"),
+        1..=MAX_NAMED => format!("only {shows} on {}", and_list(&places)),
+        _ => {
+            // Of a place that is left out as a whole, the place.
+            let mut all = Place::ALL.iter().map(|p| place_set(*p));
+            let here = set_of(|t| *t == target);
+            let whole = all.find(|p| p & here != 0 && p & set == 0);
+            let left_out = phrases(whole.unwrap_or(here));
+            format!("doesn't {show} on {}", and_list(&left_out))
+        }
+    }
+}
+
+/// What `set` is, each as it follows "on": whole places by their names, then the rest.
+fn phrases(set: Set) -> Vec<String> {
+    let (mut names, mut rest) = (Vec::new(), set);
+    for place in Place::ALL {
+        let whole = place_set(place);
+        if set & whole == whole {
+            names.push(place.phrase().to_string());
+            rest &= !whole;
+        }
+    }
+    let drives = rest & place_set(Place::Drive);
+    if drives != 0 {
+        names.push(kinds(drives));
+    }
+    let others = targets_in(rest & !drives).map(|(_, t)| word(t).to_string());
+    names.extend(others);
+    names
+}
+
+/// Why `mode` leaves out the selection of `scenario`, as it follows "it": "isn't shown when more
+/// than one is selected".
+pub(crate) fn mode_reason(mode: &str, scenario: &Scenario, does: Does) -> String {
+    let [shows, _, shown] = does.forms();
+    // Files with the same extension are of one type.
+    let allows = |paths: &[&str]| {
+        let scenario = Scenario {
+            target: Target::File,
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            ..Scenario::default()
+        };
+        mode_matches(Some(mode), &scenario)
+    };
+    let (none, one) = (allows(&[]), allows(&["a.x"]));
+    let (same, mixed) = (allows(&["a.x", "b.x"]), allows(&["a.x", "b.y"]));
+    let only = match (none, one, same, mixed) {
+        (true, false, false, false) => Some("nothing is selected"),
+        (false, true, true, true) => Some("something is selected"),
+        (false, false, true, true) => Some("several are selected"),
+        (false, false, true, false) => Some("several of one type are selected"),
+        _ => None,
+    };
+    if let Some(when) = only {
+        return format!("only {shows} when {when}");
+    }
+    let when = match scenario.sel_count() {
+        0 => "nothing is selected",
+        1 => "only one is selected",
+        _ if same => "several of different types are selected",
+        _ => "more than one is selected",
+    };
+    format!("isn't {shown} when {when}")
+}
+
+/// Why an entry doesn't show that is in the submenu `menu`, which is left out for `reason`.
+pub fn inside_hidden(menu: &str, reason: &str) -> String {
+    match reason.strip_prefix("it ") {
+        Some(why) => format!("the submenu '{menu}' {why}"),
+        None => format!("inside hidden menu '{menu}'"),
+    }
 }
 
 /// The part of a place that `set` is, in words.

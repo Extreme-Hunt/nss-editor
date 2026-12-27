@@ -7,6 +7,7 @@
 use crate::conditions::conditions;
 use crate::layout::{NodePath, shown_title};
 use crate::pipeline::{Decl, declarations, raw};
+use crate::places::inside_hidden;
 use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry};
 use nss_model::outline::as_label;
 use nss_model::project::Project;
@@ -376,9 +377,8 @@ impl Columns {
                 }
                 let mut menu = self.list[i].home;
                 while let Some(m) = menu {
-                    if reasons.contains_key(&m) {
-                        let title = &self.list[m].row.title;
-                        return Some(format!("inside hidden menu '{title}'"));
+                    if let Some(reason) = reasons.get(&m) {
+                        return Some(inside_hidden(&self.list[m].row.title, reason));
                     }
                     menu = self.list[m].home;
                 }

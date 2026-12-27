@@ -1,12 +1,14 @@
 //! `modify` and `remove`: reading them and running them over the items.
 
+use crate::columns::name_of;
 use crate::matchers::{FindPattern, TypeFilter, in_matches, menu_path, mode_matches};
+use crate::places::{Does, inside_hidden, mode_reason, type_reason};
 use crate::tree::{MenuNode, NodeKind, RuleLog, SourceRef};
 use nss_eval::Value;
 use nss_model::Entry;
 
 use super::decls::literal_text;
-use super::props::{prop_of, raw, target_label};
+use super::props::{prop_of, raw};
 use super::{Applied, B, Builder, Cond, Decl, Info, Inherit, Prop, Rule, RuleState, Saved, join};
 
 impl<'a> Builder<'a> {
@@ -108,11 +110,8 @@ impl<'a> Builder<'a> {
                 .or_else(|| outer.and_then(|o| o.type_text.clone())),
             mode: mode.clone().or_else(|| outer.and_then(|o| o.mode.clone())),
         };
-        let type_ok = match (&own_type, outer) {
-            (Some(t), _) => TypeFilter::parse(t).matches(&self.scenario.target),
-            (None, Some(_)) => true,
-            (None, None) => TypeFilter::default().matches(&self.scenario.target),
-        };
+        let filter = TypeFilter::written(own_type.as_deref(), outer.is_some());
+        let type_ok = filter.matches(&self.scenario.target);
         let mode_ok = match (&mode, outer) {
             (Some(m), _) => mode_matches(Some(m), self.scenario),
             (None, Some(_)) => true,
@@ -146,14 +145,17 @@ impl<'a> Builder<'a> {
             self.notes.push(format!(
                 "rules inside the menu at {label} were skipped: the menu is filtered out"
             ));
-            let which = if !type_ok {
-                "type"
+            let why = if !type_ok {
+                type_reason(&filter, self.scenario.target, Does::Show)
             } else if !mode_ok {
-                "mode"
+                // Without one at the top level, it is for one thing.
+                let mode = mode.as_deref().unwrap_or("single");
+                mode_reason(mode, self.scenario, Does::Show)
             } else {
-                "where"
+                "is left out by its `where`".to_string()
             };
-            self.skip_rules(&d.kids, &format!("its menu is filtered out by {which}"));
+            let why = inside_hidden(&name_of(entry), &format!("it {why}"));
+            self.skip_rules(&d.kids, &why);
             return;
         }
         self.read_rules(&d.kids, count, Some(&inherit), out);
@@ -216,17 +218,16 @@ impl<'a> Builder<'a> {
             .map_or_else(TypeFilter::default, |t| TypeFilter::parse(&t));
         let mode = mode.or_else(|| inherit.and_then(|i| i.mode.clone()));
         if !type_filter.matches(&self.scenario.target) {
-            let why = format!("type doesn't match {}", target_label(self.scenario.target));
+            let why = type_reason(&type_filter, self.scenario.target, Does::Apply);
+            let why = format!("it {why}");
             self.rules[log].log.skipped = Some(why);
             return None;
         }
         // Unlike a new entry, a rule without `mode` runs for any selection.
-        if mode.is_some() && !mode_matches(mode.as_deref(), self.scenario) {
-            let why = format!(
-                "mode '{}' doesn't match selection ({})",
-                mode.as_deref().unwrap_or_default(),
-                self.scenario.sel_mode()
-            );
+        if let Some(mode) = &mode
+            && !mode_matches(Some(mode), self.scenario)
+        {
+            let why = format!("it {}", mode_reason(mode, self.scenario, Does::Apply));
             self.rules[log].log.skipped = Some(why);
             return None;
         }

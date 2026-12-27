@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nss_eval::{Scenario, System, Value};
 use nss_model::project::Project;
+use nss_preview::places::inside_hidden;
 use nss_preview::{
     Explain, FieldValue, IconSource, KeyValue, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv,
     ResolvedTheme, SourceRef, field_value, icon_source, key_values, target_file,
@@ -307,7 +308,7 @@ impl BuildMarks {
             .iter()
             .filter(|h| !h.system)
             .map(|h| {
-                let why = format!("inside hidden menu '{}'", h.title);
+                let why = inside_hidden(&h.title, &h.reason);
                 (norm(&h.source.file), h.source.range, why)
             })
             .collect();

@@ -141,7 +141,7 @@ impl App {
         let note = self.windows_item_note()?;
         let is_line = matches!(&self.here.windows, Some(RowKey::Windows { origin, .. })
             if origin.title.is_empty());
-        Some(match is_line {
+        Some(match is_line || self.absent_windows().is_some() {
             true => note,
             false => format!("{note}. Hide it takes it out of the menu"),
         })
