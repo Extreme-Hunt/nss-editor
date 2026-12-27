@@ -239,11 +239,25 @@ impl App {
     /// sight, or the row that was gone to can't be selected. Every key and menu item that is for the
     /// selected entry asks this.
     pub(super) fn no_entries_here(&self) -> Option<String> {
+        self.why_not_here(self.entry_in_sight())
+    }
+
+    /// [`Self::no_entries_here`] for a paste: into a submenu goes what shows in its open column,
+    /// also in a narrow window, which has the submenu's own row in the column before.
+    pub(super) fn no_paste_here(&self) -> Option<String> {
+        let is_open = || {
+            let row = self.selected_row();
+            self.tab == Tab::Menu && row.is_some() && row == self.column_path.last()
+        };
+        self.why_not_here(self.entry_in_sight() || is_open())
+    }
+
+    fn why_not_here(&self, in_sight: bool) -> Option<String> {
         let why = match self.tab {
             _ if self.here.new_rule.is_some() => Some("Say first what the new rule finds"),
             Tab::Files if files_tab::is_making(self) => Some("Create or cancel the new file first"),
             Tab::Files if files_tab::chosen_file(self).is_none() => Some("Choose a file first"),
-            _ => (!self.entry_in_sight()).then_some("The selected entry is not in sight"),
+            _ => (!in_sight).then_some("The selected entry is not in sight"),
         };
         why.map(String::from).or_else(|| self.refused_note())
     }

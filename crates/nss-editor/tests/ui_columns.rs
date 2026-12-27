@@ -763,6 +763,37 @@ fn a_narrow_window_shows_one_column_with_back() {
     assert_eq!(columns(&h), [ROOT, "Entries of m"]);
 }
 
+/// Its row is in the column before, but what is pasted goes into the one that shows.
+#[test]
+fn a_paste_goes_into_the_opened_empty_submenu() {
+    for width in [1280.0, 640.0] {
+        let (_td, mut h) = start("menu(title='m') {\n}\nitem(title='a')\n");
+        h.set_size(vec2(width, 400.0));
+        h.run();
+        click(&mut h, "m, not shown here");
+        assert_eq!(columns(&h).last().unwrap(), "Entries of m");
+        send(&mut h, Event::Paste("item(title='p')".into()));
+        settle(&mut h);
+        assert_eq!(rows(&h, "Entries of m"), ["p"], "{width}");
+        let menu = text(&h);
+        assert!(menu.find("title='p'") < menu.find('}'), "{menu}");
+    }
+    // The rest acts on the row itself, which is not there.
+    let (_td, mut h) = start("menu(title='m') {\n}\nitem(title='a')\n");
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+    click(&mut h, "m, not shown here");
+    let before = text(&h);
+    for (name, event) in entry_keys() {
+        if name == "Ctrl+V" || name == "Ctrl+C" {
+            continue;
+        }
+        send(&mut h, event);
+        assert_eq!(text(&h), before, "{name}");
+        assert!(status_text(&h).contains("not in sight"), "{name}");
+    }
+}
+
 /// 200 % zoom of the size the window opens in.
 #[test]
 fn everything_fits_in_a_small_window() {

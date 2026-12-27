@@ -217,7 +217,7 @@ impl App {
     pub(crate) fn entry_blocks(&mut self) -> EntryBlocks {
         let no_project = self.add_target_file().is_none();
         let paste = self
-            .no_entries_here()
+            .no_paste_here()
             .or_else(|| no_project.then(|| "Open a project first".to_string()));
         if let Some(why) = self.no_entry() {
             let why = Some(why);
@@ -330,7 +330,7 @@ impl App {
     /// Pastes the entries in `text` after the selected entry (into it when it is an empty menu),
     /// else at the end of the file an add goes to.
     pub fn paste_text(&mut self, text: &str) {
-        if let Some(why) = self.no_entries_here() {
+        if let Some(why) = self.no_paste_here() {
             self.status_note = Some(why);
             return;
         }
