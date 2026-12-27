@@ -19,7 +19,10 @@ use crate::app::{App, Selection, Tab};
 use crate::drop::{DragFrom, SlotPlace};
 use crate::preview_state::{PreviewState, ShownTitle};
 use crate::ui::style::subheading;
-use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu};
+use crate::ui::{
+    DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu,
+    row_menu_entries,
+};
 
 struct Rows<'a> {
     preview: &'a mut PreviewState,
@@ -312,7 +315,9 @@ fn row(ui: &mut egui::Ui, n: &OutlineNode, rows: &mut Rows) -> String {
     if response.clicked() {
         rows.clicked = Some(sel.clone());
     }
-    let menu = row_menu(ui, &response, false);
+    let menu = row_menu(ui, &response, |ui, focus| {
+        row_menu_entries(ui, false, focus)
+    });
     if menu.opened {
         rows.right_clicked = Some(sel.clone());
     }

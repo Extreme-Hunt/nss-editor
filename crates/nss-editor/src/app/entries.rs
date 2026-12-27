@@ -8,6 +8,7 @@ use nss_model::imports::{import_lines, set_import_enabled};
 use nss_model::locate::{container_holding, entry_at};
 use nss_model::templates::{NewEntry, entry_template, insertion_point};
 use nss_model::{Entry, Root};
+use nss_preview::columns::RowKey;
 use rowan::{Direction, TextSize};
 
 use crate::document::EditKind;
@@ -101,7 +102,9 @@ impl App {
     /// Deletes the selected entry. The selection moves to its next sibling, else the previous
     /// one, else its parent, else nothing.
     pub fn delete_selected(&mut self) {
-        let why = self.no_entries_here().or_else(|| self.windows_item_note());
+        let why = self
+            .no_entries_here()
+            .or_else(|| self.windows_delete_note());
         if let Some(why) = why {
             self.status_note = Some(why);
             return;
@@ -131,6 +134,17 @@ impl App {
                 None => self.here.selection = None,
             }
         }
+    }
+
+    /// Why one of Windows' own entries isn't deleted, and what does that.
+    fn windows_delete_note(&self) -> Option<String> {
+        let note = self.windows_item_note()?;
+        let is_line = matches!(&self.here.windows, Some(RowKey::Windows { origin, .. })
+            if origin.title.is_empty());
+        Some(match is_line {
+            true => note,
+            false => format!("{note}. Hide it takes it out of the menu"),
+        })
     }
 
     /// Switches the import that is number `index` among the file's `import_lines` (and has

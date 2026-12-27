@@ -39,14 +39,18 @@ impl App {
         else {
             return;
         };
-        let sel = Selection {
-            file: file.clone(),
-            ..sel
-        };
+        let sel = Selection { file, ..sel };
         if !self.tab_shows(&sel) {
             let tab = self.tab_of(&sel);
             self.set_tab(tab);
         }
+        self.select_here(sel);
+    }
+
+    /// [`Self::select`] in the open tab, also when its list doesn't have the entry: a rule in a menu,
+    /// say. Its file is one of the project's.
+    pub(crate) fn select_here(&mut self, sel: Selection) {
+        let file = sel.file.clone();
         self.open_file(&file);
         let byte = usize::from(sel.range.start());
         self.pending_cursor = Some((file.clone(), byte));

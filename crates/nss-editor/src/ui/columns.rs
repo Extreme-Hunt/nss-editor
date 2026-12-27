@@ -23,11 +23,13 @@ use crate::app::{App, Selection};
 use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot};
 use crate::preview_cache::node_at;
 use crate::preview_state::ShownTitle;
+use crate::ui::inspector::WindowsAction;
 use crate::ui::preview::paint_icon_on;
 use crate::ui::style::{self, Palette, palette, subheading};
 use crate::ui::top_bar::flat;
 use crate::ui::{
     DropMark, drag_payload, drop_feedback, file_name, focus_ring, inspector, row_menu,
+    row_menu_entries,
 };
 
 const MIN_WIDTH: f32 = 236.0;
@@ -41,7 +43,7 @@ const MARGIN: f32 = 18.0;
 const ICON: f32 = 16.0;
 const GAP: f32 = 10.0;
 
-const ROOT_NAME: &str = "Right-click menu";
+pub(crate) const ROOT_NAME: &str = "Right-click menu";
 
 /// The kinds a column's Add offers: what a menu shows.
 pub(crate) const KINDS: [(NewEntry, &str); 3] = [
@@ -74,6 +76,7 @@ enum Act {
     Back,
     Details,
     Menu(Selection, crate::ui::RowAction),
+    Windows(RowKey, WindowsAction),
     Drag(Dragged, DragFrom),
 }
 
@@ -171,6 +174,12 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
             }
         }
         Act::Menu(sel, action) => app.run_row_action(ctx, sel, action, true),
+        Act::Windows(key, action) => {
+            // What Rename it and Move it ask is there.
+            let asks = matches!(action, WindowsAction::Rename | WindowsAction::Move);
+            app.columns.details |= asks;
+            inspector::start_windows(app, ctx, &key, action);
+        }
         Act::Drag(dragged, from) => app.start_drag(ctx, dragged, from),
     }
 }
@@ -632,12 +641,26 @@ impl<'a> Column<'a> {
         {
             acts.push(Act::Drag(dragged, shown));
         }
-        // There is nothing in the files to do something to for Windows' entries.
-        let Some(RowKey::Own { source, .. }) = &r.key else {
-            return;
+        let Some(key) = &r.key else { return };
+        let (opened, action) = match key {
+            RowKey::Own { source, .. } => {
+                let menu = row_menu(ui, response, |ui, focus| {
+                    row_menu_entries(ui, is_menu, focus)
+                });
+                let act = |action| Act::Menu(selection(source), action);
+                (menu.opened, menu.action.map(act))
+            }
+            // No rule can change a line.
+            RowKey::Windows { .. } if r.kind == NodeKind::Separator => return,
+            RowKey::Windows { .. } => {
+                let menu = row_menu(ui, response, |ui, focus| {
+                    inspector::row_menu_entries(app, ui, key, r.hidden.is_some(), focus)
+                });
+                let act = |action| Act::Windows(key.clone(), action);
+                (menu.opened, menu.action.map(act))
+            }
         };
-        let menu = row_menu(ui, response, is_menu);
-        if menu.opened {
+        if opened {
             acts.push(Act::Select {
                 depth: self.depth,
                 row: r.clone(),
@@ -648,9 +671,7 @@ impl<'a> Column<'a> {
                 title: false,
             });
         }
-        if let Some(action) = menu.action {
-            acts.push(Act::Menu(selection(source), action));
-        }
+        acts.extend(action);
     }
 
     /// The slot of the row `r` at `rect` that the dragged entry is over.

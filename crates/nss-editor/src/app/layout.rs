@@ -135,6 +135,7 @@ impl App {
             self.show_tab(ui, now);
         }
         self.here.inspector.close_lost_picker();
+        ui::inspector::write_left_title(self, &ctx);
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
             ui::unsaved_prompt(self, &ctx);

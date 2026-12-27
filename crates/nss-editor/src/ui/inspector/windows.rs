@@ -1,0 +1,580 @@
+//! The details of one of Windows' own entries: what it is, hiding, renaming and moving it, and the
+//! rules that change it. A change is a rule in the user's files (see [`App::change_windows`]).
+
+use std::sync::Arc;
+
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text_edit::TextEditState;
+use eframe::egui::{
+    Align2, Button, ComboBox, Context, Id, Key, Modifiers, Popup, Response, RichText, TextEdit, Ui,
+    UiBuilder, vec2,
+};
+use nss_preview::Wish;
+use nss_preview::columns::RowKey;
+
+use super::windows_facts::{Facts, MenuChoice, RuleLine, current_facts, facts_of};
+use crate::app::{App, Selection, Tab};
+use crate::drop::FILE_CHANGED;
+use crate::ui::style::{self, palette, subheading};
+
+const GAP: f32 = 9.0;
+
+/// What can be done to one of Windows' entries, here and in the menu of its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowsAction {
+    Hide,
+    Show,
+    Rename,
+    Move,
+}
+
+#[derive(Default)]
+pub(super) struct WindowsState {
+    /// The entry the rest is of.
+    key: Option<RowKey>,
+    facts: Option<Arc<Facts>>,
+    open: Option<Open>,
+    /// Why the last change was not made, and the build that was said of.
+    refused: Option<(String, u64)>,
+    focus: Option<Focus>,
+}
+
+/// What is asked below the buttons.
+enum Open {
+    Rename(Rename),
+    Move(Move),
+}
+
+struct Rename {
+    text: String,
+    /// It was only opened: it gets the focus, with all of its text selected.
+    is_new: bool,
+    /// It was drawn since [`WindowsState::left_title`] last looked.
+    drawn: bool,
+}
+
+struct Move {
+    menu: Option<RowKey>,
+    place: Place,
+    /// The entry it goes before or after.
+    beside: Option<RowKey>,
+    is_new: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    First,
+    Last,
+    Before,
+    After,
+}
+
+impl Place {
+    const ALL: [(Place, &str); 4] = [
+        (Place::First, "First"),
+        (Place::Last, "Last"),
+        (Place::Before, "Before…"),
+        (Place::After, "After…"),
+    ];
+
+    fn is_beside(self) -> bool {
+        matches!(self, Place::Before | Place::After)
+    }
+}
+
+/// The button that gets the focus.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    First,
+    Rename,
+    Move,
+}
+
+impl WindowsState {
+    /// The first button gets the focus.
+    pub(super) fn focus_first(&mut self) {
+        self.focus = Some(Focus::First);
+    }
+
+    /// Whether a title was being typed, which then is dropped.
+    pub(super) fn discard_title(&mut self) -> bool {
+        let typing = matches!(self.open, Some(Open::Rename(_)));
+        if typing {
+            self.open = None;
+        }
+        typing
+    }
+
+    /// The title typed for an entry whose field is no longer there: another one was selected, or
+    /// another tab opened. Leaving a field writes it.
+    pub(super) fn left_title(&mut self) -> Option<(RowKey, String)> {
+        let Some(Open::Rename(r)) = &mut self.open else {
+            return None;
+        };
+        if std::mem::take(&mut r.drawn) || r.is_new {
+            return None;
+        }
+        self.take_title()
+    }
+
+    pub(super) fn take_title(&mut self) -> Option<(RowKey, String)> {
+        let Some(Open::Rename(r)) = self.open.take_if(|o| matches!(o, Open::Rename(_))) else {
+            return None;
+        };
+        let now = self.facts.as_ref().map(|f| f.title.as_str());
+        let changed = now != Some(r.text.trim());
+        self.key.clone().zip(changed.then_some(r.text))
+    }
+
+    /// The last known ones, when they are of `key`.
+    fn facts_for(&self, key: &RowKey) -> Option<&Facts> {
+        self.facts.as_deref().filter(|f| f.key == *key)
+    }
+}
+
+/// Makes the state that of `key`. A title that was being typed for another one is written later.
+fn turn_to(app: &mut App, key: Option<&RowKey>) {
+    if app.here.inspector.windows.key.as_ref() == key {
+        return;
+    }
+    let left = app.here.inspector.windows.take_title();
+    app.left_title = left.or(app.left_title.take());
+    app.here.inspector.windows = WindowsState {
+        key: key.cloned(),
+        ..WindowsState::default()
+    };
+}
+
+/// Call before the details of something are drawn.
+pub(super) fn follow_selection(app: &mut App) {
+    let key = app.here.windows.clone();
+    turn_to(app, key.as_ref());
+}
+
+/// Writes the title of a field that was left. Call after the panels.
+pub(crate) fn write_left_title(app: &mut App, ctx: &Context) {
+    let left = app.here.inspector.windows.left_title();
+    if let Some((key, title)) = left.or(app.left_title.take()) {
+        // A refusal is in the status bar: there are other details now.
+        let _ = app.change_windows(ctx, &key, &Wish::Title(title));
+    }
+}
+
+/// Of the current build; the last known while the next is to come.
+fn facts(app: &mut App, key: &RowKey) -> Option<Arc<Facts>> {
+    let build = app.preview.rebuild_count();
+    let known = &app.here.inspector.windows.facts;
+    if known.as_ref().is_none_or(|f| f.build != build)
+        && let Some(new) = facts_of(app, key)
+    {
+        app.here.inspector.windows.facts = Some(Arc::new(new));
+    }
+    app.here.inspector.windows.facts.clone()
+}
+
+/// Starts `action` on `key`, which is selected.
+pub(crate) fn start(app: &mut App, ctx: &Context, key: &RowKey, action: WindowsAction) {
+    turn_to(app, Some(key));
+    let wish = match action {
+        WindowsAction::Hide => Wish::Hide,
+        WindowsAction::Show => Wish::Show,
+        WindowsAction::Rename | WindowsAction::Move => {
+            let Some(facts) = facts(app, key) else {
+                app.status_note = Some(FILE_CHANGED.into());
+                return;
+            };
+            let state = &mut app.here.inspector.windows;
+            state.refused = None;
+            state.open = Some(if action == WindowsAction::Rename {
+                Open::Rename(Rename {
+                    text: facts.title.clone(),
+                    is_new: true,
+                    drawn: false,
+                })
+            } else {
+                Open::Move(Move {
+                    menu: home(&facts).and_then(|m| m.key.clone()),
+                    place: Place::First,
+                    beside: None,
+                    is_new: true,
+                })
+            });
+            return;
+        }
+    };
+    app.here.inspector.windows.open = None;
+    change(app, ctx, key, &wish);
+}
+
+/// The menu it is in.
+fn home(facts: &Facts) -> Option<&MenuChoice> {
+    let parent = facts.parent.as_ref();
+    facts.menus.iter().find(|m| m.key.as_ref() == parent)
+}
+
+/// Whether `wish` was done; the details say why not.
+fn change(app: &mut App, ctx: &Context, key: &RowKey, wish: &Wish) -> bool {
+    let refused = app.change_windows(ctx, key, wish).err();
+    let done = refused.is_none();
+    refuse(app, refused);
+    done
+}
+
+fn refuse(app: &mut App, why: Option<String>) {
+    let build = app.preview.rebuild_count();
+    app.here.inspector.windows.refused = why.map(|why| (why, build));
+}
+
+/// The entries of the menu of its row; the one chosen. `focus`: the first gets it.
+pub(crate) fn row_menu_entries(
+    app: &App,
+    ui: &mut Ui,
+    key: &RowKey,
+    is_hidden: bool,
+    focus: bool,
+) -> Option<WindowsAction> {
+    let facts = app.here.inspector.windows.facts_for(key);
+    let can_show = facts.is_some_and(|f| matches!(f.show_again, Some(Ok(()))));
+    let why = facts.and_then(|f| f.show_again.as_ref()?.as_ref().err());
+    let why = why.map_or("No rule hides it", String::as_str);
+    let first = if is_hidden {
+        (WindowsAction::Show, "Show it again", can_show, why)
+    } else {
+        (WindowsAction::Hide, "Hide it", true, "")
+    };
+    let actions = [
+        first,
+        (WindowsAction::Rename, "Rename it…", !is_hidden, NOT_SHOWN),
+        (WindowsAction::Move, "Move it…", !is_hidden, NOT_SHOWN),
+    ];
+    let mut chosen = None;
+    let mut to_focus = focus;
+    for (action, name, can, why) in actions {
+        let r = ui.add_enabled(can, Button::new(name));
+        if can && std::mem::take(&mut to_focus) {
+            r.request_focus();
+        }
+        if r.on_disabled_hover_text(why).clicked() {
+            ui.close();
+            chosen = Some(action);
+        }
+    }
+    chosen
+}
+
+const NOT_SHOWN: &str = "It has to show for that";
+
+pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
+    let Some(facts) = facts(app, key) else {
+        ui.weak("The menu is being built…");
+        return;
+    };
+    ui.label(subheading(&facts.title));
+    let muted = palette(ui.visuals()).muted;
+    if let Some(name) = &facts.original {
+        ui.label(RichText::new(format!("Windows calls it '{name}'")).color(muted));
+    }
+    ui.add_space(GAP / 2.0);
+    ui.label(RichText::new(about(&facts)).color(muted));
+    if facts.is_line {
+        return;
+    }
+    if let Some(why) = &facts.hidden {
+        ui.add_space(GAP / 2.0);
+        ui.label(format!("Not shown here: {why}"));
+        if let Some(Err(why)) = &facts.show_again {
+            ui.label(why);
+        }
+    }
+    ui.add_space(GAP);
+    buttons(app, ui, &facts);
+    // Not kept for a button that comes later.
+    app.here.inspector.windows.focus = None;
+    match app.here.inspector.windows.open.take() {
+        Some(_) if facts.hidden.is_some() => {}
+        Some(Open::Rename(open)) => rename(app, ui, &facts, open),
+        Some(Open::Move(open)) => move_to(app, ui, &facts, open),
+        None => {}
+    }
+    let refused = app.here.inspector.windows.refused.clone();
+    if let Some((why, _)) = refused.filter(|(_, build)| *build == app.preview.rebuild_count()) {
+        ui.add_space(GAP);
+        ui.colored_label(ui.visuals().error_fg_color, why);
+    }
+    if !facts.rules.is_empty() {
+        ui.add_space(GAP);
+        ui.separator();
+        ui.label(RichText::new("Rules that change it").small().weak());
+        for rule in &facts.rules {
+            rule_link(app, ui, rule);
+        }
+    }
+}
+
+fn about(facts: &Facts) -> String {
+    const HERE: &str = "Windows puts this here.";
+    let file = &facts.files;
+    match (&facts.hidden, &facts.show_again) {
+        _ if facts.is_line => {
+            "Windows puts this line here. No rule can change a line of Windows.".into()
+        }
+        (None, _) => format!("{HERE} You can hide, rename or move it with a rule in {file}."),
+        (Some(_), Some(Ok(()))) => format!("{HERE} A rule in {file} hides it."),
+        (Some(_), _) => HERE.into(),
+    }
+}
+
+/// Hide it, Rename it and Move it. They keep their ids, and so the focus, when the text above them
+/// changes.
+fn buttons(app: &mut App, ui: &mut Ui, facts: &Facts) {
+    let place = UiBuilder::new().scope_id(Id::unique("windows_actions"));
+    ui.scope_builder(place, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            let is_hidden = facts.hidden.is_some();
+            let first = match &facts.show_again {
+                _ if !is_hidden => Some((WindowsAction::Hide, "Hide it")),
+                Some(Ok(())) => Some((WindowsAction::Show, "Show it again")),
+                _ => None,
+            };
+            let others = [
+                (WindowsAction::Rename, "Rename it"),
+                (WindowsAction::Move, "Move it"),
+            ];
+            for (action, name) in first.into_iter().chain(others) {
+                let changes = matches!(action, WindowsAction::Rename | WindowsAction::Move);
+                let can = !(is_hidden && changes);
+                let r = ui.add_enabled(can, Button::new(name));
+                let state = &mut app.here.inspector.windows;
+                let wanted = match action {
+                    WindowsAction::Rename => Focus::Rename,
+                    WindowsAction::Move => Focus::Move,
+                    _ => Focus::First,
+                };
+                if can
+                    && state
+                        .focus
+                        .take_if(|f| *f == wanted || *f == Focus::First)
+                        .is_some()
+                {
+                    r.request_focus();
+                }
+                if r.on_disabled_hover_text(NOT_SHOWN).clicked() {
+                    start(app, ui.ctx(), &facts.key, action);
+                }
+            }
+        });
+    });
+}
+
+fn caption(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).small().weak());
+}
+
+/// The title field: Enter or leaving it writes, Escape doesn't.
+fn rename(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Rename) {
+    ui.add_space(GAP);
+    caption(ui, "Title");
+    let id = Id::unique("windows_title");
+    open.drawn = true;
+    let field = TextEdit::singleline(&mut open.text)
+        .id(id)
+        .align(Align2::LEFT_CENTER)
+        .desired_width(ui.available_width());
+    let r = ui.name_inputs("Title", |ui| ui.add(field));
+    if std::mem::take(&mut open.is_new) {
+        // Once drawn: a field without the focus keeps no selection.
+        r.request_focus();
+        let end = CCursor::new(open.text.chars().count());
+        let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        let all = CCursorRange::two(CCursor::new(0), end);
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), id);
+    }
+    if r.changed() {
+        app.here.inspector.windows.refused = None;
+    }
+    if !r.lost_focus() {
+        app.here.inspector.windows.open = Some(Open::Rename(open));
+        return;
+    }
+    let escape = take_escape(ui);
+    let by_key = escape || ui.input(|i| i.key_pressed(Key::Enter));
+    let done = escape || open.text.trim() == facts.title || {
+        let wish = Wish::Title(open.text.clone());
+        change(app, ui.ctx(), &facts.key, &wish)
+    };
+    let state = &mut app.here.inspector.windows;
+    if done {
+        state.focus = by_key.then_some(Focus::Rename);
+        ui.ctx().request_repaint();
+        return;
+    }
+    // Left with a title that can't be, it stays to be read; it was tried once.
+    state.open = by_key.then_some(Open::Rename(open));
+    if by_key {
+        r.request_focus();
+    }
+}
+
+/// Whether Escape was pressed, which then doesn't lead out of the details as well.
+fn take_escape(ui: &Ui) -> bool {
+    ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+}
+
+/// The menu and the place to move it to.
+fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
+    // Escape closes a list first.
+    let escape = !Popup::is_any_open(ui.ctx()) && take_escape(ui);
+    let Some(root) = facts.menus.first() else {
+        return;
+    };
+    let menu = facts.menus.iter().find(|m| m.key == open.menu);
+    let menu = menu.unwrap_or(root);
+    ui.add_space(GAP);
+    caption(ui, "Submenu");
+    let mut to = None;
+    let list = choice(ui, "Submenu", &menu.label, |ui| {
+        for m in &facts.menus {
+            if ui.selectable_label(m.key == menu.key, &m.label).clicked() {
+                to = Some(m.key.clone());
+            }
+        }
+    });
+    if std::mem::take(&mut open.is_new) {
+        list.request_focus();
+    }
+    ui.add_space(GAP);
+    caption(ui, "Place");
+    let place = Place::ALL.iter().find(|(p, _)| *p == open.place);
+    choice(ui, "Place", place.map_or("", |(_, name)| name), |ui| {
+        for (place, name) in Place::ALL {
+            // There may be nothing it could be beside.
+            let can = !(place.is_beside() && menu.entries.is_empty());
+            let label = Button::selectable(place == open.place, name);
+            if ui.add_enabled(can, label).clicked() {
+                open.place = place;
+            }
+        }
+    });
+    let beside = menu
+        .entries
+        .iter()
+        .find(|e| Some(&e.key) == open.beside.as_ref());
+    let beside = beside.or(menu.entries.first());
+    let mut next_to = None;
+    if open.place.is_beside() {
+        ui.add_space(GAP);
+        caption(ui, "Entry");
+        choice(ui, "Entry", beside.map_or("", |e| &e.title), |ui| {
+            for e in &menu.entries {
+                let is_it = beside.is_some_and(|b| b.key == e.key);
+                if ui.selectable_label(is_it, &e.title).clicked() {
+                    next_to = Some(e.key.clone());
+                }
+            }
+        });
+    }
+    let asked = Asked {
+        menu: menu.key.clone(),
+        place: open.place,
+        beside: beside.map(|e| e.key.clone()),
+    };
+    ui.add_space(GAP);
+    let mut done = false;
+    let mut cancel = escape;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let go = ui.scope(|ui| {
+            style::primary(ui.style_mut());
+            ui.button("Move")
+        });
+        if go.inner.clicked() {
+            done = place_it(app, ui.ctx(), &facts.key, &asked);
+        }
+        cancel |= ui.button("Cancel").clicked();
+    });
+    if cancel {
+        app.here.inspector.windows.refused = None;
+    }
+    if done || cancel {
+        app.here.inspector.windows.focus = Some(Focus::Move);
+        ui.ctx().request_repaint();
+        return;
+    }
+    if let Some(menu) = to {
+        open.menu = menu;
+        if open.place.is_beside() {
+            open.place = Place::First;
+        }
+    }
+    open.beside = next_to.or(open.beside);
+    app.here.inspector.windows.open = Some(Open::Move(open));
+}
+
+/// A list named `name` that has `shown` chosen.
+fn choice(ui: &mut Ui, name: &str, shown: &str, list: impl FnOnce(&mut Ui)) -> Response {
+    let width = ui.available_width();
+    ui.name_inputs(name, |ui| {
+        ComboBox::from_id_salt(("windows", name))
+            .width(width)
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, list)
+            .response
+    })
+}
+
+/// What the lists say.
+struct Asked {
+    menu: Option<RowKey>,
+    place: Place,
+    beside: Option<RowKey>,
+}
+
+/// Moves `key`. The slot is that of the menu as it is now.
+fn place_it(app: &mut App, ctx: &Context, key: &RowKey, asked: &Asked) -> bool {
+    let facts = current_facts(app, ctx, key);
+    let menu = facts
+        .as_ref()
+        .and_then(|f| f.menus.iter().find(|m| m.key == asked.menu));
+    let beside = menu.and_then(|m| {
+        let is_it = |k: &RowKey| Some(k) == asked.beside.as_ref();
+        m.entries.iter().find(|e| is_it(&e.key)).map(|e| e.index)
+    });
+    let index = match asked.place {
+        Place::First => Some(0),
+        Place::Last => Some(usize::MAX),
+        Place::Before => beside,
+        Place::After => beside.map(|i| i + 1),
+    };
+    let Some((menu, index)) = menu.zip(index) else {
+        app.status_note = Some(FILE_CHANGED.into());
+        refuse(app, Some(FILE_CHANGED.into()));
+        return false;
+    };
+    let wish = Wish::MoveTo {
+        parent: menu.path.clone(),
+        index,
+    };
+    change(app, ctx, key, &wish)
+}
+
+/// What a rule does; it opens the rule in the Rules tab.
+fn rule_link(app: &mut App, ui: &mut Ui, rule: &RuleLine) {
+    ui.add_space(2.0);
+    let text = RichText::new(&rule.does).underline();
+    let link = ui.link(text).on_hover_text("Open the rule");
+    ui.label(RichText::new(&rule.place).small().weak());
+    if !link.clicked() {
+        return;
+    }
+    app.status_note = app.row_refusal(&rule.source.file, true);
+    if app.status_note.is_none() {
+        app.set_tab(Tab::Rules);
+        app.select_here(Selection {
+            file: rule.source.file.clone(),
+            range: rule.source.range,
+        });
+    }
+}

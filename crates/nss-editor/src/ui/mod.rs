@@ -117,12 +117,16 @@ pub(crate) fn entry_action_buttons(
     chosen
 }
 
-/// The right-click menu of a row that stands for an entry: Add after, Add inside (menus only),
-/// the entry actions and Delete.
+/// The right-click menu of a row that stands for an entry, with what `entries` puts in it; that
+/// gets whether its first one is to have the focus.
 ///
 /// A right-click opens it, and so do Shift+F10 and the Menu key on the focused row: then its
 /// first entry has the focus, and the row gets it back afterwards.
-pub(crate) fn row_menu(ui: &egui::Ui, row: &egui::Response, is_menu: bool) -> RowMenu {
+pub(crate) fn row_menu<A>(
+    ui: &egui::Ui,
+    row: &egui::Response,
+    entries: impl FnOnce(&mut egui::Ui, bool) -> Option<A>,
+) -> RowMenu<A> {
     let ctx = ui.ctx();
     let popup_id = egui::Popup::default_response_id(row);
     let by_keyboard = popup_id.with("by_keyboard");
@@ -148,7 +152,7 @@ pub(crate) fn row_menu(ui: &egui::Ui, row: &egui::Response, is_menu: bool) -> Ro
         egui::Popup::context_menu(row)
     };
     let popup = popup.style(style::menu);
-    popup.show(|ui| out.action = row_menu_entries(ui, is_menu, key));
+    popup.show(|ui| out.action = entries(ui, key));
     if keyboard && !egui::Popup::is_id_open(ctx, popup_id) {
         ctx.data_mut(|d| d.remove::<bool>(by_keyboard));
         row.request_focus();
@@ -157,13 +161,15 @@ pub(crate) fn row_menu(ui: &egui::Ui, row: &egui::Response, is_menu: bool) -> Ro
 }
 
 /// What a frame of a row's menu did.
-pub(crate) struct RowMenu {
+pub(crate) struct RowMenu<A> {
     /// It was opened: its row becomes the selection.
     pub opened: bool,
-    pub action: Option<RowAction>,
+    pub action: Option<A>,
 }
 
-fn row_menu_entries(ui: &mut egui::Ui, is_menu: bool, focus: bool) -> Option<RowAction> {
+/// The menu of an entry of the user's: Add after, Add inside (menus only), the entry actions and
+/// Delete.
+pub(crate) fn row_menu_entries(ui: &mut egui::Ui, is_menu: bool, focus: bool) -> Option<RowAction> {
     let mut action = None;
     let after = ui.menu_button("Add after", add_kind_buttons);
     if focus {

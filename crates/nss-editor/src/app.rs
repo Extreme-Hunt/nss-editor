@@ -14,6 +14,7 @@ mod settings;
 mod shortcuts;
 mod tab;
 mod watch;
+mod windows;
 
 pub(crate) use entries::placement_point;
 pub use tab::Tab;
@@ -147,6 +148,8 @@ pub struct App {
     /// them. It follows the selection and edits (see `columns`).
     pub column_path: Vec<RowKey>,
     pub(crate) columns: columns::ColumnsState,
+    /// A title typed for one of Windows' entries whose field was left, until the end of the frame.
+    pub(crate) left_title: Option<(RowKey, String)>,
     pub(crate) dialogs: Dialogs,
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) config_dir: Option<PathBuf>,
@@ -278,6 +281,7 @@ impl App {
             typing_target: None,
             key_targets: HashMap::new(),
             column_path: Vec::new(),
+            left_title: None,
             columns: columns::ColumnsState::default(),
             dialogs: Dialogs::default(),
             recent,

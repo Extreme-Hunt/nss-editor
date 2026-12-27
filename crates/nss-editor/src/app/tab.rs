@@ -131,7 +131,8 @@ impl App {
         if self.tab == Tab::Menu {
             self.forget_refused();
         }
-        self.here.inspector.leave();
+        let left = self.here.inspector.leave();
+        self.left_title = left.or(self.left_title.take());
         let (from, to) = (self.tab.group(), tab.group());
         self.tab = tab;
         if from == to {

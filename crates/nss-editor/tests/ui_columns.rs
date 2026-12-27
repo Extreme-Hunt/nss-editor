@@ -438,7 +438,7 @@ fn add_below_a_windows_entry_lands_there() {
     let (_td, mut h) = start("item(title='a')\n");
     click(&mut h, "Cut, Windows");
     h.get_by_label("Inspector")
-        .get_by_label_contains("Cut is an item of Windows");
+        .get_by_label_contains("Windows puts this here");
     add(&mut h, "Right-click menu", "Entry");
     settle(&mut h);
     let all = rows(&h, ROOT);

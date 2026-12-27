@@ -37,7 +37,9 @@ use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::scenario_bar;
 use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
-use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu};
+use crate::ui::{
+    DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu, row_menu_entries,
+};
 
 /// Space around the root panel inside the preview area.
 const MARGIN: f32 = 16.0;
@@ -615,7 +617,9 @@ fn paint_menu(
             }
             // Only entries of the user's files; system rows have no menu.
             if ok && let Some(src) = node.and_then(|n| n.source.as_ref()) {
-                let menu = row_menu(ui, &resp, row.kind == NodeKind::Menu);
+                let menu = row_menu(ui, &resp, |ui, focus| {
+                    row_menu_entries(ui, row.kind == NodeKind::Menu, focus)
+                });
                 if menu.opened {
                     out.right_click = Some(row.path.clone());
                 }

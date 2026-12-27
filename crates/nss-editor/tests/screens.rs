@@ -420,6 +420,103 @@ fn details() {
     }
 }
 
+/// The rules for [`windows_entry`]: one moves an entry and another renames it, one hides one entry
+/// and one more than that, and one goes by a title.
+const RULES: &str = "modify(where=this.id==id.copy title='Duplicate' image=\\uE8C8)\n\
+modify(find='\"copy\"' menu='File manage' pos=top)\n\
+modify(where=this.id==id.print vis=hidden)\n\
+modify(find='edit' vis=hidden)\n\
+modify(find='properties' pos=indexof('Rename'))\n";
+
+/// One of Windows' entries: as it is, renamed and moved, hidden, and while it is changed.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn windows_entry() {
+    let shell = "import 'imports/theme.nss'\nimport 'imports/modify.nss'\n\n\
+menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe') }\n";
+    let button = |h: &mut H, name: &str| {
+        let details = h.get_by_label("Inspector");
+        details.get_by_role_and_label(Role::Button, name).click();
+        h.run();
+    };
+    let list = |h: &mut H, name: &str, choice: &str| {
+        let details = h.get_by_label("Inspector");
+        let list = details.get_by_role_and_label(Role::ComboBox, name);
+        list.scroll_to_me();
+        h.run();
+        let details = h.get_by_label("Inspector");
+        details.get_by_role_and_label(Role::ComboBox, name).click();
+        h.run();
+        h.get_by_role_and_label(Role::Button, choice).click();
+        h.run();
+    };
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open_with(look, |app| {
+            let root = app.workspace().unwrap().root().to_path_buf();
+            std::fs::write(root.join("shell.nss"), shell).unwrap();
+            std::fs::write(root.join("imports/modify.nss"), RULES).unwrap();
+            App::new(Some(root), None)
+        });
+        for (width, height) in [(1280.0, 800.0), (640.0, 400.0)] {
+            // Only the rows in sight are there to click: all of them are in a high window.
+            let show = |h: &mut H, row: &str| {
+                h.set_size(vec2(1280.0, 1600.0));
+                h.run();
+                column_row(h, row).click();
+                h.run();
+                h.set_size(vec2(width, height));
+                h.run();
+                h.key_press(Key::Enter);
+                h.run();
+            };
+            let shot = |h: &mut H, what: &str| {
+                settle(h);
+                shot(h, &format!("windows-{what}-{width}-{name}"));
+            };
+            show(&mut h, "Cut, Windows");
+            shot(&mut h, "plain");
+            button(&mut h, "Rename it");
+            shot(&mut h, "rename");
+            h.key_press(Key::Escape);
+            h.run();
+            button(&mut h, "Move it");
+            shot(&mut h, "move");
+            h.key_press(Key::Space);
+            h.run();
+            shot(&mut h, "move-list");
+            h.key_press(Key::Escape);
+            h.run();
+            list(&mut h, "Submenu", "File manage");
+            list(&mut h, "Place", "After…");
+            shot(&mut h, "move-after");
+            h.key_press(Key::Escape);
+            h.run();
+            show(&mut h, "Rename, Windows");
+            button(&mut h, "Rename it");
+            h.event(eframe::egui::Event::Text("Change the name".into()));
+            h.key_press(Key::Enter);
+            h.run();
+            shot(&mut h, "refused");
+            h.key_press(Key::Escape);
+            h.run();
+            show(&mut h, "Print, Windows, not shown here");
+            shot(&mut h, "hidden");
+            show(&mut h, "Edit, Windows, not shown here");
+            shot(&mut h, "hidden-by-more");
+            show(&mut h, "File manage");
+            show(&mut h, "Duplicate, Windows");
+            shot(&mut h, "changed");
+            if width > 900.0 {
+                column_row(&h, "Duplicate, Windows").click_secondary();
+                h.run();
+                shot(&mut h, "row-menu");
+                h.key_press(Key::Escape);
+                h.run();
+            }
+        }
+    }
+}
+
 /// Selects the entry around `at` in the text of `file`.
 fn select_at(h: &mut H, file: &Path, at: usize) {
     let app = h.state_mut();

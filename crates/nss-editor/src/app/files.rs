@@ -95,6 +95,7 @@ impl App {
         self.away.clear();
         self.column_path.clear();
         self.columns = ColumnsState::default();
+        self.left_title = None;
         self.pending_cursor = None;
         self.pending_anchor = None;
         self.pending_focus = false;

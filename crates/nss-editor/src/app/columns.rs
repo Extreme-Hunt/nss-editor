@@ -41,6 +41,8 @@ pub(crate) struct ColumnsState {
     /// Scroll to this row, and to the last column.
     pub(crate) reveal_row: Option<RowKey>,
     pub(crate) reveal_column: bool,
+    /// The selected row is about to get another place: scroll to it once the menu has it there.
+    pub(crate) reveal_moved: bool,
     /// The room beside the details, as of the last frame.
     pub(crate) width: Option<f32>,
     /// The window has room for one column only.
@@ -51,6 +53,8 @@ pub(crate) struct ColumnsState {
     pub(crate) to_fields: bool,
     /// The Details button of the open column gets the focus: the details it opened are closed.
     pub(crate) to_details_button: bool,
+    /// How often it was worked out what the details of one of Windows' entries say.
+    pub(crate) windows_lookups: u64,
     /// The keyboard focus was in the details in the last frame, so that Escape leads back.
     in_details: bool,
 }
@@ -307,7 +311,7 @@ impl App {
         if closed || !self.is_menu(&key) {
             path.pop();
         }
-        if !was_selected {
+        if std::mem::take(&mut self.columns.reveal_moved) || !was_selected {
             self.columns.reveal_row = Some(key.clone());
         }
         self.columns.selected = Some(key);

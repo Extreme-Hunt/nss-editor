@@ -14,6 +14,8 @@ mod places;
 mod rows;
 mod when;
 mod widgets;
+mod windows;
+mod windows_facts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ use nss_model::locate::entry_starting_at;
 use nss_model::outline::entry_label;
 use nss_model::{Entry, Root};
 use nss_preview::Explain;
-use nss_preview::columns::Nesting;
+use nss_preview::columns::{Nesting, RowKey};
 use rowan::{TextRange, TextSize};
 
 use crate::app::{App, Selection, Tab};
@@ -39,6 +41,9 @@ use crate::ui::style::subheading;
 use crate::workspace::norm;
 use fields::{Mode, Shown, add_field, decl_form, field_row, value_id};
 pub(crate) use keys::section_of;
+pub(crate) use windows::{
+    WindowsAction, row_menu_entries, start as start_windows, write_left_title,
+};
 
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
@@ -70,6 +75,8 @@ pub(crate) struct InspectorState {
     all_places: bool,
     /// The filter box of the variables and images lists.
     list_filter: String,
+    /// While one of Windows' entries is selected.
+    windows: windows::WindowsState,
 }
 
 /// The open image picker, and what it was opened for.
@@ -89,11 +96,13 @@ impl InspectorState {
     }
 
     /// Its tab is left: no field has the focus then, so Undo is not for one out of sight, and the
-    /// image picker is closed. What is half typed stays.
-    pub(crate) fn leave(&mut self) {
+    /// image picker is closed. What is half typed stays, but for a title of one of Windows' entries:
+    /// it is returned to be written.
+    pub(crate) fn leave(&mut self) -> Option<(RowKey, String)> {
         self.drafts.values_mut().for_each(|d| d.focused = false);
         self.focus_next = None;
         self.picker = None;
+        self.windows.take_title()
     }
 
     /// Closes a picker whose field was not drawn this frame (its entry is gone, or no longer
@@ -217,6 +226,9 @@ impl InspectorState {
     /// Drops the unapplied text of the focused field, which then shows the value in the file
     /// again: what Undo does first. False when there is none.
     pub(crate) fn discard_unapplied(&mut self) -> bool {
+        if self.windows.discard_title() {
+            return true;
+        }
         let before = self.drafts.len();
         self.drafts
             .retain(|_, d| !d.focused || d.unapplied.is_none());
@@ -353,6 +365,7 @@ const NOTHING: &str = "Select an entry to see and change it";
 
 /// The form for what is selected.
 pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
+    windows::follow_selection(app);
     // The entry at the selection's start in the live text: the selected entry itself, or for a
     // problem's range the entry the problem is in.
     let at = app.here.selection.as_ref().map(|s| s.range.start());
@@ -383,6 +396,12 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
             app.status_note = Some(note);
         }
     }
+    // The text cursor says what is meant while the text has the focus.
+    let windows = app.here.windows.clone();
+    let windows = windows.filter(|_| current.is_none() && app.cursor_byte().is_none());
+    if windows.is_some() && std::mem::take(&mut app.columns.to_fields) {
+        app.here.inspector.windows.focus_first();
+    }
     // Enter on its row, which has the focus still.
     if std::mem::take(&mut app.columns.to_fields)
         && let (Some((file, start)), _) = &app.here.inspector.entry
@@ -404,7 +423,7 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
             let menu_entry = matches!(&current, Some((_, e)) if details::is_menu_entry(e));
-            if !menu_entry {
+            if !menu_entry && windows.is_none() {
                 ui.horizontal(|ui| {
                     ui.label(subheading("INSPECTOR"));
                     // The columns have their own.
@@ -428,8 +447,12 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 keys::form(app, ui, section, assign);
                 return;
             }
+            if let Some(key) = &windows {
+                scrolled(ui, |ui| windows::show(app, ui, key));
+                return;
+            }
             let (Some((file, entry)), Some(at)) = (current, at) else {
-                let why = app.windows_item_note().or_else(|| app.refused_note());
+                let why = app.refused_note();
                 ui.weak(why.unwrap_or_else(|| NOTHING.into()));
                 return;
             };
@@ -451,23 +474,29 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 entry,
                 refreshed,
             };
-            egui::ScrollArea::vertical()
-                .id_salt("inspector_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    clear_scroll_bar(ui);
-                    let explain = explain.as_ref().map(Option::as_ref);
-                    if menu_entry {
-                        details::form(app, ui, &cx, explain);
-                        return;
-                    }
-                    form(app, ui, &cx);
-                    ui.separator();
-                    ui.label(subheading("In the preview"));
-                    preview_section(ui, explain);
-                });
+            scrolled(ui, |ui| {
+                let explain = explain.as_ref().map(Option::as_ref);
+                if menu_entry {
+                    details::form(app, ui, &cx, explain);
+                    return;
+                }
+                form(app, ui, &cx);
+                ui.separator();
+                ui.label(subheading("In the preview"));
+                preview_section(ui, explain);
+            });
         },
     );
+}
+
+fn scrolled(ui: &mut egui::Ui, form: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt("inspector_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            clear_scroll_bar(ui);
+            form(ui);
+        });
 }
 
 /// Keeps the form clear of the scroll bar, which floats over its right edge.
