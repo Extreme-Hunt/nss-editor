@@ -157,8 +157,8 @@ fn change_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     }
 }
 
-/// Move up, Move down, Add below (a list with an Add of its own does without) and Delete. They keep their ids, and so the focus, when the form
-/// above them changes.
+/// Move up, Move down, Add below (a list with an Add of its own does without) and Delete. They
+/// keep their ids, and so the focus, when the form above them changes.
 pub(super) fn actions(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let place = UiBuilder::new().scope_id(Id::unique("details_actions"));
     ui.scope_builder(place, |ui| {

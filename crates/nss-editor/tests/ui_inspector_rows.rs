@@ -153,6 +153,24 @@ fn an_unset_field_writes_what_is_typed() {
 }
 
 #[test]
+fn typing_into_an_unset_field_and_emptying_it() {
+    let mut f = item(UNFOUND, "modify");
+    f.node("find value").focus();
+    f.h.run();
+    f.type_text("a");
+    f.h.key_press(Key::Backspace);
+    f.h.run();
+    // It is a rule for no entries, and the field goes on.
+    assert_eq!(f.text(), UNFOUND.replace("title='y'", "title='y' find=''"));
+    assert_eq!(f.focused(), "find value");
+    f.type_text("b");
+    assert_eq!(f.text(), UNFOUND.replace("title='y'", "title='y' find='b'"));
+    assert!(f.undo());
+    assert_eq!(f.text(), UNFOUND);
+    assert!(!f.can_undo());
+}
+
+#[test]
 fn clear_is_one_undo_step_and_moves_the_focus_to_add_property() {
     let mut f = item(RULE, "modify");
     let without = RULE.replace("title='x' ", "");

@@ -29,7 +29,7 @@ pub use layout::{
     TEXT_GAP, TextMeasure, layout_with_icons, shown_title,
 };
 pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
-pub use pipeline::{BUILD_BUDGET, PreviewEnv, build_menu, build_menu_with_budget};
+pub use pipeline::{BUILD_BUDGET, PreviewEnv, build_menu, build_menu_with_budget, fixed_variables};
 pub use rule_plan::{Wish, plan_rule, rule_files, why_it_stays_hidden};
 pub use system_items::{SysItem, system_items};
 pub use theme::{

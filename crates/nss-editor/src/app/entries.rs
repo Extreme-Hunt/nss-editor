@@ -64,18 +64,25 @@ fn neighbour_in_list(entry: &Entry, kind: RuleKind) -> Option<Entry> {
         .or_else(|| before.into_iter().last())
 }
 
-/// Where the entry to select is once `edits` took `entry` out: of a `kind` with a list the one
-/// beside it there.
+/// The entry to select once `edits` took `entry` out of `file`: the `row` of the list that comes
+/// next, if there is one. Without, of a `kind` with a list the one beside it in the file.
 pub(super) fn after_removal(
+    file: &Path,
     entry: &Entry,
     kind: Option<RuleKind>,
+    row: Option<Selection>,
     edits: &[TextEdit],
-) -> Option<TextSize> {
-    let next = match kind {
-        Some(kind) => neighbour_in_list(entry, kind),
-        None => neighbour(entry),
+) -> Option<Selection> {
+    let range = match (row, kind) {
+        (Some(row), _) if row.file != file => return Some(row),
+        (Some(row), _) => row.range,
+        (None, Some(kind)) => neighbour_in_list(entry, kind)?.syntax().text_range(),
+        (None, None) => neighbour(entry)?.syntax().text_range(),
     };
-    map_range(next?.syntax().text_range(), edits).map(|r| r.start())
+    Some(Selection {
+        file: file.to_path_buf(),
+        range: map_range(range, edits)?,
+    })
 }
 
 impl App {
@@ -159,21 +166,21 @@ impl App {
         let mut deleted = false;
         let mut next = None;
         let kind = self.list_kind();
-        let elsewhere = self.next_in_list();
+        let row = self.next_in_list();
         let result = self.edit_file(&sel.file, EditKind::Other, |root| {
             let Some(entry) = entry_at(root, sel.range.start()) else {
                 return Vec::new();
             };
             let edits = delete_entry(&entry);
             // Decided on the live parse, found again in the new text through the edit.
-            next = after_removal(&entry, kind, &edits);
+            next = after_removal(&sel.file, &entry, kind, row, &edits);
             deleted = !edits.is_empty();
             edits
         });
         if let Err(e) = result {
             self.status_error = Some(format!("Could not delete the entry: {e}"));
         } else if deleted {
-            self.select_next(&sel.file, next, elsewhere);
+            self.select_next(&sel.file, next);
         }
     }
 
@@ -182,17 +189,12 @@ impl App {
         (self.tab == Tab::Rules).then_some(self.list.kind)
     }
 
-    /// After the selected entry of `file` went: selects the one at `next` there, or `elsewhere`.
-    pub(super) fn select_next(
-        &mut self,
-        file: &Path,
-        next: Option<TextSize>,
-        elsewhere: Option<Selection>,
-    ) {
-        match (next, elsewhere) {
-            (Some(offset), _) => self.select_neighbour(file, offset),
-            (None, Some(sel)) => self.select(sel),
-            (None, None) => self.here.selection = None,
+    /// Selects `next` after the selected entry of `file` went.
+    pub(super) fn select_next(&mut self, file: &Path, next: Option<Selection>) {
+        match next {
+            Some(sel) if sel.file == file => self.select_neighbour(file, sel.range.start()),
+            Some(sel) => self.select(sel),
+            None => self.here.selection = None,
         }
     }
 

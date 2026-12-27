@@ -15,7 +15,8 @@ const NAMED: usize = 3;
 pub trait Words {
     /// What Windows calls the entry `id.<id>`.
     fn id_title(&self, id: &str) -> Option<String>;
-    /// What the value of `p`, which is no literal, comes to.
+    /// What the value of `p`, which is no literal, comes to; `None` when that isn't the same at
+    /// every right-click.
     fn value(&mut self, p: &Property) -> Option<String>;
 }
 
@@ -36,15 +37,20 @@ pub fn says(rule: &Entry, words: &mut dyn Words) -> Says {
     let verb = actions.first().map_or("Change", |a| a.verb);
     let title = match &which {
         Which::Nothing => "Rule for no entries yet".into(),
-        Which::All => format!("{verb} all entries"),
-        Which::Fitting(expr) => format!("{verb} entries where {expr}"),
+        Which::All(rest) => format!("{verb} all entries{rest}"),
+        Which::Fitting { expr, place } if place.is_empty() => {
+            format!("{verb} entries where {expr}")
+        }
+        Which::Fitting { expr, place } => format!("{verb} entries{place}, where {expr}"),
         Which::Named(names) => format!("{verb} {names}"),
     };
     Says {
         which: match which {
             Which::Nothing => "No entries yet".into(),
-            Which::All => "All entries".into(),
-            Which::Fitting(text) | Which::Named(text) => text,
+            Which::All(rest) => format!("All entries{rest}"),
+            Which::Fitting { expr, place } if place.is_empty() => expr,
+            Which::Fitting { expr, place } => format!("Entries{place}, where {expr}"),
+            Which::Named(text) => text,
         },
         what: match actions.is_empty() {
             true => "Change nothing".into(),
@@ -57,9 +63,13 @@ pub fn says(rule: &Entry, words: &mut dyn Words) -> Says {
 enum Which {
     /// Its `find` has no words.
     Nothing,
-    All,
+    /// With where they are and what has to hold.
+    All(String),
     /// Those a condition holds for.
-    Fitting(String),
+    Fitting {
+        expr: String,
+        place: String,
+    },
     Named(String),
 }
 
@@ -71,17 +81,31 @@ impl Which {
         };
         let written = |expr: &SyntaxNode| collapse(&expr.text().to_string());
         let condition = expr("where");
+        // The menu they are in, unless it is any or the one that is meant without.
+        let place = rule.prop("in").and_then(|p| match p.value() {
+            PropValue::Expr(expr) => value(&p, words).or_else(|| Some(written(&expr))),
+            _ => None,
+        });
+        let place = place.filter(|p| !matches!(p.trim().trim_matches('/'), "" | "*"));
+        let place = place.map_or_else(String::new, |p| format!(" in {}", p.trim()));
         let Some(find) = expr("find") else {
             let Some(condition) = condition else {
-                return Which::All;
+                return Which::All(place);
             };
             let (names, rest) = named(&condition, words);
             return match names.is_empty() {
-                true => Which::Fitting(written(&condition)),
-                false => Which::Named(listed(&names) + &also(rest.as_ref().map(written))),
+                true => Which::Fitting {
+                    expr: written(&condition),
+                    place,
+                },
+                false => {
+                    let rest = also(rest.as_ref().map(written));
+                    Which::Named(listed(&names) + &place + &rest)
+                }
             };
         };
-        let mut found = match literal_value(&find) {
+        let rest = place + &also(condition.as_ref().map(written));
+        let found = match literal_value(&find) {
             Some(LiteralValue::Str(text)) => {
                 let all: Vec<_> = text
                     .split('|')
@@ -90,23 +114,31 @@ impl Which {
                     .collect();
                 match &all[..] {
                     [] => return Which::Nothing,
-                    [only] if only == "*" && condition.is_none() => return Which::All,
+                    [only] if only == "*" => return Which::All(rest),
                     all => listed(all),
                 }
             }
             _ => written(&find),
         };
-        let place = rule.prop("in").and_then(|p| value(&p, words));
-        if let Some(place) = place.filter(|p| !matches!(p.trim(), "" | "*")) {
-            found.push_str(&format!(" in {place}"));
-        }
-        Which::Named(found + &also(condition.as_ref().map(written)))
+        Which::Named(found + &rest)
     }
 }
 
-/// The word of a `find` without the quotes that ask for the whole title.
+/// The word of a `find`. One in quotes keeps them: it is the whole title, and the others are only
+/// in it.
 fn plain(word: &str) -> String {
-    word.trim().replace('"', "")
+    let word = word.trim();
+    let quoted = |w: &str| w.len() > 2 && w.starts_with('"') && w.ends_with('"');
+    // A `!` says "not" only with one of the other marks.
+    if let Some(rest) = word.strip_prefix('!')
+        && (quoted(rest) || (rest.starts_with('*') && rest.len() > 1))
+    {
+        return format!("all but {}", rest.trim_matches('"'));
+    }
+    match word.strip_suffix("*!") {
+        Some(rest) if !rest.is_empty() => format!("all but {rest}*"),
+        _ => word.to_string(),
+    }
 }
 
 fn also(condition: Option<String>) -> String {
@@ -235,10 +267,12 @@ fn actions(rule: &Entry, words: &mut dyn Words) -> Vec<Action> {
                 Some("hidden" | "remove" | "false" | "0") => act("Hide", "Hide"),
                 Some("disable" | "disabled") => act("Grey out", "Grey out"),
                 Some("static" | "label") => act("Make plain text", "Change"),
-                Some("normal" | "true" | "1") => continue,
-                _ => act("Set whether it shows", "Change"),
+                Some("normal" | "true" | "1" | "enable" | "enabled" | "show" | "visible") => {
+                    continue;
+                }
+                _ => act("Hide or show, by a condition", "Hide or show"),
             },
-            "sep" => act("Put a line beside it", "Change"),
+            "sep" => act(lines(&p, words), "Change"),
             "image" => act("Change the icon", "Change the icon of"),
             "tip" => act("Change the tooltip", "Change"),
             "keys" => act("Change the shortcut text", "Change"),
@@ -274,13 +308,46 @@ fn sentence(actions: Vec<Action>) -> String {
 fn place(pos: &Property, words: &mut dyn Words) -> Option<String> {
     let text = value(pos, words).map(|v| v.to_lowercase());
     Some(match text.as_deref() {
-        Some("top" | "0") => "first".into(),
-        Some("bottom") => "last".into(),
-        Some("middle") => "in the middle".into(),
-        Some("auto" | "") => return None,
+        // Numbers below 0 are words, too.
+        Some("top" | "0" | "-2") => "first".into(),
+        Some("bottom" | "-1") => "last".into(),
+        Some("middle" | "-3") => "in the middle".into(),
+        Some("auto" | "" | "-4" | "-5") => return None,
         Some(n) if n.parse::<u32>().is_ok() => format!("at position {n}"),
-        _ => "at a set place".into(),
+        _ => beside(pos).unwrap_or_else(|| "at a set place".into()),
     })
+}
+
+/// The place `indexof('title', offset)` gives.
+fn beside(pos: &Property) -> Option<String> {
+    let PropValue::Expr(call) = pos.value() else {
+        return None;
+    };
+    let mut parts = call.children();
+    (name(&parts.next()?)? == "indexof").then_some(())?;
+    let args: Vec<SyntaxNode> = parts.next()?.children().collect();
+    let title = plain(&string(args.first()?)?);
+    let offset = args.get(1).map(literal_value);
+    Some(match offset {
+        None | Some(Some(LiteralValue::Number(0.0))) => format!("before {title}"),
+        Some(Some(LiteralValue::Number(1.0))) => format!("after {title}"),
+        _ => format!("near {title}"),
+    })
+}
+
+/// What `sep` does.
+fn lines(sep: &Property, words: &mut dyn Words) -> &'static str {
+    const BOTH: &str = "Put a line above and below it";
+    if !matches!(sep.value(), PropValue::Expr(_)) {
+        return BOTH;
+    }
+    match value(sep, words).map(|v| v.to_lowercase()).as_deref() {
+        Some("both" | "true") => BOTH,
+        Some("top" | "before") => "Put a line above it",
+        Some("bottom" | "after") => "Put a line below it",
+        Some("none" | "false") => "Remove the lines beside it",
+        _ => "Set the lines beside it",
+    }
 }
 
 /// A title without the marks of its access key.
@@ -301,9 +368,9 @@ fn value(p: &Property, words: &mut dyn Words) -> Option<String> {
     }
 }
 
-/// The word of `vis=vis.remove`, `vis=remove` or `pos=top`.
+/// The word of `vis=vis.remove`, `vis=remove`, `sep=none` or `pos=top`.
 fn member(p: &Property, expr: &SyntaxNode) -> Option<String> {
-    matches!(&*p.canonical(), "vis" | "pos").then_some(())?;
+    matches!(&*p.canonical(), "vis" | "pos" | "sep").then_some(())?;
     let name = name(expr)?;
     let own = format!("{}.", p.canonical());
     let word = name.strip_prefix(&own).unwrap_or(&name);

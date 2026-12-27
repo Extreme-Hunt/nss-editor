@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use eframe::egui::accesskit::Role;
+use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{Key, Modifiers, Pos2, Rect, vec2};
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -136,6 +136,42 @@ fn a_row_says_which_entries_and_what_happens_to_them() {
     }
 }
 
+/// What an expression comes to at the shown right-click is not what the rule does.
+#[test]
+fn only_what_is_always_so_is_said() {
+    let (_td, mut h) = one("$many = sel.count > 0\n$here = sel.name\n$name = 'Fixed'\n\
+         modify(find='a' vis=key.shift())\nmodify(find='b' vis=if(sel.count>0, 'hidden', 'normal'))\n\
+         modify(find='c' vis=many)\nmodify(find='d' title=sel.name)\nmodify(find='e' title=here)\n\
+         modify(find='f' menu=sel.name)\nmodify(find='g' pos=sel.count)\n\
+         modify(find=sel.name tip='t')\nmodify(find='i' in=sel.name tip='t')\n\
+         modify(find='j' title='@sel.name')\nmodify(find='k' title=name)\n\
+         modify(find='l' menu=title.more_options)\nmodify(find='m' sep=if(sel.count>0, none, both))\n");
+    h.set_size(vec2(1280.0, 1200.0));
+    h.run();
+    let condition = "Hide or show, by a condition";
+    for (which, what) in [
+        ("a", condition),
+        ("b", condition),
+        ("c", condition),
+        ("d", "Give another title"),
+        ("e", "Give another title"),
+        ("f", "Move to another menu"),
+        ("g", "Put at a set place"),
+        ("sel.name", "Change the tooltip"),
+        ("i in sel.name", "Change the tooltip"),
+        ("j", "Give another title"),
+        ("k", "Rename to 'Fixed'"),
+        ("l", "Move to More options"),
+        ("m", "Set the lines beside it"),
+    ] {
+        let said = about(&h, "Rules", which);
+        assert!(said.starts_with(what), "{which}: {said}");
+    }
+    // The heading, too.
+    click_row(&mut h, "a");
+    assert!(has(&h, "Hide or show a"));
+}
+
 /// Worked out once per build, and only for what is in sight.
 #[test]
 fn a_long_list_draws_what_is_in_sight_once() {
@@ -244,7 +280,7 @@ fn a_rule_that_does_nothing_here_says_so() {
         "modify(find='\"cut\"' tip='t')\nmodify(find='no such entry' tip='t')\n\
          modify(type='dir' find='copy' tip='t')\nmodify(find='\"edit\"' where=false tip='t')\n",
     );
-    let first = about(&h, "Rules", "cut");
+    let first = about(&h, "Rules", "\"cut\"");
     assert_eq!(first, "Change the tooltip");
     let none = about(&h, "Rules", "no such entry");
     assert!(none.contains("Changes nothing here"), "{none}");
@@ -253,9 +289,9 @@ fn a_rule_that_does_nothing_here_says_so() {
         "{none}"
     );
     assert!(about(&h, "Rules", "copy").contains("Only applies on folders"));
-    assert!(about(&h, "Rules", "edit, where false").contains("Left out by its where"));
+    assert!(about(&h, "Rules", "\"edit\", where false").contains("Left out by its where"));
     // The form says it, too, or what it changes.
-    click_row(&mut h, "cut");
+    click_row(&mut h, "\"cut\"");
     assert!(has(&h, "Changes now: Cut"));
     click_row(&mut h, "no such entry");
     assert!(has(&h, "Changes nothing here"));
@@ -334,6 +370,36 @@ fn a_new_rule_is_written_with_its_first_word() {
     // One step back.
     press(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(text(&h), THREE);
+}
+
+/// A pattern that fits everything is a start, not a rule.
+#[test]
+fn a_new_rule_does_not_find_everything_on_the_way() {
+    let missing = "Type part of a title";
+    for (typed, written) in [("*as path", "*a"), ("!\"x\"", "!\"x"), ("* | *b", "* | *b")] {
+        let (_td, mut h) = one(THREE);
+        button(&mut h, "Add to Rules");
+        let mut so_far = String::new();
+        for c in typed.chars() {
+            so_far.push(c);
+            type_text(&mut h, &c.to_string());
+            let is_enough = so_far.len() >= written.len();
+            assert_eq!(
+                text(&h) != THREE,
+                is_enough && typed != "* | *b",
+                "{so_far}"
+            );
+            assert_eq!(has(&h, missing), text(&h) == THREE, "{so_far}");
+            assert!(!text(&h).contains("find='*'"), "{so_far}");
+        }
+        if typed != "* | *b" {
+            assert!(
+                text(&h).contains(&format!("find='{typed}'")),
+                "{}",
+                text(&h)
+            );
+        }
+    }
 }
 
 #[test]
@@ -435,6 +501,129 @@ fn after_deleting_the_next_of_its_kind_is_selected() {
         settle(&mut h);
         assert!(is_selected(&h, next), "{next}");
     }
+}
+
+/// As the list has them, not as the files do.
+#[test]
+fn after_deleting_the_next_row_is_selected_in_another_file_too() {
+    let (_td, mut h) = rules(&[
+        (
+            "shell.nss",
+            "remove(find='a')\nimport 'c.nss'\nremove(find='b')\n",
+        ),
+        ("c.nss", "remove(find='c')\n"),
+    ]);
+    click_row(&mut h, "a");
+    for next in ["c", "b"] {
+        press(&mut h, Modifiers::NONE, Key::Delete);
+        settle(&mut h);
+        assert!(is_selected(&h, next), "{next}");
+    }
+}
+
+/// A file that is imported twice has its rules twice.
+#[test]
+fn the_keys_go_past_a_rule_that_is_there_twice() {
+    let (_td, mut h) = rules(&[
+        (
+            "shell.nss",
+            "remove(find='a')\nimport 'p.nss'\nimport 'p.nss'\nremove(find='z')\n",
+        ),
+        ("p.nss", "remove(find='p')\n"),
+    ]);
+    assert_eq!(names(&h, "Rules"), ["a", "p", "p", "z"]);
+    let at = |h: &H| {
+        let all = rows_of(h, "Rules");
+        let mut all = all.iter().map(|r| r.accesskit_node().is_selected());
+        all.position(|s| s == Some(true))
+    };
+    click_row(&mut h, "a");
+    for (key, place) in [
+        (Key::ArrowDown, 1),
+        (Key::ArrowDown, 2),
+        (Key::ArrowDown, 3),
+        (Key::ArrowUp, 2),
+        (Key::ArrowUp, 1),
+        (Key::ArrowUp, 0),
+    ] {
+        press(&mut h, Modifiers::NONE, key);
+        settle(&mut h);
+        assert_eq!(at(&h), Some(place));
+    }
+    // It stays so over a build.
+    rows_of(&h, "Rules")[2].click();
+    h.run();
+    h.state_mut().set_scenario("Folder");
+    settle(&mut h);
+    assert_eq!(at(&h), Some(2));
+}
+
+/// In words; Shell's own is in the tooltip and the text.
+#[test]
+fn the_place_is_in_words() {
+    let (_td, mut h) = one("modify(find='a' pos=top)\nmodify(find='b' pos=2)\n");
+    click_row(&mut h, "a");
+    let value = |h: &H| h.get_by_label("pos value").accesskit_node().value();
+    assert_eq!(value(&h).as_deref(), Some("First"));
+    h.get_by_label("pos value").hover();
+    for _ in 0..60 {
+        h.step();
+    }
+    assert!(has(&h, "pos=top"));
+    h.get_by_label("pos value").click();
+    h.run();
+    for word in ["Automatic", "In the middle", "Last", "At a number"] {
+        assert!(h.query_by_label(word).is_some(), "{word}");
+    }
+    h.get_by_label("Last").click();
+    h.run();
+    assert!(text(&h).contains("find='a' pos=bottom"), "{}", text(&h));
+    settle(&mut h);
+    click_row(&mut h, "b");
+    assert_eq!(value(&h).as_deref(), Some("At a number"));
+}
+
+/// Words the grid doesn't have are in it as long as they are set.
+#[test]
+fn every_type_that_is_set_shows_and_can_go() {
+    let (_td, mut h) = one("modify(type='dir.back|~drive.back|file' find='a' tip='t')\n");
+    h.set_size(vec2(1280.0, 1000.0));
+    click_row(&mut h, "a");
+    let said = |h: &H, name: &str| {
+        let form = h.get_by_label("Inspector");
+        let n = form.query_by_label(name)?;
+        let n = n.accesskit_node();
+        Some((
+            n.toggled() == Some(Toggled::True),
+            n.description().unwrap_or_default(),
+        ))
+    };
+    assert_eq!(
+        said(&h, "dir.back"),
+        Some((true, "included: click to exclude".into()))
+    );
+    assert_eq!(
+        said(&h, "drive.back"),
+        Some((true, "excluded: click to remove".into()))
+    );
+    assert_eq!(
+        said(&h, "file"),
+        Some((true, "included: click to exclude".into()))
+    );
+    assert_eq!(
+        said(&h, "dir"),
+        Some((false, "not listed: click to include".into()))
+    );
+    h.get_by_label("drive.back").click();
+    h.run();
+    assert!(text(&h).contains("type='dir.back|file'"), "{}", text(&h));
+    assert_eq!(said(&h, "drive.back"), None);
+    for _ in 0..2 {
+        settle(&mut h);
+        h.get_by_label("dir.back").click();
+        h.run();
+    }
+    assert!(text(&h).contains("type='file'"), "{}", text(&h));
 }
 
 #[test]

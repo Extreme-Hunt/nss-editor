@@ -1,6 +1,7 @@
 //! `modify` and `remove`: reading them and running them over the items.
 
 use crate::columns::name_of;
+use crate::layout::shown_title;
 use crate::matchers::{FindPattern, TypeFilter, in_matches, menu_path, mode_matches};
 use crate::places::{Does, inside_hidden, mode_reason, type_reason};
 use crate::tree::{MenuNode, NodeKind, RuleLog, SourceRef};
@@ -10,6 +11,70 @@ use nss_model::Entry;
 use super::decls::literal_text;
 use super::props::{prop_of, raw};
 use super::{Applied, B, Builder, Cond, Decl, Info, Inherit, Prop, Rule, RuleState, Saved, join};
+
+pub(super) const RIGHT_CLICK_MENU: &str = "the right-click menu";
+
+/// An entry of Windows that a rule took out of the menu it was in.
+struct Gone {
+    n: MenuNode,
+    info: Info,
+    /// The rule: `shell.nss:3`.
+    by: String,
+    /// The menu it moved to, as written; `None` when it was hidden.
+    dest: Option<String>,
+}
+
+impl Gone {
+    fn new(n: &MenuNode, rule: &Rule, info: Info, dest: Option<String>) -> Gone {
+        Gone {
+            n: n.clone(),
+            info,
+            by: rule.label.clone(),
+            dest,
+        }
+    }
+
+    fn why(&self) -> String {
+        let (title, by) = (shown(original_title(&self.n)), &self.by);
+        match self.dest.as_deref().map(|d| d.trim().trim_matches('/')) {
+            None => format!("an earlier rule ({by}) hides '{title}'"),
+            Some("") => format!("an earlier rule ({by}) moved '{title}' to {RIGHT_CLICK_MENU}"),
+            Some(dest) => format!("an earlier rule ({by}) moved '{title}' to '{dest}'"),
+        }
+    }
+}
+
+/// The title Windows gave `n`, which is what a rule sees.
+fn original_title(n: &MenuNode) -> &str {
+    n.origin.as_ref().map_or(&n.title, |o| &o.title)
+}
+
+fn shown(title: &str) -> String {
+    shown_title(title).trim().to_string()
+}
+
+/// Why `find` doesn't find what has such a name among `nodes`: an entry of the user, or one that
+/// was renamed.
+fn other_with_name(find: &FindPattern, nodes: &[MenuNode]) -> Option<String> {
+    nodes.iter().find_map(|n| {
+        if n.kind != NodeKind::Separator && find.matches(&n.title) {
+            let title = shown(&n.title);
+            return Some(match n.source.is_some() {
+                true => {
+                    format!("'{title}' is an entry of your own; rules only change Windows' entries")
+                }
+                false => {
+                    let windows = shown(original_title(n));
+                    format!(
+                        "another rule renames '{windows}' to '{title}'; rules find it as \
+                         '{windows}'"
+                    )
+                }
+            });
+        }
+        other_with_name(find, &n.children)
+    })
+}
 
 impl<'a> Builder<'a> {
     /// Starts the log of the rule at `source`; returns its index.
@@ -24,7 +89,12 @@ impl<'a> Builder<'a> {
             },
             has_find: false,
             has_where: false,
+            in_pattern: String::new(),
             find_hits: 0,
+            reached: false,
+            needs_find: false,
+            too_late: None,
+            unreachable: None,
             where_counts: [0; 3],
         });
         self.rules.len() - 1
@@ -234,6 +304,7 @@ impl<'a> Builder<'a> {
         }
         self.rules[log].has_find = find.is_some();
         self.rules[log].has_where = where_node.is_some();
+        self.rules[log].in_pattern = in_pattern.clone().unwrap_or_default();
         Some(Rule {
             log,
             entry: entry.clone(),
@@ -266,11 +337,13 @@ impl<'a> Builder<'a> {
         if level == 0 {
             list.append(&mut self.to_root);
         }
+        let mut gone = Vec::new();
         for rule in rules {
             let mut saved = Saved::new();
             for (name, value) in &rule.vars {
                 self.declare(&mut saved, name, value.clone());
             }
+            let earlier = gone.len();
             let mut i = 0;
             while i < list.len() {
                 let info = Info {
@@ -279,14 +352,16 @@ impl<'a> Builder<'a> {
                     level,
                     parent_title: parent.map(|(title, _)| title.to_string()),
                 };
-                match self.rule_node(rule, &mut list[i], &info, parent.map(|(_, path)| path)) {
+                match self.rule_node(rule, &mut list[i], &info, parent) {
                     Applied::Stays => i += 1,
                     Applied::Hide(reason) => {
                         let b = list.remove(i);
+                        gone.push(Gone::new(&b.n, rule, info, None));
                         self.hide(rule.source.clone(), reason, &b.n);
                     }
-                    Applied::Move(dest) => {
+                    Applied::Move { dest, written } => {
                         let b = list.remove(i);
+                        gone.push(Gone::new(&b.n, rule, info, Some(written)));
                         if dest.is_empty() {
                             self.listing.land(&b.n, None);
                             self.to_root.push(b);
@@ -296,26 +371,96 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+            self.look_in_gone(rule, &gone[..earlier], parent);
             self.restore(saved);
         }
     }
 
+    /// Notes when `rule` would have found one of `gone`, which earlier rules took out of the menu
+    /// `parent`.
+    fn look_in_gone(&mut self, rule: &Rule, gone: &[Gone], parent: Option<(&str, &str)>) {
+        let state = &self.rules[rule.log];
+        if gone.is_empty() || !state.log.applied.is_empty() || state.too_late.is_some() {
+            return;
+        }
+        // Its `where` may set variables, which only counts when Shell asks it.
+        let ev = rule.where_node.is_some().then(|| self.ev.clone());
+        for g in gone {
+            let title = original_title(&g.n);
+            if rule.find.as_ref().is_some_and(|f| !f.matches(title)) {
+                continue;
+            }
+            let was_here = in_matches(&rule.in_pattern, parent.map(|(_, path)| path));
+            let dest = g.dest.as_deref().map(menu_path);
+            let is_there = dest
+                .is_some_and(|d| in_matches(&rule.in_pattern, Some(&*d).filter(|d| !d.is_empty())));
+            if !was_here && !is_there {
+                self.note_unreachable(rule, title, parent);
+                continue;
+            }
+            self.set_this(&g.n, &g.info);
+            if let Some(this) = self.ctx.this.borrow_mut().as_mut() {
+                this.title = title.to_string();
+            }
+            let where_node = rule.where_node.as_ref();
+            if where_node.is_none_or(|w| matches!(self.cond(w), Cond::Yes)) {
+                self.rules[rule.log].too_late = Some(g.why());
+                break;
+            }
+        }
+        if let Some(ev) = ev {
+            self.ev = ev;
+        }
+    }
+
+    /// Notes that `rule` names the entry `title` of the menu `parent`, where it doesn't look.
+    fn note_unreachable(&mut self, rule: &Rule, title: &str, parent: Option<(&str, &str)>) {
+        let state = &mut self.rules[rule.log];
+        if rule.find.is_none() || state.unreachable.is_some() {
+            return;
+        }
+        let title = shown(title);
+        let home = match parent {
+            Some((menu, _)) => format!("the submenu '{}'", shown(menu)),
+            None => RIGHT_CLICK_MENU.to_string(),
+        };
+        let place = rule.in_pattern.trim();
+        state.unreachable = Some(match menu_path(place).is_empty() {
+            true => format!(
+                "Windows has '{title}' in {home}; a rule without in only finds entries of \
+                 {RIGHT_CLICK_MENU}"
+            ),
+            false => format!("Windows has '{title}' in {home}, not in '{place}'"),
+        });
+    }
+
+    /// For the rules that found nothing: what else in the finished menu has such a name.
+    pub(super) fn look_for_names(&mut self, rules: &[Rule], root: &[MenuNode]) {
+        for rule in rules {
+            let state = &mut self.rules[rule.log];
+            if let Some(find) = &rule.find
+                && state.find_hits == 0
+                && state.unreachable.is_none()
+            {
+                state.unreachable = other_with_name(find, root);
+            }
+        }
+    }
+
     /// Applies the rule to `b` when it matches. Its filters see the item as Windows named it, not
-    /// as an earlier rule renamed it. `parent` is the path of the menu it is in.
+    /// as an earlier rule renamed it. `menu` is the title and path of the one it is in.
     pub(super) fn rule_node(
         &mut self,
         rule: &Rule,
         b: &mut B,
         info: &Info,
-        parent: Option<&str>,
+        menu: Option<(&str, &str)>,
     ) -> Applied {
+        let parent = menu.map(|(_, path)| path);
         if b.n.kind == NodeKind::Separator {
             return Applied::Stays;
         }
-        let title = match &b.n.origin {
-            Some(o) => o.title.clone(),
-            None => b.n.title.clone(),
-        };
+        let title = original_title(&b.n).to_string();
         if let Some(f) = &rule.find {
             if !f.matches(&title) {
                 return Applied::Stays;
@@ -323,13 +468,16 @@ impl<'a> Builder<'a> {
             self.rules[rule.log].find_hits += 1;
         }
         if !in_matches(&rule.in_pattern, parent) {
+            self.note_unreachable(rule, &title, menu);
             return Applied::Stays;
         }
+        self.rules[rule.log].reached = true;
         // Below the top level Shell only moves what a `find` named.
         if parent.is_some()
             && rule.find.is_none()
             && !matches!(prop_of(&rule.entry, "menu"), Prop::Absent)
         {
+            self.rules[rule.log].needs_find = true;
             return Applied::Stays;
         }
         self.set_this(&b.n, info);
@@ -366,8 +514,10 @@ impl<'a> Builder<'a> {
         if self.apply_props(&rule.entry, b, true, false).is_some() {
             return Applied::Hide(format!("hidden by modify ({})", rule.label));
         }
-        match b.place.menu.take().map(|m| menu_path(&m)) {
-            Some(dest) if dest != parent.unwrap_or_default() => Applied::Move(dest),
+        match b.place.menu.take().map(|m| (menu_path(&m), m)) {
+            Some((dest, written)) if dest != parent.unwrap_or_default() => {
+                Applied::Move { dest, written }
+            }
             _ => Applied::Stays,
         }
     }

@@ -288,14 +288,14 @@ impl App {
                 return;
             }
         };
-        let next = after_removal(&entry, self.list_kind(), &edits);
-        let elsewhere = self.next_in_list();
+        let row = self.next_in_list();
+        let next = after_removal(&file, &entry, self.list_kind(), row, &edits);
         if let Err(e) = self.edit_file(&file, EditKind::Other, |_| edits) {
             self.status_error = Some(format!("Could not cut the entry: {e}"));
             return;
         }
         ctx.copy_text(text);
-        self.select_next(&file, next, elsewhere);
+        self.select_next(&file, next);
     }
 
     fn duplicate_selected(&mut self) {

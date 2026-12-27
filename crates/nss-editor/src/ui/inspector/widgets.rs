@@ -7,7 +7,9 @@
 use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider};
+use eframe::egui::{
+    self, Atom, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider, vec2,
+};
 use eframe::egui::{Response, TextBuffer};
 use nss_model::complete::Owner;
 use nss_model::edit::EditError;
@@ -20,7 +22,8 @@ use nss_model::{Entry, Root};
 use rowan::TextSize;
 
 use super::fields::{Mode, value_id};
-use super::rows::focus_editor;
+use super::places::{no_mark, yes_mark};
+use super::rows::{focus_editor, text_width};
 use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
@@ -28,8 +31,8 @@ use crate::highlight::{HighlightTheme, classify, layout_job};
 use crate::ui::complete;
 use crate::ui::preview;
 
-/// The width a type-grid column gets at least.
-const TYPE_COLUMN: f32 = 84.0;
+/// The size of the mark of a type in the grid.
+const MARK: f32 = 12.0;
 /// The size of a rendered icon, in points.
 const ICON: f32 = 18.0;
 /// What follows an image field on its line: the "…" button and the icon.
@@ -495,6 +498,22 @@ fn number(
     (done && v != current).then_some((kind, v))
 }
 
+/// What a choice of an integer is called among the members.
+const NUMBER: &str = "number";
+
+/// What `member` of the field `name` means, where Shell's word doesn't say it.
+pub(super) fn choice_words(name: &str, member: &str) -> Option<&'static str> {
+    (name == "pos").then_some(())?;
+    Some(match &*member.to_ascii_lowercase() {
+        "auto" => "Automatic",
+        "top" => "First",
+        "middle" => "In the middle",
+        "bottom" => "Last",
+        NUMBER => "At a number",
+        _ => return None,
+    })
+}
+
 /// A combo of the members (and for `pos`, a number); the change picked.
 #[expect(clippy::too_many_arguments)]
 fn choice(
@@ -507,7 +526,6 @@ fn choice(
     members: &'static [&'static str],
     lit: &Literal,
 ) -> Option<Change> {
-    const NUMBER: &str = "number";
     let with_number = matches!(widget, Widget::ChoiceOrInt(_));
     let (shown, style) = match lit {
         Literal::Choice(text, style) => (text.clone(), Some(*style)),
@@ -515,25 +533,33 @@ fn choice(
         _ => return None,
     };
     let mut picked: Option<&'static str> = None;
+    let words = |member: &str| choice_words(name, member).map(str::to_string);
+    let selected = words(&shown).unwrap_or_else(|| shown.clone());
     let r = ui.name_inputs(label, |ui| {
         ComboBox::from_id_salt(("inspector_combo", key))
-            .selected_text(&shown)
+            .selected_text(selected)
             .show_ui(ui, |ui| {
                 for m in members {
-                    if ui
-                        .selectable_label(m.eq_ignore_ascii_case(&shown), *m)
-                        .clicked()
-                    {
+                    let text = words(m).unwrap_or_else(|| m.to_string());
+                    let r = ui.selectable_label(m.eq_ignore_ascii_case(&shown), text);
+                    if r.clicked() {
                         picked = Some(m);
                     }
+                    if words(m).is_some() {
+                        r.on_hover_text(format!("{name}={m}"));
+                    }
                 }
-                if with_number && ui.selectable_label(style.is_none(), NUMBER).clicked() {
+                let number = words(NUMBER).unwrap_or_else(|| NUMBER.into());
+                if with_number && ui.selectable_label(style.is_none(), number).clicked() {
                     picked = Some(NUMBER);
                 }
             })
             .response
     });
     focus_editor(app, ui, key, &r);
+    if words(&shown).is_some() && style.is_some() {
+        r.on_hover_text(format!("{name}={shown}"));
+    }
     if let Literal::Number(n) = lit
         && let Some((kind, v)) = number(
             app,
@@ -569,8 +595,9 @@ fn choice(
     Some(Change::to(EditKind::Other, new))
 }
 
-/// The type names, each off, included (highlighted) or excluded (struck through as well). A click
-/// cycles one name; the new list when one was clicked. Names keep their place and spelling.
+/// The type names, and what else `list` has, each off, included (with a tick) or excluded (with a
+/// line, and struck through). A click cycles one name; the new list when one was clicked. Names
+/// keep their place and spelling.
 fn type_grid(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -579,9 +606,18 @@ fn type_grid(
 ) -> Option<Vec<(String, bool)>> {
     let find = |name: &str| list.iter().position(|(n, _)| n.eq_ignore_ascii_case(name));
     let mut clicked = None;
-    let columns = ((ui.available_width() / TYPE_COLUMN) as usize).max(1);
-    egui::Grid::new(("inspector_types", key)).show(ui, |ui| {
-        for (i, name) in TYPE_NAMES.iter().enumerate() {
+    let is_known = |n: &str| TYPE_NAMES.iter().any(|t| t.eq_ignore_ascii_case(n));
+    let others = list.iter().map(|(n, _)| &**n).filter(|n| !is_known(n));
+    let names: Vec<&str> = TYPE_NAMES.iter().copied().chain(others).collect();
+    // As wide as the widest with its mark, so that nothing moves with a click.
+    let gap = ui.spacing().item_spacing.x;
+    let around = MARK + ui.spacing().icon_spacing + 2.0 * ui.spacing().button_padding.x;
+    let widest = names.iter().map(|n| text_width(ui, n)).fold(0.0, f32::max);
+    let column = widest + around;
+    let columns = (((ui.available_width() + gap) / (column + gap)) as usize).max(1);
+    let grid = egui::Grid::new(("inspector_types", key)).min_col_width(column);
+    grid.show(ui, |ui| {
+        for (i, name) in names.iter().enumerate() {
             let state = find(name).map(|i| list[i].1);
             let text = match state {
                 None | Some(false) => RichText::new(*name),
@@ -592,12 +628,20 @@ fn type_grid(
                 Some(false) => "included: click to exclude",
                 Some(true) => "excluded: click to remove",
             };
-            let r = ui
-                .add(Button::selectable(state.is_some(), text))
-                .on_hover_text(hover);
+            let r = match state {
+                None => ui.add(Button::selectable(false, text)),
+                Some(excluded) => {
+                    let mark = Atom::paint(vec2(MARK, MARK), move |ui, args| match excluded {
+                        true => no_mark(ui, args.rect.center()),
+                        false => yes_mark(ui, args.rect.center()),
+                    });
+                    ui.add(Button::selectable(true, (mark, text)))
+                }
+            };
+            let r = r.on_hover_text(hover);
             focus_editor(app, ui, key, &r);
             if r.clicked() {
-                clicked = Some(*name);
+                clicked = Some(name.to_string());
             }
             if (i + 1) % columns == 0 {
                 ui.end_row();
@@ -606,8 +650,8 @@ fn type_grid(
     });
     let name = clicked?;
     let mut new = list.to_vec();
-    match find(name) {
-        None => new.push((name.to_string(), false)),
+    match find(&name) {
+        None => new.push((name, false)),
         Some(i) if !new[i].1 => new[i].1 = true,
         Some(i) => {
             new.remove(i);

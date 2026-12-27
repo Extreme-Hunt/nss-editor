@@ -162,10 +162,7 @@ pub struct Idle {
 /// Why an entry is shown or hidden in the current scenario. See [`explain`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Explain {
-    /// For a rule: it was run (`reasons` then lists what it did or why it did not).
     pub shown: bool,
-    /// The entry is a `modify` or `remove` rule.
-    pub rule: bool,
     /// Why it is hidden, or why its expressions are undetermined while it is shown.
     pub reasons: Vec<String>,
     pub evaluated: Vec<(String, String)>,
@@ -182,9 +179,8 @@ pub(crate) fn is_entry(s: &SourceRef, source: &SourceRef) -> bool {
 
 /// What the tree says about the entry at `source` (same file, same range start): shown (with
 /// what its filters evaluated to) or hidden (with the reason). `None` when the tree has no trace
-/// of it: settings, themes, variables and imports are not modelled. A rule reports what it did
-/// (or why it did not apply); an entry inside a hidden menu reports the menu. System items hidden
-/// by a rule are counted under the rule.
+/// of it: settings, themes, variables and imports are not modelled, and what a rule did is in its
+/// [`RuleLog`]. An entry inside a hidden menu reports the menu.
 pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     fn walk<'t>(nodes: &'t [MenuNode], source: &SourceRef) -> Option<&'t MenuNode> {
         nodes.iter().find_map(|n| {
@@ -198,36 +194,9 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     if let Some(n) = walk(&tree.root, source) {
         return Some(Explain {
             shown: true,
-            rule: false,
             reasons: n.undetermined.clone(),
             evaluated: n.evaluated.clone(),
             side_effect: n.side_effect,
-        });
-    }
-    if let Some(r) = tree.rules.iter().find(|r| is_entry(&r.source, source)) {
-        let reason = match &r.skipped {
-            Some(why) => format!("Does not apply in this scenario: {why}"),
-            None => {
-                const SHOWN: usize = 6;
-                let n = r.applied.len();
-                let mut titles = r.applied.iter().take(SHOWN).cloned().collect::<Vec<_>>();
-                if n > SHOWN {
-                    titles.push("…".into());
-                }
-                if n == 0 {
-                    "Applied to 0 entries".to_string()
-                } else {
-                    let s = if n == 1 { "entry" } else { "entries" };
-                    format!("Applied to {n} {s}: {}", titles.join(", "))
-                }
-            }
-        };
-        return Some(Explain {
-            shown: r.skipped.is_none(),
-            rule: true,
-            reasons: vec![reason],
-            evaluated: r.evaluated.clone(),
-            side_effect: false,
         });
     }
     if let Some(h) = tree
@@ -237,7 +206,6 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     {
         return Some(Explain {
             shown: false,
-            rule: false,
             reasons: vec![h.reason.clone()],
             evaluated: h.evaluated.clone(),
             side_effect: false,
@@ -251,7 +219,6 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     })?;
     Some(Explain {
         shown: false,
-        rule: false,
         reasons: vec![inside_hidden(&menu.title, &menu.reason)],
         evaluated: Vec::new(),
         side_effect: false,

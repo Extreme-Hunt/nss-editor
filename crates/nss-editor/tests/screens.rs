@@ -769,7 +769,7 @@ where=this.id(id.send_to,id.share,id.create_shortcut,id.set_as_desktop_backgroun
 id.rotate_left,id.rotate_right,id.map_network_drive,id.disconnect_network_drive,id.format,\
 id.eject,id.give_access_to,id.include_in_library,id.print)\n\tpos=1 menu=title.more_options)\n\n\
 modify(find='unpin*' pos=bottom menu='Pin/Unpin')\nmodify(find='pin*' pos=top menu='Pin/Unpin')\n\
-modify(find='cut' title='Snip' image=\\uE115)\nmodify(where=this.id==id.copy_as_path menu='File manage')\n\
+modify(find='\"cut\"' title='Snip' image=\\uE115)\nmodify(where=this.id==id.copy_as_path menu='File manage')\n\
 modify(type='dir.back|drive.back' find='refresh' pos=top)\nremove(find='jetbrains')\n\
 modify(find='print' title='Print…' where=sel.count>3)\n";
 const IMAGES: &str = "$color1 = #0067c0\n$sizes = [16, 24]\n\
@@ -854,7 +854,10 @@ fn rules() {
         h.get_by_label("Add to Rules").click();
         h.run();
         shot(&mut h, &format!("rules-new-{name}"));
-        let (from, to) = (list_row(&h, "cut").rect(), list_row(&h, "pin*").rect());
+        h.event(eframe::egui::Event::Text("*".into()));
+        h.run();
+        shot(&mut h, &format!("rules-new-star-{name}"));
+        let (from, to) = (list_row(&h, "\"cut\"").rect(), list_row(&h, "pin*").rect());
         h.hover_at(from.center());
         h.step();
         h.drag_at(from.center());

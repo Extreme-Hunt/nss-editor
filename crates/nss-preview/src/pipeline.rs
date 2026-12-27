@@ -19,21 +19,23 @@ pub(crate) use values::{eval_field, eval_global_vars, eval_image_decl, project_g
 
 use crate::columns::{Listing, RowKey};
 use crate::drop::capitalised;
-use crate::matchers::{FindPattern, plain_title};
+use crate::matchers::{FindPattern, menu_path, plain_title};
 use crate::system_items::lookup;
 use crate::tree::{Hidden, Idle, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
 use assemble::inherit_images;
 use decls::{Numbers, collect_loc, nest};
 use nss_eval::{
     Context, EvalError, Evaluator, Rgba, Scenario, ScenarioCtx, System, ThisItem, Value,
+    assigned_vars, is_fixed,
 };
 use nss_model::project::Project;
 use nss_model::{Entry, walk_entries};
 use nss_syntax::SyntaxNode;
 use props::target_label;
 use rowan::TextRange;
+use rules::RIGHT_CLICK_MENU;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -272,8 +274,17 @@ struct RuleState {
     log: RuleLog,
     has_find: bool,
     has_where: bool,
+    in_pattern: String,
     /// Entries the `find` matched.
     find_hits: u32,
+    /// Some entry is in a menu that `in` takes.
+    reached: bool,
+    /// Of entries in a submenu, which it would move without a `find`.
+    needs_find: bool,
+    /// An earlier rule took away what it would have found, as a sentence.
+    too_late: Option<String>,
+    /// Why it doesn't get at an entry its `find` names.
+    unreachable: Option<String>,
     /// Entries the `where` was true, false and undetermined for.
     where_counts: [u32; 3],
 }
@@ -296,18 +307,38 @@ impl RuleState {
             };
         }
         let [_, no, unknown] = self.where_counts;
-        match (self.has_find, self.find_hits) {
-            (true, 0) => idle(NOTHING, "no entry of this menu has such a name"),
-            _ if unknown > 0 => idle(
-                "can't tell what it changes",
-                &format!("its where can't be evaluated for {unknown}"),
+        if unknown > 0 {
+            let why = format!("its where can't be evaluated for {unknown}");
+            return idle("can't tell what it changes", &why);
+        }
+        if let Some(why) = &self.too_late {
+            return idle(NOTHING, why);
+        }
+        if self.needs_find {
+            return idle(NOTHING, "in a submenu a rule that moves needs a find");
+        }
+        if self.has_find && no > 0 {
+            let why = format!("it finds {no}, but its where isn't met for any");
+            return idle("left out by its where", &why);
+        }
+        if self.has_find {
+            let why = self.unreachable.as_deref();
+            return idle(
+                NOTHING,
+                why.unwrap_or("no entry of this menu has such a name"),
+            );
+        }
+        let place = match self.in_pattern.trim() {
+            "*" => String::new(),
+            p if menu_path(p).is_empty() => format!(" in {RIGHT_CLICK_MENU}"),
+            p => format!(" in '{p}'"),
+        };
+        match self.reached {
+            true => idle(
+                NOTHING,
+                &format!("its where isn't met for any entry of Windows{place}"),
             ),
-            (true, found) if no > 0 => idle(
-                "left out by its where",
-                &format!("it finds {found}, but its where isn't met for any"),
-            ),
-            (false, _) => idle(NOTHING, "its where isn't met for any entry of this menu"),
-            _ => idle(NOTHING, "what it finds can't be changed by it"),
+            false => idle(NOTHING, &format!("Windows has no entries{place}")),
         }
     }
 
@@ -350,8 +381,11 @@ struct Rule {
 enum Applied {
     Stays,
     Hide(String),
-    /// To the menu with this path; empty is the top level.
-    Move(String),
+    /// To the menu with the path `dest`; empty is the top level.
+    Move {
+        dest: String,
+        written: String,
+    },
 }
 
 impl<'a> Builder<'a> {
@@ -451,6 +485,38 @@ fn flat_entries(project: &Project) -> Flat {
     flat
 }
 
+/// The variables of `project` that have one value, whatever is right-clicked: declared once, as
+/// something fixed, and set nowhere else.
+pub fn fixed_variables(project: &Project) -> HashSet<String> {
+    let flat = flat_entries(project);
+    let mut values: HashMap<String, Option<SyntaxNode>> = HashMap::new();
+    for (_, entry, depth) in &flat {
+        if let Entry::VarDecl(v) = entry {
+            // A second one makes it none.
+            let value = v.value();
+            let known = values.entry(v.name().to_lowercase());
+            known.and_modify(|v| *v = None).or_insert(value);
+        }
+        if *depth == 0 {
+            for name in assigned_vars(entry.syntax()) {
+                values.insert(name, None);
+            }
+        }
+    }
+    let mut fixed = HashSet::new();
+    loop {
+        let more = values.iter().filter(|(name, value)| {
+            let value = value.as_ref().filter(|_| !fixed.contains(*name));
+            value.is_some_and(|v| is_fixed(v, &|var| fixed.contains(var)))
+        });
+        let more: Vec<String> = more.map(|(name, _)| name.clone()).collect();
+        if more.is_empty() {
+            return fixed;
+        }
+        fixed.extend(more);
+    }
+}
+
 /// The project's entries as the pipeline reads them, each with those of its menu body.
 pub(crate) fn declarations(project: &Project) -> Vec<Decl> {
     nested(flat_entries(project))
@@ -515,8 +581,8 @@ pub fn build_menu_with_budget(
     });
     let mut roots = b.system_nodes(&items, &[], None);
     let remove_duplicate = b.settings_cleanup(&mut roots);
+    let mut rules = Vec::new();
     if b.switches.modify {
-        let mut rules = Vec::new();
         b.read_rules(&decls, roots.len(), None, &mut rules);
         b.run_rules(&rules, &mut roots, None, 0);
     } else {
@@ -548,6 +614,7 @@ pub fn build_menu_with_budget(
     // Before `finish`, so an entry whose inherited image is empty is dropped as blank.
     inherit_images(&mut roots, None);
     let root = b.finish(roots);
+    b.look_for_names(&rules, &root);
     b.place_hidden();
 
     MenuTree {

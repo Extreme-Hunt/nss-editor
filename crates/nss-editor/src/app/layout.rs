@@ -237,8 +237,8 @@ impl App {
         }
     }
 
-    /// The columns, the lists or the menu in the preview (`body`), with the details beside it, or one of the
-    /// two in a narrow window.
+    /// The columns, the lists or the menu in the preview (`body`), with the details beside it, or
+    /// one of the two in a narrow window.
     fn show_beside_details(&mut self, ui: &mut egui::Ui, body: fn(&mut App, &mut egui::Ui)) {
         let ctx = ui.ctx().clone();
         let all = ui.available_rect_before_wrap();

@@ -13,7 +13,7 @@ use nss_model::form::{FieldState, Literal, Widget};
 use nss_preview::FieldValue;
 
 use super::fields::{Mode, Shown, shown_text, value_id};
-use super::widgets::Numbers;
+use super::widgets::{Numbers, choice_words};
 use super::{FieldKey, InspectorState};
 use crate::app::App;
 use crate::ui::style;
@@ -387,6 +387,7 @@ impl Row<'_> {
                 Widget::Choice(_) | Widget::ChoiceOrInt(_),
                 FieldState::Literal(Literal::Choice(text, _)),
             ) => {
+                let text = choice_words(self.key.name, text).unwrap_or(text);
                 let width = text_width(ui, text) + s.icon_spacing + s.icon_width + padding;
                 Some(width.max(s.combo_width))
             }

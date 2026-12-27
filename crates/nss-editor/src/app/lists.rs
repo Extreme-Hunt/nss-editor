@@ -1,19 +1,20 @@
 //! The lists of the Rules, Theme and Settings tabs: their rows as of the last build of the preview,
 //! and which one is selected. The app's selection says that; here is only its row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use eframe::egui;
-use nss_eval::{System, id_info};
+use nss_eval::{System, id_info, is_fixed};
 use nss_model::ast::PropValue;
 use nss_model::locate::entry_starting_at;
 use nss_model::outline::{OutlineNode, as_label, project_outline};
 use nss_model::rule_text::{Says, Words, says};
 use nss_model::templates::{NewEntry, entry_template, rule_template};
 use nss_model::{Entry, Property, Root};
-use nss_preview::{FieldValue, RuleLog, shown_title};
+use nss_preview::{FieldValue, RuleLog, fixed_variables, shown_title};
 use rowan::TextRange;
 
 use crate::document::EditKind;
@@ -107,6 +108,8 @@ pub(crate) struct ListState {
     pub rows: Vec<ListRow>,
     /// Their files as they were read for that build, as far as they were asked for.
     roots: HashMap<PathBuf, Root>,
+    /// The variables that have one value, as of a refresh.
+    fixed: Option<(u64, Rc<HashSet<String>>)>,
     /// The file most rows are from, which goes without saying.
     main_file: Option<PathBuf>,
     /// The row of the selection. After an edit it stays until the list has that edit.
@@ -147,6 +150,8 @@ struct ProjectWords<'a> {
     system: &'a dyn System,
     /// The rule in the text the preview was built from; `None` while that is another one.
     rule: Option<(&'a Path, TextRange)>,
+    /// The variables that have one value.
+    fixed: &'a HashSet<String>,
 }
 
 impl Words for ProjectWords<'_> {
@@ -159,6 +164,10 @@ impl Words for ProjectWords<'_> {
         let PropValue::Expr(expr) = p.value() else {
             return None;
         };
+        // What the preview says is of the right-click it shows.
+        if !is_fixed(&expr, &|var| self.fixed.contains(var)) {
+            return None;
+        }
         let name = p.canonical();
         match self
             .preview
@@ -202,12 +211,30 @@ impl App {
     /// What `rule` of `file` says. `built`: it is from the text the preview was built from, which
     /// can then say what its expressions come to.
     pub(crate) fn says(&mut self, file: &Path, rule: &Entry, built: bool) -> Says {
+        let fixed = self.fixed_variables();
         let mut words = ProjectWords {
             preview: &mut self.preview,
             system: self.system.as_ref(),
             rule: built.then(|| (file, rule.syntax().text_range())),
+            fixed: &fixed,
         };
         says(rule, &mut words)
+    }
+
+    /// The variables that have one value, whatever is right-clicked; found once per refresh.
+    fn fixed_variables(&mut self) -> Rc<HashSet<String>> {
+        let Some(ws) = &self.ws else {
+            return Rc::default();
+        };
+        let now = ws.generation();
+        match &self.list.fixed {
+            Some((generation, fixed)) if *generation == now => fixed.clone(),
+            _ => {
+                let fixed = Rc::new(fixed_variables(&ws.preview_project()));
+                self.list.fixed = Some((now, fixed.clone()));
+                fixed
+            }
+        }
     }
 
     /// What the rule at `range` of `file` did in the menu, when that is of the text as it is.
@@ -244,8 +271,14 @@ impl App {
         let current = current.filter(|(file, _)| self.errors_note(file).is_none());
         let selected = current.and_then(|(file, e)| {
             let start = e.syntax().text_range().start();
-            let mut rows = self.list.rows.iter();
-            rows.position(|r| r.sel.range.start() == start && same_file(&r.sel.file, &file))
+            let is_it = |r: &ListRow| r.sel.range.start() == start && same_file(&r.sel.file, &file);
+            // Of a file that is imported twice, the row that was selected stays so.
+            let rows = &self.list.rows;
+            let same = self
+                .list
+                .selected
+                .filter(|i| rows.get(*i).is_some_and(is_it));
+            same.or_else(|| rows.iter().position(is_it))
         });
         let before = std::mem::replace(&mut self.list.selected, selected);
         if selected == before && same {
@@ -441,17 +474,16 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// The next entry of the list the selected one is in, else the one before it, in another file:
-    /// the selection's own has none left.
+    /// The next entry of the list the selected one is in, else the one before it; `None` too when
+    /// the list isn't of the text as it is.
     pub(super) fn next_in_list(&self) -> Option<Selection> {
         let ws = self.ws.as_ref()?;
         let i = self.list.selected?;
         (self.list_of_tab().is_some() && !ws.refresh_pending()).then_some(())?;
         let rows = &self.list.rows;
-        let file = &rows.get(i)?.sel.file;
+        let gone = &rows.get(i)?.sel;
         let mut near = rows[i + 1..].iter().chain(rows[..i].iter().rev());
-        let next = near.find(|r| r.sel.file != *file)?;
-        Some(next.sel.clone())
+        near.find(|r| r.sel != *gone).map(|r| r.sel.clone())
     }
 
     /// Adds an entry of the shown kind, below the selected one or at the end of the file with the
@@ -493,7 +525,11 @@ impl App {
         let text = |root: &Root| rule_template(kind, &find, root);
         let done = self.insert_in_list(kind, Some(typed), text);
         if let Some(rule) = &mut self.here.new_rule {
-            rule.refused = self.status_note.clone();
+            let why = self
+                .status_note
+                .clone()
+                .or_else(|| self.status_error.clone());
+            rule.refused = why.filter(|_| !done);
         }
         done
     }
@@ -538,5 +574,28 @@ fn flat(nodes: &[OutlineNode], section: &str, out: &mut Vec<OutlineNode>) {
             ..n.clone()
         });
         flat(&n.children, &inner, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Also when it is more than a note.
+    #[test]
+    fn the_form_of_a_new_rule_says_why_it_is_not_written() {
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(td.path().join("shell.nss"), "").unwrap();
+        let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.tab = Tab::Rules;
+        app.here.selection = Some(Selection {
+            file: td.path().join("gone.nss"),
+            range: TextRange::default(),
+        });
+        app.start_new_rule(NewEntry::Modify);
+        app.here.new_rule.as_mut().unwrap().find = "x".into();
+        assert!(!app.write_new_rule(egui::Id::unique("find")));
+        let refused = app.here.new_rule.unwrap().refused.unwrap();
+        assert!(refused.starts_with("Could not add the entry"), "{refused}");
     }
 }

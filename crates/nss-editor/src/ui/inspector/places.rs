@@ -226,18 +226,25 @@ fn place_button(
 
 /// ✓, ◐ or –, drawn: not every font has them.
 fn mark(ui: &egui::Ui, at: Pos2, shows: &Shows) {
-    let look = palette(ui.visuals());
-    let painter = ui.painter();
     match shows {
-        Shows::Yes => {
-            let line = [(-5.0, 0.5), (-1.5, 4.0), (5.5, -4.0)];
-            let line = line.map(|(x, y)| pos2(at.x + x, at.y + y));
-            painter.add(Shape::line(line.to_vec(), Stroke::new(2.0, look.accent)));
+        Shows::Yes => yes_mark(ui, at),
+        Shows::Sometimes { .. } => {
+            half_circle(ui.painter(), at, palette(ui.visuals()).sometimes);
         }
-        Shows::Sometimes { .. } => half_circle(painter, at, look.sometimes),
-        Shows::No { .. } => {
-            let line = Stroke::new(1.5, look.muted);
-            painter.hline(at.x - 5.0..=at.x + 5.0, at.y, line);
-        }
+        Shows::No { .. } => no_mark(ui, at),
     }
+}
+
+/// ✓
+pub(super) fn yes_mark(ui: &egui::Ui, at: Pos2) {
+    let line = [(-5.0, 0.5), (-1.5, 4.0), (5.5, -4.0)];
+    let line = line.map(|(x, y)| pos2(at.x + x, at.y + y));
+    let stroke = Stroke::new(2.0, palette(ui.visuals()).accent);
+    ui.painter().add(Shape::line(line.to_vec(), stroke));
+}
+
+/// –
+pub(super) fn no_mark(ui: &egui::Ui, at: Pos2) {
+    let line = Stroke::new(1.5, palette(ui.visuals()).muted);
+    ui.painter().hline(at.x - 5.0..=at.x + 5.0, at.y, line);
 }

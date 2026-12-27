@@ -175,6 +175,46 @@ fn constant(word: &str) -> Option<Value> {
     }
 }
 
+/// The namespaces whose members are the same whatever is right-clicked.
+const FIXED_NAMESPACES: &[&str] = &["id", "loc", "pos", "sep", "title", "vis"];
+
+/// Whether `expr` comes to the same value at every right-click, as far as its text tells. `var`:
+/// whether a variable does.
+pub fn is_fixed(expr: &SyntaxNode, var: &dyn Fn(&str) -> bool) -> bool {
+    match expr.kind() {
+        SyntaxKind::LITERAL => literal_value(expr).is_some(),
+        SyntaxKind::PAREN_EXPR
+        | SyntaxKind::PREFIX_EXPR
+        | SyntaxKind::BIN_EXPR
+        | SyntaxKind::TERNARY_EXPR
+        | SyntaxKind::ARRAY_EXPR => expr.children().all(|n| is_fixed(&n, var)),
+        SyntaxKind::NAME_REF => {
+            let (sigil, parts) = name_parts(expr);
+            match &parts[..] {
+                [name] if sigil == Some(SyntaxKind::DOLLAR) => var(name),
+                [name] => constant(name).is_some() || (!NAMESPACES.contains(&&**name) && var(name)),
+                [first, name] if first == "var" => var(name),
+                [first, ..] => sigil.is_none() && FIXED_NAMESPACES.contains(&&**first),
+                [] => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The variables that expressions in `node` set.
+pub fn assigned_vars(node: &SyntaxNode) -> impl Iterator<Item = String> {
+    node.descendants().filter_map(|n| match n.kind() {
+        SyntaxKind::ASSIGN_EXPR => assign_target(&n.first_child()?),
+        SyntaxKind::CALL_EXPR => {
+            let mut parts = n.children();
+            (lazy_name(&parts.next()?)? == "foreach").then_some(())?;
+            name_parts(&parts.next()?.first_child()?).1.pop()
+        }
+        _ => None,
+    })
+}
+
 fn is_trivia(kind: SyntaxKind) -> bool {
     matches!(
         kind,

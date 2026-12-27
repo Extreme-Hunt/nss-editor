@@ -387,14 +387,14 @@ fn what_removed_an_entry_is_told_from_the_entry() {
     assert_eq!(u32::from(dup.source.range.start()), 53, "the second item");
     let e = nss_preview::explain(&t, &dup.source).unwrap();
     assert!(!e.shown && e.reasons[0].contains("remove.duplicate"));
-    // This Windows item has no id; the rule that removed it still is not "hidden".
+    // This Windows item has no id; the rule that removed it still is not explained by it.
     let bt = t
         .hidden
         .iter()
         .find(|h| h.title == "Bluetooth device")
         .unwrap();
     assert!(bt.system && bt.sys_id.is_none());
-    assert!(nss_preview::explain(&t, &bt.source).unwrap().rule);
+    assert_eq!(nss_preview::explain(&t, &bt.source), None);
 }
 
 #[test]
@@ -1262,7 +1262,7 @@ fn an_idle_rule_says_why() {
             "remove(where=this.title=='nothing')",
             Some((
                 "Changes nothing here",
-                "Its where isn't met for any entry of this menu",
+                "Its where isn't met for any entry of Windows in the right-click menu",
             )),
         ),
         (
@@ -1286,4 +1286,155 @@ fn an_idle_rule_says_why() {
         let idle = idle.map(|i| (i.short.as_str(), i.why.as_deref().unwrap_or_default()));
         assert_eq!(idle, says, "{rule}");
     }
+}
+
+/// Why the last rule of `text` changes nothing, on a file.
+fn why_idle(text: &str) -> (String, String) {
+    let t = build(text, "File");
+    let rule = t.rules.last().unwrap();
+    assert!(rule.applied.is_empty(), "{:?}", rule.applied);
+    let idle = rule.idle.clone().unwrap();
+    (idle.short, idle.why.unwrap_or_default())
+}
+
+fn check_idle(text: &str, why: &str) {
+    let (short, said) = why_idle(text);
+    assert_eq!((&*short, &*said), ("Changes nothing here", why), "{text}");
+}
+
+#[test]
+fn an_idle_rule_names_the_menu_its_entry_is_in() {
+    check_idle(
+        "remove(find='print' in='Nope')",
+        "Windows has 'Print' in the right-click menu, not in 'Nope'",
+    );
+    check_idle(
+        "remove(find='bluetooth device' in='Nope')",
+        "Windows has 'Bluetooth device' in the submenu 'Send to', not in 'Nope'",
+    );
+    check_idle(
+        "remove(find='bluetooth device')",
+        "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without in only finds \
+         entries of the right-click menu",
+    );
+}
+
+#[test]
+fn an_idle_rule_says_that_its_menu_has_no_entries() {
+    check_idle(
+        "remove(where=true in='Nope')",
+        "Windows has no entries in 'Nope'",
+    );
+}
+
+#[test]
+fn an_idle_rule_names_the_rule_that_was_first() {
+    let menu = "menu(title='Mine') { item(title='x') }\n";
+    check_idle(
+        &format!("{menu}modify(find='share' menu='Mine')\nremove(find='share')"),
+        "An earlier rule (shell.nss:2) moved 'Share' to 'Mine'",
+    );
+    // Nor where it is now.
+    check_idle(
+        &format!("{menu}modify(find='share' menu='Mine')\nremove(find='share' in='Mine')"),
+        "An earlier rule (shell.nss:2) moved 'Share' to 'Mine'",
+    );
+    check_idle(
+        "remove(find='share')\nmodify(find='share' title='x')",
+        "An earlier rule (shell.nss:1) hides 'Share'",
+    );
+    check_idle(
+        "modify(find='share' vis=hidden)\nmodify(where=this.id==id.share title='x')",
+        "An earlier rule (shell.nss:1) hides 'Share'",
+    );
+    check_idle(
+        "remove(find='bluetooth device' in='send to')\n\
+         modify(find='bluetooth device' in='send to' title='x')",
+        "An earlier rule (shell.nss:1) hides 'Bluetooth device'",
+    );
+    // Not when its own `where` leaves the entry out, or it was never to be found there.
+    assert_eq!(
+        why_idle("remove(find='share')\nmodify(find='share' where=false title='x')").1,
+        "No entry of this menu has such a name"
+    );
+}
+
+/// Asking why evaluates nothing that counts.
+#[test]
+fn looking_for_the_reason_changes_no_variable() {
+    let t = build(
+        "$n = 0\nremove(find='share')\nmodify(where={n=n+1; this.id==id.share} title='x')\n\
+         item(title=n)",
+        "File",
+    );
+    let with = user_titles(&t)[0].to_string();
+    let t = build(
+        "$n = 0\nmodify(find='share' tip='t')\nmodify(where={n=n+1; false} title='x')\n\
+         item(title=n)",
+        "File",
+    );
+    let without: u32 = user_titles(&t)[0].parse().unwrap();
+    // One entry less was looked at.
+    assert_eq!(with.parse::<u32>().unwrap() + 1, without);
+}
+
+#[test]
+fn a_rule_does_not_find_your_own_entries() {
+    let own = "item(title='My tool')\nmenu(title='Mine') { item(title='Deep tool') }\n";
+    for title in ["My tool", "Deep tool"] {
+        check_idle(
+            &format!("{own}remove(find='{title}')"),
+            &format!("'{title}' is an entry of your own; rules only change Windows' entries"),
+        );
+    }
+}
+
+#[test]
+fn a_rule_does_not_find_a_name_another_rule_gave() {
+    check_idle(
+        "modify(find='share' title='Pass on')\nremove(find='pass on')",
+        "Another rule renames 'Share' to 'Pass on'; rules find it as 'Share'",
+    );
+}
+
+#[test]
+fn an_idle_rule_says_that_its_where_was_not_met() {
+    check_idle(
+        "remove(where=this.title=='nothing')",
+        "Its where isn't met for any entry of Windows in the right-click menu",
+    );
+    check_idle(
+        "remove(where=false in='send to')",
+        "Its where isn't met for any entry of Windows in 'send to'",
+    );
+    check_idle(
+        "remove(where=false in='*')",
+        "Its where isn't met for any entry of Windows",
+    );
+    let (short, why) = why_idle("remove(find='\"share\"' where=false)");
+    assert_eq!(short, "Left out by its where");
+    assert_eq!(why, "It finds 1, but its where isn't met for any");
+}
+
+#[test]
+fn an_idle_rule_says_that_a_submenu_wants_a_find() {
+    check_idle(
+        "modify(where=true in='send to' menu='/')",
+        "In a submenu a rule that moves needs a find",
+    );
+}
+
+/// What a variable is to every rule, wherever it stands.
+#[test]
+fn variables_with_one_value_are_fixed() {
+    let (_td, project) = tmp_project(
+        "$a = 'A'\n$b = a + '!'\n$c = sel.count\n$d = c\n$e = 1\n$f = 1\n$g = title.copy\n\
+         $h = h\n$i = '@sel.name'\n\
+         menu(title='M') { $e = 2\n item(title='x' where={f=2; f}) }",
+        &[],
+    );
+    let fixed = nss_preview::fixed_variables(&project);
+    let mut fixed: Vec<_> = fixed.into_iter().collect();
+    fixed.sort();
+    assert_eq!(fixed, ["a", "b", "g"]);
 }

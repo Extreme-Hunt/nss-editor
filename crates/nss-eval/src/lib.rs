@@ -13,7 +13,10 @@ mod value;
 
 pub use builtins::{call_builtin, css_color_names};
 pub use ctx::{ScenarioCtx, ThisItem};
-pub use eval::{Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIME_LIMIT};
+pub use eval::{
+    Context, EvalError, Evaluator, MAX_DEPTH, MAX_STEPS, Outcome, TIME_LIMIT, assigned_vars,
+    is_fixed,
+};
 pub use ids::{IdInfo, all_ids, id_info};
 pub use interp::expand_env;
 pub use names::builtin_names;

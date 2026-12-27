@@ -226,7 +226,20 @@ fn write(
     settle_draft(app, ui, key, result);
 }
 
-/// The form of a rule that isn't written yet. With the first text it is, and its own form goes on
+/// What `find` still needs to be written: one with nothing but the marks of a pattern in a part
+/// could find everything.
+fn missing_in(find: &str) -> Option<&'static str> {
+    let is_mark = |c: char| matches!(c, '*' | '!' | '"') || c.is_whitespace();
+    if !find.split('|').any(|part| part.chars().all(is_mark)) {
+        return None;
+    }
+    Some(match find.contains('|') {
+        true => "Type part of a title on each side of the |. The rule is written then.",
+        false => "Type part of a title, too. The rule is written then.",
+    })
+}
+
+/// The form of a rule that isn't written yet. With enough to find it is, and its own form goes on
 /// with the same field.
 pub(super) fn new_rule(app: &mut App, ui: &mut egui::Ui) {
     let Some(rule) = &mut app.here.new_rule else {
@@ -248,8 +261,12 @@ pub(super) fn new_rule(app: &mut App, ui: &mut egui::Ui) {
     if std::mem::take(&mut rule.focus) {
         r.request_focus();
     }
-    let written = r.changed() && !rule.find.trim().is_empty();
+    let missing = missing_in(&rule.find);
+    let written = r.changed() && missing.is_none();
     ui.weak("The words of a title. * stands for any text, and | is between several titles.");
+    if let Some(missing) = missing.filter(|_| !rule.find.trim().is_empty()) {
+        ui.label(missing);
+    }
     if let Some(why) = &rule.refused {
         ui.label(RichText::new(why).color(ui.visuals().error_fg_color));
     }

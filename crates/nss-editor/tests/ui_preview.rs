@@ -391,6 +391,22 @@ fn inspector_explains_rule_where() {
     assert!(found_by(&harness, "Changes now").contains("where: ✓ for 1"));
 }
 
+/// Of an entry in a file that Shell doesn't read.
+#[test]
+fn inspector_says_when_it_has_nothing() {
+    let (td, mut harness) = project(&[
+        ("shell.nss", b"item(title='a')\n"),
+        ("loose.nss", b"item(title='b')\n"),
+    ]);
+    open_tab(&mut harness, Tab::Text);
+    harness.state_mut().select(nss_editor::app::Selection {
+        file: td.path().join("loose.nss"),
+        range: rowan::TextRange::new(0.into(), 15.into()),
+    });
+    settle(&mut harness);
+    assert!(inspector_has(&harness, "No preview information"));
+}
+
 #[test]
 fn inspector_explains_entry_inside_hidden_menu() {
     let (_td, mut harness) = rule_project(

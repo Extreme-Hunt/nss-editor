@@ -61,8 +61,13 @@ fn rules_say_what_they_do() {
             "Move to another menu",
         ),
         ("modify(find='a' pos=0)", "a", "Put first"),
+        ("modify(find='a' pos=indexof('b'))", "a", "Put before b"),
+        ("modify(find='a' pos=indexof('b', 1))", "a", "Put after b"),
+        ("modify(find='a' pos=indexof('b', 3))", "a", "Put near b"),
+        ("modify(find='a' pos=-1)", "a", "Put last"),
+        ("modify(find='a' pos=-2)", "a", "Put first"),
         (
-            "modify(find='a' pos=indexof('b'))",
+            "modify(find='a' pos=if(1,top,bottom))",
             "a",
             "Put at a set place",
         ),
@@ -78,7 +83,7 @@ fn rules_say_what_they_do() {
         (
             "modify(find='a' vis=key.shift())",
             "a",
-            "Set whether it shows",
+            "Hide or show, by a condition",
         ),
         // The rest, and several at once: where it goes comes first.
         ("modify(find='a' title='X')", "a", "Rename to 'X'"),
@@ -90,6 +95,30 @@ fn rules_say_what_they_do() {
             "Move to T, first, rename to 'X', change the icon, change the shortcut text, set checked=",
         ),
         ("modify(find='a' vis=normal)", "a", "Change nothing"),
+        ("modify(find='a' vis=show)", "a", "Change nothing"),
+        // Lines.
+        (
+            "modify(find='a' sep=none)",
+            "a",
+            "Remove the lines beside it",
+        ),
+        ("modify(find='a' sep)", "a", "Put a line above and below it"),
+        (
+            "modify(find='a' sep=both)",
+            "a",
+            "Put a line above and below it",
+        ),
+        (
+            "modify(find='a' sep=sep.before)",
+            "a",
+            "Put a line above it",
+        ),
+        ("modify(find='a' sep='bottom')", "a", "Put a line below it"),
+        (
+            "modify(find='a' sep=if(1,none))",
+            "a",
+            "Set the lines beside it",
+        ),
     ] {
         check(text, which, what);
     }
@@ -102,7 +131,7 @@ fn rules_say_which_entries() {
     for (text, which) in [
         (
             "modify(find='\"cut\"|copy|*as path')",
-            "cut, copy, *as path",
+            "\"cut\", copy, *as path",
         ),
         ("modify(find='a|b|c|d')", "a, b, c, d"),
         ("modify(find='a|b|c|d|e')", "a, b, c and 2 more"),
@@ -125,6 +154,27 @@ fn rules_say_which_entries() {
         ("modify(find='a' where=sel.count>1)", "a, where sel.count>1"),
         ("modify(find='a' in='Git/New')", "a in Git/New"),
         ("modify(find='a' in='*')", "a"),
+        ("remove(find='*' in='Nope')", "All entries in Nope"),
+        ("remove(in='Nope')", "All entries in Nope"),
+        (
+            "remove(find='*' in='Nope' where=sel.count>1)",
+            "All entries in Nope, where sel.count>1",
+        ),
+        ("remove(where=this.id==id.a in='Nope')", "A in Nope"),
+        (
+            "remove(where=this.id==id.a && sel.count>1 in='Nope')",
+            "A in Nope, where sel.count>1",
+        ),
+        (
+            "remove(where=sel.count>1 in='Nope')",
+            "Entries in Nope, where sel.count>1",
+        ),
+        ("remove(find='a' in=sel.name)", "a in sel.name"),
+        // The marks of a pattern.
+        ("remove(find='!\"open\"')", "all but open"),
+        ("remove(find='!*x')", "all but *x"),
+        ("remove(find='x*!|b')", "all but x*, b"),
+        ("remove(find='!x')", "!x"),
         // An expression as itself.
         ("modify(where=this.id!=id.a)", "this.id!=id.a"),
         (
@@ -155,6 +205,13 @@ fn a_rule_has_a_title() {
             "modify(where=sel.count>1 vis=remove)",
             "Hide entries where sel.count>1",
         ),
+        ("remove(find='\"a\"')", "Hide \"a\""),
+        (
+            "remove(where=sel.count>1 in='N')",
+            "Hide entries in N, where sel.count>1",
+        ),
+        ("remove(find='*' in='N')", "Hide all entries in N"),
+        ("modify(find='a' vis=key.shift())", "Hide or show a"),
         ("modify(vis=remove)", "Hide all entries"),
         ("modify(find='' vis=normal)", "Rule for no entries yet"),
     ] {
