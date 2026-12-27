@@ -3,7 +3,7 @@ use nss_model::project::Project;
 use nss_model::{Entry, Root};
 use nss_preview::{
     Dragged, DropPlan, DropTarget, MenuNode, MenuTree, NodePath, Placement, PreviewEnv, RuleAt,
-    RuleItem, SourceRef, build_menu_with_budget, describe,
+    RuleChange, RuleItem, SourceRef, build_menu_with_budget, describe,
 };
 use rowan::TextSize;
 use std::path::{Path, PathBuf};
@@ -115,6 +115,10 @@ fn preview(tree: &MenuTree, parent: &str, index: usize) -> DropTarget {
 
 fn set(s: &str) -> Placement {
     Placement::Set(s.to_string())
+}
+
+fn place(menu: Placement, pos: Placement) -> RuleChange {
+    RuleChange::Place { menu, pos }
 }
 
 fn refused(plan: &DropPlan) -> bool {
@@ -334,8 +338,7 @@ fn system_item_new_modify_goes_to_modify_nss() {
     let DropPlan::NewModify {
         at,
         filter,
-        menu,
-        pos,
+        change: RuleChange::Place { menu, pos },
     } = &plan
     else {
         panic!("{plan:?}")
@@ -390,8 +393,7 @@ fn system_item_with_rule_edits_rule() {
         plan,
         DropPlan::EditRule {
             rule: rule.clone(),
-            menu: set("Terminal"),
-            pos: set("1"),
+            change: place(set("Terminal"), set("1")),
         }
     );
     let plan = plan_drop(&project, &tree, &dragged, &preview(&tree, "", 0));
@@ -399,8 +401,7 @@ fn system_item_with_rule_edits_rule() {
         plan,
         DropPlan::EditRule {
             rule,
-            menu: Placement::Remove,
-            pos: set("top"),
+            change: place(Placement::Remove, set("top")),
         }
     );
 }

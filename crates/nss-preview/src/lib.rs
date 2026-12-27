@@ -12,12 +12,14 @@ mod layout;
 mod matchers;
 mod pipeline;
 pub mod places;
+mod rule_plan;
 mod system_items;
 mod theme;
 mod tree;
 
 pub use drop::{
-    Dragged, DropPlan, DropTarget, Placement, RuleAt, RuleFilter, RuleItem, describe, plan_drop,
+    Dragged, DropPlan, DropTarget, Placement, RuleAt, RuleChange, RuleFilter, RuleItem, describe,
+    plan_drop,
 };
 pub use drop_edits::{DropEdits, drop_edits, inserted_entry_start};
 pub use icons::{IconSource, icon_source, substitute_svg_colors};
@@ -28,6 +30,7 @@ pub use layout::{
 };
 pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 pub use pipeline::{BUILD_BUDGET, PreviewEnv, build_menu, build_menu_with_budget};
+pub use rule_plan::{Wish, plan_rule, rule_files};
 pub use system_items::{SysItem, system_items};
 pub use theme::{
     Border, Gradient, GradientShape, Metrics, ResolvedTheme, SeparatorStyle, Shadow, Sides,

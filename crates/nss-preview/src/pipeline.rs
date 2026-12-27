@@ -370,6 +370,7 @@ impl<'a> Builder<'a> {
             system: n.source.is_none(),
             origin: n.origin.clone(),
             nth: n.nth,
+            modified_by: n.modified_by.clone(),
             evaluated: n.evaluated.clone(),
         });
     }

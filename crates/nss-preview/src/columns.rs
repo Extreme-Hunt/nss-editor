@@ -108,7 +108,8 @@ impl MenuNode {
 }
 
 impl Hidden {
-    fn key(&self) -> Option<RowKey> {
+    /// The row it is in the columns.
+    pub fn key(&self) -> Option<RowKey> {
         if self.system {
             return windows_key(self.origin.as_ref(), self.sys_id.as_ref(), self.nth);
         }

@@ -63,7 +63,7 @@ pub struct MenuNode {
     pub expanded: bool,
     /// The item or menu entry in the user's files; `None` for a system item.
     pub source: Option<SourceRef>,
-    /// The `modify` rules that changed this node.
+    /// The `modify` rules that changed this node, in the order they ran.
     pub modified_by: Vec<SourceRef>,
     pub sys_id: Option<String>,
     /// Set for a Windows item.
@@ -128,6 +128,8 @@ pub struct Hidden {
     pub origin: Option<SysOrigin>,
     /// As on [`MenuNode::nth`].
     pub nth: usize,
+    /// As on [`MenuNode::modified_by`], with the rule that hid it.
+    pub modified_by: Vec<SourceRef>,
     /// The filters evaluated before the entry was left out, as on [`MenuNode::evaluated`].
     pub evaluated: Vec<(String, String)>,
 }

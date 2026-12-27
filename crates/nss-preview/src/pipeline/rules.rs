@@ -357,10 +357,10 @@ impl<'a> Builder<'a> {
             .log
             .applied
             .push(title.replace('&', ""));
+        b.n.modified_by.push(rule.source.clone());
         if rule.is_remove {
             return Applied::Hide(format!("removed by `remove` ({})", rule.label));
         }
-        b.n.modified_by.push(rule.source.clone());
         if self.apply_props(&rule.entry, b, true, false).is_some() {
             return Applied::Hide(format!("hidden by modify ({})", rule.label));
         }
