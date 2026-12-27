@@ -344,6 +344,32 @@ pub fn double_click(h: &mut H, at: egui::Pos2) {
     h.run();
 }
 
+/// Where the status bar starts.
+pub fn status_top(h: &H) -> f32 {
+    let bar = h.get_by_label("Status bar");
+    let parts = bar.children_recursive();
+    let tops = parts.filter_map(|n| n.accesskit_node().bounding_box());
+    tops.map(|b| b.y0 as f32).fold(f32::INFINITY, f32::min)
+}
+
+/// The open page of "Add property" or the icon picker, by its heading, which is its name too.
+fn open_page<'h>(h: &'h H, heading: &str) -> Option<Node<'h>> {
+    let mut nodes = h.root().children_recursive();
+    nodes.find(|n| {
+        let n = n.accesskit_node();
+        let label = n.label().unwrap_or_default();
+        n.role() != Role::Label && label.starts_with(heading)
+    })
+}
+
+pub fn add_page(h: &H) -> Option<Node<'_>> {
+    open_page(h, "Add to '")
+}
+
+pub fn icon_page(h: &H) -> Option<Node<'_>> {
+    open_page(h, "Icon for '")
+}
+
 /// Opens the page of "Add property" and chooses `name` ("Tip, Basic") there.
 pub fn choose_property(h: &mut H, name: &str) {
     h.get_by_label("Add property").scroll_to_me();
@@ -367,7 +393,7 @@ pub fn add_property(h: &mut H, name: &str, value: &str) {
     if !value.is_empty() {
         let field = [Role::TextInput, Role::MultilineTextInput];
         let field = |h: &H| {
-            let page = h.get_by_label("Add property page");
+            let page = add_page(h).unwrap();
             let all = page.children_recursive();
             all.filter(|n| field.contains(&n.accesskit_node().role()))
                 .last()
@@ -375,7 +401,7 @@ pub fn add_property(h: &mut H, name: &str, value: &str) {
         };
         let id = field(h).expect("a text field");
         let page = |h: &H, act: &dyn Fn(&Node)| {
-            let page = h.get_by_label("Add property page");
+            let page = add_page(h).unwrap();
             let mut all = page.children_recursive();
             act(&all.find(|n| n.accesskit_node().id() == id).unwrap());
         };

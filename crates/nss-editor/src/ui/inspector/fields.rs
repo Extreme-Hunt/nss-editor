@@ -170,7 +170,7 @@ fn field_value(
         Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
     }
     if spec.widget == Widget::Image
-        && let Some(opener) = widgets::pick_button(ui)
+        && let Some(opener) = widgets::pick_button(ui, spec.name)
     {
         IconFor::field(app, cx, spec).open(app, opener);
     }
@@ -399,7 +399,7 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 settle_draft(app, ui, &key, result);
             }
             if let Entry::ImageDecl(d) = &cx.entry {
-                if let Some(opener) = widgets::pick_button(ui) {
+                if let Some(opener) = widgets::pick_button(ui, key.name) {
                     IconFor::decl(app, cx).open(app, opener);
                 }
                 if let Some(name) = d.names().first() {

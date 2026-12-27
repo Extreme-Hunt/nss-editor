@@ -200,17 +200,22 @@ pub(crate) fn doc_version(app: &App, file: &Path) -> Option<u64> {
     app.ws.as_ref()?.doc(file).map(|d| d.version())
 }
 
+/// The text field `from` goes by the id `to` now: focus and caret move along.
+fn move_focus(ctx: &egui::Context, from: egui::Id, to: egui::Id) {
+    if let Some(state) = TextEditState::load(ctx, from) {
+        state.store(ctx, to);
+    }
+    ctx.memory_mut(|m| m.request_focus(to));
+}
+
 /// Called before the field `key` is drawn, with its value's source in the live text (`None`:
 /// not set). Drops its draft when the value changed under it, or once it is applied and the
 /// field has lost focus.
 fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<String>) {
     let id = value_id(key);
     if let Some((old, _)) = app.here.inspector.refocus.take_if(|(_, new)| *new == id) {
-        // The entry moved while its field was typed into: focus and caret move along.
-        if let Some(state) = TextEditState::load(ui.ctx(), old) {
-            state.store(ui.ctx(), id);
-        }
-        ui.memory_mut(|m| m.request_focus(id));
+        // The entry moved while its field was typed into.
+        move_focus(ui.ctx(), old, id);
     }
     let version = doc_version(app, &key.file);
     let Some(draft) = app.here.inspector.drafts.get_mut(key) else {
@@ -344,17 +349,46 @@ impl FormCx {
         }
     }
 
-    /// The entry in the text the preview was built from, when it is one the menu can have.
-    fn menu_source(&self) -> Option<SourceRef> {
-        let entry = self
-            .refreshed
-            .as_ref()
-            .filter(|e| details::is_menu_entry(e))?;
-        Some(SourceRef {
-            file: self.file.clone(),
-            range: entry.syntax().text_range(),
-        })
+    /// The entry in the text the preview is built from now, which may be newer than `refreshed`.
+    fn in_menu(&self, app: &mut App) -> InMenu {
+        if !details::is_menu_entry(&self.entry) {
+            return InMenu::No;
+        }
+        match refreshed_entry(app, &self.file, self.start()) {
+            None => InMenu::Pending,
+            Some(entry) => InMenu::At(SourceRef {
+                file: self.file.clone(),
+                range: entry.syntax().text_range(),
+            }),
+        }
     }
+
+    /// Finds the entry again in `root`, the file's text after `edits`. `false`: it isn't there,
+    /// and nothing changed here.
+    fn follow(&mut self, root: &Root, edits: &[TextEdit]) -> bool {
+        let moved = |at| map_range(TextRange::empty(at), edits).map(|r| r.start());
+        let kind = std::mem::discriminant(&self.entry);
+        let Some(entry) = moved(self.start())
+            .and_then(|start| entry_starting_at(root, start))
+            .filter(|e| std::mem::discriminant(e) == kind)
+        else {
+            return false;
+        };
+        let range = entry.syntax().text_range();
+        let at = moved(self.at).filter(|at| range.contains(*at));
+        self.at = at.unwrap_or(range.start());
+        self.entry = entry;
+        self.refreshed = None;
+        true
+    }
+}
+
+/// Whether what a page is about is something the menu can have, and where.
+pub(crate) enum InMenu {
+    No,
+    /// The preview is not built from the live text yet.
+    Pending,
+    At(SourceRef),
 }
 
 /// The entry's name in the lists.
@@ -591,12 +625,29 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     add_property(app, ui, cx, unset);
 }
 
+/// The button that opens the page `what`. The id it gets the focus back by goes neither by the
+/// place of its entry nor by what is drawn before it: both can change while the page is open.
+fn opener(ui: &mut egui::Ui, what: &str, enabled: bool, text: &str) -> egui::Response {
+    let s = ui.spacing();
+    let (padding, height) = (2.0 * s.button_padding.x, s.interact_size.y);
+    let size = egui::vec2((rows::text_width(ui, text) + padding).ceil(), height);
+    let (_, rect) = ui.allocate_space(size);
+    let place = egui::UiBuilder::new()
+        .scope_id(egui::Id::unique(("opener", what)))
+        .max_rect(rect)
+        .layout(egui::Layout::centered_and_justified(
+            egui::Direction::TopDown,
+        ));
+    let button = egui::Button::new(text).wrap_mode(egui::TextWrapMode::Extend);
+    ui.new_child(place).add_enabled(enabled, button)
+}
+
 /// "Add property", which opens the page with the `unset` ones.
 fn add_property(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, unset: Vec<&'static FieldSpec>) {
     let offers = |name: &str| unset.iter().any(|s| s.name == name);
     if let Some(opener) = add::button(app, ui, !unset.is_empty(), offers) {
         let name = entry_name(app, cx);
-        let page = AddPage::new(app, AddTo::Entry(cx.clone(), unset), name);
+        let page = AddPage::new(AddTo::Entry(cx.clone(), unset), name);
         app.open_over(Over::AddProperty(Box::new(page)), opener);
     }
 }
@@ -707,4 +758,59 @@ fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
 /// Whitespace runs (multi-line values) as single spaces.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// What a page is about can't be found again: nothing is formatted, and the page stays as it
+    /// was.
+    #[test]
+    fn a_page_that_can_not_follow_an_edit_is_left_alone() {
+        const TEXT: &str = "separator\nitem(title='x')\n";
+        let td = tempfile::tempdir().unwrap();
+        let file = td.path().join("shell.nss");
+        std::fs::write(&file, TEXT).unwrap();
+        let mut app = App::new(Some(td.path().to_path_buf()), None);
+        let start = TextSize::new(10);
+        let entry = entry_starting_at(&Root::parse(TEXT).0, start).unwrap();
+        let cx = FormCx {
+            file: file.clone(),
+            at: start,
+            entry,
+            refreshed: None,
+        };
+        let page = AddPage::new(AddTo::Entry(cx, Vec::new()), "x".into());
+        app.open_over(
+            Over::AddProperty(Box::new(page)),
+            egui::Id::unique("opener"),
+        );
+        let edit = |from: u32, to: u32, insert: &str| TextEdit {
+            range: TextRange::new(from.into(), to.into()),
+            insert: insert.into(),
+        };
+        // Over the item's start.
+        let over = [edit(9, 12, "\n\nit")];
+        assert_eq!(app.apply_format(&file, &over, Instant::now()), Ok(false));
+        let text = |app: &App| {
+            app.workspace()
+                .unwrap()
+                .doc(&file)
+                .unwrap()
+                .text()
+                .to_string()
+        };
+        assert_eq!(text(&app), TEXT);
+        crate::ui::over::close_stale(&mut app);
+        assert!(app.over.is_some());
+        // Before it.
+        let before = [edit(9, 9, "\n")];
+        assert_eq!(app.apply_format(&file, &before, Instant::now()), Ok(true));
+        assert_eq!(text(&app), "separator\n\nitem(title='x')\n");
+        crate::ui::over::close_stale(&mut app);
+        assert!(app.over.is_some());
+    }
 }

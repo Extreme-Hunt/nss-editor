@@ -3,10 +3,12 @@
 //!
 //! For all of them, here: no key reaches what is behind the page (see `App::handle_shortcuts`),
 //! Esc and "Back" go a step back and in the end close it, the focus then returns to the control
-//! that opened it, and a file that changes behind it closes it with a note. A page itself draws
-//! its columns ([`columns`]) and lists ([`list`]), and says how it goes on ([`Next`]).
+//! that opened it, and a file that changes behind it closes it with a note; the app's own
+//! formatting (on save) carries it over instead ([`Over::follow`]). A page itself draws its
+//! columns ([`columns`]) and lists ([`list`]), and says how it goes on ([`Next`]).
 
 use std::path::Path;
+use std::time::Instant;
 
 use eframe::egui::{
     self, Align, EventFilter, FontSelection, Id, Key, Label, Layout, Modifiers, Rect, RichText,
@@ -17,7 +19,11 @@ use eframe::egui::{
     vec2,
 };
 
+use nss_model::Root;
+use nss_model::edit::{EditError, TextEdit, apply_edits};
+
 use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
+use crate::document::EditKind;
 use crate::ui::focus_ring;
 use crate::ui::image_picker::IconPage;
 use crate::ui::inspector::{AddPage, doc_version};
@@ -52,26 +58,28 @@ pub(crate) enum Next {
 }
 
 impl Over {
-    /// The file it is about, its version when the page was opened, and what the page is called.
-    fn file(&self) -> (&Path, Option<u64>, &'static str) {
+    /// The file it is about.
+    fn file(&self) -> &Path {
         match self {
-            Over::AddProperty(p) => (p.file(), p.version(), "Add property"),
-            Over::Icon(p) => (p.file(), p.version(), "the image picker"),
+            Over::AddProperty(p) => p.file(),
+            Over::Icon(p) => p.file(),
         }
     }
 
-    fn heading(&self) -> String {
+    /// Finds what the page is about again in `root`, its file's text after `edits`, which only
+    /// format it. `false`: it can't, and is as it was.
+    fn follow(&mut self, root: &Root, edits: &[TextEdit]) -> bool {
+        match self {
+            Over::AddProperty(p) => p.follow(root, edits),
+            Over::Icon(p) => p.follow(root, edits),
+        }
+    }
+
+    /// What the page is called: its heading, and its name for assistive technology.
+    fn name(&self) -> String {
         match self {
             Over::AddProperty(p) => format!("Add to '{}'", p.name()),
             Over::Icon(p) => format!("Icon for '{}'", p.name()),
-        }
-    }
-
-    /// What assistive technology calls it.
-    fn label(&self) -> &'static str {
-        match self {
-            Over::AddProperty(_) => "Add property page",
-            Over::Icon(_) => "Image picker",
         }
     }
 
@@ -111,6 +119,7 @@ impl App {
     /// Opens `page`; `opener` gets the focus back when it is left.
     pub(crate) fn open_over(&mut self, page: Over, opener: Id) {
         self.end_typing();
+        self.over_version = doc_version(self, page.file());
         self.over = Some(page);
         self.over_opener = Some(opener);
     }
@@ -131,6 +140,39 @@ impl App {
         }
         page.is_some()
     }
+
+    /// Formats `file` with `edits`. An open page about something in it stays, with what is typed
+    /// there. `Ok(false)`: it could not, so nothing was changed.
+    pub(crate) fn apply_format(
+        &mut self,
+        file: &Path,
+        edits: &[TextEdit],
+        now: Instant,
+    ) -> Result<bool, EditError> {
+        let doc = self.ws.as_ref().and_then(|ws| ws.doc(file));
+        let about = |page: &Over| {
+            let of = self.ws.as_ref().and_then(|ws| ws.doc(page.file()));
+            of.zip(doc).is_some_and(|(of, doc)| of.path() == doc.path())
+        };
+        // One that is stale already is about to close.
+        let current = self.over_version == doc_version(self, file);
+        let stays = current && self.over.as_ref().is_some_and(about);
+        if let Some(page) = self.over.as_mut().filter(|_| stays)
+            && let Some(doc) = doc
+        {
+            let (root, _) = Root::parse(&apply_edits(doc.text(), edits)?);
+            if !page.follow(&root, edits) {
+                return Ok(false);
+            }
+            // Were the edits refused, it would be about the wrong place: it closes then.
+            self.over_version = None;
+        }
+        self.apply_planned(file, edits, EditKind::Other, now)?;
+        if stays {
+            self.over_version = doc_version(self, file);
+        }
+        Ok(true)
+    }
 }
 
 /// Whether the window has room for one column of a page only.
@@ -142,12 +184,12 @@ pub(crate) fn is_narrow(ctx: &egui::Context) -> bool {
 /// may be another entry now, and that would be written to. Call before anything is drawn.
 pub(crate) fn close_stale(app: &mut App) {
     let Some(page) = &app.over else { return };
-    let (file, version, name) = page.file();
-    if version == doc_version(app, file) {
+    if app.over_version == doc_version(app, page.file()) {
         return;
     }
     app.status_note = Some(format!(
-        "The file changed, so {name} closed; nothing was written"
+        "The file changed, so \"{}\" closed; nothing was written",
+        page.name()
     ));
     app.close_over();
 }
@@ -200,12 +242,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let all = ui.available_rect_before_wrap();
     let label = UiBuilder::new().max_rect(all).id_salt("over");
-    let label = label.accessibility_label(page.label());
+    let label = label.accessibility_label(page.name());
     let next = ui
         .scope_builder(label, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let (top, rest) = all.split_top_bottom_at_y(all.top() + HEADING);
-            let back = heading(ui, top, &page.heading());
+            let back = heading(ui, top, &page.name());
             if back {
                 return page.back(app, is_narrow(&ctx));
             }
@@ -297,6 +339,25 @@ pub(crate) fn source_text(ui: &mut egui::Ui, text: &str) {
             .max_height(140.0)
             .show(ui, |ui| ui.monospace(text));
     }
+}
+
+/// `content` with room for [`end_buttons`] below it, which are in sight however low the window is:
+/// it scrolls when it is higher.
+pub(crate) fn above_buttons<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    const SPACE: f32 = 16.0;
+    let room = ui.available_height() - SPACE - ui.spacing().interact_size.y;
+    let shown = ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, true])
+        .max_height(room)
+        .min_scrolled_height(0.0)
+        .show(ui, content);
+    ui.add_space(SPACE);
+    shown.inner
 }
 
 /// The button that does what the page is for, and "Cancel"; which was pressed. `why_not`: why the

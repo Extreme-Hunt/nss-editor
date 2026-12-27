@@ -9,7 +9,6 @@ use nss_model::format::{FormatError, FormatOptions, format};
 use nss_model::project::SourceFile;
 
 use crate::app::App;
-use crate::document::EditKind;
 
 /// Why a file was not formatted.
 enum NotFormatted {
@@ -17,6 +16,8 @@ enum NotFormatted {
     Refused(FormatError),
     /// Its edits did not apply to the document.
     NotApplied(EditError),
+    /// The page that is open could not go on in the formatted text.
+    PageOpen,
 }
 
 impl NotFormatted {
@@ -33,6 +34,7 @@ impl NotFormatted {
                 "the indent must be at least one space".into()
             }
             NotFormatted::NotApplied(e) => format!("could not apply the edits: {e}"),
+            NotFormatted::PageOpen => "close the open page first".into(),
         }
     }
 }
@@ -57,9 +59,21 @@ impl App {
         if edits.is_empty() {
             return Ok(false);
         }
-        self.apply_planned(file, &edits, EditKind::Other, now)
-            .map_err(NotFormatted::NotApplied)?;
+        self.formatted(file, &edits, now)?;
         Ok(true)
+    }
+
+    fn formatted(
+        &mut self,
+        file: &Path,
+        edits: &[TextEdit],
+        now: Instant,
+    ) -> Result<(), NotFormatted> {
+        match self.apply_format(file, edits, now) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(NotFormatted::PageOpen),
+            Err(e) => Err(NotFormatted::NotApplied(e)),
+        }
     }
 
     /// Edit → Format document: formats the active file as one undo step. A file that cannot be
@@ -120,9 +134,8 @@ impl App {
                     continue;
                 }
             }
-            if let Err(e) = self.apply_planned(&file, &edits, EditKind::Other, now) {
-                let why = NotFormatted::NotApplied(e).why();
-                skipped.push(format!("{name} ({why})"));
+            if let Err(e) = self.formatted(&file, &edits, now) {
+                skipped.push(format!("{name} ({})", e.why()));
                 continue;
             }
             if save && let Some(ws) = self.ws.as_mut() {

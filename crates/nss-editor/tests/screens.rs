@@ -710,13 +710,15 @@ fn the_icon_picker() {
                 h.get_by_label("Kinds of icons").get_by_label(kind).click();
                 settle(&mut h);
                 match kind {
-                    "Icons" => {
-                        let grid = h.get_by_label("Icons to choose from");
-                        grid.query_all_by_role(Role::Button).nth(4).unwrap().click();
-                    }
-                    "Glyphs" => {
-                        let grid = h.get_by_label("Icons to choose from");
-                        grid.query_all_by_role(Role::Button).nth(9).unwrap().click();
+                    "Icons" | "Glyphs" => {
+                        let nth = if kind == "Icons" { 4 } else { 9 };
+                        let cell = |h: &H, act: &dyn Fn(egui_kittest::Node)| {
+                            let grid = h.get_by_label("Icons to choose from");
+                            act(grid.query_all_by_role(Role::Button).nth(nth).unwrap());
+                        };
+                        cell(&h, &|cell| cell.scroll_to_me());
+                        settle(&mut h);
+                        cell(&h, &|cell| cell.click());
                     }
                     "File" => {
                         h.get_by_label("file path").focus();

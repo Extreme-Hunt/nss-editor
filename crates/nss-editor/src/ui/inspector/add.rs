@@ -4,23 +4,20 @@
 
 use std::path::Path;
 
-use eframe::egui::{self, Button, Id, Key, Modifiers, RichText, ScrollArea, TextEdit};
+use eframe::egui::{self, Id, Key, Modifiers, RichText};
 use nss_model::Root;
 use nss_model::aliases::aliases_of;
-use nss_model::edit::EditError;
+use nss_model::edit::{EditError, TextEdit};
 use nss_model::form::{
     ChoiceStyle, FieldSpec, FieldState, Literal, Widget, preferred_choice_style,
 };
 use nss_model::keys::KeyField;
-use nss_preview::SourceRef;
 
-use super::fields::{self, Mode, default_literal, expr_field, first_way};
+use super::fields::{self, Mode, default_literal, expr_field, first_way, value_id};
 use super::icon::IconFor;
 use super::rows::{Part, Row};
 use super::widgets::{self, Numbers};
-use super::{
-    FieldKey, FormCx, collapse, doc_version, keys, live_root, section_name, unapplied_text,
-};
+use super::{FieldKey, FormCx, InMenu, collapse, keys, live_root, section_name, unapplied_text};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::image_picker::IconPage;
@@ -79,8 +76,7 @@ pub(super) fn button(
     any: bool,
     offers: impl Fn(&str) -> bool,
 ) -> Option<Id> {
-    let button = ui
-        .add_enabled(any, Button::new("Add property"))
+    let button = super::opener(ui, "add property", any, "Add property")
         .on_disabled_hover_text("Everything is set");
     // A cleared field's row is gone: the focus comes here.
     if app.here.inspector.take_gone(ui, offers) {
@@ -106,9 +102,8 @@ enum Step {
 
 pub(crate) struct AddPage {
     to: AddTo,
-    /// What it is called, and the version of its file the page is about.
+    /// What it is called.
     name: String,
-    version: Option<u64>,
     choices: Vec<Choice>,
     /// Each with how many can be added.
     groups: Vec<(&'static str, usize)>,
@@ -120,6 +115,8 @@ pub(crate) struct AddPage {
     value: Value,
     /// The control of the value that had the focus when last drawn.
     editing: Option<Id>,
+    /// The file was formatted: the key the value had before. It is tried again, on the new text.
+    moved: Option<FieldKey>,
     step: Step,
     focus: Option<Focus>,
 }
@@ -173,7 +170,7 @@ pub(super) fn no_value() -> EditError {
 }
 
 impl AddPage {
-    pub(super) fn new(app: &App, to: AddTo, name: String) -> AddPage {
+    pub(super) fn new(to: AddTo, name: String) -> AddPage {
         let choices: Vec<Choice> = match &to {
             AddTo::Entry(_, unset) => unset
                 .iter()
@@ -203,10 +200,9 @@ impl AddPage {
                 None => groups.push((choice.group, 1)),
             }
         }
-        let mut page = AddPage {
+        AddPage {
             to,
             name,
-            version: None,
             choices,
             groups,
             group: 0,
@@ -215,11 +211,10 @@ impl AddPage {
             chosen: None,
             value: Value::none(),
             editing: None,
+            moved: None,
             step: Step::Groups,
             focus: Some(Focus::Search),
-        };
-        page.version = doc_version(app, page.file());
-        page
+        }
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -234,15 +229,50 @@ impl AddPage {
         }
     }
 
-    pub(crate) fn version(&self) -> Option<u64> {
-        self.version
+    /// See `Over::follow`.
+    pub(crate) fn follow(&mut self, root: &Root, edits: &[TextEdit]) -> bool {
+        let before = self.chosen.map(|i| self.key(i));
+        let found = match &mut self.to {
+            AddTo::Entry(cx, _) => cx.follow(root, edits),
+            AddTo::Section(section, unset) => {
+                let rows: Option<Vec<_>> = unset
+                    .iter()
+                    .map(|(field, row)| Some((*field, row.moved(section, field, root, edits)?)))
+                    .collect();
+                rows.map(|rows| *unset = rows).is_some()
+            }
+        };
+        if found && self.moved.is_none() {
+            self.moved = before;
+        }
+        found
     }
 
-    /// The entry it adds to, when it is one the menu has.
-    pub(super) fn source(&self) -> Option<SourceRef> {
+    /// After [`Self::follow`]: the value is tried on the new text, and its control, which goes by
+    /// where the entry is, keeps the focus.
+    fn catch_up(&mut self, app: &mut App, ui: &egui::Ui) {
+        let Some((old, i)) = self.moved.take().zip(self.chosen) else {
+            return;
+        };
+        self.value.tried = self.trial(app, i, &self.value.new);
+        app.here.inspector.refocus = None;
+        let (from, to) = (value_id(&old), value_id(&self.key(i)));
+        let focused = ui.memory(|m| m.focused());
+        if from == to || focused.is_none() || focused != self.editing {
+            return;
+        }
+        if focused == Some(from) {
+            super::move_focus(ui.ctx(), from, to);
+        } else {
+            self.focus = Some(Focus::Value);
+        }
+    }
+
+    /// The entry it adds to.
+    pub(super) fn in_menu(&self, app: &mut App) -> InMenu {
         match &self.to {
-            AddTo::Entry(cx, _) => cx.menu_source(),
-            AddTo::Section(..) => None,
+            AddTo::Entry(cx, _) => cx.in_menu(app),
+            AddTo::Section(..) => InMenu::No,
         }
     }
 
@@ -372,19 +402,23 @@ impl AddPage {
         self.set(app, i, new);
     }
 
+    /// The text with choice `i` as `new`.
+    fn trial(&self, app: &mut App, i: usize, new: &FieldState) -> Result<Trial, EditError> {
+        if matches!(new, FieldState::Literal(Literal::Text(t)) if t.is_empty()) {
+            return Err(no_value());
+        }
+        match &self.to {
+            AddTo::Entry(cx, unset) => fields::trial(app, cx, unset[i], new),
+            AddTo::Section(section, unset) => {
+                let (field, row) = &unset[i];
+                keys::trial(app, section, field, row, new)
+            }
+        }
+    }
+
     /// The value is `new` now.
     fn set(&mut self, app: &mut App, i: usize, new: FieldState) {
-        let nothing = matches!(&new, FieldState::Literal(Literal::Text(t)) if t.is_empty());
-        let tried = match nothing {
-            true => Err(no_value()),
-            false => match &self.to {
-                AddTo::Entry(cx, unset) => fields::trial(app, cx, unset[i], &new),
-                AddTo::Section(section, unset) => {
-                    let (field, row) = &unset[i];
-                    keys::trial(app, section, field, row, &new)
-                }
-            },
-        };
+        let tried = self.trial(app, i, &new);
         let key = self.key(i);
         if let Some(draft) = app.here.inspector.drafts.get_mut(&key) {
             draft.unapplied = tried.as_ref().err().map(ToString::to_string);
@@ -415,15 +449,8 @@ impl AddPage {
 
     /// The text `image` would have on choice `i` with the image `raw`.
     pub(super) fn try_image(&self, app: &mut App, raw: String) -> Result<Trial, EditError> {
-        let new = FieldState::Expr(raw);
-        match (&self.to, self.chosen) {
-            (AddTo::Entry(cx, unset), Some(i)) => fields::trial(app, cx, unset[i], &new),
-            (AddTo::Section(section, unset), Some(i)) => {
-                let (field, row) = &unset[i];
-                keys::trial(app, section, field, row, &new)
-            }
-            (_, None) => Err(no_value()),
-        }
+        let i = self.chosen.ok_or_else(no_value)?;
+        self.trial(app, i, &FieldState::Expr(raw))
     }
 
     /// The value's text as it is now; empty while it has none.
@@ -454,6 +481,7 @@ impl AddPage {
     }
 
     pub(crate) fn show(mut self: Box<Self>, app: &mut App, ui: &mut egui::Ui) -> Next {
+        self.catch_up(app, ui);
         let width = ui.available_width();
         let widths = [
             (width * 0.2165).clamp(236.0, 280.0),
@@ -535,7 +563,7 @@ impl AddPage {
         let place = place.shrink2(egui::vec2(over::INSET, 0.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
             over::field_label(ui, "Find");
-            let field = TextEdit::singleline(&mut self.query)
+            let field = egui::TextEdit::singleline(&mut self.query)
                 .id(Id::unique("add_property_search"))
                 .hint_text("Name, or what it does")
                 .desired_width(f32::INFINITY);
@@ -590,25 +618,36 @@ impl AddPage {
     fn value_column(&mut self, app: &mut App, ui: &mut egui::Ui) -> Option<End> {
         let place = ui.max_rect().shrink2(egui::vec2(20.0, 16.0));
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
-        ScrollArea::vertical()
-            .id_salt("add_property_value")
-            .auto_shrink(false)
-            .show(&mut ui, |ui| {
-                ui.set_max_width((place.width() - 8.0).min(MAX_VALUE));
-                match self.chosen {
-                    Some(i) => self.value(app, ui, i),
-                    None => {
-                        let text = "Choose a property to see what it does and to set its value.";
-                        ui.label(RichText::new(text).color(palette(ui.visuals()).muted));
-                        None
-                    }
-                }
-            })
-            .inner
+        let Some(i) = self.chosen else {
+            let text = "Choose a property to see what it does and to set its value.";
+            ui.label(RichText::new(text).color(palette(ui.visuals()).muted));
+            return None;
+        };
+        let (enter, pick, why) = over::above_buttons(&mut ui, "add_property_value", |ui| {
+            // The scroll bar has room of its own.
+            ui.set_max_width((ui.available_width() - 8.0).min(MAX_VALUE));
+            self.value(app, ui, i)
+        });
+        let (add, cancel) = over::end_buttons(&mut ui, "Add", why.as_deref());
+        if add || (enter && why.is_none()) {
+            self.add(app, &ui, i);
+            return Some(End::Add);
+        }
+        match () {
+            () if cancel => Some(End::Cancel),
+            () if pick => Some(End::Pick),
+            () => None,
+        }
     }
 
-    /// The name of choice `i`, what it does, its value and the buttons.
-    fn value(&mut self, app: &mut App, ui: &mut egui::Ui, i: usize) -> Option<End> {
+    /// The name of choice `i`, what it does and its value: whether Enter was pressed in it, an
+    /// image is to be picked for it, and why it can't be added.
+    fn value(
+        &mut self,
+        app: &mut App,
+        ui: &mut egui::Ui,
+        i: usize,
+    ) -> (bool, bool, Option<String>) {
         ui.heading(self.choices[i].label);
         ui.add_space(8.0);
         let about = self.choices[i].about.trim_end_matches('.');
@@ -625,15 +664,15 @@ impl AddPage {
             .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         let enter =
             in_value && !busy && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        let mut end = self.editor(app, ui, i).then_some(End::Pick);
+        let pick = self.editor(app, ui, i);
         ui.add_space(12.0);
 
         let key = self.key(i);
         let refused = match &self.to {
             AddTo::Entry(cx, _) => fields::refusal(app, cx),
-            AddTo::Section(_, unset) => {
+            AddTo::Section(section, unset) => {
                 let (field, row) = &unset[i];
-                keys::refusal(row, field)
+                keys::refusal(app, section, row, field)
             }
         };
         let wrong = unapplied_text(app, &key);
@@ -657,16 +696,7 @@ impl AddPage {
             }
             (None, Err(_)) => {}
         }
-        ui.add_space(16.0);
-        let (add, cancel) = over::end_buttons(ui, "Add", why.as_deref());
-        if add || (enter && why.is_none()) {
-            self.add(app, ui, i);
-            end = Some(End::Add);
-        }
-        if cancel {
-            end = Some(End::Cancel);
-        }
-        end
+        (enter, pick, why)
     }
 
     /// The value as its row has it; whether an image is to be picked for it.
@@ -706,7 +736,7 @@ impl AddPage {
                 }
             }
             if widget == Widget::Image {
-                pick = widgets::pick_button(ui).is_some();
+                pick = widgets::pick_button(ui, key.name).is_some();
             }
         });
         let one_of_many = matches!(

@@ -323,6 +323,7 @@ impl App {
     pub(crate) fn return_focus(&mut self, to: Option<egui::Id>) {
         self.focus_before_dialog = to;
         self.restore_focus = true;
+        self.focus_is_gone = true;
     }
 
     /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog
@@ -333,6 +334,9 @@ impl App {
             return;
         }
         self.restore_focus = false;
+        if std::mem::take(&mut self.focus_is_gone) {
+            ui::over::surrender_focus(ctx);
+        }
         if let Some(id) = self.focus_before_dialog.take()
             && ctx.memory(|m| m.focused().is_none())
         {

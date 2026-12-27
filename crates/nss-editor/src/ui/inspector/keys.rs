@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, ComboBox, UiBuilder};
 use nss_model::ast::{Assign, AstNode, Section};
-use nss_model::edit::EditError;
+use nss_model::edit::{EditError, TextEdit, map_range};
 use nss_model::form::{ChoiceStyle, FieldState, Literal, Widget, key_edits, value_state};
 use nss_model::keys::{KeyField, canonical_key, key_fields};
 use nss_model::locate::entry_starting_at;
@@ -21,7 +21,7 @@ use nss_model::section_edit::{KeySite, key_sites};
 use nss_model::{Entry, Root};
 use nss_preview::{KeySource, KeyValue};
 use nss_syntax::{SyntaxKind, SyntaxNode};
-use rowan::TextSize;
+use rowan::{TextRange, TextSize};
 
 use super::add::{self, AddPage, AddTo, Trial, no_value};
 use super::fields::{Mode, Shown, default_literal, expr_field, value_id};
@@ -286,6 +286,31 @@ impl Row {
         }
     }
 
+    /// The row in `root`, its file's text after `edits`; `None` when its assignment isn't there.
+    pub(super) fn moved(
+        &self,
+        section: &str,
+        field: &KeyField,
+        root: &Root,
+        edits: &[TextEdit],
+    ) -> Option<Row> {
+        let live = |s: &KeySite| s.assign.syntax().text_range().start();
+        let start = self.site.as_ref().map(live).or(self.winner);
+        let start = match start {
+            Some(at) => Some(map_range(TextRange::empty(at), edits)?.start()),
+            None => None,
+        };
+        let mut row = Row {
+            winner: self.winner.and(start),
+            site: None,
+            ..self.clone()
+        };
+        if self.site.is_some() {
+            row.site = Some(target(root, section, field, &row).ok()??);
+        }
+        Some(row)
+    }
+
     /// The key's state in the live text; `None` while the winner is not where the preview
     /// says (the text changed since it was read).
     fn state(&self, field: &KeyField) -> Option<FieldState> {
@@ -353,7 +378,7 @@ pub(super) fn form(
     // In view however long the form is.
     let offers = |name: &str| unset.iter().any(|(f, _)| f.key == name);
     if let Some(opener) = add::button(app, ui, !unset.is_empty(), offers) {
-        let page = AddPage::new(app, AddTo::Section(section, unset), section.to_string());
+        let page = AddPage::new(AddTo::Section(section, unset), section.to_string());
         app.open_over(Over::AddProperty(Box::new(page)), opener);
     }
     ui.separator();
@@ -587,14 +612,23 @@ fn key_editor(
         _ => {}
     }
     if field.widget == Widget::Image
-        && let Some(opener) = widgets::pick_button(ui)
+        && let Some(opener) = widgets::pick_button(ui, field.key)
     {
-        IconFor::key(app, section, field, row).open(app, opener);
+        IconFor::key(section, field, row).open(app, opener);
     }
 }
 
 /// Why the key can't be written now.
-pub(super) fn refusal(row: &Row, field: &KeyField) -> Option<String> {
+pub(super) fn refusal(app: &App, section: &str, row: &Row, field: &KeyField) -> Option<String> {
+    // Since a page was opened for it another file may have gained the key, and that one counts.
+    let unset = row.winner.is_none() && row.site.is_none();
+    let set = app.preview.keys(section);
+    let set = set.and_then(|keys| keys.values.get(field.key)?.sources.last());
+    if let Some(now) = set.filter(|now| unset || !same_file(&now.file, &row.file)) {
+        let root = app.ws.as_ref().map_or(Path::new(""), |ws| ws.root());
+        let file = relative(root, &now.file);
+        return Some(format!("{} is set in {file} now", field.key));
+    }
     match &row.prefix {
         None => Some(FILE_CHANGED.into()),
         Some(prefix) if row.winner.is_none() && !prefix.is_empty() => Some(format!(
@@ -663,7 +697,7 @@ pub(super) fn commit(
     kind: EditKind,
     new: impl FnOnce(&Root) -> Option<FieldState>,
 ) {
-    if let Some(why) = refusal(row, field) {
+    if let Some(why) = refusal(app, section, row, field) {
         match row.prefix {
             None => app.status_note = Some(why),
             Some(_) => app.status_error = Some(why),

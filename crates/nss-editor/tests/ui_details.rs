@@ -139,18 +139,18 @@ impl Details {
     /// Picks the glyph with this code through "Change icon".
     fn pick_glyph(&mut self, code: &str) {
         self.choose_glyph(code);
-        assert!(!self.has("Image picker"));
+        assert!(!icon_page(&self.h).is_some());
     }
 
     fn choose_glyph(&mut self, code: &str) {
         self.click("Change icon");
         for step in ["Glyphs", "glyph code", "Use this icon"] {
-            let picker = self.h.get_by_label("Image picker");
+            let picker = icon_page(&self.h).unwrap();
             let node = picker.get_by_label(step);
             if step == "glyph code" {
                 node.focus();
                 self.h.run();
-                let picker = self.h.get_by_label("Image picker");
+                let picker = icon_page(&self.h).unwrap();
                 picker.get_by_label(step).type_text(code);
             } else {
                 node.click();
@@ -763,10 +763,8 @@ fn a_file_that_had_errors_when_opened_can_be_changed() {
 fn the_icon_can_be_changed() {
     let mut d = details("item(title='a')\n", "item");
     d.click("Change icon");
-    assert!(d.h.query_by_label("Image picker").is_some());
-    d.h.get_by_label("Image picker")
-        .get_by_label("Cancel")
-        .click();
+    assert!(icon_page(&d.h).is_some());
+    icon_page(&d.h).unwrap().get_by_label("Cancel").click();
     d.h.run();
     assert_eq!(d.text(), "item(title='a')\n");
     assert!(!d.has("image value"), "no row before one is picked");

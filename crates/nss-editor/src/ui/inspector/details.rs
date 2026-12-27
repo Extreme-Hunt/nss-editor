@@ -137,7 +137,7 @@ fn change_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let Some(spec) = spec_of(cx, "image") else {
         return;
     };
-    let button = ui.button("Change icon");
+    let button = super::opener(ui, "change icon", true, "Change icon");
     if button.clicked() {
         IconFor::field(app, cx, spec).open(app, button.id);
     }

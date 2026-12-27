@@ -608,7 +608,7 @@ fn name(r: &Response, name: String) {
         .accesskit_node_builder(r.id, |node| node.set_label(name));
 }
 
-fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+pub(super) fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     WidgetText::from(text)
         .into_galley(
             ui,

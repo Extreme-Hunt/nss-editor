@@ -19,7 +19,6 @@ struct Form {
 }
 
 const SEARCH: &str = "Search properties";
-const PAGE: &str = "Add property page";
 /// A window with room for all the columns, and one with room for one.
 const WIDE: eframe::egui::Vec2 = vec2(1280.0, 800.0);
 const NARROW: eframe::egui::Vec2 = vec2(640.0, 400.0);
@@ -62,6 +61,10 @@ impl Form {
 
     fn has(&self, label: &str) -> bool {
         self.h.query_all_by_label(label).next().is_some()
+    }
+
+    fn on_page(&self) -> bool {
+        add_page(&self.h).is_some()
     }
 
     fn click(&mut self, label: &str) {
@@ -126,9 +129,9 @@ impl Form {
         let found = self.offered();
         // The first empties the search, the second closes the page.
         self.press(Key::Escape);
-        assert!(self.has(PAGE));
+        assert!(self.on_page());
         self.press(Key::Escape);
-        assert!(!self.has(PAGE));
+        assert!(!self.on_page());
         found
     }
 
@@ -148,7 +151,7 @@ impl Form {
 
     /// Everything the page says.
     fn said(&self) -> Vec<String> {
-        let nodes = self.h.get_by_label(PAGE).children_recursive();
+        let nodes = add_page(&self.h).unwrap().children_recursive();
         nodes
             .filter(|n| n.accesskit_node().role() == Role::Label)
             .filter_map(|n| n.accesskit_node().value())
@@ -255,14 +258,14 @@ fn esc_and_back_return_to_the_tab_and_focus() {
         let mut f = entry(ITEM);
         f.focus("Add property");
         f.press(Key::Enter);
-        assert!(f.has(PAGE) && !f.has("Inspector"));
+        assert!(f.on_page() && !f.has("Inspector"));
         assert_eq!(f.focused(), SEARCH);
         if back {
             f.click("Back");
         } else {
             f.press(Key::Escape);
         }
-        assert!(!f.has(PAGE) && f.has("Inspector"), "back: {back}");
+        assert!(!f.on_page() && f.has("Inspector"), "back: {back}");
         assert_eq!(f.focused(), "Add property", "back: {back}");
         assert_eq!(f.text(), ITEM);
     }
@@ -272,7 +275,7 @@ fn esc_and_back_return_to_the_tab_and_focus() {
         choose_property(&mut f.h, "Run as admin, Command");
         f.focus(label);
         f.press(Key::Enter);
-        assert!(!f.has(PAGE), "{label}");
+        assert!(!f.on_page(), "{label}");
         assert_eq!(f.focused(), "Add property", "{label}");
         assert_eq!(f.text(), ITEM);
     }
@@ -284,19 +287,19 @@ fn a_filled_search_and_an_open_list_take_the_first_esc() {
     f.click("Add property");
     f.type_text("window");
     f.press(Key::Escape);
-    assert!(f.has(PAGE));
+    assert!(f.on_page());
     assert_eq!(f.focused(), SEARCH);
     assert_eq!(f.rows("Groups").len(), 5);
     f.press(Key::Escape);
-    assert!(!f.has(PAGE));
+    assert!(!f.on_page());
 
     choose_property(&mut f.h, "Window, Command");
     f.click("window value");
     assert!(eframe::egui::Popup::is_any_open(&f.h.ctx));
     f.press(Key::Escape);
-    assert!(f.has(PAGE) && !eframe::egui::Popup::is_any_open(&f.h.ctx));
+    assert!(f.on_page() && !eframe::egui::Popup::is_any_open(&f.h.ctx));
     f.press(Key::Escape);
-    assert!(!f.has(PAGE));
+    assert!(!f.on_page());
     assert_eq!(f.text(), ITEM);
 }
 
@@ -307,7 +310,7 @@ fn choosing_a_tab_closes_the_page() {
         choose_property(&mut f.h, "Run as admin, Command");
         f.h.get_by_label("Top bar").get_by_label(tab).click();
         f.h.run();
-        assert!(!f.has(PAGE), "{tab}");
+        assert!(!f.on_page(), "{tab}");
         assert_eq!(f.text(), ITEM);
         assert!(!f.can_undo());
     }
@@ -346,7 +349,7 @@ fn no_key_reaches_the_entry_or_text_behind_a_page() {
             f.h.key_press_modifiers(modifiers, key);
             f.h.run();
             assert_eq!(f.text(), text, "{key:?} in {place}");
-            assert!(f.has(PAGE), "{key:?} in {place}");
+            assert!(f.on_page(), "{key:?} in {place}");
         }
         for event in [Event::Copy, Event::Cut, Event::Paste("separator".into())] {
             f.h.event(event);
@@ -358,7 +361,7 @@ fn no_key_reaches_the_entry_or_text_behind_a_page() {
     f.h.key_press_modifiers(command, Key::S);
     f.h.run();
     assert_eq!(std::fs::read_to_string(f.file()).unwrap(), text);
-    assert!(f.has(PAGE));
+    assert!(f.on_page());
 }
 
 #[test]
@@ -387,7 +390,7 @@ fn nothing_is_written_before_add() {
     add_property(&mut f.h, "Tip, Basic", "Hé");
     let added = "item(title='x' cmd='y' tip='Hé')\n";
     assert_eq!(f.text(), added);
-    assert!(!f.has(PAGE));
+    assert!(!f.on_page());
     assert_eq!(f.focused(), "tip value");
     f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     f.h.run();
@@ -450,7 +453,7 @@ fn a_value_that_is_not_valid_yet_says_why() {
     let why = |l: &String| l.starts_with("Not valid yet: ");
     assert!(f.said().iter().any(why), "{:?}", f.said());
     f.press(Key::Enter);
-    assert!(f.has(PAGE));
+    assert!(f.on_page());
     assert_eq!(f.focused(), "admin value");
     f.type_text(" 1");
     assert!(f.says("admin=true == 1"), "{:?}", f.said());
@@ -533,16 +536,27 @@ fn a_double_click_goes_to_the_value() {
 
 #[test]
 fn a_changed_file_closes_the_page_with_a_note() {
-    let mut f = entry(ITEM);
-    choose_property(&mut f.h, "Run as admin, Command");
-    let file = f.file();
-    let changed = "separator\nitem(title='x')\n";
-    change_on_disk(&mut f.h, &file, changed);
-    settle(&mut f.h);
-    assert!(!f.has(PAGE));
-    let note = "The file changed, so Add property closed; nothing was written";
-    assert!(status_text(&f.h).contains(note), "{}", status_text(&f.h));
-    assert_eq!(f.text(), changed);
+    // The item is gone in the first, and with it what opened the page.
+    let changes = [
+        ("separator\nitem(title='x')\n", ""),
+        ("item(title='x' cmd='y')\nseparator\n", "Add property"),
+    ];
+    for (changed, focused) in changes {
+        let mut f = entry(ITEM);
+        choose_property(&mut f.h, "Run as admin, Command");
+        // The value has the focus, and goes.
+        f.row("Run as admin, Command").focus();
+        f.press(Key::Enter);
+        assert_eq!(f.focused(), "admin value");
+        let file = f.file();
+        change_on_disk(&mut f.h, &file, changed);
+        settle(&mut f.h);
+        assert!(!f.on_page());
+        assert_eq!(f.focused(), focused);
+        let note = "The file changed, so \"Add to 'x'\" closed; nothing was written";
+        assert!(status_text(&f.h).contains(note), "{}", status_text(&f.h));
+        assert_eq!(f.text(), changed);
+    }
 }
 
 #[test]
@@ -572,7 +586,7 @@ fn a_narrow_window_has_one_column_at_a_time() {
     assert_eq!(shown(&f), [true, false, false]);
     assert_eq!(f.focused(), "Command");
     f.press(Key::Escape);
-    assert!(!f.has(PAGE));
+    assert!(!f.on_page());
     assert_eq!(f.text(), ITEM);
 
     // What the search finds is below it.
@@ -594,14 +608,14 @@ fn the_icon_picker_gives_the_value_to_the_page() {
     let mut f = entry("item(title='x' cmd='y')\n");
     choose_property(&mut f.h, "Image, Basic");
     f.click("pick image");
-    assert!(f.has("Image picker") && !f.has(PAGE));
+    assert!(icon_page(&f.h).is_some() && !f.on_page());
     f.press(Key::Escape);
-    assert!(f.has(PAGE) && !f.has("Image picker"));
+    assert!(f.on_page() && !icon_page(&f.h).is_some());
     f.click("pick image");
     f.row("Swatch").click();
     f.h.run();
     f.click("Use this icon");
-    assert!(f.has(PAGE));
+    assert!(f.on_page());
     assert_eq!(f.text(), ITEM);
     assert!(f.says("image=#808080"), "{:?}", f.said());
     f.click("Add");
@@ -828,7 +842,7 @@ fn leaving_the_page_drops_what_was_typed() {
         f.focus("dir value");
         f.type_text("(1 +");
         leave(&mut f);
-        assert!(!f.has(PAGE), "{name}");
+        assert!(!f.on_page(), "{name}");
         assert!(f.has("Add property") && !f.has("dir value"), "{name}");
         assert_eq!(f.text(), ITEM, "{name}");
     }
@@ -842,4 +856,144 @@ fn leaving_the_page_drops_what_was_typed() {
     open_tab(&mut f.h, Tab::Preview);
     open_tab(&mut f.h, Tab::Menu);
     assert!(f.has("Add property") && !f.has("image value"));
+}
+
+/// Formatting changes what is above the item and the item itself.
+const MESSY: &str = "separator\nitem( title='a'   cmd='b' )\n  item(title='x'   cmd='y' )\n";
+
+fn messy() -> Form {
+    let mut f = entry(MESSY);
+    let file = f.file();
+    f.h.state_mut().set_format_on_save(true);
+    let app = f.h.state_mut();
+    let doc = app.workspace_mut().unwrap().doc_mut(&file).unwrap();
+    let at = TextSize::try_from(MESSY.find("item(title='x'").unwrap()).unwrap();
+    let range = entry_at(&doc.parsed().root, at)
+        .unwrap()
+        .syntax()
+        .text_range();
+    app.select(Selection { file, range });
+    settle(&mut f.h);
+    f
+}
+
+fn save(f: &mut Form) {
+    f.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    f.h.run();
+    settle(&mut f.h);
+}
+
+#[test]
+fn saving_with_formatting_keeps_the_page_and_the_value() {
+    let mut f = messy();
+    choose_property(&mut f.h, "Directory, Command");
+    f.row("Directory, Command").focus();
+    f.press(Key::Enter);
+    f.type_text("C:/a");
+    save(&mut f);
+    let formatted = f.text();
+    assert!(formatted.contains("item(title='x' cmd='y')"), "{formatted}");
+    assert_eq!(std::fs::read_to_string(f.file()).unwrap(), formatted);
+    assert!(f.on_page(), "{}", status_text(&f.h));
+    assert!(!status_text(&f.h).contains("closed"));
+    assert_eq!(f.focused(), "dir value");
+    assert!(f.says("dir='C:/a'"), "{:?}", f.said());
+    // Typing goes on where it was.
+    f.type_text("b");
+    f.click("Add");
+    let written = formatted.replace("cmd='y'", "cmd='y' dir='C:/ab'");
+    assert_eq!(f.text(), written);
+    assert_eq!(f.focused(), "dir value");
+}
+
+#[test]
+fn saving_with_formatting_keeps_a_value_that_is_not_valid_yet() {
+    let mut f = messy();
+    choose_property(&mut f.h, "Directory, Command");
+    f.click("Value as expression");
+    f.focus("dir value");
+    f.type_text("(1 +");
+    save(&mut f);
+    assert!(f.on_page());
+    assert!(!f.enabled("Add"));
+    f.type_text(" 2)");
+    f.click("Add");
+    assert!(f.text().contains("dir=(1 + 2)"), "{}", f.text());
+    assert!(
+        f.text().contains("item(title='x' cmd='y' dir="),
+        "{}",
+        f.text()
+    );
+}
+
+#[test]
+fn saving_with_formatting_keeps_the_page_of_a_theme() {
+    let text = "theme\n{\nfont.size = 12\n      border.enabled = true\n}\n";
+    let mut f = keys(&[("shell.nss", text.as_bytes())], "theme");
+    f.h.state_mut().set_format_on_save(true);
+    let file = f.file();
+    let app = f.h.state_mut();
+    app.open_file(&file);
+    settle(&mut f.h);
+    choose_property(&mut f.h, "Opacity, Background");
+    // It says what will be written, the value it starts with.
+    let written = f.said().iter().find(|l| l.contains("opacity")).cloned();
+    save(&mut f);
+    assert_ne!(f.text(), text);
+    assert!(f.on_page(), "{}", status_text(&f.h));
+    assert_eq!(
+        f.said().iter().find(|l| l.contains("opacity")).cloned(),
+        written
+    );
+    f.click("Add");
+    assert!(f.text().contains("opacity"), "{}", f.text());
+}
+
+#[test]
+fn a_key_that_another_file_gained_can_not_be_added() {
+    let files: [(&str, &[u8]); 2] = [
+        ("shell.nss", b"import 'imports/theme.nss'\n"),
+        ("imports/theme.nss", b"theme\n{\n\tfont.size = 12\n}\n"),
+    ];
+    let mut f = keys(&files, "theme");
+    choose_property(&mut f.h, "Opacity, Background");
+    assert!(f.enabled("Add"));
+    // New keys go to the theme's file.
+    let file = f.file();
+    let changed = "theme { background.opacity = 50 }\nimport 'imports/theme.nss'\n";
+    change_on_disk(&mut f.h, &file, changed);
+    settle(&mut f.h);
+    assert!(f.on_page() && !f.enabled("Add"));
+    let why = "background.opacity is set in shell.nss now";
+    assert!(f.says(why), "{:?}", f.said());
+}
+
+#[test]
+fn the_buttons_stay_in_a_low_window() {
+    let mut f = entry(RULE);
+    f.h.set_size(NARROW);
+    f.h.run();
+    choose_property(&mut f.h, "Type, Conditions");
+    // The list of types is higher than the window.
+    let bar = status_top(&f.h);
+    for label in ["Add", "Cancel"] {
+        let button = f.h.get_by_label(label).rect();
+        assert!(button.bottom() <= bar, "{label}: {button} {bar}");
+    }
+}
+
+#[test]
+fn a_check_box_starts_where_its_label_does() {
+    let left = |f: &Form, label: &str| f.h.get_by_label(label).rect().left();
+    // Its place is as high as a field, with the box in the middle.
+    let boxed = |f: &Form| f.h.get_by_label("admin value").rect().center().x - 8.0;
+    let mut f = entry("item(title='x' cmd='y' admin=true)\n");
+    f.h.get_by_label("admin value").scroll_to_me();
+    f.h.run();
+    let title = f.h.get_by_label("title value").rect().left();
+    assert!((boxed(&f) - title).abs() < 1.0, "{} {title}", boxed(&f));
+    let mut f = entry(ITEM);
+    choose_property(&mut f.h, "Run as admin, Command");
+    assert!((boxed(&f) - left(&f, "Value")).abs() < 1.0);
+    assert_eq!(left(&f, "Written as"), left(&f, "Value"));
 }

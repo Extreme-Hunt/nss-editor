@@ -153,9 +153,11 @@ pub struct App {
     /// A title typed for one of Windows' entries whose field was left, until the end of the frame.
     pub(crate) left_title: Option<(RowKey, String)>,
     pub(crate) dialogs: Dialogs,
-    /// The page over the open tab, and what gets the focus back when it is left.
+    /// The page over the open tab, what gets the focus back when it is left, and the version of
+    /// its file it is about.
     pub(crate) over: Option<ui::over::Over>,
     pub(crate) over_opener: Option<egui::Id>,
+    pub(crate) over_version: Option<u64>,
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) config_dir: Option<PathBuf>,
     /// The Shell install, detected by the caller (`with_install`); `new` never reads the registry.
@@ -236,6 +238,8 @@ pub struct App {
     /// gone (`restore_focus`).
     focus_before_dialog: Option<egui::Id>,
     restore_focus: bool,
+    /// What has the focus then went with a page, so it does not keep it (`return_focus`).
+    focus_is_gone: bool,
 }
 
 /// The machine the app evaluates against.
@@ -291,6 +295,7 @@ impl App {
             dialogs: Dialogs::default(),
             over: None,
             over_opener: None,
+            over_version: None,
             recent,
             config_dir,
             install: None,
@@ -332,6 +337,7 @@ impl App {
             panel_sizes: settings.panel_sizes,
             focus_before_dialog: None,
             restore_focus: false,
+            focus_is_gone: false,
         };
         if let Some(path) = project {
             app.open_argument(&path);

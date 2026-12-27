@@ -16,8 +16,9 @@ use eframe::egui::{
     accesskit::Role, vec2,
 };
 use nss_eval::Rgba;
+use nss_model::Root;
 use nss_model::ast::{AstNode, ImageDecl};
-use nss_model::edit::EditError;
+use nss_model::edit::{EditError, TextEdit};
 use nss_model::image_raw::{ImageChoice, image_choice};
 use nss_model::literal::parse_color;
 use nss_preview::{IconSource, substitute_svg_colors};
@@ -28,7 +29,7 @@ use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{builtin_glyph, svg_problem};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::focus_ring;
-use crate::ui::inspector::IconFor;
+use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::over::{self, Item, Listed, Next, Over};
 use crate::ui::preview::{Picture, glyph_font_named, paint_icon_on, recolored, usable};
 use crate::ui::style::palette;
@@ -121,7 +122,8 @@ pub(crate) struct IconPage {
     /// The filter had the focus when last drawn. Esc takes it before it can be asked for.
     in_filter: bool,
     icon: Option<ImageChoice>,
-    decls: Vec<Decl>,
+    /// As of the preview's build with that number.
+    decls: (u64, Vec<Decl>),
     // Glyphs.
     font: String,
     /// The font the theme draws glyphs with when none is written.
@@ -175,7 +177,7 @@ impl IconPage {
             filter: String::new(),
             in_filter: false,
             icon: None,
-            decls: declarations(app),
+            decls: (app.preview.rebuild_count(), declarations(app)),
             font: default_font.clone(),
             default_font,
             write_font: false,
@@ -245,8 +247,10 @@ impl IconPage {
         self.target.file()
     }
 
-    pub(crate) fn version(&self) -> Option<u64> {
-        self.target.version()
+    /// See `Over::follow`.
+    pub(crate) fn follow(&mut self, root: &Root, edits: &[TextEdit]) -> bool {
+        self.written = None;
+        self.target.follow(root, edits)
     }
 
     /// Esc in the filter: it empties the field first.
@@ -307,7 +311,7 @@ impl IconPage {
         Some(match choice {
             ImageChoice::Builtin(name) => IconSource::Builtin(name.clone()),
             ImageChoice::Decl(name) => {
-                let d = self.decls.iter().find(|d| &d.name == name)?;
+                let d = self.decls.1.iter().find(|d| &d.name == name)?;
                 let system = app.system.as_ref();
                 return app.preview.icon(system, &d.file, d.range, Some(&d.name));
             }
@@ -327,6 +331,10 @@ impl IconPage {
     }
 
     pub(crate) fn show(mut self: Box<Self>, app: &mut App, ui: &mut egui::Ui) -> Next {
+        let build = app.preview.rebuild_count();
+        if self.decls.0 != build {
+            self.decls = (build, declarations(app));
+        }
         let width = ui.available_width();
         let first = (width * 0.242).clamp(236.0, 310.0);
         let last = (width * 0.356).clamp(300.0, 456.0);
@@ -351,7 +359,7 @@ impl IconPage {
             None => Next::Stay(Over::Icon(self)),
             Some(End::Cancel) => self.target.cancel(),
             Some(End::Use) => match self.choice() {
-                Some(choice) if self.target.refusal(app).is_none() => {
+                Some(choice) if self.why_not(app, ui).is_none() => {
                     self.target.write(app, ui, &choice)
                 }
                 _ => Next::Stay(Over::Icon(self)),
@@ -431,32 +439,46 @@ impl IconPage {
         self.menu_picture(app, ui, choice.as_ref());
         let place = ui.available_rect_before_wrap().shrink2(vec2(20.0, 16.0));
         let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
-        ScrollArea::vertical()
-            .id_salt("image_picker_use")
-            .auto_shrink(false)
-            .show(&mut ui, |ui| {
-                ui.set_max_width(place.width() - 8.0);
-                self.choice_and_buttons(app, ui, choice)
-            })
-            .inner
+        over::above_buttons(&mut ui, "image_picker_use", |ui| {
+            // The scroll bar has room of its own.
+            ui.set_max_width(ui.available_width() - 8.0);
+            self.chosen(app, ui, choice);
+        });
+        let why = self.why_not(app, &ui).map(|(why, _)| why);
+        match over::end_buttons(&mut ui, "Use this icon", why.as_deref()) {
+            (true, _) => Some(End::Use),
+            (_, true) => Some(End::Cancel),
+            _ => None,
+        }
     }
 
     fn menu_picture(&mut self, app: &mut App, ui: &mut egui::Ui, choice: Option<&ImageChoice>) {
-        let Some(entry) = self.target.source() else {
+        let entry = match self.target.in_menu(app) {
+            InMenu::No => return,
+            InMenu::Pending => None,
+            InMenu::At(entry) => Some(entry),
+        };
+        // In a low window it makes room for the rest, and in a very low one it goes.
+        let height = (ui.available_height() - 190.0).min(PICTURE);
+        if height < PICTURE / 3.0 {
+            return;
+        }
+        let muted = palette(ui.visuals()).muted;
+        let muted = |text: &str| RichText::new(text).color(muted);
+        let Some(entry) = entry else {
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+            ui.put(rect, egui::Label::new(muted("…")));
             return;
         };
         let icon = choice.and_then(|c| self.source(app, c));
         Picture::update(&mut self.picture, app, ui.ctx(), &entry, icon);
         let picture = self.picture.as_ref();
         if let Some(picture) = picture.filter(|p| p.has_entry()) {
-            // In a low window the buttons stay in sight.
-            let height = (ui.available_height() - 190.0).clamp(PICTURE / 2.0, PICTURE);
             let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
             picture.paint(app, ui, rect);
         } else {
             let place = ui.available_rect_before_wrap().shrink2(vec2(20.0, 16.0));
-            let text = "There is no picture of the menu: the entry isn't in it now.";
-            let text = RichText::new(text).color(palette(ui.visuals()).muted);
+            let text = muted("There is no picture of the menu: the entry isn't in it now.");
             let shown = ui
                 .new_child(UiBuilder::new().max_rect(place))
                 .add(egui::Label::new(text).wrap());
@@ -464,13 +486,8 @@ impl IconPage {
         }
     }
 
-    fn choice_and_buttons(
-        &mut self,
-        app: &mut App,
-        ui: &mut egui::Ui,
-        choice: Option<ImageChoice>,
-    ) -> Option<End> {
-        let look = palette(ui.visuals());
+    /// The choice's name, its options and what is written, or why it can't be.
+    fn chosen(&mut self, app: &mut App, ui: &mut egui::Ui, choice: Option<ImageChoice>) {
         let title = match &choice {
             Some(ImageChoice::Builtin(n) | ImageChoice::Decl(n)) => format!("icon.{n}"),
             Some(ImageChoice::Glyph { ch, .. }) => format!("Glyph {:04X}", u32::from(*ch)),
@@ -486,6 +503,19 @@ impl IconPage {
         ui.add_space(12.0);
         self.options(ui);
         // The options may just have changed it.
+        match (self.why_not(app, ui), &self.written) {
+            (Some((why, color)), _) => {
+                ui.label(RichText::new(why).color(color));
+            }
+            (None, Some((_, Ok(text)))) => over::source_text(ui, text),
+            _ => {}
+        }
+    }
+
+    /// Why the choice can't be used, and the color to say it in. The buttons, Enter and a double
+    /// click all go by it.
+    fn why_not(&mut self, app: &mut App, ui: &egui::Ui) -> Option<(String, Color32)> {
+        let look = palette(ui.visuals());
         let choice = self.choice();
         if let Some(c) = &choice
             && self.written.as_ref().is_none_or(|(of, _)| of != c)
@@ -493,25 +523,11 @@ impl IconPage {
             self.written = Some((c.clone(), self.target.written(app, c)));
         }
         let written = self.written.as_ref().filter(|_| choice.is_some());
-        let why = match (self.target.refusal(app), written) {
+        match (self.target.refusal(app), written) {
             (Some(why), _) => Some((why, look.danger)),
             (None, None) => Some((self.missing().to_string(), look.muted)),
             (None, Some((_, Err(e)))) => Some((format!("Not valid yet: {e}"), look.danger)),
-            (None, Some((_, Ok(text)))) => {
-                over::source_text(ui, text);
-                None
-            }
-        };
-        if let Some((why, color)) = &why {
-            ui.label(RichText::new(why).color(*color));
-        }
-        ui.add_space(16.0);
-        let why = why.as_ref().map(|(why, _)| why.as_str());
-        let (used, cancelled) = over::end_buttons(ui, "Use this icon", why);
-        match () {
-            () if used => Some(End::Use),
-            () if cancelled => Some(End::Cancel),
-            () => None,
+            (None, Some((_, Ok(_)))) => None,
         }
     }
 
@@ -797,7 +813,11 @@ fn paint_cell(ui: &egui::Ui, rect: Rect, r: &egui::Response, selected: bool) -> 
         () => look.background,
     };
     // The fill alone is too faint to see.
-    let line = if selected { look.accent } else { look.hairline };
+    let line = if selected {
+        look.accent
+    } else {
+        look.control_line
+    };
     let painter = ui.painter();
     painter.rect(rect, 4.0, back, Stroke::new(1.0, line), StrokeKind::Inside);
     focus_ring(ui, r);
@@ -812,18 +832,28 @@ fn icons(
     focus: bool,
     budget: &mut usize,
 ) -> Listed {
-    over::field_label(ui, "Find");
-    ui.name_inputs("icon filter", |ui| {
-        let filter = egui::TextEdit::singleline(&mut p.filter).desired_width(f32::INFINITY);
-        let filter = ui.add(filter);
-        if focus {
-            filter.request_focus();
-        }
-        p.in_filter = filter.has_focus();
-    });
+    let mut field = |ui: &mut egui::Ui| {
+        ui.name_inputs("icon filter", |ui| {
+            let filter = egui::TextEdit::singleline(&mut p.filter).desired_width(f32::INFINITY);
+            let filter = ui.add(filter);
+            if focus {
+                filter.request_focus();
+            }
+            p.in_filter = filter.has_focus();
+        });
+    };
+    if is_low(ui) {
+        ui.horizontal(|ui| {
+            ui.label("Find");
+            field(ui);
+        });
+    } else {
+        over::field_label(ui, "Find");
+        field(ui);
+    }
     let filter = p.filter.trim().to_lowercase();
     let hit = |text: &str| filter.is_empty() || text.to_lowercase().contains(&filter);
-    let decls = p.decls.iter().filter(|d| hit(&d.names)).map(|d| {
+    let decls = p.decls.1.iter().filter(|d| hit(&d.names)).map(|d| {
         let choice = ImageChoice::Decl(d.name.clone());
         (choice, d.name.clone(), format!("@{}", d.names))
     });
@@ -862,6 +892,12 @@ fn icons(
     did
 }
 
+/// Whether a column is so low that its fields have to be beside their labels for two rows of a
+/// grid to be in sight.
+fn is_low(ui: &egui::Ui) -> bool {
+    ui.max_rect().height() < 230.0
+}
+
 /// Two fields beside each other, each below its label.
 fn fields(ui: &mut egui::Ui, labels: [&str; 2], mut field: impl FnMut(&mut egui::Ui, usize)) {
     ui.columns(2, |columns| {
@@ -883,7 +919,7 @@ fn glyphs(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
         p.fonts_complete = index.is_some();
     }
     let mut picked = None;
-    fields(ui, ["Font", "Code"], |ui, i| {
+    let mut field = |ui: &mut egui::Ui, i: usize| {
         if i == 0 {
             ui.name_inputs("glyph font", |ui| {
                 ComboBox::from_id_salt("image_picker_font")
@@ -910,14 +946,29 @@ fn glyphs(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
                 }
             });
         }
-    });
+    };
+    let write_font = |ui: &mut egui::Ui, on: &mut bool| {
+        let write = ui.checkbox(on, "Write the font's name");
+        ui.ctx()
+            .accesskit_node_builder(write.id, |n| n.set_label("write font name"));
+    };
+    if is_low(ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, width)) in [("Font", 170.0), ("Code", 72.0)].into_iter().enumerate() {
+                ui.label(label);
+                let size = vec2(width, ui.spacing().interact_size.y);
+                ui.allocate_ui(size, |ui| field(ui, i));
+            }
+            write_font(ui, &mut p.write_font);
+        });
+    } else {
+        fields(ui, ["Font", "Code"], field);
+        write_font(ui, &mut p.write_font);
+    }
     if let Some(f) = picked {
         p.write_font = !f.eq_ignore_ascii_case(&p.default_font);
         p.font = f;
     }
-    let write = ui.checkbox(&mut p.write_font, "Write the font's name");
-    ui.ctx()
-        .accesskit_node_builder(write.id, |n| n.set_label("write font name"));
     // The font's glyphs: only installed fonts, and Shell's own glyph font, can be listed.
     let shell = shell_font_for(&p.font, loaded);
     let face = || index.and_then(|i| i.find_face(&p.font, 400, false));

@@ -121,7 +121,19 @@ pub(super) fn value_widget(
         },
         (Widget::Bool, Some(Literal::Bool(b, style))) => {
             let mut on = *b;
-            let r = ui.name_inputs(&label, |ui| ui.add(Checkbox::without_text(&mut on)));
+            // Its place is a square as high as a field, with the box in the middle: below a label
+            // that sticks out, so that the box starts where the label does.
+            let s = ui.spacing();
+            let (size, box_size) = (s.interact_size.y, s.icon_width);
+            let out = match ui.layout().main_dir() {
+                egui::Direction::LeftToRight => (size - box_size) / 2.0,
+                _ => 0.0,
+            };
+            let (_, place) = ui.allocate_space(egui::vec2(size - out, size));
+            let place = place.with_min_x(place.left() - out);
+            let r = ui
+                .new_child(egui::UiBuilder::new().max_rect(place))
+                .name_inputs(&label, |ui| ui.add(Checkbox::without_text(&mut on)));
             focus_editor(app, ui, key, &r);
             r.changed()
                 .then(|| Change::to(EditKind::Other, Literal::Bool(on, *style)))
@@ -593,9 +605,10 @@ fn type_grid(
     Some(new)
 }
 
-/// The "…" button of an image field, which opens the icon picker; its id when it was pressed.
-pub(super) fn pick_button(ui: &mut egui::Ui) -> Option<egui::Id> {
-    let r = ui.button("…").on_hover_text("Pick an image");
+/// The "…" button of the image field `name`, which opens the icon picker; its id when
+/// it was pressed.
+pub(super) fn pick_button(ui: &mut egui::Ui, name: &str) -> Option<egui::Id> {
+    let r = super::opener(ui, name, true, "…").on_hover_text("Pick an image");
     ui.ctx()
         .accesskit_node_builder(r.id, |n| n.set_label("pick image"));
     r.clicked().then_some(r.id)

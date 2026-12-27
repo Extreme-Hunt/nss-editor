@@ -135,12 +135,9 @@ fn inspecting_theme_never_edits() {
             .click();
         harness.run();
     }
-    harness
-        .get_by_label("Image picker")
-        .get_by_label("Cancel")
-        .click();
+    icon_page(&harness).unwrap().get_by_label("Cancel").click();
     harness.run();
-    assert!(harness.query_by_label("Image picker").is_none());
+    assert!(icon_page(&harness).is_none());
     harness.key_press(Key::Escape);
     harness.run();
     assert!(harness.query_by_label("Inspector").is_some());
@@ -177,13 +174,10 @@ fn picker_writes_background_image() {
     choose_property(&mut harness, "Image, Background");
     harness.get_by_label("pick image").click();
     harness.run();
-    harness
-        .get_by_label("Image picker")
-        .get_by_label("Swatch")
-        .click();
+    icon_page(&harness).unwrap().get_by_label("Swatch").click();
     harness.run();
-    harness
-        .get_by_label("Image picker")
+    icon_page(&harness)
+        .unwrap()
         .get_by_label("Use this icon")
         .click();
     harness.run();

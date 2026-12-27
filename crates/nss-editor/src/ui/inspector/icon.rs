@@ -5,17 +5,16 @@
 use std::path::Path;
 
 use eframe::egui::{self, Id};
-use nss_model::Entry;
-use nss_model::edit::{EditError, set_decl_value};
+use nss_model::edit::{EditError, TextEdit, set_decl_value};
 use nss_model::form::{FieldSpec, FieldState};
 use nss_model::image_raw::{ImageChoice, image_raw};
 use nss_model::keys::KeyField;
 use nss_model::locate::entry_at;
-use nss_preview::SourceRef;
+use nss_model::{Entry, Root};
 
 use super::add::AddPage;
 use super::fields::{self, decl_value};
-use super::{FormCx, doc_version, edit, entry_name, keys, live_root, settle_draft, trial};
+use super::{FormCx, InMenu, edit, entry_name, keys, live_root, settle_draft, trial};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::image_picker::IconPage;
@@ -23,9 +22,8 @@ use crate::ui::over::{Next, Over};
 
 pub(crate) struct IconFor {
     to: To,
-    /// What it is called, and the version of its file the picker is about.
+    /// What it is called.
     name: String,
-    version: Option<u64>,
 }
 
 enum To {
@@ -40,41 +38,33 @@ enum To {
 impl IconFor {
     pub(super) fn field(app: &mut App, cx: &FormCx, spec: &'static FieldSpec) -> IconFor {
         let name = entry_name(app, cx);
-        IconFor::new(app, To::Field(cx.clone(), spec), name)
+        IconFor {
+            to: To::Field(cx.clone(), spec),
+            name,
+        }
     }
 
     pub(super) fn decl(app: &mut App, cx: &FormCx) -> IconFor {
         let name = entry_name(app, cx);
-        IconFor::new(app, To::Decl(cx.clone()), name)
+        IconFor {
+            to: To::Decl(cx.clone()),
+            name,
+        }
     }
 
-    pub(super) fn key(
-        app: &App,
-        section: &'static str,
-        field: &'static KeyField,
-        row: &keys::Row,
-    ) -> IconFor {
-        let to = To::Key(section, field, Box::new(row.clone()));
-        IconFor::new(app, to, field.key.to_string())
+    pub(super) fn key(section: &'static str, field: &'static KeyField, row: &keys::Row) -> IconFor {
+        IconFor {
+            to: To::Key(section, field, Box::new(row.clone())),
+            name: field.key.to_string(),
+        }
     }
 
     /// For the value of the property that is chosen on `page`.
     pub(super) fn adding(page: Box<AddPage>) -> IconFor {
         IconFor {
             name: page.name().to_string(),
-            version: page.version(),
             to: To::Adding(page),
         }
-    }
-
-    fn new(app: &App, to: To, name: String) -> IconFor {
-        let mut icon = IconFor {
-            to,
-            name,
-            version: None,
-        };
-        icon.version = doc_version(app, icon.file());
-        icon
     }
 
     /// Opens the picker; `opener` is what was pressed for it.
@@ -87,15 +77,26 @@ impl IconFor {
         &self.name
     }
 
-    pub(crate) fn version(&self) -> Option<u64> {
-        self.version
-    }
-
     pub(crate) fn file(&self) -> &Path {
         match &self.to {
             To::Field(cx, _) | To::Decl(cx) => &cx.file,
             To::Key(_, _, row) => &row.file,
             To::Adding(page) => page.file(),
+        }
+    }
+
+    /// See `Over::follow`.
+    pub(crate) fn follow(&mut self, root: &Root, edits: &[TextEdit]) -> bool {
+        match &mut self.to {
+            To::Field(cx, _) | To::Decl(cx) => cx.follow(root, edits),
+            To::Key(section, field, row) => match row.moved(section, field, root, edits) {
+                Some(moved) => {
+                    **row = moved;
+                    true
+                }
+                None => false,
+            },
+            To::Adding(page) => page.follow(root, edits),
         }
     }
 
@@ -114,11 +115,11 @@ impl IconFor {
 
     /// The entry in the menu the icon is of, for a picture of it. A rule, a key or a declaration
     /// is none.
-    pub(crate) fn source(&self) -> Option<SourceRef> {
+    pub(crate) fn in_menu(&self, app: &mut App) -> InMenu {
         match &self.to {
-            To::Field(cx, _) => cx.menu_source(),
-            To::Adding(page) => page.source(),
-            _ => None,
+            To::Field(cx, _) => cx.in_menu(app),
+            To::Adding(page) => page.in_menu(app),
+            _ => InMenu::No,
         }
     }
 
@@ -126,7 +127,7 @@ impl IconFor {
     pub(crate) fn refusal(&self, app: &App) -> Option<String> {
         match &self.to {
             To::Field(cx, _) => fields::refusal(app, cx),
-            To::Key(_, field, row) => keys::refusal(row, field),
+            To::Key(section, field, row) => keys::refusal(app, section, row, field),
             _ => None,
         }
     }
@@ -162,7 +163,7 @@ impl IconFor {
     /// Writes `choice`, when it is another one than there is.
     pub(crate) fn write(self, app: &mut App, ui: &egui::Ui, choice: &ImageChoice) -> Next {
         let current = self.current();
-        let new = |root: &nss_model::Root| {
+        let new = |root: &Root| {
             let raw = image_raw(root, choice);
             (raw != current.trim()).then_some(FieldState::Expr(raw))
         };
@@ -216,11 +217,7 @@ impl IconFor {
     }
 }
 
-fn plan_decl(
-    root: &nss_model::Root,
-    cx: &FormCx,
-    raw: &str,
-) -> Result<Vec<nss_model::edit::TextEdit>, EditError> {
+fn plan_decl(root: &Root, cx: &FormCx, raw: &str) -> Result<Vec<TextEdit>, EditError> {
     match entry_at(root, cx.at) {
         Some(e @ Entry::ImageDecl(_)) => set_decl_value(&e, raw),
         _ => Ok(Vec::new()),
