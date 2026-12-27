@@ -4,8 +4,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use eframe::egui::text::{CCursor, CCursorRange};
-use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
     Align, Align2, Button, ComboBox, Id, Key, Modifiers, Popup, Rect, Response, RichText, TextEdit,
     Ui, UiBuilder, vec2,
@@ -13,8 +11,9 @@ use eframe::egui::{
 use nss_preview::Wish;
 use nss_preview::columns::RowKey;
 
+use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
-use crate::app::{App, Selection, Tab};
+use crate::app::App;
 use crate::drop::FILE_CHANGED;
 use crate::ui::style::{self, palette, subheading};
 use crate::workspace::{REFRESH_DELAY, Workspace};
@@ -492,11 +491,7 @@ fn rename(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Rename) {
     if std::mem::take(&mut open.is_new) {
         // Once drawn: a field without the focus keeps no selection.
         r.request_focus();
-        let end = CCursor::new(open.text.chars().count());
-        let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
-        let all = CCursorRange::two(CCursor::new(0), end);
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), id);
+        select_all(ui.ctx(), id);
     }
     if r.changed() {
         app.here.inspector.windows.refused = None;
@@ -693,15 +688,7 @@ fn rule_link(app: &mut App, ui: &mut Ui, rule: &RuleLine) {
     let text = RichText::new(&rule.does).underline();
     let link = ui.link(text).on_hover_text("Open the rule");
     ui.label(RichText::new(&rule.place).small().weak());
-    if !link.clicked() {
-        return;
-    }
-    app.status_note = app.row_refusal(&rule.source.file, true);
-    if app.status_note.is_none() {
-        app.set_tab(Tab::Rules);
-        app.select_here(Selection {
-            file: rule.source.file.clone(),
-            range: rule.source.range,
-        });
+    if link.clicked() {
+        app.click_shown(&rule.source);
     }
 }

@@ -152,7 +152,7 @@ fn condition(node: &SyntaxNode, so: bool) -> Option<Condition> {
 }
 
 /// Whether the operator of `node` is one of `kinds` or `word`.
-fn is_word(node: &SyntaxNode, kinds: &[SyntaxKind], word: &str) -> bool {
+pub(crate) fn is_word(node: &SyntaxNode, kinds: &[SyntaxKind], word: &str) -> bool {
     let mut own = node.children_with_tokens().filter_map(|e| e.into_token());
     own.any(|t| {
         kinds.contains(&t.kind())
@@ -165,12 +165,12 @@ fn is_unequal(node: &SyntaxNode) -> bool {
 }
 
 /// The dotted name `node` is, in lowercase.
-fn name(node: &SyntaxNode) -> Option<String> {
+pub(crate) fn name(node: &SyntaxNode) -> Option<String> {
     let text = node.text().to_string().to_lowercase();
     (node.kind() == SyntaxKind::NAME_REF).then(|| text.trim_start_matches('@').to_string())
 }
 
-fn string(node: &SyntaxNode) -> Option<String> {
+pub(crate) fn string(node: &SyntaxNode) -> Option<String> {
     match literal_value(node)? {
         LiteralValue::Str(s) if !s.trim().is_empty() => Some(s),
         _ => None,

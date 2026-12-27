@@ -94,9 +94,7 @@ fn every_tab() {
         menu_row(&mut h, "New").click();
         h.run();
         open_tab(&mut h, Tab::Rules);
-        h.get_by_label("Outline")
-            .get_by_label_contains("Properties")
-            .click();
+        list_row(&h, "Properties").click();
         h.run();
         for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
             h.set_size(size);
@@ -759,4 +757,131 @@ fn select_at(h: &mut H, file: &Path, at: usize) {
         range,
     });
     h.run();
+}
+
+/// Rules of all sorts: of a submenu, moving, hiding, renaming, finding many, doing nothing here.
+const ALL_RULES: &str = "import 'imports/modify.nss'\nimport 'imports/images.nss'\n\n\
+menu(title='Pin/Unpin' pos=top image=icon.pin) { item(title='x') }\n\
+menu(title='&Develop' mode='multiple')\n{\n\t$editor = 'C:\\Users\\example\\Apps\\editor.exe'\n\
+\tmodify(find='terminal' image=\\uE17C)\n\titem(title='Editor' cmd=editor)\n}\n";
+const MODIFY: &str = "modify(mode='multiple'\n\t\
+where=this.id(id.send_to,id.share,id.create_shortcut,id.set_as_desktop_background,\
+id.rotate_left,id.rotate_right,id.map_network_drive,id.disconnect_network_drive,id.format,\
+id.eject,id.give_access_to,id.include_in_library,id.print)\n\tpos=1 menu=title.more_options)\n\n\
+modify(find='unpin*' pos=bottom menu='Pin/Unpin')\nmodify(find='pin*' pos=top menu='Pin/Unpin')\n\
+modify(find='cut' title='Snip' image=\\uE115)\nmodify(where=this.id==id.copy_as_path menu='File manage')\n\
+modify(type='dir.back|drive.back' find='refresh' pos=top)\nremove(find='jetbrains')\n\
+modify(find='print' title='Print…' where=sel.count>3)\n";
+const IMAGES: &str = "$color1 = #0067c0\n$sizes = [16, 24]\n\
+@pin = \\uE1A7\n@tools, wrench = \\uE0F6\n@swatch = #d05a2b\n\
+@box = '<svg viewBox=\"0 0 16 16\"><path fill=\"#2b7dd0\" d=\"M1 1h14v14H1z\"/></svg>'\n\
+@broken = '<svg'\n";
+
+fn open_rules(look: Look) -> (tempfile::TempDir, H) {
+    let (td, mut h) = open(look);
+    let root = td.path().join("My menu");
+    for (file, text) in [("modify", MODIFY), ("images", IMAGES)] {
+        std::fs::write(root.join(format!("imports/{file}.nss")), text).unwrap();
+    }
+    std::fs::write(root.join("shell.nss"), ALL_RULES).unwrap();
+    h.state_mut().open_project(&root).unwrap();
+    h.state_mut().set_scenario("File");
+    settle(&mut h);
+    open_tab(&mut h, Tab::Rules);
+    (td, h)
+}
+
+/// The three lists with a selection, rules that find many or change nothing here, one of a
+/// submenu, a new one, a drag, an empty list, and the lists of Theme and Settings.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn rules() {
+    let sizes = [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)];
+    for (look, name) in LOOKS {
+        for size in sizes {
+            let (_td, mut h) = open_rules(look);
+            let sized = |h: &mut H, what: &str| {
+                shot(h, &format!("rules-{what}-{}-{name}", size.x));
+            };
+            h.set_size(size);
+            h.run();
+            sized(&mut h, "start");
+            for (kind, row, what) in [
+                ("Rules", "pin*", "one"),
+                (
+                    "Rules",
+                    "Send to, Share, Create shortcut and 10 more",
+                    "many",
+                ),
+                ("Rules", "refresh", "idle"),
+                ("Rules", "terminal", "submenu"),
+                ("Variables", "$editor", "variable"),
+                ("Images", "@tools, wrench", "image"),
+            ] {
+                if h.query_by_label_contains("Back to ").is_some() {
+                    h.get_by_label_contains("Back to ").click();
+                    h.run();
+                }
+                if h.query_by_label("Back to Behind the menu").is_some() {
+                    h.get_by_label("Back to Behind the menu").click();
+                    h.run();
+                }
+                open_kind(&mut h, kind);
+                if size.x < 900.0 {
+                    sized(&mut h, &format!("list-{what}"));
+                }
+                if h.query_by_role_and_label(Role::ListBoxOption, row)
+                    .is_none()
+                {
+                    // The last one, below what is in sight.
+                    h.get_all_by_role(Role::ListBoxOption)
+                        .next()
+                        .unwrap()
+                        .focus();
+                    h.run();
+                    h.key_press(Key::End);
+                    h.run();
+                }
+                list_row(&h, row).click_accesskit();
+                h.run();
+                for _ in 0..5 {
+                    h.step();
+                }
+                sized(&mut h, what);
+            }
+        }
+        let (_td, mut h) = open_rules(look);
+        h.get_by_label("Add to Rules").click();
+        h.run();
+        shot(&mut h, &format!("rules-new-{name}"));
+        let (from, to) = (list_row(&h, "cut").rect(), list_row(&h, "pin*").rect());
+        h.hover_at(from.center());
+        h.step();
+        h.drag_at(from.center());
+        h.step();
+        h.hover_at(to.center_top() + vec2(0.0, 4.0));
+        for _ in 0..4 {
+            h.step();
+        }
+        shot(&mut h, &format!("rules-drag-{name}"));
+        let (_td, mut h) = open(look);
+        open_kind(&mut h, "Images");
+        shot(&mut h, &format!("rules-empty-{name}"));
+        for (tab, row) in [
+            (Tab::Theme, "theme.view"),
+            (Tab::Settings, "settings.priority"),
+        ] {
+            open_tab(&mut h, tab);
+            list_row(&h, row).click();
+            h.run();
+            for size in sizes {
+                h.set_size(size);
+                h.run();
+                let tab = tab.name().to_lowercase();
+                shot(&mut h, &format!("rules-{tab}-{}-{name}", size.x));
+            }
+            h.set_size(sizes[0]);
+            h.run();
+        }
+    }
 }

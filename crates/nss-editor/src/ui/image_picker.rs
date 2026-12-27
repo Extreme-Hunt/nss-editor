@@ -374,7 +374,7 @@ impl IconPage {
             name: title.to_string(),
             description: about.to_string(),
             about: Some(about),
-            aside: None,
+            ..Item::default()
         });
         let chosen = KINDS.iter().position(|(k, ..)| *k == self.kind);
         let narrow = over::is_narrow(ui.ctx());

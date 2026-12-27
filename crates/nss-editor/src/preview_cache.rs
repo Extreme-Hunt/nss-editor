@@ -1,5 +1,5 @@
 //! What is worked out once per preview build and looked up after: the inspector's field values
-//! and icons (cached per entry and name, so a repaint evaluates nothing) and the outline's marks.
+//! and icons (cached per entry and name, so a repaint evaluates nothing) and the marks of the entries.
 
 use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -248,7 +248,7 @@ impl System for FontsPending<'_> {
     }
 }
 
-/// How the outline shows an entry of the current tree.
+/// What is known of an entry of the current tree.
 #[derive(Debug, Default)]
 struct Mark {
     /// Why the entry is left out of the menu.
@@ -264,7 +264,7 @@ pub(crate) fn mark_key(file: &Path, start: rowan::TextSize) -> (String, u32) {
     (norm(file), u32::from(start))
 }
 
-/// What the outline marks, by entry, as one build of the tree shows it.
+/// The marks of the entries, as one build of the tree shows it.
 #[derive(Debug, Default)]
 pub(crate) struct BuildMarks {
     marks: HashMap<(String, u32), Mark>,
@@ -274,7 +274,7 @@ pub(crate) struct BuildMarks {
 
 impl BuildMarks {
     /// The same rule as [`nss_preview::explain`]: the first entry with a source, depth first,
-    /// and a shown node wins over a hidden one, so the outline and the inspector agree.
+    /// and a shown node wins over a hidden one, so the columns and the inspector agree.
     pub fn of(tree: &MenuTree) -> BuildMarks {
         fn walk(nodes: &[MenuNode], marks: &mut HashMap<(String, u32), Mark>) {
             for n in nodes {

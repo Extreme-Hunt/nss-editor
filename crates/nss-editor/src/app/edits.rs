@@ -203,6 +203,11 @@ impl App {
         self.typing_target = Some(key);
     }
 
+    /// What was typed into the last target goes on in `target`, as the same undo step.
+    pub(crate) fn typing_goes_on(&mut self, file: &Path, target: egui::Id) {
+        self.typing_target = Some((file.to_path_buf(), target));
+    }
+
     /// The next `Typing` edit starts a new undo step, whatever it types into (a new drag of the
     /// same slider, say).
     pub(crate) fn end_typing(&mut self) {

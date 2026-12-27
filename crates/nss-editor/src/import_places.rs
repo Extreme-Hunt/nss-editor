@@ -87,7 +87,7 @@ impl ImportPlaces {
                             let why = no_row(project, &main, &at, target.as_deref());
                             places.others.push((at, why));
                         }
-                        // It does nothing, and the outline of its file shows it.
+                        // It does nothing, and its own file shows it.
                         None => {}
                     }
                 }

@@ -6,7 +6,6 @@ use std::path::Path;
 
 use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{self, Event, Id, ViewportCommand};
-use nss_model::edit::map_range;
 use nss_model::edit_entries::actions::{
     Action, ActionError, Direction, check_shift, check_whole, cut_entry, declared_names,
     duplicate_entry, entry_text, paste_entries, shift_entry,
@@ -18,7 +17,7 @@ use rowan::TextSize;
 
 use crate::document::EditKind;
 
-use super::entries::neighbour;
+use super::entries::after_removal;
 use super::shortcuts::{DUPLICATE, MOVE_DOWN, MOVE_UP};
 use super::{App, Selection};
 
@@ -186,7 +185,6 @@ impl App {
             range: e.syntax().text_range(),
         });
         self.here.windows = None;
-        self.here.key_form = None;
         self.synced_cursor = Some((file, byte));
     }
 
@@ -290,18 +288,14 @@ impl App {
                 return;
             }
         };
-        let next = neighbour(&entry)
-            .and_then(|n| map_range(n.syntax().text_range(), &edits))
-            .map(|r| r.start());
+        let next = after_removal(&entry, self.list_kind(), &edits);
+        let elsewhere = self.next_in_list();
         if let Err(e) = self.edit_file(&file, EditKind::Other, |_| edits) {
             self.status_error = Some(format!("Could not cut the entry: {e}"));
             return;
         }
         ctx.copy_text(text);
-        match next {
-            Some(offset) => self.select_neighbour(&file, offset),
-            None => self.here.selection = None,
-        }
+        self.select_next(&file, next, elsewhere);
     }
 
     fn duplicate_selected(&mut self) {

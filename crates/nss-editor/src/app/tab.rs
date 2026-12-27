@@ -9,6 +9,7 @@ use nss_preview::columns::RowKey;
 
 use crate::ui::inspector::{InspectorState, finish_title, section_of};
 
+use super::lists::{NewRule, RuleKind};
 use super::{App, Selection};
 
 /// The window's tabs, in the order of the top bar.
@@ -78,13 +79,10 @@ pub(crate) struct TabState {
     /// The selected entry when it is one of Windows' own: there is nothing in the files to act on,
     /// and `selection` is `None`.
     pub windows: Option<RowKey>,
-    /// The list (`variables` or `images`) or section form chosen by its outline group, while no
-    /// entry is selected; see [`App::form_section`].
-    pub key_form: Option<&'static str>,
+    /// The rule that is being added, whose form shows instead of the selected entry's.
+    pub new_rule: Option<NewRule>,
     /// The inspector form's drafts and chosen modes.
     pub inspector: InspectorState,
-    /// The selection the outline last revealed (opened parents, scrolled to).
-    pub revealed: Option<Selection>,
     /// The active file when the tab was left: Undo and Save act on it again. A form makes its
     /// file active without a caret there.
     pub(super) active: Option<PathBuf>,
@@ -137,15 +135,14 @@ impl App {
         } else {
             self.before_text = self.tab;
         }
-        if self.tab.shows_menu() {
-            self.forget_refused();
-        }
-        if self.tab == Tab::Preview || tab == Tab::Preview {
+        self.forget_refused();
+        let (from, to) = (self.tab.group(), tab.group());
+        if from != to || self.tab == Tab::Preview || tab == Tab::Preview {
             // The tab is opened for what it shows, not for the details from the other one.
             self.columns.details = false;
         }
         self.here.inspector.leave();
-        let (from, to) = (self.tab.group(), tab.group());
+        self.here.new_rule = None;
         self.tab = tab;
         if from == to {
             return;
@@ -177,30 +174,27 @@ impl App {
         }
     }
 
-    /// The section form (`theme`, `settings`) or list (`variables`, `images`) the inspector shows
-    /// while no entry is selected.
+    /// The section whose form the inspector shows while no entry is selected.
     pub(crate) fn form_section(&self) -> Option<&'static str> {
-        self.here.key_form.or(match self.tab {
+        match self.tab {
             Tab::Theme => Some("theme"),
             Tab::Settings => Some("settings"),
             _ => None,
-        })
+        }
     }
 
-    /// Whether the open tab can show the entry at `sel`: it is in its list, or it is of a kind
-    /// that will be (the outline is from the last refresh). Preview and Text have the form of any
-    /// entry.
+    /// Whether the open tab can show the entry at `sel`: it is of the kind of its list, or in it.
+    /// Preview and Text have the form of any entry.
     pub(super) fn tab_shows(&mut self, sel: &Selection) -> bool {
         let Some(ws) = &self.ws else { return true };
         let o = ws.outline();
-        let lists: &[&Vec<OutlineNode>] = match self.tab {
+        let in_list = match self.tab {
             Tab::Preview | Tab::Files | Tab::Text => return true,
-            Tab::Menu => &[&o.menus],
-            Tab::Rules => &[&o.rules, &o.variables, &o.images],
-            Tab::Theme => &[&o.theme],
-            Tab::Settings => &[&o.settings],
+            Tab::Menu | Tab::Rules => false,
+            Tab::Theme => holds(&o.theme, sel),
+            Tab::Settings => holds(&o.settings, sel),
         };
-        lists.iter().any(|nodes| holds(nodes, sel)) || self.tab_of(sel) == self.tab
+        in_list || self.tab_of(sel) == self.tab
     }
 
     /// The tab whose list has entries like the one at `sel`; Text for the others (an import, say).
@@ -214,13 +208,18 @@ impl App {
             Some(_) => return Tab::Settings,
             None => {}
         }
-        // What is inside a menu is in the list of the menus, a rule too.
+        if RuleKind::of(&entry).is_some() {
+            // The lists have what Shell reads.
+            let ws = self.ws.as_ref();
+            return match ws.is_some_and(|ws| ws.is_reachable(&sel.file)) {
+                true => Tab::Rules,
+                false => Tab::Text,
+            };
+        }
+        // What is inside a menu is in the list of the menus.
         let outermost = entry.syntax().ancestors().filter_map(Entry::cast).last();
         match outermost {
             Some(Entry::Item(_) | Entry::Menu(_) | Entry::Separator(_)) => Tab::Menu,
-            Some(Entry::Modify(_) | Entry::Remove(_) | Entry::VarDecl(_) | Entry::ImageDecl(_)) => {
-                Tab::Rules
-            }
             _ => Tab::Text,
         }
     }
@@ -228,8 +227,11 @@ impl App {
     /// Why no entry can be acted on in the open tab, when it shows none or the row that was gone to
     /// can't be selected.
     pub(super) fn no_entries_here(&self) -> Option<String> {
-        (self.tab == Tab::Files)
-            .then(|| "Files shows no entries: select one in Menu".to_string())
-            .or_else(|| self.refused_note())
+        let why = match self.tab {
+            Tab::Files => Some("Files shows no entries: select one in Menu"),
+            _ if self.here.new_rule.is_some() => Some("Say first what the new rule finds"),
+            _ => None,
+        };
+        why.map(String::from).or_else(|| self.refused_note())
     }
 }

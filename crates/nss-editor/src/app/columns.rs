@@ -273,7 +273,7 @@ impl App {
         }
     }
 
-    /// Call when Menu or Preview is left: what is chosen elsewhere counts then.
+    /// Call when a tab is left: what is chosen elsewhere counts then.
     pub(super) fn forget_refused(&mut self) {
         if self
             .refused_note()
@@ -282,10 +282,14 @@ impl App {
             self.status_note = None;
         }
         self.columns.refused = None;
+        self.list.leave();
     }
 
     /// Why nothing is selected, when a row was gone to that can't be.
     pub(crate) fn refused_note(&self) -> Option<String> {
+        if let Some(why) = self.refused_row_note() {
+            return Some(why);
+        }
         let key = self.columns.refused.as_ref()?;
         let here = self.tab.shows_menu() && self.chosen() == (None, None);
         here.then(|| self.refusal(key).unwrap_or_else(|| FILE_CHANGED.into()))
@@ -298,6 +302,7 @@ impl App {
         let Some(focused) = ctx.memory(|m| m.focused()) else {
             return;
         };
+        self.select_focused_row(focused);
         if self.tab == Tab::Preview {
             self.select_focused_shown(focused);
         }
@@ -335,10 +340,10 @@ impl App {
         self.columns.synced = Some(self.chosen());
     }
 
-    fn select_nothing(&mut self) {
+    pub(super) fn select_nothing(&mut self) {
         self.here.selection = None;
         self.here.windows = None;
-        self.here.key_form = None;
+        self.here.new_rule = None;
     }
 
     /// Call when Windows' entry `key` is selected, and after each build while it is: keeps what
@@ -404,7 +409,7 @@ impl App {
                 range: e.syntax().text_range(),
             });
             if let Some(source) = &source
-                && !self.files_current(std::slice::from_ref(&source.file), true)
+                && !self.files_current(std::slice::from_ref(&source.file))
             {
                 self.columns.selected = self.held_row().cloned();
                 return;
@@ -599,6 +604,10 @@ impl App {
     /// or, for the menu's own, the button in its heading. Without a row in the build, where Tab gets
     /// to in the last column. In the Preview tab it is the row of the menu there.
     pub(crate) fn back_to_row(&mut self, ctx: &egui::Context) {
+        if self.list_of_tab().is_some() {
+            self.back_to_list(ctx);
+            return;
+        }
         if self.tab == Tab::Preview {
             self.columns.details = false;
             if let Some(row) = self.preview.return_to_selected() {

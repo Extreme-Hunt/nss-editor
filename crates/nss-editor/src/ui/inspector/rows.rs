@@ -1,7 +1,6 @@
 //! The row a field or key is drawn as. Set, it is the label, what it evaluates to, the other
-//! ways to write it, "ƒx" (value or expression) and "×" (clear). Unset, which only the fields
-//! that always show are, it is one quiet line: the label and "Set". The editor follows on the
-//! same line when it is small and fits, else below.
+//! ways to write it, "ƒx" (value or expression) and "×" (clear). The editor follows on the same
+//! line when it is small and fits, else below.
 //!
 //! The controls have ids of their own, so that they keep the focus while the row changes around
 //! them, and tab in the order they are read.
@@ -22,7 +21,6 @@ use crate::ui::style;
 /// The widths of the controls at the right end; both pairs are equally wide.
 const FX: f32 = 24.0;
 const CLEAR: f32 = 22.0;
-const SET: f32 = 28.0;
 const MORE: f32 = 18.0;
 const TAIL_GAP: f32 = 2.0;
 /// The height of the line a label has for itself.
@@ -34,7 +32,7 @@ const TAIL: f32 = FX + TAIL_GAP + CLEAR;
 pub(super) enum Part {
     /// Its editor.
     Editor,
-    /// "Set", or "×" when it is still set.
+    /// "×".
     Head,
 }
 
@@ -118,7 +116,6 @@ impl Row<'_> {
         let label = RichText::new(self.label);
         let label = Label::new(match self.mode {
             _ if self.stacked => label.small().weak(),
-            Mode::Unset => label.weak(),
             _ => label,
         })
         .wrap();
@@ -203,8 +200,7 @@ impl Row<'_> {
         }
         let tail = slot(full - tail_width, full);
         let switch = match self.mode {
-            Mode::Unset => return self.unset_tail(app, ui, tail),
-            Mode::Block => None,
+            Mode::Unset | Mode::Block => None,
             _ => self.set_tail(app, ui, tail, has_more),
         };
         if switch.is_none()
@@ -219,31 +215,6 @@ impl Row<'_> {
             );
         }
         switch
-    }
-
-    /// "Set", and a menu with every way to write the field when there are several.
-    fn unset_tail(&self, app: &mut App, ui: &mut egui::Ui, tail: Rect) -> Option<Switch> {
-        let ways = self.ways();
-        let (main, _) = ways.first()?;
-        let (set, more) = tail.split_left_right_at_x(tail.min.x + SET);
-        let r = self.control(ui, set, "set", quiet("Set"), None);
-        name(&r, format!("Set {}", self.label));
-        // An editor that was asked for and could not be opened leaves the focus here.
-        if app.here.inspector.take_focus(ui, self.key, None) {
-            r.request_focus();
-            r.scroll_to_me(None);
-        }
-        let mut to = r.clicked().then_some(*main);
-        if ways.len() > 1 {
-            let more = Rect::from_min_max(Pos2::new(more.max.x - MORE, more.min.y), more.max);
-            let r = self.control(ui, more, "more", quiet("▾"), None);
-            name(&r, format!("Other ways to set {}", self.label));
-            to = ways_menu(ui, &r, &ways, self.mode).or(to);
-        }
-        to.map(|to| Switch {
-            to,
-            focus: Some(Part::Editor),
-        })
     }
 
     /// The other ways to write the field (`has_more`), "ƒx" and "×".
@@ -485,7 +456,6 @@ impl InspectorState {
             FieldState::Block(_) => Mode::Block,
             FieldState::Expr(_) => Mode::Expr,
             _ if self.expr_mode.contains(key) => Mode::Expr,
-            FieldState::Unset if self.opened.contains(key) => Mode::Value,
             FieldState::Unset => Mode::Unset,
             FieldState::Bare => Mode::Flag,
             FieldState::Literal(Literal::Default(_)) => Mode::Default,
@@ -506,7 +476,6 @@ impl InspectorState {
     ) -> bool {
         self.drafts.remove(key);
         self.expr_mode.remove(key);
-        self.opened.remove(key);
         if let Some(part) = switch.focus {
             // The control used goes with the change.
             ui.memory_mut(|m| {
@@ -523,20 +492,16 @@ impl InspectorState {
                 false
             }
             Mode::Value if matches!(widget, Widget::Text | Widget::Image) => {
-                let unset = *state == FieldState::Unset;
-                if unset {
-                    self.opened.insert(key.clone());
-                }
-                !unset && self.mode_of(key, state) != Mode::Value
+                *state != FieldState::Unset && self.mode_of(key, state) != Mode::Value
             }
             to => self.mode_of(key, state) != to,
         }
     }
 
-    /// Whether `key` shows a row though it is unset: its editor is open, or holds text that is
-    /// not written.
+    /// Whether `key` shows a row though it is unset: it is written as an
+    /// expression, or holds text that is not in the file.
     pub(super) fn in_use(&self, key: &FieldKey) -> bool {
-        self.drafts.contains_key(key) || self.opened.contains(key) || self.expr_mode.contains(key)
+        self.drafts.contains_key(key) || self.expr_mode.contains(key)
     }
 
     /// Whether the editor of `key` is waiting to get the focus.

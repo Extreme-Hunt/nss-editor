@@ -51,7 +51,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     );
     let text_rect = area.with_min_x(gutter_rect.max.x);
 
-    // A requested cursor move (e.g. from the outline) for this file. Not in a
+    // A requested cursor move (e.g. from a link) for this file. Not in a
     // frame with a click: egui takes focus away from the editor on a click
     // elsewhere, which is how the move was requested. The next frame does it.
     let clicking = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());

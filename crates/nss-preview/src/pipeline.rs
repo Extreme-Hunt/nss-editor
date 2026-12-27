@@ -18,9 +18,10 @@ pub(crate) use props::{Prop, parse_vis, prop_of, raw};
 pub(crate) use values::{eval_field, eval_global_vars, eval_image_decl, project_globals};
 
 use crate::columns::{Listing, RowKey};
+use crate::drop::capitalised;
 use crate::matchers::{FindPattern, plain_title};
 use crate::system_items::lookup;
-use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
+use crate::tree::{Hidden, Idle, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
 use assemble::inherit_images;
 use decls::{Numbers, collect_loc, nest};
 use nss_eval::{
@@ -278,7 +279,42 @@ struct RuleState {
 }
 
 impl RuleState {
+    /// Why it changed nothing.
+    fn idle(&self) -> Idle {
+        const NOTHING: &str = "Changes nothing here";
+        let idle = |short: &str, why: &str| Idle {
+            short: capitalised(short),
+            why: Some(capitalised(why)),
+        };
+        if let Some(why) = &self.log.skipped {
+            return match why.strip_prefix("it ") {
+                Some(short) => Idle {
+                    short: capitalised(short),
+                    why: None,
+                },
+                None => idle(NOTHING, why),
+            };
+        }
+        let [_, no, unknown] = self.where_counts;
+        match (self.has_find, self.find_hits) {
+            (true, 0) => idle(NOTHING, "no entry of this menu has such a name"),
+            _ if unknown > 0 => idle(
+                "can't tell what it changes",
+                &format!("its where can't be evaluated for {unknown}"),
+            ),
+            (true, found) if no > 0 => idle(
+                "left out by its where",
+                &format!("it finds {found}, but its where isn't met for any"),
+            ),
+            (false, _) => idle(NOTHING, "its where isn't met for any entry of this menu"),
+            _ => idle(NOTHING, "what it finds can't be changed by it"),
+        }
+    }
+
     fn finish(mut self) -> RuleLog {
+        if self.log.applied.is_empty() {
+            self.log.idle = Some(self.idle());
+        }
         if self.has_find {
             let text = format!("matched {}", self.find_hits);
             self.log.evaluated.push(("find".into(), text));

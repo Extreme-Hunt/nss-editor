@@ -128,6 +128,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 pub(crate) fn show_details(app: &mut App, ui: &mut egui::Ui) {
     let name = match app.tab() {
         Tab::Preview => Tab::Preview.name().to_string(),
+        Tab::Rules => app.list.kind.name().to_string(),
         _ => menu_name(app, app.column_path.len()),
     };
     if back_button(ui, &name).clicked() {
@@ -178,7 +179,7 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
                 run(app, ctx, details);
             }
         }
-        Act::Menu(sel, action) => app.run_row_action(ctx, sel, action, true),
+        Act::Menu(sel, action) => app.run_row_action(ctx, sel, action),
         Act::Windows(key, action) => {
             // What Rename it and Move it ask is there.
             let asks = matches!(action, WindowsAction::Rename | WindowsAction::Move);
@@ -211,12 +212,12 @@ fn menu_name(app: &App, depth: usize) -> String {
     row.map_or_else(|| ROOT_NAME.to_string(), |r| r.title.clone())
 }
 
-fn named(button: egui::Response, name: String) -> egui::Response {
+pub(crate) fn named(button: egui::Response, name: String) -> egui::Response {
     button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
     button
 }
 
-fn back_button(ui: &mut egui::Ui, menu: &str) -> egui::Response {
+pub(crate) fn back_button(ui: &mut egui::Ui, menu: &str) -> egui::Response {
     let button = flat(format!("← {menu}")).truncate();
     named(ui.add(button), format!("Back to {menu}"))
 }
@@ -764,7 +765,7 @@ pub(crate) fn evaluated_title(app: &mut App, r: &Row) -> Option<ShownTitle> {
 fn dragged(app: &App, r: &Row) -> Option<(Dragged, DragFrom)> {
     let shown = match r.node {
         Some(_) => DragFrom::Preview,
-        None => DragFrom::Hidden,
+        None => DragFrom::Text,
     };
     if let Some(RowKey::Own { source, .. }) = &r.key {
         return Some((Dragged::Entry(source.clone()), shown));
@@ -788,7 +789,7 @@ fn target(
     r: &Row,
     place: SlotPlace,
 ) -> Option<nss_preview::DropTarget> {
-    let hidden = matches!(payload.dragged, Dragged::Entry(_)) && payload.from == DragFrom::Hidden;
+    let hidden = matches!(payload.dragged, Dragged::Entry(_)) && payload.from == DragFrom::Text;
     match (&r.key, &r.node) {
         (Some(RowKey::Own { source, .. }), node) if hidden || node.is_none() => {
             app.text_slot(&selection(source), place)

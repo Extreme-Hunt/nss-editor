@@ -146,6 +146,17 @@ pub struct RuleLog {
     pub applied: Vec<String>,
     /// The rule's own filters (`find`, `where`) and how they came out.
     pub evaluated: Vec<(String, String)>,
+    /// Why it changed nothing, if so.
+    pub idle: Option<Idle>,
+}
+
+/// Why a rule changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Idle {
+    /// `Only applies on folders`
+    pub short: String,
+    /// What there is to say beyond that.
+    pub why: Option<String>,
 }
 
 /// Why an entry is shown or hidden in the current scenario. See [`explain`].

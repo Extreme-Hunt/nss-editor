@@ -31,14 +31,14 @@ use crate::ui::style::{self, palette, subheading};
 use crate::ui::top_bar::flat;
 
 /// The heights of a page's own heading and of that of a column.
-const HEADING: f32 = 52.0;
+pub(crate) const HEADING: f32 = 52.0;
 const COLUMN_HEADING: f32 = 44.0;
 /// The heights of a row with one line and with two.
 const ROW: f32 = 38.0;
 const TALL_ROW: f32 = 50.0;
 /// From the edge of a column to what is behind its rows, and from there to their text.
 pub(crate) const INSET: f32 = 8.0;
-const MARGIN: f32 = 10.0;
+pub(crate) const MARGIN: f32 = 10.0;
 
 /// The page that is open.
 pub(crate) enum Over {
@@ -384,6 +384,7 @@ pub(crate) fn end_buttons(ui: &mut egui::Ui, text: &str, why_not: Option<&str>) 
 }
 
 /// A row of a [`list`].
+#[derive(Default)]
 pub(crate) struct Item<'a> {
     pub title: &'a str,
     /// What assistive technology calls it, and says of it.
@@ -393,6 +394,10 @@ pub(crate) struct Item<'a> {
     pub about: Option<&'a str>,
     /// Small, at the right end.
     pub aside: Option<String>,
+    /// Room for a picture before the text.
+    pub picture: f32,
+    /// What else its tooltip says.
+    pub hint: Option<&'a str>,
 }
 
 /// What a frame of a [`list`] ended with.
@@ -417,37 +422,112 @@ pub(crate) fn list(
     chosen: Option<usize>,
     focus: bool,
 ) -> Listed {
+    let tall = items.iter().any(|item| item.about.is_some());
+    let stop = chosen.unwrap_or(0);
+    let list = Rows {
+        name,
+        count: items.len(),
+        tall,
+        stop,
+        reveal: focus.then_some(stop),
+    };
+    let first = focus && !items.is_empty();
+    if first {
+        ui.memory_mut(|m| m.request_focus(row_id(name, stop)));
+    }
+    let mut out = rows(ui, &list, |ui, place| {
+        let i = place.index;
+        row(ui, &place, &items[i], chosen == Some(i), Sense::CLICK)
+    });
+    if first {
+        out.chosen = out.chosen.or(Some(stop));
+    }
+    out.chosen = out.chosen.filter(|to| chosen != Some(*to));
+    out.entered = out.entered.filter(|i| chosen != Some(*i));
+    out
+}
+
+/// The rows of a list that are to be drawn.
+pub(crate) struct Rows<'a> {
+    /// What the list is called.
+    pub name: &'a str,
+    pub count: usize,
+    /// They have two lines.
+    pub tall: bool,
+    /// The row that Tab gets to.
+    pub stop: usize,
+    /// Scrolls to this one.
+    pub reveal: Option<usize>,
+}
+
+/// Where a row of a list is drawn.
+pub(crate) struct Place {
+    pub index: usize,
+    pub rect: Rect,
+    id: Id,
+    stop: bool,
+}
+
+/// The widget that row `i` of the list `name` is.
+pub(crate) fn row_id(name: &str, i: usize) -> Id {
+    Id::unique(("list-row", name, i))
+}
+
+/// A scrolled list of which only the rows in sight are drawn, by `draw`, and those that the
+/// keyboard is or gets at. `chosen` is what a click or a key asks for, also when it is chosen.
+pub(crate) fn rows(
+    ui: &mut egui::Ui,
+    list: &Rows,
+    mut draw: impl FnMut(&mut egui::Ui, Place) -> egui::Response,
+) -> Listed {
     let mut out = Listed::default();
     let builder = UiBuilder::new()
         .accessibility_role(Role::ListBox)
-        .accessibility_label(name);
+        .accessibility_label(list.name);
+    let height = if list.tall { TALL_ROW } else { ROW };
+    let id = |i: usize| row_id(list.name, i);
+    let focused = ui.memory(|m| m.focused());
+    let asked = |ui: &egui::Ui, i: usize| {
+        ui.input(|input| input.has_accesskit_action_request(id(i), egui::accesskit::Action::Focus))
+    };
     ui.scope_builder(builder, |ui| {
         ScrollArea::vertical()
-            .id_salt(name)
+            .id_salt(list.name)
             .auto_shrink(false)
-            .show(ui, |ui| {
-                let stop = chosen.unwrap_or(0);
-                let id = |i: usize| Id::unique(("page-list", name, i));
-                for (i, item) in items.iter().enumerate() {
-                    let height = if item.about.is_some() { TALL_ROW } else { ROW };
-                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
-                    let r = row(ui, rect, id(i), item, chosen == Some(i), i == stop);
-                    if focus && i == stop {
-                        r.request_focus();
-                        ui.scroll_to_rect(rect, None);
-                        out.chosen = Some(i);
+            .show_viewport(ui, |ui, view| {
+                let area = ui.max_rect();
+                let rect = |i: usize| {
+                    let top = area.top() + i as f32 * height;
+                    Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), height))
+                };
+                ui.set_height(list.count as f32 * height + INSET);
+                if let Some(i) = list.reveal {
+                    ui.scroll_to_rect(rect(i), None);
+                }
+                for i in 0..list.count {
+                    let top = i as f32 * height;
+                    let seen = top + height >= view.top() && top <= view.bottom();
+                    let keyboard = i == list.stop || (focused.is_some() && focused == Some(id(i)));
+                    if !(seen || keyboard || asked(ui, i)) {
+                        continue;
                     }
-                    if r.gained_focus() && chosen != Some(i) {
+                    let place = Place {
+                        index: i,
+                        rect: rect(i),
+                        id: id(i),
+                        stop: i == list.stop,
+                    };
+                    let r = draw(ui, place);
+                    if r.gained_focus() {
                         out.entered = Some(i);
                     }
                     if r.has_focus() {
-                        match list_keys(ui, r.id, i, items.len()) {
+                        match list_keys(ui, r.id, i, list.count) {
                             Some(Move::Enter) => (out.chosen, out.enter) = (Some(i), true),
                             Some(Move::To(to)) => {
                                 out.chosen = Some(to);
                                 ui.memory_mut(|m| m.request_focus(id(to)));
-                                let by = (to as f32 - i as f32) * height;
-                                ui.scroll_to_rect(rect.translate(vec2(0.0, by)), None);
+                                ui.scroll_to_rect(rect(to), None);
                             }
                             None => {}
                         }
@@ -459,10 +539,8 @@ pub(crate) fn list(
                     }
                     out.enter |= r.double_clicked();
                 }
-                ui.add_space(INSET);
             });
     });
-    out.chosen = out.chosen.filter(|to| chosen != Some(*to));
     out
 }
 
@@ -505,20 +583,20 @@ pub(crate) fn take_key(ui: &egui::Ui, id: Id, ours: EventFilter, keys: &[Key]) -
     Some(key)
 }
 
-fn row(
+/// Draws `item` at `place`. `sense`: what the pointer can do with it.
+pub(crate) fn row(
     ui: &mut egui::Ui,
-    rect: Rect,
-    id: Id,
+    place: &Place,
     item: &Item,
     chosen: bool,
-    stop: bool,
+    mut sense: Sense,
 ) -> egui::Response {
-    let back = rect.shrink2(vec2(INSET, 0.0));
+    let id = place.id;
+    let back = place.rect.shrink2(vec2(INSET, 0.0));
     if ui.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::Focus)) {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    let mut sense = Sense::CLICK;
-    if stop || ui.memory(|m| m.has_focus(id)) {
+    if place.stop || ui.memory(|m| m.has_focus(id)) {
         sense |= Sense::FOCUSABLE;
     }
     let r = ui.interact(back, id, sense);
@@ -536,18 +614,16 @@ fn row(
     if let Some(fill) = fill {
         ui.painter().rect_filled(back, 4.0, fill);
     }
-    let inner = back.shrink2(vec2(MARGIN, 0.0));
+    let mut inner = back.shrink2(vec2(MARGIN, 0.0));
+    if item.picture > 0.0 {
+        inner.min.x += item.picture + MARGIN;
+    }
     let mut right = inner.right();
     if let Some(aside) = &item.aside {
         let font = TextStyle::Small.resolve(ui.style());
         let text = ui.painter().layout_no_wrap(aside.clone(), font, look.muted);
         right -= text.size().x;
-        let middle = if item.about.is_some() {
-            back.top() + TALL_ROW * 0.31
-        } else {
-            back.center().y
-        };
-        let at = pos2(right, middle - text.size().y / 2.0);
+        let at = pos2(right, back.center().y - text.size().y / 2.0);
         ui.painter().galley(at, text, look.muted);
         right -= MARGIN;
     }
@@ -555,15 +631,15 @@ fn row(
         true => FontSelection::Style(style::subheading_style()),
         false => FontSelection::Default,
     };
-    let line = |text: &str, font: FontSelection, color, right: f32| {
+    let line = |text: &str, font: FontSelection, color| {
         let mut job = LayoutJob::simple_singleline(text.into(), font.resolve(ui.style()), color);
         job.wrap = TextWrapping::truncate_at_width((right - inner.left()).max(0.0));
         ui.painter().layout_job(job)
     };
-    let title = line(item.title, title, look.text, right);
+    let title = line(item.title, title, look.text);
     let about = item
         .about
-        .map(|t| line(t, TextStyle::Small.into(), look.muted, inner.right()));
+        .map(|t| line(t, TextStyle::Small.into(), look.muted));
     let height = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y);
     let at = pos2(inner.left(), back.center().y - height / 2.0);
     let below = at + vec2(0.0, title.size().y);
@@ -573,8 +649,13 @@ fn row(
         ui.painter().galley(below, about, look.muted);
     }
     focus_ring(ui, &r);
-    match item.about.filter(|_| cut) {
-        Some(about) => r.on_hover_text(format!("{}: {about}", item.title)),
-        None => r,
+    let whole = cut.then(|| match item.about {
+        Some(about) => format!("{}: {about}", item.title),
+        None => item.title.to_string(),
+    });
+    let lines: Vec<&str> = whole.as_deref().into_iter().chain(item.hint).collect();
+    match lines.is_empty() {
+        true => r,
+        false => r.on_hover_text(lines.join("\n")),
     }
 }

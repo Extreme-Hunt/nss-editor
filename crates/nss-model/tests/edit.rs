@@ -361,3 +361,27 @@ fn set_decl_value_replaces_only_the_value() {
     assert!(matches!(entries[3], Entry::VarDecl(_)), "{:?}", entries[3]);
     assert!(set_decl_value(&entries[3], "1").unwrap().is_empty());
 }
+
+#[test]
+fn set_decl_name_replaces_only_the_name() {
+    let text = "$old = 1 // $old\n@a, 'b c' = \\uE115\n";
+    let (root, _) = Root::parse(text);
+    let entries: Vec<_> = root.entries().collect();
+    let named = |i: usize, name: &str| {
+        let edits = set_decl_name(&entries[i], name).map_err(|e| e.to_string())?;
+        Ok::<_, String>(apply_edits(text, &edits).unwrap())
+    };
+    let new = text.replacen("$old", "$new_1", 1);
+    for typed in ["new_1", " $new_1 "] {
+        assert_eq!(named(0, typed), Ok(new.clone()), "{typed}");
+    }
+    assert_eq!(named(0, "$old"), Ok(text.to_string()));
+    assert_eq!(named(1, "@pic"), Ok(text.replace("a, 'b c'", "pic")));
+    assert_eq!(named(1, "x, y"), Ok(text.replace("a, 'b c'", "x, y")));
+    // As it is, however that is written.
+    assert_eq!(named(1, "a, b_c"), Ok(text.to_string()));
+    for bad in ["", "a b", "1a", "a.b", "a-b", "a,", "x, y"] {
+        assert!(named(0, bad).is_err(), "{bad}");
+    }
+    assert!(named(1, "x,").is_err());
+}

@@ -191,7 +191,7 @@ pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui) {
         right_clicked(app, &path);
     }
     if let Some((sel, action)) = out.action {
-        app.run_row_action(&ctx, sel, action, true);
+        app.run_row_action(&ctx, sel, action);
     }
     if let Some(dragged) = out.drag_started {
         app.start_drag(&ctx, dragged, crate::drop::DragFrom::Preview);

@@ -59,8 +59,7 @@ pub fn entry_template(kind: NewEntry, root: &Root) -> String {
         NewEntry::Item => format!("item(title={})", s("New item")),
         NewEntry::Menu => format!("menu(title={}) {{}}", s("New menu")),
         NewEntry::Separator => "separator".to_string(),
-        NewEntry::Modify => format!("modify(find={} vis=normal)", s("")),
-        NewEntry::Remove => format!("remove(find={})", s("")),
+        NewEntry::Modify | NewEntry::Remove => rule_template(kind, "", root),
         NewEntry::Variable => {
             let taken: Vec<String> = entries()
                 .filter_map(|e| match e {
@@ -79,6 +78,15 @@ pub fn entry_template(kind: NewEntry, root: &Root) -> String {
                 .collect();
             format!("@{} = \\uE115", unique("new_image", &taken))
         }
+    }
+}
+
+/// Source text for a new rule that finds `find`: a `remove`, or a `modify` that changes nothing yet.
+pub fn rule_template(kind: NewEntry, find: &str, root: &Root) -> String {
+    let find = string_literal_styled(find, preferred_quote(root, "title"));
+    match kind {
+        NewEntry::Remove => format!("remove(find={find})"),
+        _ => format!("modify(find={find} vis=normal)"),
     }
 }
 

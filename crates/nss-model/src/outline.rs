@@ -32,6 +32,9 @@ pub struct OutlineNode {
     /// The entry's syntax range, without attached comments.
     pub range: TextRange,
     pub children: Vec<OutlineNode>,
+    /// The labels of the menus around it, outermost first; only in the lists of a
+    /// [`ProjectOutline`] that say so.
+    pub within: Vec<String>,
 }
 
 /// The project outline, grouped by what the user is looking for.
@@ -39,7 +42,8 @@ pub struct OutlineNode {
 pub struct ProjectOutline {
     /// Menus, items and separators, in import order.
     pub menus: Vec<OutlineNode>,
-    /// `modify` and `remove` rules.
+    /// `modify` and `remove` rules, in reading order: also those inside menus, with the names of
+    /// these. The same goes for the variables and images.
     pub rules: Vec<OutlineNode>,
     pub variables: Vec<OutlineNode>,
     pub images: Vec<OutlineNode>,
@@ -77,6 +81,7 @@ pub fn project_outline(project: &Project) -> ProjectOutline {
     );
     let mut out = ProjectOutline::default();
     for (mut node, key) in nodes {
+        collect_inner(&node, &mut Vec::new(), &mut out);
         let bucket = match (node.kind, key.as_deref()) {
             (OutlineKind::Item | OutlineKind::Menu | OutlineKind::Separator, _) => &mut out.menus,
             (OutlineKind::Modify | OutlineKind::Remove, _) => &mut out.rules,
@@ -90,6 +95,30 @@ pub fn project_outline(project: &Project) -> ProjectOutline {
         bucket.push(node);
     }
     out
+}
+
+/// Adds the rules, variables and images inside the menu `node` to their lists.
+fn collect_inner(node: &OutlineNode, within: &mut Vec<String>, out: &mut ProjectOutline) {
+    if node.kind != OutlineKind::Menu {
+        return;
+    }
+    within.push(node.label.clone());
+    for child in &node.children {
+        let list = match child.kind {
+            OutlineKind::Modify | OutlineKind::Remove => &mut out.rules,
+            OutlineKind::Variable => &mut out.variables,
+            OutlineKind::Image => &mut out.images,
+            _ => {
+                collect_inner(child, within, out);
+                continue;
+            }
+        };
+        list.push(OutlineNode {
+            within: within.clone(),
+            ..child.clone()
+        });
+    }
+    within.pop();
 }
 
 /// Drops the imports that were not followed, at every depth.
@@ -166,6 +195,7 @@ fn node_of(file: &Path, entry: &Entry) -> OutlineNode {
         file: file.to_path_buf(),
         range: entry.syntax().text_range(),
         children: Vec::new(),
+        within: Vec::new(),
     }
 }
 
@@ -214,7 +244,7 @@ fn first_text(entry: &Entry, props: &[&str]) -> Option<String> {
     })
 }
 
-fn collapse(text: &str) -> String {
+pub(crate) fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

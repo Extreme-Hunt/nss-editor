@@ -1237,3 +1237,53 @@ fn type_and_mode_say_in_words_why_not() {
         assert_eq!(t.rules[0].skipped.as_deref(), Some(why.as_str()), "{props}");
     }
 }
+
+/// Why a rule changes nothing, in short and as a sentence.
+#[test]
+fn an_idle_rule_says_why() {
+    let build_with = |text: &str| build_with(&tmp_project(text, &[]).1, &scenario("File"));
+    for (rule, says) in [
+        ("remove(find='cut')", None),
+        (
+            "remove(find='nothing like it')",
+            Some((
+                "Changes nothing here",
+                "No entry of this menu has such a name",
+            )),
+        ),
+        (
+            "remove(find='\"cut\"' where=false)",
+            Some((
+                "Left out by its where",
+                "It finds 1, but its where isn't met for any",
+            )),
+        ),
+        (
+            "remove(where=this.title=='nothing')",
+            Some((
+                "Changes nothing here",
+                "Its where isn't met for any entry of this menu",
+            )),
+        ),
+        (
+            "remove(type='dir' find='cut')",
+            Some(("Only applies on folders", "")),
+        ),
+        (
+            "remove(vis=remove)",
+            Some(("Has neither find nor where", "")),
+        ),
+        (
+            "menu(title='M' where=false) { remove(find='cut') }",
+            Some((
+                "Changes nothing here",
+                "The submenu 'M' is left out by its `where`",
+            )),
+        ),
+    ] {
+        let t = build_with(rule);
+        let idle = t.rules[0].idle.as_ref();
+        let idle = idle.map(|i| (i.short.as_str(), i.why.as_deref().unwrap_or_default()));
+        assert_eq!(idle, says, "{rule}");
+    }
+}

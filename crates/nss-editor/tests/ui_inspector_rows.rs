@@ -33,7 +33,7 @@ fn item(text: &str, needle: &str) -> Form {
 /// The same with the form of `section` shown.
 fn keys(text: &str, section: &'static str) -> Form {
     let (td, mut h) = project(&[("shell.nss", text.as_bytes())]);
-    h.state_mut().show_key_form(section);
+    open_section(&mut h, section);
     h.run();
     let path = td.path().join("shell.nss");
     Form { _td: td, path, h }
@@ -129,65 +129,38 @@ impl Form {
 }
 
 const ITEM: &str = "// ä\r\nitem(title='x' cmd='y')\r\n";
+const FINDS: &str = "Finds entries named";
 const RULE: &str = "// ä\r\nmodify(title='x' find='y')\r\n";
-/// Without a title, which has "Set" then.
-const UNTITLED: &str = "// ä\r\nmodify(find='y')\r\n";
+/// Without a `find`, whose field shows all the same.
+const UNFOUND: &str = "// ä\r\nmodify(title='y')\r\n";
 
 #[test]
-fn an_unset_field_is_one_line() {
-    let f = item(RULE, "modify");
-    assert!(!f.has("image value"));
-    assert!(!f.has("Image as expression"));
-    assert!(!f.has("Clear Image"));
-    assert!(f.has("Set Image"));
-    let g = item("modify(find='y')\n", "modify");
-    let top = |control: &str| g.node(control).rect().min.y;
-    let height = top("Set Image") - top("Set Title");
-    // A button high; a second line would be another.
-    assert!(height > 0.0 && height < 48.0, "{height}");
-    // A set one has its editor, and no "Set".
-    assert!(f.has("title value"));
-    assert!(!f.has("Set Title"));
-}
-
-#[test]
-fn set_opens_a_text_and_writes_what_is_typed() {
-    let mut f = item(UNTITLED, "modify");
-    f.click("Set Title");
-    assert_eq!(f.focused(), "title value");
-    assert_eq!(f.text(), UNTITLED);
+fn an_unset_field_writes_what_is_typed() {
+    let mut f = item(UNFOUND, "modify");
+    assert!(!f.has(&format!("Clear {FINDS}")));
+    f.node("find value").focus();
+    f.h.run();
+    assert_eq!(f.text(), UNFOUND);
     assert!(!f.can_undo());
     f.type_text("Hé");
-    let typed = UNTITLED.replace("find='y'", "find='y' title='Hé'");
+    let typed = UNFOUND.replace("title='y'", "title='y' find='Hé'");
     assert_eq!(f.text(), typed);
-    assert_eq!(f.focused(), "title value");
+    assert_eq!(f.focused(), "find value");
     // One undo step.
     assert!(f.undo());
-    assert_eq!(f.text(), UNTITLED);
+    assert_eq!(f.text(), UNFOUND);
     assert!(!f.can_undo());
 }
 
 #[test]
-fn clearing_an_empty_editor_writes_nothing() {
-    let mut f = item(UNTITLED, "modify");
-    f.click("Set Title");
-    assert_eq!(f.focused(), "title value");
-    f.press("Clear Title");
-    assert!(!f.has("title value"));
-    assert_eq!(f.focused(), "Set Title");
-    assert_eq!(f.text(), UNTITLED);
-    assert!(!f.can_undo());
-}
-
-#[test]
-fn clear_is_one_undo_step_and_moves_the_focus_to_set() {
+fn clear_is_one_undo_step_and_moves_the_focus_to_add_property() {
     let mut f = item(RULE, "modify");
     let without = RULE.replace("title='x' ", "");
     f.press("Clear Title");
     assert_eq!(f.text(), without);
-    assert_eq!(f.focused(), "Set Title");
+    assert_eq!(f.focused(), "Add property");
     settle(&mut f.h);
-    assert_eq!(f.focused(), "Set Title");
+    assert_eq!(f.focused(), "Add property");
     assert!(f.undo());
     assert_eq!(f.text(), RULE);
     assert!(!f.can_undo());
@@ -195,7 +168,7 @@ fn clear_is_one_undo_step_and_moves_the_focus_to_set() {
     f.h.run();
     f.click("Clear Title");
     assert_eq!(f.text(), without);
-    assert_eq!(f.focused(), "Set Title");
+    assert_eq!(f.focused(), "Add property");
 }
 
 #[test]
@@ -252,9 +225,8 @@ fn expression_only_fields_open_as_an_expression() {
         f.text(),
         "modify(title='x' mode=single where=sel.count>1)\n"
     );
-    let fx = f.node("Where as expression").accesskit_node();
-    assert_eq!(fx.toggled(), Some(Toggled::True));
-    assert!(fx.is_disabled());
+    // It can't be anything else.
+    assert!(!f.has("Where as expression"));
 }
 
 #[test]
@@ -329,8 +301,8 @@ fn the_ways_menu_reaches_the_word_and_the_expression() {
     assert_eq!(f.text(), "item(title='x')\n");
     f.type_text("$a");
     assert_eq!(f.text(), "item(title='x' cmd=$a)\n");
-    let mut f = item("modify(title='x')\n", "modify");
-    f.click("Other ways to set Image");
+    let mut f = item("modify(title='x' image=\\uE115)\n", "modify");
+    f.click("Other ways to write Image");
     f.h.get_by_label("The word image").click();
     f.h.run();
     assert_eq!(f.text(), "modify(title='x' image)\n");
@@ -338,30 +310,18 @@ fn the_ways_menu_reaches_the_word_and_the_expression() {
 
 #[test]
 fn an_empty_editor_follows_its_entry_and_leaves_with_it() {
-    let text = "modify(find='a')\nmodify(find='b')\n";
-    let mut f = item(text, "modify(find='b'");
-    f.click("Set Title");
+    let text = "modify(title='a')\nmodify(title='b')\n";
+    let mut f = item(text, "modify(title='b'");
+    let fx = format!("{FINDS} as expression");
+    let is_on = |f: &Form| f.node(&fx).accesskit_node().toggled() == Some(Toggled::True);
+    assert!(!is_on(&f));
+    f.click(&fx);
     let path = f.path.clone();
     change_on_disk(&mut f.h, &path, &format!("// new\n{text}"));
     settle(&mut f.h);
-    assert!(f.has("title value"));
-    f.select("modify(find='a'");
-    assert!(!f.has("title value"));
-}
-
-#[test]
-fn a_closed_group_counts_its_set_fields() {
-    let mut f = item("modify(title='x' tip='t' find='y')\n", "modify");
-    let counted = "Basic · 2 set";
-    assert!(f.has("Basic") && !f.has(counted));
-    f.click("Basic");
-    settle(&mut f.h);
-    assert!(f.has(counted));
-    // A group without any does not show.
-    assert!(!f.has("Placement"));
-    f.click(counted);
-    settle(&mut f.h);
-    assert!(f.has("Basic") && f.has("title value"));
+    assert!(is_on(&f));
+    f.select("modify(title='a'");
+    assert!(!is_on(&f));
 }
 
 #[test]
@@ -427,15 +387,16 @@ fn settings_text_keys_wait_for_what_is_typed() {
 }
 
 #[test]
-fn undo_after_set_leaves_a_working_row() {
-    let mut f = item(UNTITLED, "modify");
-    f.click("Set Title");
+fn undo_leaves_a_working_row() {
+    let mut f = item(UNFOUND, "modify");
+    f.node("find value").focus();
+    f.h.run();
     f.type_text("a");
     f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     f.h.run();
-    assert_eq!(f.text(), UNTITLED);
+    assert_eq!(f.text(), UNFOUND);
     f.type_text("b");
-    assert_eq!(f.text(), UNTITLED.replace("find='y'", "find='y' title='b'"));
+    assert_eq!(f.text(), UNFOUND.replace("title='y'", "title='y' find='b'"));
 }
 
 /// Every control of every row lies inside the narrowest panel, clear of its neighbours.
@@ -503,7 +464,7 @@ fn rows_fit_the_narrowest_panel() {
     };
     narrow(&mut f.h);
     check(&f);
-    f.h.state_mut().show_key_form("theme");
+    open_section(&mut f.h, "theme");
     f.h.run();
     settle(&mut f.h);
     narrow(&mut f.h);

@@ -219,7 +219,7 @@ fn hide_writes_a_rule_and_the_entry_shows_as_hidden() {
     let hidden = "Cut, Windows, not shown here";
     assert!(e.is_selected(hidden));
     assert!(e.says("Not shown here: hidden by modify (shell.nss:2)"));
-    assert!(e.says("Hides it"));
+    assert!(e.says("Hide"));
     assert!(!e.has_button("Hide it"));
     for name in ["Rename it", "Move it"] {
         assert!(e.button(name).accesskit_node().is_disabled(), "{name}");
@@ -241,7 +241,7 @@ fn what_hides_more_is_named_and_not_undone() {
     let e = entry("modify(find='cut' vis=hidden)\n", hidden);
     assert!(!e.has_button("Show it again") && !e.has_button("Hide it"));
     assert!(e.says("The rule at line 1 in shell.nss hides it, and can find other entries too"));
-    assert!(e.says("Hides it"));
+    assert!(e.says("Hide"));
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn rename_edits_the_rule_that_renames_it() {
     assert!(first.contains("title=`Rock && 'roll'`"), "{first}");
     assert!(e.is_selected("Rock & 'roll', Windows"));
     assert!(e.says("Windows calls it 'Cut'"));
-    assert!(e.says("Renames it to 'Rock & 'roll''"));
+    assert!(e.says("Rename to 'Rock & 'roll''"));
     assert!(e.has_focus("Rename it"));
     e.rename("Snip");
     assert_eq!(e.text().matches("modify").count(), 1, "{}", e.text());
@@ -389,7 +389,7 @@ fn move_offers_the_submenus_and_places() {
     e.press("Move");
     assert_eq!(e.rows("Mine"), ["x", "Open with, Windows", "y", "In it"]);
     assert!(e.is_selected("Open with, Windows"));
-    assert!(e.says("Moves it to 'Mine'"), "{:?}", e.lines());
+    assert!(e.says("Move to Mine"), "{:?}", e.lines());
     assert!(!e.has_button("Move") && e.has_focus("Move it"));
     e.undo();
     assert_eq!(e.text(), text);
@@ -446,14 +446,12 @@ fn rules_that_change_it_are_listed_and_open_in_rules() {
         let i = lines.iter().position(|l| l == line);
         i.unwrap_or_else(|| panic!("{line}: {lines:?}"))
     };
-    let renames = at("Renames it to 'Snip', changes its icon");
-    let moves = at("Moves it to 'Mine', puts it first");
+    let renames = at("Rename to 'Snip', change the icon");
+    let moves = at("Move to Mine, first");
     assert!(at("Rules that change it") < renames && renames < moves);
     at("shell.nss, line 2");
     at("shell.nss, line 3");
-    e.details()
-        .get_by_label("Moves it to 'Mine', puts it first")
-        .click();
+    e.details().get_by_label("Move to Mine, first").click();
     e.h.run();
     let app = e.h.state();
     assert_eq!(app.tab(), Tab::Rules);

@@ -18,6 +18,7 @@ pub mod literal;
 pub mod locate;
 pub mod outline;
 pub mod project;
+pub mod rule_text;
 pub mod schema;
 pub mod section_edit;
 pub mod templates;

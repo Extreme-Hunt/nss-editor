@@ -14,12 +14,12 @@ pub(crate) mod image_picker;
 pub(crate) mod inspector;
 pub(crate) mod install_folder;
 pub(crate) mod more_menu;
-pub(crate) mod outline;
 pub(crate) mod over;
 pub(crate) mod preview;
 pub(crate) mod problems;
 pub(crate) mod recover;
 pub(crate) mod reload;
+pub(crate) mod rules;
 pub(crate) mod scenario_bar;
 pub(crate) mod start;
 pub(crate) mod status;
@@ -33,11 +33,14 @@ use std::path::Path;
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{self, Key, Modifiers};
 
+use nss_model::Entry;
+use nss_model::outline::entry_label;
 use nss_model::templates::NewEntry;
 use nss_preview::DropTarget;
 
 use crate::app::clipboard::{EntryAction, EntryBlocks};
-use crate::app::{App, Pending, Placement, Selection};
+use crate::app::lists::RuleKind;
+use crate::app::{App, Pending, Placement, Selection, Tab};
 use crate::drop::{DragPayload, FILE_CHANGED};
 
 /// What a row's right-click menu can ask for.
@@ -201,7 +204,7 @@ pub(crate) fn row_menu_entries(ui: &mut egui::Ui, is_menu: bool, focus: bool) ->
 }
 
 impl App {
-    /// Whether a row of `file` (from the outline, or with `preview` from the preview tree) still
+    /// Whether a row of `file` (with `preview` one of the preview tree) still
     /// describes the live text: the document is what the last refresh (and the preview build)
     /// saw, so the row's range points at the entry it shows.
     pub(crate) fn row_is_current(&self, file: &std::path::Path, preview: bool) -> bool {
@@ -258,9 +261,8 @@ impl App {
         ctx: &egui::Context,
         sel: Selection,
         action: RowAction,
-        preview: bool,
     ) {
-        if let Some(why) = self.row_refusal(&sel.file, preview) {
+        if let Some(why) = self.row_refusal(&sel.file, true) {
             self.status_note = Some(why);
             return;
         }
@@ -268,11 +270,38 @@ impl App {
             self.select(sel);
         }
         match action {
+            RowAction::Add(kind @ (NewEntry::Modify | NewEntry::Remove), _)
+                if self.tab() == Tab::Rules =>
+            {
+                self.start_new_rule(kind);
+            }
             RowAction::Add(kind, placement) => self.add_entry_at(kind, placement),
             RowAction::Entry(action) => self.run_entry_action(ctx, action),
             RowAction::Delete => self.delete_selected(),
         }
     }
+}
+
+/// The name of `entry` of `file`: a rule is called what it does, another entry what the menu shows.
+/// `built` is the same one in the text the preview was built from (`None` while that is not the
+/// current text).
+pub(crate) fn shown_name(
+    app: &mut App,
+    file: &Path,
+    entry: &Entry,
+    built: Option<&Entry>,
+) -> String {
+    if RuleKind::of(entry) == Some(RuleKind::Rules) {
+        return app
+            .says(file, built.unwrap_or(entry), built.is_some())
+            .title;
+    }
+    let title = built.and_then(|e| {
+        let range = e.syntax().text_range();
+        app.preview
+            .title(app.system.as_ref(), file, range, || Some(e.clone()))
+    });
+    title.map_or_else(|| entry_label(entry), |t| t.text)
 }
 
 /// Where a drop slot is drawn, in screen coordinates.

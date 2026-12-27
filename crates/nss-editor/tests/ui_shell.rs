@@ -412,9 +412,12 @@ fn widgets_that_draw_themselves_show_the_focus() {
     check(&mut harness, "Menu preview", "m");
     open_tab(&mut harness, Tab::Menu);
     check(&mut harness, "Columns", "m");
-    harness.state_mut().show_key_form("images");
+    open_kind(&mut harness, "Images");
+    let rect = |h: &H| list_row(h, "@pic").rect();
+    assert!(!has_focus_ring(&harness, rect(&harness)));
+    list_row(&harness, "@pic").focus();
     harness.run();
-    check(&mut harness, "Inspector", "@pic");
+    assert!(has_focus_ring(&harness, rect(&harness)));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nss_model::edit::map_range;
+use nss_model::edit::{TextEdit, map_range};
 use nss_model::edit_entries::{Container, allowed_in, delete_entry, insert_entry};
 use nss_model::imports::{import_lines, set_import_enabled};
 use nss_model::locate::{container_holding, entry_at};
@@ -13,7 +13,8 @@ use rowan::{Direction, TextSize};
 
 use crate::document::EditKind;
 
-use super::{App, Placement};
+use super::lists::RuleKind;
+use super::{App, Placement, Selection, Tab};
 
 /// The container and index for a new entry of `kind` under `placement`; where the placement
 /// does not fit, the way `Auto` would do it.
@@ -39,13 +40,42 @@ pub(crate) fn placement_point(
 }
 
 /// The entry to select once `entry` is gone: next sibling, else previous, else parent.
-pub(super) fn neighbour(entry: &Entry) -> Option<Entry> {
+fn neighbour(entry: &Entry) -> Option<Entry> {
     let node = entry.syntax();
     node.siblings(Direction::Next)
         .skip(1)
         .find_map(Entry::cast)
         .or_else(|| node.siblings(Direction::Prev).skip(1).find_map(Entry::cast))
         .or_else(|| node.ancestors().skip(1).find_map(Entry::cast))
+}
+
+/// [`neighbour`] in a list of the entries like `entry`, wherever they are in the file.
+fn neighbour_in_list(entry: &Entry, kind: RuleKind) -> Option<Entry> {
+    let range = entry.syntax().text_range();
+    let root = entry.syntax().ancestors().last()?;
+    let alike = root.descendants().filter_map(Entry::cast);
+    let alike = alike.filter(|e| RuleKind::of(e) == Some(kind));
+    let (before, after): (Vec<_>, Vec<_>) = alike
+        .filter(|e| e.syntax().text_range() != range)
+        .partition(|e| e.syntax().text_range().start() < range.start());
+    after
+        .into_iter()
+        .next()
+        .or_else(|| before.into_iter().last())
+}
+
+/// Where the entry to select is once `edits` took `entry` out: of a `kind` with a list the one
+/// beside it there.
+pub(super) fn after_removal(
+    entry: &Entry,
+    kind: Option<RuleKind>,
+    edits: &[TextEdit],
+) -> Option<TextSize> {
+    let next = match kind {
+        Some(kind) => neighbour_in_list(entry, kind),
+        None => neighbour(entry),
+    };
+    map_range(next?.syntax().text_range(), edits).map(|r| r.start())
 }
 
 impl App {
@@ -77,11 +107,24 @@ impl App {
             .as_ref()
             .filter(|s| s.file == file)
             .map(|s| s.range.start());
+        let how = (kind, placement, EditKind::Other);
+        self.insert_new(&file, at, how, |root| entry_template(kind, root));
+    }
+
+    /// Inserts the entry `text` of `kind` into `file`, where `placement` puts it relative to the
+    /// entry at `at`, and selects it; `false`, with the reason, when that can't be.
+    pub(super) fn insert_new(
+        &mut self,
+        file: &Path,
+        at: Option<TextSize>,
+        (kind, placement, edit): (NewEntry, Placement, EditKind),
+        text: impl FnOnce(&Root) -> String,
+    ) -> bool {
         let mut inserted_at = None;
         let mut failed = None;
-        let result = self.edit_file(&file, EditKind::Other, |root| {
+        let result = self.edit_file(file, edit, |root| {
             let (container, index) = placement_point(root, at, kind, placement);
-            match insert_entry(&container, index, &entry_template(kind, root)) {
+            match insert_entry(&container, index, &text(root)) {
                 Ok(edits) => {
                     inserted_at = crate::drop::inserted_entry_start(&edits);
                     edits
@@ -95,8 +138,9 @@ impl App {
         if let Some(e) = result.err().or(failed) {
             self.status_error = Some(format!("Could not add the entry: {e}"));
         } else if let Some(offset) = inserted_at {
-            self.select_after_edit(&file, offset);
+            self.select_after_edit(file, offset);
         }
+        inserted_at.is_some()
     }
 
     /// Deletes the selected entry. The selection moves to its next sibling, else the previous
@@ -114,25 +158,41 @@ impl App {
         };
         let mut deleted = false;
         let mut next = None;
+        let kind = self.list_kind();
+        let elsewhere = self.next_in_list();
         let result = self.edit_file(&sel.file, EditKind::Other, |root| {
             let Some(entry) = entry_at(root, sel.range.start()) else {
                 return Vec::new();
             };
             let edits = delete_entry(&entry);
             // Decided on the live parse, found again in the new text through the edit.
-            next = neighbour(&entry)
-                .and_then(|n| map_range(n.syntax().text_range(), &edits))
-                .map(|r| r.start());
+            next = after_removal(&entry, kind, &edits);
             deleted = !edits.is_empty();
             edits
         });
         if let Err(e) = result {
             self.status_error = Some(format!("Could not delete the entry: {e}"));
         } else if deleted {
-            match next {
-                Some(offset) => self.select_neighbour(&sel.file, offset),
-                None => self.here.selection = None,
-            }
+            self.select_next(&sel.file, next, elsewhere);
+        }
+    }
+
+    /// The kind whose list is open.
+    pub(super) fn list_kind(&self) -> Option<RuleKind> {
+        (self.tab == Tab::Rules).then_some(self.list.kind)
+    }
+
+    /// After the selected entry of `file` went: selects the one at `next` there, or `elsewhere`.
+    pub(super) fn select_next(
+        &mut self,
+        file: &Path,
+        next: Option<TextSize>,
+        elsewhere: Option<Selection>,
+    ) {
+        match (next, elsewhere) {
+            (Some(offset), _) => self.select_neighbour(file, offset),
+            (None, Some(sel)) => self.select(sel),
+            (None, None) => self.here.selection = None,
         }
     }
 

@@ -2,14 +2,13 @@
 
 use std::path::PathBuf;
 
-use nss_model::ast::PropValue;
+use nss_model::Root;
 use nss_model::locate::entry_starting_at;
 use nss_model::project::Project;
-use nss_model::{Entry, LiteralValue, Property, Root, literal_value};
 use nss_preview::columns::RowKey;
 use nss_preview::{
-    DropPlan, FieldValue, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, SourceRef, Wish,
-    capitalised, line_of, plan_rule, rule_files, shown_title, why_it_stays_hidden,
+    DropPlan, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, SourceRef, Wish, capitalised,
+    line_of, plan_rule, rule_files, shown_title, why_it_stays_hidden,
 };
 
 use super::keys::relative;
@@ -45,7 +44,7 @@ pub(super) struct Facts {
 #[derive(Clone)]
 pub(super) struct RuleLine {
     pub source: SourceRef,
-    /// What it does: `Moves it to 'More options'`.
+    /// What it does: `Move to More options`.
     pub does: String,
     /// `imports/modify.nss, line 3`
     pub place: String,
@@ -117,7 +116,7 @@ pub(super) fn facts_of(app: &mut App, key: &RowKey) -> Option<Facts> {
     }
     let menus = menus(tree, key);
     let rules = rules.into_iter().map(|(source, rule, place)| RuleLine {
-        does: does(app, &source, &rule),
+        does: app.says(&source.file, &rule, true).what,
         source,
         place,
     });
@@ -251,81 +250,4 @@ fn add_rows<'t>(
 
 fn title_of(n: &MenuNode) -> String {
     shown_title(&n.title).trim().to_string()
-}
-
-/// What `rule` does, in words.
-fn does(app: &mut App, source: &SourceRef, rule: &Entry) -> String {
-    if matches!(rule, Entry::Remove(_)) {
-        return "Hides it".into();
-    }
-    let mut does: Vec<String> = Vec::new();
-    let mut other: Vec<String> = Vec::new();
-    for p in rule.props() {
-        let name = p.canonical();
-        let mut value = || value(app, source, &p, &name);
-        let what = match &*name {
-            "type" | "mode" | "where" | "find" | "in" | "clsid" => continue,
-            "menu" => match value().map(|m| m.trim_matches('/').to_string()) {
-                Some(menu) if menu.is_empty() => "moves it to the right-click menu".into(),
-                Some(menu) => format!("moves it to '{menu}'"),
-                None => "moves it to another menu".into(),
-            },
-            "title" => match value() {
-                Some(title) => format!("renames it to '{}'", shown_title(&title)),
-                None => "gives it another title".into(),
-            },
-            "vis" => match value().map(|v| v.to_lowercase()).as_deref() {
-                Some("hidden" | "remove" | "false" | "0") => "hides it".into(),
-                Some("disable" | "disabled") => "greys it out".into(),
-                Some("static" | "label") => "makes it plain text".into(),
-                Some("normal" | "true" | "1") => continue,
-                _ => "sets whether it shows".into(),
-            },
-            "pos" => match value().map(|v| v.to_lowercase()).as_deref() {
-                Some("top" | "0") => "puts it first".into(),
-                Some("bottom") => "puts it last".into(),
-                Some("middle") => "puts it in the middle".into(),
-                _ => "gives it a place".into(),
-            },
-            "sep" => "puts a line beside it".into(),
-            "image" => "changes its icon".into(),
-            "tip" => "changes its tooltip".into(),
-            "keys" => "changes its shortcut text".into(),
-            name => {
-                other.push(format!("{name}="));
-                continue;
-            }
-        };
-        does.push(what);
-    }
-    if !other.is_empty() {
-        does.push(format!("sets {}", other.join(" ")));
-    }
-    // Where it goes before its place there.
-    does.sort_by_key(|d| !d.starts_with("moves"));
-    match does.is_empty() {
-        true => "Finds it, and changes nothing".into(),
-        false => capitalised(&does.join(", ")),
-    }
-}
-
-/// What the property `p` of the rule at `source` is, if that can be said.
-fn value(app: &mut App, source: &SourceRef, p: &Property, name: &str) -> Option<String> {
-    let PropValue::Expr(expr) = p.value() else {
-        return None;
-    };
-    match literal_value(&expr) {
-        Some(LiteralValue::Str(text)) => return Some(text),
-        Some(LiteralValue::Number(n)) => return Some(n.to_string()),
-        _ => {}
-    }
-    let App {
-        preview, system, ..
-    } = app;
-    match preview.field_value(system.as_ref(), &source.file, source.range, name, &expr)? {
-        FieldValue::Yes => Some("true".into()),
-        FieldValue::No => Some("false".into()),
-        FieldValue::Text(text) => Some(text),
-        FieldValue::CantEvaluate(_) | FieldValue::SideEffect => None,
-    }
 }

@@ -152,10 +152,6 @@ fn typing_a_variable_changes_only_its_value() {
     let (before, after) = ("$a = ", "\n$b = 2\nitem(title='x' cmd='y')\n");
     let (td, mut harness) = opened(&format!("{before}1{after}"), "$a");
     check_typing(&mut harness, &shell(&td), "value value", before, after);
-    // The same in the variables list.
-    harness.state_mut().show_key_form("variables");
-    harness.run();
-    check_typing(&mut harness, &shell(&td), "$a value", before, after);
 }
 
 #[test]

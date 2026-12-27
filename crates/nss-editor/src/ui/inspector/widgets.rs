@@ -5,6 +5,8 @@
 //! drag); the others commit once per change.
 
 use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider};
 use eframe::egui::{Response, TextBuffer};
 use nss_model::complete::Owner;
@@ -317,7 +319,7 @@ fn field_width(ui: &egui::Ui, after: f32) -> f32 {
 
 /// A single-line text edit showing the draft while focused; the new text when it changed. It
 /// fills its line but for `after`.
-fn text_edit(
+pub(super) fn text_edit(
     app: &mut App,
     ui: &mut egui::Ui,
     key: &FieldKey,
@@ -345,6 +347,15 @@ fn text_edit(
         set_draft(app, key, Mode::Value, buf.clone());
         buf
     })
+}
+
+/// Selects all the text of the field `id`, which has the focus and was drawn: what is typed next
+/// takes its place.
+pub(super) fn select_all(ctx: &egui::Context, id: egui::Id) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(usize::MAX));
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, id);
 }
 
 /// Outlines the field `response` while its text is not applied (the row says why).

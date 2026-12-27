@@ -446,6 +446,56 @@ pub fn set_decl_value(entry: &Entry, raw: &str) -> Result<Vec<TextEdit>, EditErr
     }
 }
 
+/// Rename a variable (`$x`), or the names of an image declaration to those in `new`
+/// (`a, b`), touching only the names. What uses the old name stays as it is.
+pub fn set_decl_name(entry: &Entry, new: &str) -> Result<Vec<TextEdit>, EditError> {
+    let is_name = |n: &str| {
+        let mut chars = n.chars();
+        let start = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        start && chars.all(is_word)
+    };
+    let new: Vec<&str> = new.split(',').map(str::trim).collect();
+    let new: Vec<&str> = new
+        .iter()
+        .map(|n| n.trim_start_matches(['$', '@']))
+        .collect();
+    if !new.iter().all(|n| is_name(n)) {
+        let why = "a name has letters, digits and _, and starts with a letter";
+        return Err(EditError::InvalidValue(why.into()));
+    }
+    let (range, same) = match entry {
+        Entry::VarDecl(d) if new.len() == 1 => {
+            let name = token_of(d.syntax(), &[SyntaxKind::IDENT]);
+            (name.map(|t| t.text_range()), d.name() == new[0])
+        }
+        Entry::VarDecl(_) => {
+            let why = "a variable has one name";
+            return Err(EditError::InvalidValue(why.into()));
+        }
+        Entry::ImageDecl(d) => {
+            let mut parts = d.syntax().children();
+            let names = parts.find(|n| n.kind() == SyntaxKind::IMAGE_NAMES);
+            let same = d.names() == new;
+            (names.map(|n| trimmed_range(&n)), same)
+        }
+        _ => (None, true),
+    };
+    Ok(match range {
+        Some(r) if !same => vec![TextEdit::new(r.start(), r.end(), new.join(", "))],
+        _ => Vec::new(),
+    })
+}
+
+/// The range of `node` without the spaces and comments around it.
+fn trimmed_range(node: &SyntaxNode) -> TextRange {
+    let tokens = node.children_with_tokens().filter_map(|e| e.into_token());
+    let mut own = tokens.filter(|t| !t.kind().is_trivia());
+    let first = own.next().map_or(node.text_range(), |t| t.text_range());
+    own.last().map_or(first, |t| first.cover(t.text_range()))
+}
+
 /// Remove every property matching `canonical` (alias-aware). Returns no edits
 /// when none match.
 pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> {

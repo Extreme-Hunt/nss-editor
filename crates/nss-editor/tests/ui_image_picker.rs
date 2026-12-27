@@ -566,7 +566,7 @@ fn the_page_names_the_entry_and_the_choice() {
     assert_eq!(text_of(&harness, &path), written);
 
     for (needle, row, line) in [
-        ("modify(", "image", "Icon for 'modify: One'"),
+        ("modify(", "image", "Icon for 'Change the icon of One'"),
         ("@pic", "value", "Icon for '@pic'"),
     ] {
         let (_td, mut harness, _) = small(needle);

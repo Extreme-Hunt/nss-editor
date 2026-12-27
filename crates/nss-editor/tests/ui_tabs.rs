@@ -41,8 +41,7 @@ fn row(h: &mut H, label: &str) {
     if h.state().tab() == Tab::Menu {
         column_row(h, label).click();
     } else {
-        let outline = h.get_by_label("Outline");
-        outline.get_by_role_and_label(Role::Button, label).click();
+        list_row(h, label).click();
     }
     h.run();
 }
@@ -90,14 +89,12 @@ fn each_tab_has_its_parts() {
     for (tab, list, form) in [
         (Tab::Menu, "Columns", true),
         (Tab::Preview, "Menu preview", true),
-        (Tab::Rules, "Outline", true),
-        (Tab::Theme, "Outline", true),
-        (Tab::Settings, "Outline", true),
+        (Tab::Rules, "Behind the menu", true),
         (Tab::Files, "Project files", false),
         (Tab::Text, "Project files", true),
     ] {
         let (_td, h) = start(tab);
-        assert!(h.query_by_label(list).is_some(), "{tab:?}: {list}");
+        assert!(h.query_all_by_label(list).count() > 0, "{tab:?}: {list}");
         assert_eq!(h.query_by_label("Inspector").is_some(), form, "{tab:?}");
         assert_eq!(h.query_by_label("Problems").is_some(), tab == Tab::Text);
         assert_eq!(has_editor(&h), tab == Tab::Text, "{tab:?}");
@@ -105,27 +102,27 @@ fn each_tab_has_its_parts() {
     }
 }
 
-/// The groups of the outline are divided over the tabs.
+/// The rules, variables, images, theme and settings are divided over the tabs.
 #[test]
-fn each_list_has_its_groups() {
+fn each_tab_has_its_lists() {
     let (_td, mut h) = start(Tab::Menu);
-    let groups = [
-        "modify rules (1)",
-        "variables (1)",
-        "images (0)",
-        "theme",
-        "settings",
+    let rows = [
+        "Rules",
+        "Variables",
+        "Images",
+        "Cut",
+        "theme.name",
+        "settings.priority",
     ];
     for (tab, has) in [
-        (Tab::Rules, 0..3),
-        (Tab::Theme, 3..4),
-        (Tab::Settings, 4..5),
+        (Tab::Rules, 0..4),
+        (Tab::Theme, 4..5),
+        (Tab::Settings, 5..6),
     ] {
         open_tab(&mut h, tab);
-        for (i, group) in groups.iter().enumerate() {
-            let outline = h.get_by_label("Outline");
-            let shown = outline.query_all_by_label(group).count() > 0;
-            assert_eq!(shown, has.contains(&i), "{group} in {tab:?}");
+        for (i, row) in rows.iter().enumerate() {
+            let shown = h.query_by_role_and_label(Role::ListBoxOption, row);
+            assert_eq!(shown.is_some(), has.contains(&i), "{row} in {tab:?}");
         }
     }
 }
@@ -196,13 +193,9 @@ fn every_old_menu_command_is_reachable() {
     close_menus(&mut h);
     h.get_by_label("Apply…");
     // The View menu's Variables and Images are lists of the Rules tab.
-    open_tab(&mut h, Tab::Rules);
-    for (group, heading) in [
-        ("variables (1)", "VARIABLES (1)"),
-        ("images (0)", "IMAGES (0)"),
-    ] {
-        row(&mut h, group);
-        h.get_by_label(heading);
+    for kind in ["Variables", "Images"] {
+        open_kind(&mut h, kind);
+        h.get_by_label(&format!("Add to {kind}"));
     }
 }
 
@@ -238,7 +231,8 @@ fn asking_for_text_opens_the_text_tab() {
             h.get_all_by_label("Edit in text").next().unwrap().click();
         }),
         ("a variable", Tab::Rules, |h| {
-            row(h, "variables (1)");
+            open_kind(h, "Variables");
+            row(h, "$v");
             h.get_by_label("shell.nss:5").click();
         }),
         ("a problem", Tab::Text, |h| {
@@ -597,12 +591,11 @@ fn each_tab_keeps_its_selection() {
     assert!(selected(&h).contains("'two'"));
     open_tab(&mut h, Tab::Rules);
     assert_eq!(selected(&h), "");
-    row(&mut h, "modify: Cut");
+    row(&mut h, "Cut");
     assert!(selected(&h).starts_with("modify"));
     open_tab(&mut h, Tab::Theme);
     assert_eq!(selected(&h), "");
-    click(&mut h, "Expand theme");
-    row(&mut h, "name");
+    row(&mut h, "theme.name");
     assert_eq!(selected(&h), "name = 'modern'");
     open_tab(&mut h, Tab::Settings);
     assert_eq!(selected(&h), "");
@@ -654,7 +647,7 @@ fn undo_is_for_the_open_tab() {
     press(&mut h, Modifiers::COMMAND, Key::D);
     open_tab(&mut h, Tab::Rules);
     settle(&mut h);
-    row(&mut h, "modify: Cut");
+    row(&mut h, "Cut");
     open_tab(&mut h, Tab::Menu);
     press(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(text(&h).matches("'one'").count(), 1);
@@ -691,7 +684,7 @@ fn deleting_the_last_rule_stays_in_rules() {
         "item(title='one')\nmodify(find='Cut' pos=bottom)\nitem(title='two')\n",
         Tab::Rules,
     );
-    row(&mut h, "modify: Cut");
+    row(&mut h, "Cut");
     press(&mut h, Modifiers::NONE, Key::Delete);
     assert!(!text(&h).contains("modify"));
     assert_eq!(h.state().tab(), Tab::Rules);
@@ -901,7 +894,7 @@ fn text_comes_back_with_its_file() {
     let (_td, mut h) = two_files();
     open_in_tree(&mut h, "shell.nss");
     open_tab(&mut h, Tab::Rules);
-    row(&mut h, "modify: Cut");
+    row(&mut h, "Cut");
     assert_eq!(active_name(&h), "look.nss");
     open_tab(&mut h, Tab::Text);
     assert_eq!(active_name(&h), "shell.nss");
@@ -912,7 +905,7 @@ fn a_closed_file_stays_closed() {
     let (_td, mut h) = two_files();
     open_in_tree(&mut h, "shell.nss");
     open_tab(&mut h, Tab::Rules);
-    row(&mut h, "modify: Cut");
+    row(&mut h, "Cut");
     open_tab(&mut h, Tab::Text);
     click(&mut h, "Close look.nss");
     for _ in 0..2 {

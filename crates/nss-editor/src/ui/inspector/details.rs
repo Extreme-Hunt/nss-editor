@@ -2,7 +2,7 @@
 //! and what can be done with it.
 
 use eframe::egui::containers::menu::MenuButton;
-use eframe::egui::{self, Button, Id, RichText, UiBuilder};
+use eframe::egui::{self, Id, RichText, UiBuilder};
 use nss_model::Entry;
 use nss_model::ast::AstNode;
 use nss_model::form::{FieldSpec, fields_for};
@@ -13,14 +13,15 @@ use rowan::TextRange;
 use super::fields::field_row;
 use super::icon::IconFor;
 use super::keys::relative;
-use super::{FormCx, add_property, places, preview_section, read_only_value, when};
+use super::{FormCx, add_property, places, preview_section, read_only_value, rules, when};
 use crate::app::clipboard::EntryAction;
 use crate::app::{App, Placement, Selection, Tab};
 use crate::ui::columns::KINDS;
+use crate::ui::top_bar::flat;
 use crate::ui::{add_kind_buttons, style};
 
 /// Between two fields.
-const GAP: f32 = 9.0;
+pub(super) const GAP: f32 = 9.0;
 
 /// Whether `entry` has this form.
 pub(super) fn is_menu_entry(entry: &Entry) -> bool {
@@ -36,7 +37,20 @@ pub(super) fn is_always_shown(name: &str) -> bool {
 pub(super) fn first_field(entry: &Entry) -> &'static str {
     match entry {
         Entry::Separator(_) => "where",
+        Entry::VarDecl(_) | Entry::ImageDecl(_) => "name",
+        Entry::Modify(_) | Entry::Remove(_) => match rules::is_always_shown(entry, "find") {
+            true => "find",
+            false => first_set(entry),
+        },
         _ => "title",
+    }
+}
+
+/// What a rule finds its entries by.
+fn first_set(rule: &Entry) -> &'static str {
+    match rule.prop("find") {
+        Some(_) => "find",
+        None => "where",
     }
 }
 
@@ -143,13 +157,9 @@ fn change_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     }
 }
 
-fn flat(text: impl Into<egui::WidgetText>) -> Button<'static> {
-    Button::new(text.into()).frame_when_inactive(false)
-}
-
-/// Move up, Move down, Add below and Delete. They keep their ids, and so the focus, when the form
+/// Move up, Move down, Add below (a list with an Add of its own does without) and Delete. They keep their ids, and so the focus, when the form
 /// above them changes.
-fn actions(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
+pub(super) fn actions(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let place = UiBuilder::new().scope_id(Id::unique("details_actions"));
     ui.scope_builder(place, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -174,34 +184,48 @@ fn actions(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                     }
                 }
             }
-            let add = MenuButton::from_button(flat("Add below")).config(style::menu_config());
-            let (_, added) = add.ui(ui, |ui| match app.tab() {
-                Tab::Menu | Tab::Preview => KINDS.iter().find_map(|(kind, label)| {
-                    ui.button(*label).clicked().then(|| {
-                        ui.close();
-                        *kind
-                    })
-                }),
-                _ => add_kind_buttons(ui),
-            });
-            if let Some(kind) = added.and_then(|r| r.inner)
+            if app.tab() != Tab::Rules
+                && let Some(kind) = add_below_menu(app, ui)
                 && may_act(app, cx)
             {
                 add_below(app, kind);
             }
             let danger = style::palette(ui.visuals()).danger;
             if ui
-                .add(flat(RichText::new("Delete").color(danger)))
+                .add(flat(RichText::new(delete_text(&cx.entry)).color(danger)))
                 .clicked()
                 && may_act(app, cx)
             {
                 app.delete_selected();
-                if matches!(app.tab(), Tab::Menu | Tab::Preview) {
+                if matches!(app.tab(), Tab::Menu | Tab::Preview | Tab::Rules) {
                     app.back_to_row(ui.ctx());
                 }
             }
         });
     });
+}
+
+fn delete_text(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::Modify(_) | Entry::Remove(_) => "Delete rule",
+        Entry::VarDecl(_) => "Delete variable",
+        Entry::ImageDecl(_) => "Delete image",
+        _ => "Delete",
+    }
+}
+
+fn add_below_menu(app: &App, ui: &mut egui::Ui) -> Option<NewEntry> {
+    let add = MenuButton::from_button(flat("Add below")).config(style::menu_config());
+    let (_, added) = add.ui(ui, |ui| match app.tab() {
+        Tab::Menu | Tab::Preview => KINDS.iter().find_map(|(kind, label)| {
+            ui.button(*label).clicked().then(|| {
+                ui.close();
+                *kind
+            })
+        }),
+        _ => add_kind_buttons(ui),
+    });
+    added?.inner
 }
 
 /// Whether the entry may be changed; says why not.
@@ -224,11 +248,17 @@ fn add_below(app: &mut App, kind: NewEntry) {
 }
 
 /// The file it is in, which opens the text at it.
-fn source_link(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
+pub(super) fn source_link(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let Some(ws) = app.ws.as_ref() else { return };
-    let text = RichText::new(relative(ws.root(), &cx.file))
-        .small()
-        .underline();
+    let mut text = relative(ws.root(), &cx.file);
+    if !is_menu_entry(&cx.entry) {
+        let before = ws
+            .doc(&cx.file)
+            .and_then(|d| d.text().get(..cx.start().into()));
+        let line = before.map_or(1, |t| t.matches('\n').count() + 1);
+        text = format!("{text}:{line}");
+    }
+    let text = RichText::new(text).small().underline();
     let link = ui.link(text).on_hover_text("Open its place in the text");
     if link.clicked() {
         app.select_text(Selection {

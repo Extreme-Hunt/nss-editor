@@ -348,6 +348,14 @@ fn inspector_has(harness: &H, text: &str) -> bool {
         .is_some()
 }
 
+/// What the line `text` says of how the rule found its entries.
+fn found_by(harness: &H, text: &str) -> String {
+    let line = harness
+        .get_by_label("Inspector")
+        .get_by_label_contains(text);
+    line.accesskit_node().description().unwrap_or_default()
+}
+
 #[test]
 fn inspector_explains_applied_rule() {
     let (_td, mut harness) = rule_project(
@@ -356,8 +364,8 @@ fn inspector_explains_applied_rule() {
     );
     let rule = rule_node(&harness);
     select_node(&mut harness, &rule);
-    assert!(inspector_has(&harness, "Applied to"));
-    assert!(inspector_has(&harness, "find: matched"));
+    assert!(inspector_has(&harness, "Changes now: Cut"));
+    assert!(found_by(&harness, "Changes now").contains("find: matched"));
 }
 
 #[test]
@@ -368,8 +376,7 @@ fn inspector_explains_skipped_rule() {
     );
     let rule = rule_node(&harness);
     select_node(&mut harness, &rule);
-    assert!(inspector_has(&harness, "Does not apply"));
-    assert!(inspector_has(&harness, "it only applies on folders"));
+    assert!(inspector_has(&harness, "Only applies on folders"));
 }
 
 #[test]
@@ -380,19 +387,8 @@ fn inspector_explains_rule_where() {
     );
     let rule = rule_node(&harness);
     select_node(&mut harness, &rule);
-    assert!(inspector_has(&harness, "Applied to"));
-    assert!(inspector_has(&harness, "where: ✓ for 1"));
-}
-
-#[test]
-fn inspector_says_when_it_has_nothing() {
-    let (_td, mut harness) = fixture();
-    harness.state_mut().set_scenario("File");
-    harness.run();
-    // A variable: the theme section that used to be checked here now shows its form.
-    let var = harness.state().workspace().unwrap().outline().variables[0].clone();
-    select_node(&mut harness, &var);
-    assert!(inspector_has(&harness, "No preview information"));
+    assert!(inspector_has(&harness, "Changes now: Copy"));
+    assert!(found_by(&harness, "Changes now").contains("where: ✓ for 1"));
 }
 
 #[test]

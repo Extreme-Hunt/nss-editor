@@ -19,6 +19,7 @@ impl<'a> Builder<'a> {
                 source: source.clone(),
                 skipped,
                 applied: Vec::new(),
+                idle: None,
                 evaluated: Vec::new(),
             },
             has_find: false,

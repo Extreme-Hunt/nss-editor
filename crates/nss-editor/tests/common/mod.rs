@@ -61,7 +61,6 @@ pub fn region<'h>(h: &'h mut H, name: &'static str) -> Node<'h> {
     if h.query_by_label(name).is_none() {
         let tab = match name {
             "Columns" => Tab::Menu,
-            "Outline" => Tab::Rules,
             "Menu preview" => Tab::Preview,
             "Project files" => Tab::Files,
             _ => panic!("no tab for {name}"),
@@ -69,6 +68,31 @@ pub fn region<'h>(h: &'h mut H, name: &'static str) -> Node<'h> {
         open_tab(h, tab);
     }
     h.get_by_label(name)
+}
+
+/// A row of the open list of Rules, Theme or Settings, or of the kinds of Rules, by its name.
+pub fn list_row<'h>(h: &'h H, name: &'h str) -> Node<'h> {
+    h.get_by_role_and_label(Role::ListBoxOption, name)
+}
+
+/// Shows the form of `section` (theme, settings).
+pub fn open_section(h: &mut H, section: &str) {
+    open_tab(
+        h,
+        match section {
+            "theme" => Tab::Theme,
+            _ => Tab::Settings,
+        },
+    );
+}
+
+/// Shows the list of the `kind` (Rules, Variables, Images) in the Rules tab.
+pub fn open_kind(h: &mut H, kind: &str) {
+    open_tab(h, Tab::Rules);
+    h.get_by_role_and_label(Role::ListBox, "Behind the menu")
+        .get_by_role_and_label(Role::ListBoxOption, kind)
+        .click();
+    h.run();
 }
 
 /// A row of the columns by its name; the Menu tab has to be open. A menu's heading has its title,

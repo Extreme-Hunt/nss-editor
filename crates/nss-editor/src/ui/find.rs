@@ -204,7 +204,7 @@ impl App {
         }
         let text = doc.text();
         let [start, end] = [chars.start, chars.end].map(|c| char_to_byte(text, c));
-        // The caret went elsewhere since (a click in the outline).
+        // The caret went elsewhere since (a click on a problem).
         if !self.caret_byte().is_some_and(|c| c == start || c == end) {
             return None;
         }

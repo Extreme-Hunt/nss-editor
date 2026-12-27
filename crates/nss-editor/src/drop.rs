@@ -1,4 +1,4 @@
-//! Drag and drop of entries in the columns, the outline and the preview: the payload, what a drop
+//! Drag and drop of entries in the columns, the lists and the preview: the payload, what a drop
 //! would do (for the tooltip), and applying it as minimal text edits. Planning is `nss_preview`'s
 //! `plan_drop` and what a plan changes its `drop_edits`; this applies them to the documents. A new
 //! entry gets its place the same way.
@@ -30,11 +30,9 @@ use crate::preview_state::same_file;
 /// Where a drag starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DragFrom {
-    /// An outline row: its offsets are of the live text.
-    Outline,
-    /// A row of the columns that the menu doesn't show. It moves in the text, but its offsets come
-    /// from the preview's build.
-    Hidden,
+    /// A row that stands for a place in the text: in the lists, or in the columns one that the menu
+    /// doesn't show.
+    Text,
     /// What the menu shows, in the preview or the columns.
     Preview,
 }
@@ -46,8 +44,8 @@ pub(crate) struct DragPayload {
     pub from: DragFrom,
     /// The workspace generation its offsets belong to.
     pub generation: u64,
-    /// The preview build they were taken from; none for an outline row.
-    pub build: Option<u64>,
+    /// The preview build they were taken from.
+    pub build: u64,
 }
 
 /// What dropping here would do, for the drag tooltip.
@@ -79,7 +77,7 @@ fn dragged_files(dragged: &Dragged) -> Vec<PathBuf> {
     }
 }
 
-/// The files a drop reads or edits: the dragged ones, an outline target's, and every file the
+/// The files a drop reads or edits: the dragged ones, that of a target in the text, and every file the
 /// plan touches.
 fn drop_files(payload: &DragPayload, target: &DropTarget, plan: Option<&DropPlan>) -> Vec<PathBuf> {
     let mut files = dragged_files(&payload.dragged);
@@ -311,7 +309,7 @@ impl App {
             let name = broken.strip_prefix(ws.root()).unwrap_or(broken);
             return Err(format!("{} has errors", name.display()));
         }
-        Ok(self.files_current(&files, true).then_some(planned))
+        Ok(self.files_current(&files).then_some(planned))
     }
 
     /// The slot in the text next to (or in) the entry of `row`, counted as `move_entry` does.
@@ -335,15 +333,15 @@ impl App {
         })
     }
 
-    /// Whether `files` all still are what their rows describe (see `row_is_current`); with
-    /// `preview`, also not shown from a last good version.
-    pub(crate) fn files_current(&self, files: &[PathBuf], preview: bool) -> bool {
-        self.files_refusal(files, preview).is_none()
+    /// Whether `files` all still are what their rows describe (see `row_is_current`), and not
+    /// shown from a last good version.
+    pub(crate) fn files_current(&self, files: &[PathBuf]) -> bool {
+        self.files_refusal(files).is_none()
     }
 
     /// Why one of `files` is not (see `row_refusal`).
-    fn files_refusal(&self, files: &[PathBuf], preview: bool) -> Option<String> {
-        files.iter().find_map(|f| self.row_refusal(f, preview))
+    fn files_refusal(&self, files: &[PathBuf]) -> Option<String> {
+        files.iter().find_map(|f| self.row_refusal(f, true))
     }
 
     /// Picks up `dragged` (a row's entry or system item): only from a row that describes the
@@ -352,10 +350,9 @@ impl App {
         let Some(ws) = self.ws.as_ref() else {
             return;
         };
-        let of_build = from != DragFrom::Outline;
-        let built = !of_build || self.preview.built_for == ws.generation();
+        let built = self.preview.built_for == ws.generation();
         let why = (!built).then(|| FILE_CHANGED.to_string());
-        if let Some(why) = why.or_else(|| self.files_refusal(&dragged_files(&dragged), of_build)) {
+        if let Some(why) = why.or_else(|| self.files_refusal(&dragged_files(&dragged))) {
             self.status_note = Some(why);
             return;
         }
@@ -363,7 +360,7 @@ impl App {
             dragged,
             from,
             generation: ws.generation(),
-            build: of_build.then(|| self.preview.rebuild_count()),
+            build: self.preview.rebuild_count(),
         };
         egui::DragAndDrop::set_payload(ctx, payload);
     }
@@ -380,15 +377,12 @@ impl App {
         plan: Option<&DropPlan>,
     ) -> Option<String> {
         let generation = self.ws.as_ref().map(|ws| ws.generation());
-        let stamped = Some(payload.generation) == generation
-            && payload
-                .build
-                .is_none_or(|b| b == self.preview.rebuild_count());
+        let stamped =
+            Some(payload.generation) == generation && payload.build == self.preview.rebuild_count();
         if !stamped {
             return Some(FILE_CHANGED.into());
         }
-        let of_build = payload.build.is_some() || uses_preview(payload, target);
-        self.files_refusal(&drop_files(payload, target, plan), of_build)
+        self.files_refusal(&drop_files(payload, target, plan))
     }
 
     /// The plan for dropping `payload` on `target` and its description, planned on the project

@@ -10,9 +10,9 @@ mod fields;
 mod gradient;
 mod icon;
 mod keys;
-mod lists;
 mod places;
 mod rows;
+mod rules;
 mod when;
 mod widgets;
 mod windows;
@@ -25,25 +25,26 @@ use eframe::egui;
 use eframe::egui::text_edit::TextEditState;
 use nss_model::ast::AstNode;
 use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
-use nss_model::form::{FieldSpec, Section, fields_for};
+use nss_model::form::{FieldSpec, Section};
 use nss_model::imports::import_lines;
 use nss_model::locate::entry_starting_at;
-use nss_model::outline::entry_label;
 use nss_model::{Entry, Root};
 use nss_preview::columns::Nesting;
 use nss_preview::{Explain, SourceRef};
 use rowan::{TextRange, TextSize};
 
+use crate::app::lists::RuleKind;
 use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
 use crate::ui::over::Over;
+use crate::ui::shown_name;
 use crate::ui::style::subheading;
 use crate::workspace::norm;
 pub(crate) use add::AddPage;
 use add::AddTo;
-use fields::{Mode, Shown, decl_form, field_row, value_id};
+use fields::{Mode, Shown, value_id};
 pub(crate) use icon::IconFor;
-pub(crate) use keys::section_of;
+pub(crate) use keys::{relative, section_of};
 pub(crate) use windows::{
     WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,
     write_left_title,
@@ -64,10 +65,7 @@ pub(crate) struct InspectorState {
     refocus: Option<(egui::Id, egui::Id)>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
     expr_mode: HashSet<FieldKey>,
-    /// Unset text-like fields whose editor "Set" opened: nothing is written until something is
-    /// typed.
-    opened: HashSet<FieldKey>,
-    /// What gets the focus once it is drawn, after "Set" or "×".
+    /// What gets the focus once it is drawn, after a change of the way it is written or "×".
     focus_next: Option<(FieldKey, rows::Part)>,
     /// The control of a field's editor that has the focus, as last drawn.
     editing: Option<egui::Id>,
@@ -75,8 +73,6 @@ pub(crate) struct InspectorState {
     nesting: Option<Nesting>,
     /// "Shows on" has all of `type` below its five places.
     all_places: bool,
-    /// The filter box of the variables and images lists.
-    list_filter: String,
     /// While one of Windows' entries is selected.
     windows: windows::WindowsState,
 }
@@ -163,12 +159,8 @@ impl InspectorState {
                 None => note = dropped_note(&old, &draft).or(note),
             }
         }
-        for keys in [&mut self.expr_mode, &mut self.opened] {
-            *keys = std::mem::take(keys)
-                .into_iter()
-                .filter_map(moved_key)
-                .collect();
-        }
+        let expr_mode = std::mem::take(&mut self.expr_mode);
+        self.expr_mode = expr_mode.into_iter().filter_map(moved_key).collect();
         self.focus_next = self
             .focus_next
             .take()
@@ -180,7 +172,6 @@ impl InspectorState {
     fn drop_draft(&mut self, key: &FieldKey) {
         self.drafts.remove(key);
         self.expr_mode.remove(key);
-        self.opened.remove(key);
     }
 
     /// Drops the unapplied text of the focused field, which then shows the value in the file
@@ -393,8 +384,7 @@ pub(crate) enum InMenu {
 
 /// The entry's name in the lists.
 fn entry_name(app: &mut App, cx: &FormCx) -> String {
-    crate::ui::outline::shown_name(app, &cx.file, cx.refreshed.as_ref())
-        .unwrap_or_else(|| entry_label(&cx.entry))
+    shown_name(app, &cx.file, &cx.entry, cx.refreshed.as_ref())
 }
 
 const NOTHING: &str = "Select an entry to see and change it";
@@ -460,8 +450,17 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
-            let menu_entry = matches!(&current, Some((_, e)) if details::is_menu_entry(e));
-            if !menu_entry && windows.is_none() {
+            // A panel gets as narrow as what is in it.
+            ui.set_min_width(ui.available_width());
+            if app.here.new_rule.is_some() {
+                scrolled(ui, |ui| rules::new_rule(app, ui));
+                return;
+            }
+            let own_heading = match &current {
+                Some((_, e)) => key_form.is_none() && has_form(e),
+                None => windows.is_some() || app.tab() == Tab::Rules,
+            };
+            if !own_heading {
                 ui.horizontal(|ui| {
                     ui.label(subheading("INSPECTOR"));
                     // The columns have their own.
@@ -470,10 +469,6 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                     }
                 });
                 ui.separator();
-            }
-            if let Some(group @ (lists::VARIABLES | lists::IMAGES)) = key_form {
-                lists::show(app, ui, group);
-                return;
             }
             if let Some(section) = key_form {
                 let assign = match &current {
@@ -507,20 +502,19 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 entry,
                 refreshed,
             };
-            if !menu_entry {
+            if !own_heading {
                 let name = entry_name(app, &cx);
                 ui.heading(format!("{}  \"{name}\"", cx.entry.kind_name()));
             }
             scrolled(ui, |ui| {
                 let explain = explain.as_ref().map(Option::as_ref);
-                if menu_entry {
-                    details::form(app, ui, &cx, explain);
-                    return;
+                match () {
+                    () if details::is_menu_entry(&cx.entry) => {
+                        details::form(app, ui, &cx, explain);
+                    }
+                    () if has_form(&cx.entry) => rules::form(app, ui, &cx),
+                    () => plain_form(app, ui, &cx),
                 }
-                form(app, ui, &cx);
-                ui.separator();
-                ui.label(subheading("In the preview"));
-                preview_section(ui, explain);
             });
         },
     );
@@ -542,11 +536,14 @@ fn clear_scroll_bar(ui: &mut egui::Ui) {
     ui.set_max_width(width);
 }
 
-/// The form for the entry's kind.
-fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
+/// Whether `entry` has a form with its own heading: a menu entry, a rule or a declaration.
+fn has_form(entry: &Entry) -> bool {
+    details::is_menu_entry(entry) || RuleKind::of(entry).is_some()
+}
+
+/// What there is of an entry of another kind.
+fn plain_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     match &cx.entry {
-        Entry::Modify(_) | Entry::Remove(_) => property_form(app, ui, cx),
-        Entry::VarDecl(_) | Entry::ImageDecl(_) => decl_form(app, ui, cx),
         Entry::Import(import) => {
             egui::Grid::new("inspector_import")
                 .num_columns(2)
@@ -586,43 +583,9 @@ fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         Entry::Section(_) | Entry::Assign(_) | Entry::Error(_) => {
             read_only_grid(ui, &cx.entry);
         }
-        // These have the form in `details`.
-        Entry::Item(_) | Entry::Menu(_) | Entry::Separator(_) => {}
+        // These have a form.
+        _ => {}
     }
-}
-
-/// Rules: the fields that are set, by section, and the rest in a list to add from.
-fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
-    let mut sections: Vec<(Section, Vec<&'static FieldSpec>)> = Vec::new();
-    let mut unset = Vec::new();
-    for spec in fields_for(cx.entry.kind_name()) {
-        let set = cx.entry.prop(spec.name).is_some();
-        // What a rule changes most, shows before it is set.
-        let always = matches!(spec.name, "title" | "image");
-        if !(set || always || app.here.inspector.in_use(&cx.key(spec.name))) {
-            unset.push(spec);
-            continue;
-        }
-        match sections.last_mut() {
-            Some((s, list)) if *s == spec.section => list.push(spec),
-            _ => sections.push((spec.section, vec![spec])),
-        }
-    }
-    for (section, specs) in sections {
-        let set = specs.iter().filter(|s| cx.entry.prop(s.name).is_some());
-        let set = set.count();
-        let open = specs
-            .iter()
-            .any(|s| app.here.inspector.opens(&cx.key(s.name)));
-        let id = egui::Id::unique(("inspector_section", &cx.file, cx.start(), section));
-        rows::group(ui, id, section_name(section), set, true, open, |ui| {
-            for spec in specs {
-                field_row(app, ui, cx, spec);
-                ui.add_space(2.0);
-            }
-        });
-    }
-    add_property(app, ui, cx, unset);
 }
 
 /// The button that opens the page `what`. The id it gets the focus back by goes neither by the
@@ -735,11 +698,7 @@ fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
         ui.weak("No preview information for this entry");
         return;
     };
-    if e.rule {
-        for r in &e.reasons {
-            ui.label(r);
-        }
-    } else if e.shown {
+    if e.shown {
         ui.label("Shown");
         for r in &e.reasons {
             ui.weak(format!("Can't tell: {r}"));

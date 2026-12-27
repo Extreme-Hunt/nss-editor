@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Key, Modifiers, Rect, Vec2, vec2};
 use egui_kittest::kittest::Queryable;
 use nss_editor::app::{App, Tab};
@@ -132,20 +133,28 @@ fn selecting_entries_never_squeezes_what_is_beside_the_form() {
         assert!(now >= before - 1.0, "{needle}: {before} -> {now}");
     }
     let form_left = |h: &H| h.get_by_label("INSPECTOR").rect().min.x;
-    for (tab, sections) in [
-        (Tab::Rules, &["variables", "images"][..]),
-        (Tab::Theme, &["theme"][..]),
-        (Tab::Settings, &["settings"][..]),
-    ] {
+    for (tab, row) in [(Tab::Theme, "theme"), (Tab::Settings, "settings")] {
         open_tab(&mut h, tab);
         let before = form_left(&h);
-        for section in sections {
-            h.state_mut().show_key_form(section);
-            h.run();
-            assert_eq!(h.state().tab(), tab, "{section}");
-            let now = form_left(&h);
-            assert!(now >= before - 1.0, "{section}: {before} -> {now}");
-        }
+        list_row(&h, row).click();
+        h.run();
+        assert!(h.state().selection().is_some(), "{row}");
+        let now = form_left(&h);
+        assert!(now >= before - 1.0, "{row}: {before} -> {now}");
+    }
+    let add_right = |h: &H, kind: &str| h.get_by_label(&format!("Add to {kind}")).rect().max.x;
+    open_kind(&mut h, "Rules");
+    let before = add_right(&h, "Rules");
+    for kind in ["Variables", "Images"] {
+        open_kind(&mut h, kind);
+        h.get_by_role_and_label(Role::ListBox, kind)
+            .get_all_by_role(Role::ListBoxOption)
+            .next()
+            .unwrap()
+            .click();
+        h.run();
+        let now = add_right(&h, kind);
+        assert!(now >= before - 1.0, "{kind}: {before} -> {now}");
     }
     h.set_size(vec2(760.0, 560.0));
     open_tab(&mut h, Tab::Preview);

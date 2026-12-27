@@ -96,7 +96,7 @@ pub struct PreviewState {
     pub(crate) scenario_open: bool,
     /// The notes about the menu's build are unfolded.
     pub(crate) notes_open: bool,
-    /// What the outline marks, by entry; rebuilt with the tree.
+    /// The marks of the entries; rebuilt with the tree.
     marks: BuildMarks,
     /// `explain` for the inspector's entry, kept until the selection or the tree changes.
     explained: ExplainCache,

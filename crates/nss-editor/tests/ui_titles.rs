@@ -1,22 +1,18 @@
-//! The names of rows, and of rules in the inspector's heading: titles as the menu shows them.
+//! The names of the columns' rows: titles as the menu shows them.
 
 mod common;
 
 use common::*;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
-use nss_editor::app::{Selection, Tab};
+use nss_editor::app::Selection;
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
-/// Whether the columns have a row of that name; in Rules the outline.
+/// Whether the columns have a row of that name.
 fn has_row(h: &mut H, label: &str) -> bool {
-    let (part, role) = match h.state().tab() {
-        Tab::Rules => ("Outline", Role::Button),
-        _ => ("Columns", Role::ListBoxOption),
-    };
-    region(h, part)
-        .query_by_role_and_label(role, label)
+    region(h, "Columns")
+        .query_by_role_and_label(Role::ListBoxOption, label)
         .is_some()
 }
 
@@ -105,24 +101,6 @@ fn hidden_entries_are_named_too() {
     hover(&mut h, "Hello, only sometimes, not shown here");
     assert!(has_text(&h, "Title: greet"));
     assert!(has_text(&h, "Not shown here: "));
-}
-
-#[test]
-fn a_rule_is_named_by_the_title_it_gives() {
-    let (_td, mut h) = project(&[(
-        "shell.nss",
-        b"$greet='Hello'\nmodify(find='copy' title=greet)\nmodify(find='cut' title=this.title+'!')\nremove(find='edit')\n",
-    )]);
-    open_tab(&mut h, Tab::Rules);
-    assert!(has_row(&mut h, "modify: Hello"));
-    // It differs per item, so there is no one title.
-    assert!(has_row(&mut h, "modify: cut"));
-    assert!(has_row(&mut h, "remove: edit"));
-    region(&mut h, "Outline")
-        .get_by_label("modify: Hello")
-        .hover();
-    h.run();
-    assert!(has_text(&h, "modify: copy"));
 }
 
 #[test]

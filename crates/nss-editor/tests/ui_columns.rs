@@ -677,10 +677,10 @@ fn a_rebuild_keeps_the_path_or_closes_it_at_the_missing_entry() {
 /// With nothing of the columns selected the path follows the edits by itself.
 #[test]
 fn a_path_without_a_selected_row_follows_the_text() {
-    let (td, mut h) = start("menu(title='m') {\n\titem(title='x')\n\tmodify(find='q')\n}\n");
+    let (td, mut h) = start("menu(title='m') {\n\titem(title='x')\n\timport 'q.nss'\n}\n");
     let f = shell(&td);
     click(&mut h, "m");
-    select_at(&mut h, &f, "modify(");
+    select_at(&mut h, &f, "import");
     assert_eq!(h.state().tab(), Tab::Menu);
     let start = |h: &H| match &h.state().column_path[..] {
         [RowKey::Own { source, .. }] => u32::from(source.range.start()),

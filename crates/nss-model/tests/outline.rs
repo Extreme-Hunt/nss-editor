@@ -128,6 +128,37 @@ fn project_splices_imports_in_place_and_in_menus() {
     assert_eq!(o.variables.len(), 1);
 }
 
+/// What is inside a menu is in its place among the others, with the names of the menus around it.
+#[test]
+fn rules_and_declarations_in_a_menu_are_listed_in_reading_order() {
+    let td = tempfile::tempdir().unwrap();
+    write(td.path(), "part.nss", "modify(find='b')\n@pic = \\uE115\n");
+    write(
+        td.path(),
+        "shell.nss",
+        "modify(find='a')\nmenu(title='M'){\n $v = 1\n menu(title='N'){ import 'part.nss' }\n remove(find='c')\n}\nmodify(find='d')\n$w = 2\n",
+    );
+    let o = project_outline(&Project::open(td.path()).unwrap());
+    let seen = |nodes: &[OutlineNode]| -> Vec<(String, String)> {
+        let text = |n: &OutlineNode| (n.label.clone(), n.within.join("/"));
+        nodes.iter().map(text).collect()
+    };
+    let all = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    };
+    let rules = [
+        ("modify: a", ""),
+        ("modify: b", "M/N"),
+        ("remove: c", "M"),
+        ("modify: d", ""),
+    ];
+    assert_eq!(seen(&o.rules), all(&rules));
+    assert_eq!(seen(&o.variables), all(&[("$v", "M"), ("$w", "")]));
+    assert_eq!(seen(&o.images), all(&[("@pic", "M/N")]));
+}
+
 #[test]
 fn project_outline_on_user_fixture() {
     let td = tempfile::tempdir().unwrap();

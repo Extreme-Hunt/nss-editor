@@ -542,8 +542,8 @@ impl AddPage {
                     1 => "1 property".into(),
                     n => format!("{n} properties"),
                 },
-                about: None,
                 aside: Some(count.to_string()),
+                ..Item::default()
             })
             .collect();
         let focus = self.take_focus(Focus::Groups);
@@ -597,6 +597,7 @@ impl AddPage {
                 description: c.about.to_string(),
                 about: Some(c.about),
                 aside: searching.then(|| c.group.to_string()),
+                ..Item::default()
             })
             .collect();
         let focus = self.take_focus(Focus::Properties);
@@ -771,6 +772,6 @@ impl AddPage {
             ui.add(egui::Label::new(RichText::new(collapse(text)).monospace()).truncate());
             return None;
         }
-        expr_field(app, ui, key, widget, text.clone(), None, key.name)
+        expr_field(app, ui, key, widget, text.clone(), None, key.name.into())
     }
 }

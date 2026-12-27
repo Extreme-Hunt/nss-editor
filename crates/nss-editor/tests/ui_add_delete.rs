@@ -278,13 +278,15 @@ fn the_details_add_below() {
 }
 
 #[test]
-fn inspector_add_button_adds() {
+fn the_form_of_a_rule_adds_below_it() {
     let (td, mut harness) = project(&[("shell.nss", b"modify(find='a')\nitem(title='b')\n")]);
     let f = shell(&td);
+    // Any kind, beside the text.
+    open_tab(&mut harness, Tab::Text);
     select_at(&mut harness, &f, "modify(");
     harness
         .get_by_label("Inspector")
-        .get_by_label("Add ▾")
+        .get_by_label("Add below")
         .click();
     harness.run();
     harness.get_by_role_and_label(Role::Button, "Menu").click();

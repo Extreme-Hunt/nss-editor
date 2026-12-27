@@ -43,7 +43,7 @@ fn entry(text: &str) -> Form {
 fn keys(files: &[(&str, &[u8])], section: &'static str) -> Form {
     let (td, mut h) = project(files);
     h.set_size(WIDE);
-    h.state_mut().show_key_form(section);
+    open_section(&mut h, section);
     settle(&mut h);
     let root = td.path().to_path_buf();
     Form { _td: td, root, h }
@@ -164,7 +164,7 @@ impl Form {
 }
 
 const ITEM: &str = "item(title='x' cmd='y')\n";
-/// Its form has groups, and is without the fixed fields of an item's.
+/// Its form is without the fixed fields of an item's.
 const RULE: &str = "modify(find='y' title='x')\n";
 
 #[test]
@@ -188,14 +188,16 @@ fn only_set_fields_and_the_fixed_ones_show() {
     // A separator has no title.
     let f = entry("separator\n");
     assert!(!f.has("title value") && f.has("Add property"));
-    // A rule has "Set" for what it changes most.
+    // A rule needs what it finds its entries by.
     let f = entry("modify(find='x' where=1)\n");
-    for shown in ["find value", "where value", "Set Title", "Set Image"] {
+    for shown in ["find value", "where value"] {
         assert!(f.has(shown), "{shown}");
     }
-    for hidden in ["Set Tip", "Set Keys", "Placement", "State"] {
+    for hidden in ["title value", "image value", "tip value", "menu value"] {
         assert!(!f.has(hidden), "{hidden}");
     }
+    assert!(entry("modify(title='x')\n").has("find value"));
+    assert!(!entry("modify(where=1 title='x')\n").has("find value"));
 }
 
 #[test]
@@ -238,7 +240,7 @@ fn every_choice_says_what_it_does() {
 fn the_page_names_what_it_adds_to() {
     for (text, heading) in [
         (ITEM, "Add to 'x'"),
-        ("modify(find='y' title='x')\n", "Add to 'modify: x'"),
+        ("modify(find='y' title='x')\n", "Add to 'Rename y'"),
         ("separator\n", "Add to 'separator'"),
     ] {
         let mut f = entry(text);
@@ -570,8 +572,12 @@ fn a_narrow_window_has_one_column_at_a_time() {
     f.row("Command").click();
     f.h.run();
     assert_eq!(shown(&f), [false, true, false]);
-    f.row("Run as admin, Command").scroll_to_me();
-    f.h.run();
+    // Only the rows in sight are there.
+    let first = f.offered()[0].clone();
+    f.focus(&first);
+    while f.focused() != "Run as admin, Command" {
+        f.press(Key::ArrowDown);
+    }
     f.row("Run as admin, Command").click();
     f.h.run();
     assert_eq!(shown(&f), [false, false, true]);
@@ -638,13 +644,13 @@ fn each_kind_of_property_opens_its_editor() {
 
 #[test]
 fn a_property_opens_its_closed_group() {
-    let mut f = entry(RULE);
-    f.click("Basic");
+    let mut f = keys(&[("shell.nss", b"theme.font.size = 12\n")], "theme");
+    f.click("Font");
     settle(&mut f.h);
-    assert!(!f.has("title value"));
-    add_property(&mut f.h, "Tip, Basic", "t");
+    assert!(!f.has("font.size value"));
+    add_property(&mut f.h, "Name, Font", "t");
     settle(&mut f.h);
-    assert_eq!(f.focused(), "tip value");
+    assert_eq!(f.focused(), "font.name value");
 }
 
 #[test]
@@ -657,7 +663,7 @@ fn clearing_removes_the_row_and_focuses_add_property() {
     assert!(!f.has("tip value") && !f.has("Set Tip"));
     assert_eq!(f.focused(), "Add property");
     // A fixed one stays, and gets the focus itself.
-    for (mut f, focused) in [(f, "title value"), (entry(RULE), "Set Title")] {
+    for (mut f, focused) in [(f, "title value"), (entry(RULE), "Add property")] {
         f.h.get_by_label("Clear Title").focus();
         f.h.run();
         f.press(Key::Enter);
@@ -788,7 +794,7 @@ const BORDER: &str = "theme{\n\tborder.enabled = true\n}\n";
 #[test]
 fn a_form_edit_is_undone_and_saved_with_no_file_open() {
     let mut f = started(&[("shell.nss", BORDER)]);
-    f.h.state_mut().show_key_form("theme");
+    open_section(&mut f.h, "theme");
     settle(&mut f.h);
     f.click("Clear Border");
     assert_ne!(f.text(), BORDER);
@@ -809,7 +815,7 @@ fn undo_and_save_act_on_the_file_the_form_changed() {
     let mut f = started(&[("shell.nss", shell), ("look.nss", BORDER)]);
     let (main, look) = (f.file(), f.root.join("look.nss"));
     f.h.state_mut().open_file(&main);
-    f.h.state_mut().show_key_form("theme");
+    open_section(&mut f.h, "theme");
     settle(&mut f.h);
     f.click("Clear Border");
     f.h.key_press_modifiers(Modifiers::COMMAND, Key::S);

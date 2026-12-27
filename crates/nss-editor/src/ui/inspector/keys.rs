@@ -450,7 +450,7 @@ fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static str, target
 }
 
 /// `file` relative to the project root, with `/` separators.
-pub(super) fn relative(root: &Path, file: &Path) -> String {
+pub(crate) fn relative(root: &Path, file: &Path) -> String {
     let rel = file.strip_prefix(root).unwrap_or(file);
     rel.components()
         .map(|c| c.as_os_str().to_string_lossy())
@@ -603,7 +603,9 @@ fn key_editor(
         Mode::Expr => {
             let value = row.site.as_ref().and_then(|s| s.value.as_ref());
             let current = row.value_text();
-            if let Some(new) = expr_field(app, ui, &key, field.widget, current, value, key.name) {
+            if let Some(new) =
+                expr_field(app, ui, &key, field.widget, current, value, key.name.into())
+            {
                 commit(app, ui, section, field, row, EditKind::Typing, |_| {
                     Some(new)
                 });

@@ -1,9 +1,9 @@
 //! One form field: its row (see `rows`), its widget and what it evaluates to. Setting, clearing
 //! and editing become minimal text edits.
 
-use eframe::egui::{self, Align, Layout, RichText, UiBuilder};
+use eframe::egui::{self, RichText, UiBuilder};
 use nss_model::ast::{AstNode, PropValue};
-use nss_model::edit::{EditError, TextEdit, set_decl_value};
+use nss_model::edit::{EditError, TextEdit};
 use nss_model::form::{
     BoolStyle, ChoiceStyle, FieldSpec, FieldState, Literal, Stop, Widget, field_edits, field_state,
     preferred_choice_style,
@@ -14,20 +14,35 @@ use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;
 
 use super::add::{Trial, no_value};
-use super::details::{is_always_shown, is_menu_entry};
+use super::details::is_menu_entry;
 use super::icon::IconFor;
 use super::rows::{Part, Row, Switch};
 use super::widgets::Numbers;
 use super::{
-    FieldKey, FormCx, edit, keep_draft, read_only_value, settle_draft, trial as try_edits,
+    FieldKey, FormCx, edit, keep_draft, read_only_value, rules, settle_draft, trial as try_edits,
     unapplied, widgets,
 };
 use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::style::palette;
 
-/// What `where` is called on a menu entry.
-const ONLY_WHEN: &str = "Only when";
+/// What the field of an expression is called, and what it says while it is empty.
+pub(super) struct ExprName<'a> {
+    pub name: &'a str,
+    pub hint: &'static str,
+}
+
+impl<'a> From<&'a str> for ExprName<'a> {
+    fn from(name: &'a str) -> ExprName<'a> {
+        ExprName { name, hint: "" }
+    }
+}
+
+/// `where` of a menu entry.
+const ONLY_WHEN: ExprName = ExprName {
+    name: "Only when",
+    hint: "No condition",
+};
 
 /// How a field is shown and edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +69,14 @@ pub(super) enum Shown {
     NotApplied(String),
 }
 
+/// Whether the field shows with an empty editor while it is not set.
+fn is_always_shown(entry: &Entry, name: &str) -> bool {
+    match is_menu_entry(entry) {
+        true => super::details::is_always_shown(name),
+        false => rules::is_always_shown(entry, name),
+    }
+}
+
 pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'static FieldSpec) {
     let key = cx.key(spec.name);
     let prop = cx.entry.prop(spec.name);
@@ -70,23 +93,24 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         Some(PropValue::Expr(_)) => evaluated(app, cx, spec.name),
         _ => None,
     };
-    let stacked = is_menu_entry(&cx.entry);
-    let always = stacked && is_always_shown(spec.name);
+    let always = is_always_shown(&cx.entry, spec.name);
     let mode = match mode {
         Mode::Unset if always => first_way(spec.widget).to,
         mode => mode,
     };
     let label = match spec.name {
-        "where" if stacked => ONLY_WHEN,
-        _ => spec.label,
+        "where" if is_menu_entry(&cx.entry) => ONLY_WHEN.name,
+        name => rules::label(name)
+            .filter(|_| !is_menu_entry(&cx.entry))
+            .unwrap_or(spec.label),
     };
-    // Below "Only when" it is a sentence.
-    let shown = shown.filter(|_| !(stacked && spec.name == "where"));
+    // What an entry asks for, and what a rule finds, is said below.
+    let shown = shown.filter(|_| !matches!(spec.name, "where" | "find"));
     let shown = unapplied(app, &key).or(shown);
     let row = Row {
         key: &key,
         label,
-        stacked,
+        stacked: true,
         always,
         unwritten: false,
         alias: alias.as_deref(),
@@ -155,10 +179,10 @@ fn field_value(
             let node = cx.entry.prop(spec.name).map(|p| p.syntax().clone());
             let name = match spec.name {
                 "where" if is_menu_entry(&cx.entry) => ONLY_WHEN,
-                name => name,
+                name => name.into(),
             };
             let new = expr_field(app, ui, key, spec.widget, current, node.as_ref(), name);
-            let always = is_menu_entry(&cx.entry) && is_always_shown(spec.name);
+            let always = is_always_shown(&cx.entry, spec.name);
             if let Some(new) = new {
                 commit(app, ui, cx, spec, EditKind::Typing, |_| match new {
                     // It shows as an empty field while it is not set, too.
@@ -272,7 +296,6 @@ pub(super) fn commit(
 /// Why the entry can't be changed now.
 pub(super) fn refusal(app: &App, cx: &FormCx) -> Option<String> {
     app.errors_note(&cx.file)
-        .filter(|_| is_menu_entry(&cx.entry))
 }
 
 /// The edits that make the field hold `new`.
@@ -311,7 +334,7 @@ pub(super) fn trial(
 
 /// The ƒx field of `key` (a property or a theme or settings key), whose value is written as
 /// `current`; what was typed, to commit. A multi-line expression is edited in the text (`node`
-/// is what to select there). `name` is what a screen reader calls it.
+/// is what to select there).
 pub(super) fn expr_field(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -319,7 +342,7 @@ pub(super) fn expr_field(
     widget: Widget,
     current: String,
     node: Option<&SyntaxNode>,
-    name: &str,
+    ExprName { name, hint }: ExprName,
 ) -> Option<FieldState> {
     if current.contains('\n') {
         if let Some(n) = node {
@@ -328,11 +351,6 @@ pub(super) fn expr_field(
         return None;
     }
     let label = format!("{name} value");
-    let hint = if name == ONLY_WHEN {
-        "No condition"
-    } else {
-        ""
-    };
     let after = if widget == Widget::Image {
         widgets::AFTER_IMAGE
     } else {
@@ -342,72 +360,6 @@ pub(super) fn expr_field(
     // What is typed as ƒx stays ƒx, even when it reads back as a literal.
     app.here.inspector.expr_mode.insert(key.clone());
     Some(FieldState::Expr(text))
-}
-
-/// Variables and image declarations: the name, the value as ƒx, what it evaluates to (and
-/// for an image, the icon).
-pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
-    let (label, names, value) = match &cx.entry {
-        Entry::VarDecl(d) => ("Name", format!("${}", d.name()), d.value()),
-        Entry::ImageDecl(d) => ("Names", d.names().join(", "), d.value()),
-        _ => return,
-    };
-    egui::Grid::new("inspector_decl")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label(label);
-            ui.monospace(&names);
-            ui.end_row();
-        });
-    let key = cx.key("value");
-    let written = value.as_ref().map(|v| v.text().to_string());
-    keep_draft(app, ui, &key, written);
-    let shown = value
-        .is_some()
-        .then(|| match cx.refreshed.as_ref().and_then(decl_value) {
-            Some(expr) => evaluated_expr(app, cx, "value", &expr),
-            None => Some(Shown::Pending),
-        });
-    let shown = unapplied(app, &key).or(shown.flatten());
-    ui.scope_builder(UiBuilder::new().accessibility_label("value"), |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Value");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                value_label(ui, shown);
-            });
-        });
-        ui.horizontal_wrapped(|ui| {
-            let Some(value) = value else {
-                ui.weak("(no value: edit in text)");
-                return;
-            };
-            let current = value.text().to_string();
-            let after = match &cx.entry {
-                Entry::ImageDecl(_) => widgets::AFTER_IMAGE,
-                _ => 0.0,
-            };
-            if current.contains('\n') {
-                read_only_value(app, ui, &cx.file, &current, value.text_range());
-            } else if let Some(text) =
-                widgets::expr_edit(app, ui, &key, "value value", current, after, "")
-            {
-                app.typing_into(&cx.file, value_id(&key));
-                let at = cx.at;
-                let result = edit(app, &cx.file, EditKind::Typing, |root| {
-                    entry_at(root, at).map_or(Ok(Vec::new()), |e| set_decl_value(&e, &text))
-                });
-                settle_draft(app, ui, &key, result);
-            }
-            if let Entry::ImageDecl(d) = &cx.entry {
-                if let Some(opener) = widgets::pick_button(ui, key.name) {
-                    IconFor::decl(app, cx).open(app, opener);
-                }
-                if let Some(name) = d.names().first() {
-                    widgets::decl_icon(app, ui, cx, name);
-                }
-            }
-        });
-    });
 }
 
 pub(super) fn decl_value(entry: &Entry) -> Option<SyntaxNode> {
@@ -429,7 +381,12 @@ pub(super) fn evaluated(app: &mut App, cx: &FormCx, name: &str) -> Option<Shown>
     }
 }
 
-fn evaluated_expr(app: &mut App, cx: &FormCx, name: &str, expr: &SyntaxNode) -> Option<Shown> {
+pub(super) fn evaluated_expr(
+    app: &mut App,
+    cx: &FormCx,
+    name: &str,
+    expr: &SyntaxNode,
+) -> Option<Shown> {
     let range = cx.refreshed.as_ref()?.syntax().text_range();
     app.preview
         .field_value(app.system.as_ref(), &cx.file, range, name, expr)

@@ -44,12 +44,6 @@ impl App {
             let tab = self.tab_of(&sel);
             self.set_tab(tab);
         }
-        self.select_here(sel);
-    }
-
-    /// [`Self::select`] in the open tab, also when its list doesn't have the entry: a rule in a menu,
-    /// say. Its file is one of the project's.
-    pub(crate) fn select_here(&mut self, sel: Selection) {
         let file = sel.file.clone();
         self.open_file(&file);
         let byte = usize::from(sel.range.start());
@@ -60,26 +54,13 @@ impl App {
         self.synced_cursor = Some((file, byte));
         self.here.selection = Some(sel);
         self.here.windows = None;
-        self.here.key_form = None;
-    }
-
-    /// Shows the form of `section` (`theme` or `settings`) or the list of `variables` or `images`
-    /// in its tab, as when its outline group is chosen: the tab's selection is cleared.
-    pub fn show_key_form(&mut self, section: &'static str) {
-        self.set_tab(match section {
-            "theme" => Tab::Theme,
-            "settings" => Tab::Settings,
-            _ => Tab::Rules,
-        });
-        self.here.selection = None;
-        self.here.windows = None;
-        self.here.key_form = Some(section);
+        self.here.new_rule = None;
+        self.list.in_list |= self.tab == Tab::Rules;
     }
 
     /// Selects one of Windows' own entries.
     pub fn select_windows(&mut self, key: RowKey) {
         self.here.selection = None;
-        self.here.key_form = None;
         self.here.windows = Some(key);
     }
 
@@ -138,7 +119,6 @@ impl App {
             range: e.syntax().text_range(),
         });
         self.here.windows = None;
-        self.here.key_form = None;
         self.synced_cursor = Some((file, byte));
     }
 

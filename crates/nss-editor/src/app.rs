@@ -8,6 +8,7 @@ mod entries;
 mod files;
 mod install;
 mod layout;
+pub(crate) mod lists;
 mod panels;
 mod selection;
 mod settings;
@@ -150,6 +151,8 @@ pub struct App {
     /// them. It follows the selection and edits (see `columns`).
     pub column_path: Vec<RowKey>,
     pub(crate) columns: columns::ColumnsState,
+    /// The list of the Rules, Theme or Settings tab, while that is open.
+    pub(crate) list: lists::ListState,
     /// A title typed for one of Windows' entries whose field was left, until the end of the frame.
     pub(crate) left_title: Option<(RowKey, String)>,
     pub(crate) dialogs: Dialogs,
@@ -292,6 +295,7 @@ impl App {
             column_path: Vec::new(),
             left_title: None,
             columns: columns::ColumnsState::default(),
+            list: lists::ListState::default(),
             dialogs: Dialogs::default(),
             over: None,
             over_opener: None,

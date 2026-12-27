@@ -120,6 +120,7 @@ impl App {
         set_shell_font(&ctx, self.shell_font.as_ref());
         self.update_preview(&ctx);
         self.sync_rows(&ctx);
+        self.sync_list(&ctx);
 
         let title = self.window_title();
         if title != self.sent_title {
@@ -221,14 +222,13 @@ impl App {
         match self.tab {
             Tab::Menu => self.show_beside_details(ui, ui::columns::show),
             Tab::Preview => self.show_beside_details(ui, ui::preview::show),
-            Tab::Rules => {
-                self.show_details(ui);
-                egui::CentralPanel::default().show(ui, |ui| ui::outline::show(self, ui));
-            }
+            Tab::Rules => self.show_beside_details(ui, ui::rules::show),
             Tab::Theme | Tab::Settings => {
                 let max = ui.available_width() - MIN_BESIDE;
                 self.show_form(ui, "section_form", SECTION_FORM_WIDTH, max);
-                egui::CentralPanel::default().show(ui, |ui| ui::outline::show(self, ui));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new())
+                    .show(ui, |ui| ui::rules::show_list(self, ui));
             }
             Tab::Files => {
                 egui::CentralPanel::default().show(ui, |ui| ui::file_tree::show(self, ui));
@@ -237,7 +237,7 @@ impl App {
         }
     }
 
-    /// The columns, or the menu in the preview (`body`), with the details beside it, or one of the
+    /// The columns, the lists or the menu in the preview (`body`), with the details beside it, or one of the
     /// two in a narrow window.
     fn show_beside_details(&mut self, ui: &mut egui::Ui, body: fn(&mut App, &mut egui::Ui)) {
         let ctx = ui.ctx().clone();
