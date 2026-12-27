@@ -20,14 +20,6 @@ fn font_lookup_matches_family_aliases_and_falls_back() {
     }
     let index = FontIndex::scan();
 
-    let jb = index.find("JetBrainsMono NF").expect("JetBrainsMono NF");
-    let name = jb.file_name().unwrap().to_string_lossy().to_lowercase();
-    assert!(name.starts_with("jetbrainsmononerdfont"), "{name}");
-    // The same family, spelled the other ways.
-    assert_eq!(index.find("jetbrainsmono nf"), Some(jb.clone()));
-    assert_eq!(index.find("JetBrainsMono Nerd Font"), Some(jb.clone()));
-    assert_eq!(index.find("JetBrains Mono NF"), Some(jb.clone()));
-
     assert!(index.find("Segoe UI").is_some());
     assert!(index.find("segoe ui").is_some());
     assert!(index.find("No Such Font 123").is_none());
@@ -38,13 +30,6 @@ fn font_lookup_matches_family_aliases_and_falls_back() {
     assert!(g == "segoeicons.ttf" || g == "segmdl2.ttf", "{g}");
 
     let ctx = egui::Context::default();
-    let (fam, note) = ensure_font(&ctx, index, "JetBrainsMono NF", 400, false);
-    assert_eq!(fam, egui::FontFamily::Name("JetBrainsMono NF".into()));
-    assert_eq!(note, None);
-    assert!(font_registered(&ctx, "JetBrainsMono NF"));
-    let (again, note) = ensure_font(&ctx, index, "JetBrainsMono NF", 400, false);
-    assert_eq!((again, note), (fam, None));
-
     let (fam, note) = ensure_font(&ctx, index, "No Such Font 123", 400, false);
     assert_eq!(fam, egui::FontFamily::Proportional);
     assert_eq!(
@@ -52,6 +37,30 @@ fn font_lookup_matches_family_aliases_and_falls_back() {
         Some("font 'No Such Font 123' not found, using Segoe UI")
     );
     assert!(!font_registered(&ctx, "No Such Font 123"));
+}
+
+/// Needs a font that Windows doesn't come with.
+#[test]
+fn a_nerd_font_is_found_by_each_of_its_names() {
+    let index = FontIndex::scan();
+    let Some(jb) = index.find("JetBrainsMono NF") else {
+        eprintln!("skipped: JetBrainsMono NF is not installed");
+        return;
+    };
+    let name = jb.file_name().unwrap().to_string_lossy().to_lowercase();
+    assert!(name.starts_with("jetbrainsmononerdfont"), "{name}");
+    // The same family, spelled the other ways.
+    assert_eq!(index.find("jetbrainsmono nf"), Some(jb.clone()));
+    assert_eq!(index.find("JetBrainsMono Nerd Font"), Some(jb.clone()));
+    assert_eq!(index.find("JetBrains Mono NF"), Some(jb.clone()));
+
+    let ctx = egui::Context::default();
+    let (fam, note) = ensure_font(&ctx, index, "JetBrainsMono NF", 400, false);
+    assert_eq!(fam, egui::FontFamily::Name("JetBrainsMono NF".into()));
+    assert_eq!(note, None);
+    assert!(font_registered(&ctx, "JetBrainsMono NF"));
+    let (again, note) = ensure_font(&ctx, index, "JetBrainsMono NF", 400, false);
+    assert_eq!((again, note), (fam, None));
 }
 
 #[test]
