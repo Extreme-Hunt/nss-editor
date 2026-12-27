@@ -20,7 +20,7 @@ use nss_preview::columns::{Row, RowKey};
 use nss_preview::{Dragged, NodeKind, SourceRef};
 
 use crate::app::{App, Selection};
-use crate::drop::{DragPayload, SlotPlace, preview_slot};
+use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot};
 use crate::preview_cache::node_at;
 use crate::preview_state::ShownTitle;
 use crate::ui::preview::paint_icon_on;
@@ -58,7 +58,7 @@ pub(crate) fn row_id(key: &RowKey) -> Id {
 /// What was asked for in a frame; done after the columns were drawn.
 enum Act {
     /// `open`: also the column of a submenu; `details`: also in a narrow window; `title`: its
-    /// title gets the focus.
+    /// title, or another field, gets the focus.
     Select {
         depth: usize,
         row: Row,
@@ -74,7 +74,7 @@ enum Act {
     Back,
     Details,
     Menu(Selection, crate::ui::RowAction),
-    Drag(Dragged, bool),
+    Drag(Dragged, DragFrom),
 }
 
 /// A drop slot under the pointer.
@@ -108,7 +108,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
-    app.columns.reveal_row = false;
+    app.columns.reveal_row = None;
     app.columns.reveal_column = false;
     for act in acts {
         run(app, ui.ctx(), act);
@@ -139,11 +139,10 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
             title,
         } => {
             let list = app.column_path[..depth.min(app.column_path.len())].to_vec();
-            if !app.select_row(&list, &row, open) {
-                return;
-            }
-            app.columns.details = details;
-            app.columns.to_title = title;
+            // The keyboard goes on over rows that can't be selected, too.
+            let selected = app.select_row(&list, &row, open);
+            app.columns.details = selected && details;
+            app.columns.to_fields = selected && title;
             if let Some(key) = row.key.as_ref().filter(|_| focus) {
                 ctx.memory_mut(|m| m.request_focus(row_id(key)));
             }
@@ -158,12 +157,21 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
             }
         }
         Act::Details => {
-            run(app, ctx, Act::Back);
-            app.open_selected_menu();
-            app.columns.details = true;
+            let row = app.column_path.last().and_then(|key| app.preview.row(key));
+            if let Some(row) = row.cloned() {
+                let details = Act::Select {
+                    depth: app.column_path.len() - 1,
+                    row,
+                    open: true,
+                    focus: false,
+                    details: true,
+                    title: false,
+                };
+                run(app, ctx, details);
+            }
         }
         Act::Menu(sel, action) => app.run_row_action(ctx, sel, action, true),
-        Act::Drag(dragged, from_preview) => app.start_drag(ctx, dragged, from_preview),
+        Act::Drag(dragged, from) => app.start_drag(ctx, dragged, from),
     }
 }
 
@@ -252,7 +260,7 @@ impl<'a> Column<'a> {
         self.list(app, &mut inside, acts)
     }
 
-    fn heading(&self, app: &App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+    fn heading(&self, app: &mut App, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let area = ui.max_rect();
         let inner = area.shrink2(vec2(INSET, 0.0));
         let deeper = self.depth > 0 && app.columns.narrow;
@@ -291,8 +299,14 @@ impl<'a> Column<'a> {
                 .max_rect(place)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        if deeper && button(&mut right, "Details", format!("Details of {}", self.name)).clicked() {
-            acts.push(Act::Details);
+        if deeper {
+            let details = button(&mut right, "Details", format!("Details of {}", self.name));
+            if std::mem::take(&mut app.columns.to_details_button) {
+                details.request_focus();
+            }
+            if details.clicked() {
+                acts.push(Act::Details);
+            }
         }
         let add = button(&mut right, "Add", format!("Add to {}", self.name));
         egui::Popup::menu(&add).style(style::menu).show(|ui| {
@@ -445,15 +459,28 @@ impl<'a> Column<'a> {
             selected,
         };
         let cut = if r.kind == NodeKind::Separator {
-            let line = Stroke::new(1.0, if selected { text } else { look.hairline });
-            let x = rect.x_range().shrink(MARGIN);
-            ui.painter().hline(x, rect.center().y, line);
+            let color = match () {
+                () if selected => text,
+                () if windows && r.hidden.is_none() => look.hairline,
+                () => look.control_line,
+            };
+            let line = Stroke::new(1.0, color);
+            let ends = [
+                pos2(rect.left() + MARGIN, rect.center().y),
+                pos2(rect.right() - MARGIN, rect.center().y),
+            ];
+            if r.hidden.is_some() {
+                ui.painter()
+                    .extend(Shape::dashed_line(&ends, line, 4.0, 4.0));
+            } else {
+                ui.painter().line_segment(ends, line);
+            }
             false
         } else {
             paint.row(app, ui, r, title, rect, windows)
         };
         focus_ring(ui, &response);
-        if selected && app.columns.reveal_row {
+        if app.columns.reveal_row.as_ref() == Some(key) {
             // With the next row still in sight.
             ui.scroll_to_rect(rect.expand2(vec2(0.0, ROW)), None);
         }
@@ -702,9 +729,12 @@ fn evaluated_title(app: &mut App, r: &Row) -> Option<ShownTitle> {
     preview.title(system.as_ref(), &source.file, source.range, entry)
 }
 
-/// What the row `r` carries when it is dragged, and whether that is as the preview has it.
-fn dragged(app: &App, r: &Row) -> Option<(Dragged, bool)> {
-    let shown = r.node.is_some();
+/// What the row `r` carries when it is dragged, and how it moves.
+fn dragged(app: &App, r: &Row) -> Option<(Dragged, DragFrom)> {
+    let shown = match r.node {
+        Some(_) => DragFrom::Preview,
+        None => DragFrom::Hidden,
+    };
     if let Some(RowKey::Own { source, .. }) = &r.key {
         return Some((Dragged::Entry(source.clone()), shown));
     }
@@ -716,7 +746,7 @@ fn dragged(app: &App, r: &Row) -> Option<(Dragged, bool)> {
         modified_by: node.modified_by.clone(),
         path,
     };
-    Some((system, true))
+    Some((system, DragFrom::Preview))
 }
 
 /// The slot beside (or in) the row `r`: in the menu when both show, else in the text. The menu
@@ -727,7 +757,7 @@ fn target(
     r: &Row,
     place: SlotPlace,
 ) -> Option<nss_preview::DropTarget> {
-    let hidden = matches!(payload.dragged, Dragged::Entry(_)) && !payload.from_preview;
+    let hidden = matches!(payload.dragged, Dragged::Entry(_)) && payload.from == DragFrom::Hidden;
     match (&r.key, &r.node) {
         (Some(RowKey::Own { source, .. }), node) if hidden || node.is_none() => {
             app.text_slot(&selection(source), place)
@@ -777,12 +807,18 @@ impl Paint {
         if r.conditional {
             self.half_circle(ui, mark());
         }
-        if windows {
+        let word = match () {
+            () if r.hidden.is_some() => Some("Not shown"),
+            () if windows => Some("Windows"),
+            () => None,
+        };
+        if let Some(word) = word {
             let small = TextStyle::Small.resolve(ui.style());
-            let origin = self.line(ui, "Windows", small, f32::INFINITY);
-            right -= origin.size().x;
-            let at = pos2(right, rect.center().y - origin.size().y / 2.0);
-            ui.painter().galley(at, origin, self.text);
+            let word = self.line(ui, word, small, f32::INFINITY);
+            // The half circle fills its place, the chevron doesn't.
+            right -= word.size().x + if r.conditional { GAP / 2.0 } else { 0.0 };
+            let at = pos2(right, rect.center().y - word.size().y / 2.0);
+            ui.painter().galley(at, word, self.text);
         }
         let start = left + ICON + GAP;
         let font = FontSelection::Default.resolve(ui.style());

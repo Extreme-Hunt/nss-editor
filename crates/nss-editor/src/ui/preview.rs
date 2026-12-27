@@ -62,13 +62,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         app.system.as_ref()
     };
-    // Rows of these files come from their last good text, not what the editor shows.
-    let stale: Vec<_> = app.ws.as_ref().map_or_else(Vec::new, |ws| {
-        ws.stale_files()
-            .iter()
-            .map(|f| nss_model::project::key_of(f))
-            .collect()
-    });
     let payload = drag_payload(&ctx);
     let dragging = payload.is_some();
     let p = &mut app.preview;
@@ -97,7 +90,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                                 dragging,
                                 backdrop,
                             };
-                            paint_menu(ui, p, &mut app.icons, system, &fonts, &input, &stale)
+                            paint_menu(ui, p, &mut app.icons, system, &fonts, &input)
                         })
                         .inner
                 })
@@ -116,7 +109,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         app.run_row_action(&ctx, sel, action, true);
     }
     if let Some(dragged) = out.drag_started {
-        app.start_drag(&ctx, dragged, true);
+        app.start_drag(&ctx, dragged, crate::drop::DragFrom::Preview);
     }
     if let (Some(payload), Some((target, mark))) = (payload, out.drop) {
         drop_feedback(app, ui, &payload, target, mark);
@@ -181,7 +174,7 @@ fn notes(ui: &mut egui::Ui, p: &mut PreviewState) {
 }
 
 /// A right-click selects the entry the row stands for, when the row is current (see
-/// `row_is_current`); it never toggles anything.
+/// `row_refusal`); it never toggles anything.
 fn right_clicked(app: &mut App, path: &NodePath) {
     let Some(src) = app
         .preview
@@ -192,13 +185,7 @@ fn right_clicked(app: &mut App, path: &NodePath) {
     else {
         return;
     };
-    app.select_row_for_menu(
-        Selection {
-            file: src.file,
-            range: src.range,
-        },
-        true,
-    );
+    app.click_shown(&src);
 }
 
 /// Click-to-select: an entry selects its source; a system item selects the last rule that
@@ -476,7 +463,6 @@ fn paint_menu(
     system: &dyn System,
     fonts: &Fonts,
     input: &FrameInput,
-    stale: &[std::ffi::OsString],
 ) -> MenuOut {
     let ctx = ui.ctx().clone();
     let origin = ui.min_rect().min.to_vec2();
@@ -613,29 +599,22 @@ fn paint_menu(
             if ok && resp.secondary_clicked() {
                 out.right_click = Some(row.path.clone());
             }
-            // Only entries of the user's files, from a file the editor shows as the preview does;
-            // system rows have no menu.
-            let user_source = node
-                .and_then(|n| n.source.as_ref())
-                .filter(|s| !stale.contains(&nss_model::project::key_of(&s.file)));
             if ok
                 && resp.drag_started()
                 && let Some(n) = node
             {
-                let dragged = match (&n.source, user_source) {
-                    (Some(_), Some(src)) => Some(Dragged::Entry(src.clone())),
-                    // A row from a file shown from its last good text.
-                    (Some(_), None) => None,
-                    (None, _) => Some(Dragged::System {
+                out.drag_started = Some(match &n.source {
+                    Some(src) => Dragged::Entry(src.clone()),
+                    None => Dragged::System {
                         title: n.title.clone(),
                         sys_id: n.sys_id.clone(),
                         modified_by: n.modified_by.clone(),
                         path: row.path.clone(),
-                    }),
-                };
-                out.drag_started = dragged.or(out.drag_started.take());
+                    },
+                });
             }
-            if ok && let Some(src) = user_source {
+            // Only entries of the user's files; system rows have no menu.
+            if ok && let Some(src) = node.and_then(|n| n.source.as_ref()) {
                 let menu = row_menu(ui, &resp, row.kind == NodeKind::Menu);
                 if menu.opened {
                     out.right_click = Some(row.path.clone());

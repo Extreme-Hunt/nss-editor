@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self};
-use nss_model::edit::{TextEdit, diff_edit};
+use nss_model::edit::{TextEdit, diff_edit, map_range};
 
 use crate::watcher::{WatchDirs, Watcher};
 
@@ -14,11 +14,15 @@ pub(super) const WATCH_RETRY: Duration = Duration::from_secs(3);
 
 impl App {
     /// A reload from disk replaced a document's text behind the app's back: the selection and
-    /// caret move with it as with any other edit, so nothing acts on a stale offset.
+    /// caret move with it as with any other edit, so nothing acts on a stale offset. An entry that
+    /// is gone was not deleted here: no other one is selected for it.
     pub(super) fn follow_reloads(&mut self) {
         let Some(ws) = self.ws.as_mut() else { return };
         for (file, old, new) in ws.take_reloads() {
             let edits: Vec<TextEdit> = diff_edit(&old, &new).into_iter().collect();
+            self.here
+                .selection
+                .take_if(|s| s.file == file && map_range(s.range, &edits).is_none());
             self.follow_edits(&file, &edits, true);
         }
     }

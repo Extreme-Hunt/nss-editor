@@ -16,7 +16,7 @@ use nss_model::{Entry, Root};
 use nss_preview::{Dragged, SourceRef};
 
 use crate::app::{App, Selection, Tab};
-use crate::drop::SlotPlace;
+use crate::drop::{DragFrom, SlotPlace};
 use crate::preview_state::{PreviewState, ShownTitle};
 use crate::ui::style::subheading;
 use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu};
@@ -199,13 +199,13 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             file: row.file,
             range: row.range,
         });
-        app.start_drag(ui.ctx(), dragged, false);
+        app.start_drag(ui.ctx(), dragged, DragFrom::Outline);
     }
     if let Some(sel) = clicked {
         app.click_row(sel, false);
     }
     if let Some(sel) = right_clicked {
-        app.select_row_for_menu(sel, false);
+        app.click_row(sel, false);
     }
     if let Some((sel, action)) = action {
         app.run_row_action(ui.ctx(), sel, action, false);

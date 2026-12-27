@@ -367,13 +367,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     // Enter on its row, which has the focus still.
-    if std::mem::take(&mut app.columns.to_title)
+    if std::mem::take(&mut app.columns.to_fields)
         && let (Some((file, start)), _) = &app.here.inspector.entry
+        && let Some((_, entry)) = &current
+        // A separator without any keeps the focus.
+        && let Some(spec) = first_field(entry)
     {
         let key = FieldKey {
             file: file.clone(),
             start: Some(*start),
-            name: "title",
+            name: spec.name,
         };
         app.here.inspector.focus_next = Some((key, rows::Part::Editor));
         ui.memory_mut(|m| {
@@ -577,6 +580,15 @@ fn always_shown(entry: &Entry, spec: &FieldSpec) -> bool {
         }
         _ => false,
     }
+}
+
+/// The field that Enter on the entry's row goes to: its title, else the first one shown.
+fn first_field(entry: &Entry) -> Option<&'static FieldSpec> {
+    let is_shown = |s: &FieldSpec| entry.prop(s.name).is_some() || always_shown(entry, s);
+    let mut fields = fields_for(entry.kind_name());
+    fields.retain(|s| is_shown(s));
+    let title = fields.iter().position(|s| s.name == "title");
+    fields.get(title.unwrap_or(0)).copied()
 }
 
 fn section_name(section: Section) -> &'static str {

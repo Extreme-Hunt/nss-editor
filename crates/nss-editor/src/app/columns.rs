@@ -13,7 +13,6 @@ use nss_model::templates::NewEntry;
 use nss_preview::columns::{Row, RowKey};
 use nss_preview::{NodeKind, SourceRef};
 
-use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::row_id;
@@ -33,8 +32,11 @@ pub(crate) struct ColumnsState {
     /// The edits that build has not seen, by file. Of a file with errors it shows the last good
     /// text, so these are kept until it has none.
     edits: Vec<(PathBuf, Vec<TextEdit>)>,
-    /// Scroll to the selected row, and to the last column.
-    pub(crate) reveal_row: bool,
+    /// The path was opened from rows that can't be selected (their file has errors): it stays,
+    /// though what is selected is somewhere else.
+    looking: bool,
+    /// Scroll to this row, and to the last column.
+    pub(crate) reveal_row: Option<RowKey>,
     pub(crate) reveal_column: bool,
     /// The room beside the details, as of the last frame.
     pub(crate) width: Option<f32>,
@@ -42,8 +44,10 @@ pub(crate) struct ColumnsState {
     pub(crate) narrow: bool,
     /// Then: the details are shown in its place.
     pub(crate) details: bool,
-    /// Enter was pressed on a row: its title gets the focus.
-    pub(crate) to_title: bool,
+    /// Enter was pressed on a row: its first field gets the focus.
+    pub(crate) to_fields: bool,
+    /// The Details button of the open column gets the focus: the details it opened are closed.
+    pub(crate) to_details_button: bool,
     /// The keyboard focus was in the details in the last frame, so that Escape leads back.
     in_details: bool,
 }
@@ -105,11 +109,17 @@ impl App {
     /// is open.
     pub(crate) fn current_row(&self, depth: usize) -> Option<&RowKey> {
         let selected = || {
-            let key = self.columns.selected.as_ref()?;
-            let is_here = depth == self.column_path.len() && self.column_path.last() != Some(key);
-            is_here.then_some(key)
+            let here = depth == self.column_path.len() && self.selected_is_in_last();
+            self.columns.selected.as_ref().filter(|_| here)
         };
         self.column_path.get(depth).or_else(selected)
+    }
+
+    /// Whether the selected row is in the last column.
+    fn selected_is_in_last(&self) -> bool {
+        let selected = self.columns.selected.as_ref();
+        let path = selected.and_then(|key| self.preview.path_of(key));
+        path.is_some_and(|p| p[..p.len() - 1] == self.column_path[..])
     }
 
     /// Call after the preview was built: the path and the selected row follow the text of the new
@@ -191,11 +201,17 @@ impl App {
             return;
         };
         let was_selected = self.columns.selected.as_ref() == Some(&key);
+        if was_selected && self.columns.looking {
+            return;
+        }
+        self.columns.looking = false;
         let closed = was_selected && self.column_path[..] == path[..path.len() - 1];
         if closed || !self.is_menu(&key) {
             path.pop();
         }
-        self.columns.reveal_row |= !was_selected;
+        if !was_selected {
+            self.columns.reveal_row = Some(key.clone());
+        }
         self.columns.selected = Some(key);
         self.open_columns(path);
     }
@@ -213,29 +229,30 @@ impl App {
     }
 
     /// Selects `row` of the column of the menu at `list`; with `open` its own column opens when it
-    /// is a submenu. False when the row does not match the text any more; the status line says so.
+    /// is a submenu. False when the row does not match the text any more: the status line says so,
+    /// and only the columns open and close.
     pub(crate) fn select_row(&mut self, list: &[RowKey], row: &Row, open: bool) -> bool {
         let Some(key) = &row.key else { return false };
-        match key {
-            RowKey::Own { source, .. } => {
-                if !self.click_shown(source) {
-                    return false;
-                }
-            }
+        let selected = match key {
+            RowKey::Own { source, .. } => self.click_shown(source),
             RowKey::Windows { .. } => {
                 self.select_windows(key.clone());
                 self.status_note = None;
+                true
             }
+        };
+        if selected {
+            self.columns.selected = Some(key.clone());
+            self.columns.synced = Some(self.chosen());
         }
-        self.columns.selected = Some(key.clone());
-        self.columns.synced = Some(self.chosen());
-        self.columns.reveal_row = true;
+        self.columns.looking = !selected;
+        self.columns.reveal_row = Some(key.clone());
         let mut path = list.to_vec();
         if open && row.kind == NodeKind::Menu {
             path.push(key.clone());
         }
         self.open_columns(path);
-        true
+        selected
     }
 
     /// In a wide window the column of a selected submenu is always open.
@@ -248,20 +265,8 @@ impl App {
         }
     }
 
-    /// A click on something the build shows of `source`; whether it is the selection now. A file
-    /// with errors is shown as it last was, and the row's place may be another entry's now.
+    /// A click on something the build shows of `source`; whether it is the selection now.
     pub(crate) fn click_shown(&mut self, source: &SourceRef) -> bool {
-        if let Some(ws) = &self.ws
-            && let stale = ws.stale_files()
-            && stale.iter().any(|f| key_of(f) == key_of(&source.file))
-        {
-            let shown = source.file.strip_prefix(ws.root());
-            self.status_note = Some(format!(
-                "{} has errors; the menu shows its last good version",
-                shown.unwrap_or(&source.file).display()
-            ));
-            return false;
-        }
         let sel = Selection {
             file: source.file.clone(),
             range: source.range,
@@ -300,11 +305,7 @@ impl App {
                 return;
             }
         };
-        let changed = add
-            .files
-            .into_iter()
-            .try_for_each(|(file, edits)| self.edit_file(&file, EditKind::Other, |_| edits));
-        match changed {
+        match self.edit_files(add.files) {
             Ok(()) => {
                 let (file, at) = add.entry;
                 self.select_after_edit(&file, at);
@@ -334,11 +335,16 @@ impl App {
         self.columns.in_details = !popup && focused.map_or(alone, is_there);
     }
 
-    /// The list again, with the keyboard focus on the selected row.
+    /// The list again, with the keyboard focus where the details were opened from: the selected row
+    /// or, for the menu's own, the button in its heading.
     pub(crate) fn back_to_row(&mut self, ctx: &egui::Context) {
+        let own = self.columns.narrow
+            && self.columns.selected.is_some()
+            && self.columns.selected.as_ref() == self.column_path.last();
         self.columns.details = false;
-        self.columns.reveal_row = true;
-        if let Some(key) = &self.columns.selected {
+        self.columns.to_details_button = own;
+        self.columns.reveal_row = self.columns.selected.clone().filter(|_| !own);
+        if let Some(key) = &self.columns.reveal_row {
             ctx.memory_mut(|m| m.request_focus(row_id(key)));
         }
         ctx.request_repaint();

@@ -491,9 +491,11 @@ fn only_what_decides_at_a_right_click_is_a_condition() {
         "where=true",
         "where=sel.count>1",
         "find='.txt'",
-        "mode='multiple'",
+        // Not for one thing that is selected.
         "mode=mode.none",
-        "mode='single|none'",
+        "mode='multi_unique'",
+        "mode=mode.multi_single",
+        "mode='none|multi_single'",
         "mode=if(1, 'single')",
         "vis=if(1, 'hidden')",
         "vis=key.shift()",
@@ -511,18 +513,21 @@ fn only_what_decides_at_a_right_click_is_a_condition() {
         "vis=false",
         "mode=single",
         "mode='single'",
+        "mode='multiple'",
+        "mode=mode.multiple",
+        "mode='single|none'",
         "where=",
     ] {
         assert!(!conditional(props), "{props}");
     }
-    // A submenu's condition is its own, and so is a mode that differs from the submenu's.
+    // A submenu's condition is its own, and a mode it doesn't share is none.
     let m = taskbar(
         "menu(title='M' type='*' mode='multiple' where=true) { item(title='a') \
          item(title='b' mode='multiple') item(title='c' mode='single') }",
     );
     let inside = m.rows(&m.path(&["M"]));
     let marks: Vec<bool> = inside.iter().map(|r| r.conditional).collect();
-    assert_eq!(marks, [false, false, true]);
+    assert_eq!(marks, [false, false, false]);
     assert!(m.rows(&[])[0].conditional);
     assert!(drive("").rows(&[]).iter().all(|r| !r.conditional));
 }

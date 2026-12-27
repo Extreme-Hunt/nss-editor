@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, Stroke, vec2};
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Selection, Tab};
+use nss_editor::config::Look;
 use nss_model::locate::entry_at;
 use nss_preview::columns::RowKey;
 use rowan::TextSize;
@@ -600,9 +601,8 @@ fn dragging_beside_an_entry_that_is_drawn_elsewhere() {
     // It is after `x` where that shows, wherever that is.
     let list = h.state().preview().tree.as_ref().unwrap();
     let titles: Vec<_> = list.root.iter().map(|n| n.title.as_str()).collect();
-    if let Some(x) = titles.iter().position(|t| *t == "x") {
-        assert_eq!(titles.get(x + 1), Some(&"a"), "{titles:?} {}", text(&h));
-    }
+    let x = titles.iter().position(|t| *t == "x").expect("x shows");
+    assert_eq!(titles.get(x + 1), Some(&"a"), "{titles:?} {}", text(&h));
 }
 
 #[test]
@@ -667,8 +667,10 @@ fn a_rebuild_keeps_the_path_or_closes_it_at_the_missing_entry() {
     let open = columns(&h);
     assert_eq!(open[..2], [ROOT, "Entries of m"]);
     assert_eq!(open.len(), 2);
-    let now = selected(&mut h);
-    assert!(now.is_none_or(|e| !e.contains("'y'")));
+    assert_eq!(selected(&mut h), None);
+    let on = h.query_all_by_role(Role::ListBoxOption);
+    let on = on.filter(|n| n.accesskit_node().is_selected() == Some(true));
+    assert_eq!(on.count(), 0, "no other entry took its place");
 }
 
 /// With nothing of the columns selected the path follows the edits by itself.
@@ -728,6 +730,11 @@ fn a_narrow_window_shows_one_column_with_back() {
     assert_eq!(h.get_by_label("title value").value().as_deref(), Some("n"));
     press(&mut h, Key::Escape);
     assert_eq!(columns(&h), ["Entries of n"]);
+    // Where they were opened from: `n`'s own row is in the column before.
+    assert!(has_focus(&h.get_by_label("Details of n")));
+    press(&mut h, Key::Enter);
+    assert!(h.query_by_label("Columns").is_none());
+    press(&mut h, Key::Escape);
     h.get_by_label("Back to m").click();
     h.run();
     assert_eq!(columns(&h), ["Entries of m"]);
@@ -805,4 +812,207 @@ fn a_file_with_errors_says_so() {
     h.run();
     assert!(status_text(&h).contains("has errors"));
     assert!(h.state().selection().is_none());
+}
+
+const HAS_ERRORS: &str = "shell.nss has errors; the menu shows its last good version";
+
+/// The rows are of the last good text: where they were, another entry may be now.
+#[test]
+fn rows_of_a_file_with_errors_act_on_nothing() {
+    for part in ["Columns", "Menu preview"] {
+        for row in ["a", "b"] {
+            for action in [
+                "Delete Del",
+                "Cut Ctrl+X",
+                "Duplicate Ctrl+D",
+                "Move down Alt+Down",
+            ] {
+                let what = format!("{action} of {row} in {part}");
+                let (td, mut h) = start("item(title='a')\nitem(title='b')\n");
+                // Two entries at the places of the old ones, and the error after them.
+                let broken = "item(title='x')\nitem(title='y')\nitem(title='q'\n";
+                change_on_disk(&mut h, &shell(&td), broken);
+                settle(&mut h);
+                region(&mut h, part).get_by_label(row).scroll_to_me();
+                h.run();
+                region(&mut h, part).get_by_label(row).click_secondary();
+                h.run();
+                assert!(h.state().selection().is_none(), "{what}");
+                h.get_by_label(action).click();
+                h.run();
+                assert_eq!(text(&h), broken, "{what}");
+                assert!(h.state().selection().is_none(), "{what}");
+                assert!(
+                    status_text(&h).contains(HAS_ERRORS),
+                    "{what}: {}",
+                    status_text(&h)
+                );
+            }
+        }
+    }
+}
+
+/// A row that doesn't show is dragged as in the text, but its place is of the last good one, too.
+#[test]
+fn a_hidden_row_of_a_file_with_errors_is_not_dragged() {
+    let good = "item(title='gone' type='taskbar')\nitem(title='away' type='taskbar')\n";
+    let broken =
+        "item(title='kept' type='desktop')\nitem(title='last' type='desktop')\nitem(title='q'\n";
+    let (td, mut h) = start(good);
+    change_on_disk(&mut h, &shell(&td), broken);
+    settle(&mut h);
+    let said = drag(&mut h, "gone, not shown here", "away, not shown here", 0.8);
+    assert_eq!((text(&h).as_str(), said.as_str()), (broken, ""));
+    assert!(status_text(&h).contains(HAS_ERRORS), "{}", status_text(&h));
+
+    // Nor is another one dropped beside it.
+    let other = "item(title='other' type='taskbar')\n";
+    let shown = format!("import 'x.nss'\n{good}");
+    let (td, mut h) = start_with(&[("shell.nss", &shown), ("x.nss", other)]);
+    let broken = format!("import 'x.nss'\n{broken}");
+    change_on_disk(&mut h, &shell(&td), &broken);
+    settle(&mut h);
+    drag(&mut h, "other, not shown here", "away, not shown here", 0.8);
+    assert_eq!(text(&h), broken);
+    assert!(status_text(&h).contains(HAS_ERRORS), "{}", status_text(&h));
+}
+
+/// Its entries can't be selected, but looking into its submenus and out again works.
+#[test]
+fn the_submenus_of_a_file_with_errors_open_and_close() {
+    let (td, mut h) = start(NESTED);
+    let broken = format!("{NESTED}item(title='q'\n");
+    change_on_disk(&mut h, &shell(&td), &broken);
+    settle(&mut h);
+    click(&mut h, "m");
+    assert_eq!(columns(&h), [ROOT, "Entries of m"]);
+    click(&mut h, "n");
+    assert_eq!(columns(&h), [ROOT, "Entries of m", "Entries of n"]);
+    assert!(h.state().selection().is_none());
+
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+    assert_eq!(columns(&h), ["Entries of n"]);
+    // There are no details to show.
+    h.get_by_label("Details of n").click();
+    h.run();
+    assert_eq!(columns(&h), ["Entries of n"]);
+    assert!(status_text(&h).contains("has errors"));
+    h.get_by_label("Back to m").click();
+    h.run();
+    assert_eq!(columns(&h), ["Entries of m"]);
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(columns(&h), [ROOT]);
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(columns(&h), ["Entries of m"]);
+    click(&mut h, "n");
+    assert_eq!(columns(&h), ["Entries of n"]);
+    click(&mut h, "x");
+    assert_eq!(columns(&h), ["Entries of n"]);
+    assert!(h.state().selection().is_none());
+}
+
+/// What is selected stays so meanwhile, and the open submenu too.
+#[test]
+fn a_submenu_that_cannot_be_selected_stays_open() {
+    let x = "menu(title='m' type='*') { item(title='i') }\n";
+    let files = [
+        ("shell.nss", "item(title='a' type='*')\nimport 'x.nss'\n"),
+        ("x.nss", x),
+    ];
+    let (td, mut h) = start_with(&files);
+    click(&mut h, "a");
+    change_on_disk(
+        &mut h,
+        &td.path().join("x.nss"),
+        &format!("{x}item(title='q'\n"),
+    );
+    settle(&mut h);
+    click(&mut h, "m");
+    for scenario in ["Folder", "File"] {
+        h.state_mut().set_scenario(scenario);
+        h.run();
+        assert_eq!(columns(&h), [ROOT, "Entries of m"], "{scenario}");
+        assert!(is_selected(&h, "a"));
+    }
+}
+
+#[test]
+fn enter_and_escape_work_on_a_separator() {
+    // Nothing to fill in: the row keeps the focus.
+    let (_td, mut h) = start("item(title='a')\nseparator\nitem(title='b')\n");
+    click(&mut h, "separator");
+    press(&mut h, Key::Enter);
+    assert!(has_focus(&column_row(&h, "separator")));
+    press(&mut h, Key::ArrowDown);
+    assert!(is_selected(&h, "b"));
+
+    // Else to its first field, and back.
+    let (_td, mut h) = start("item(title='a')\nseparator(where=sel.count>0)\nitem(title='b')\n");
+    let row = "separator, only sometimes";
+    click(&mut h, row);
+    press(&mut h, Key::Enter);
+    assert!(h.ctx.text_edit_focused());
+    press(&mut h, Key::Escape);
+    assert!(has_focus(&column_row(&h, row)));
+}
+
+/// The lines drawn in the row `label`.
+fn lines(h: &H, label: &str) -> Vec<Stroke> {
+    let at = column_row(h, label).rect();
+    let shapes = h.output().shapes.iter();
+    let lines = shapes.filter_map(|s| match &s.shape {
+        Shape::LineSegment { points, stroke } if points.iter().all(|p| at.contains(*p)) => {
+            Some(*stroke)
+        }
+        _ => None,
+    });
+    lines.collect()
+}
+
+/// The user's own can be told from those of Windows, and one that doesn't show from both.
+#[test]
+fn separators_show_whose_they_are() {
+    for look in [Look::Light, Look::Dark] {
+        let src = "item(title='a')\nseparator\nitem(title='b')\nseparator(type='taskbar')\nitem(title='c')\n";
+        let (_td, mut h) = start(src);
+        h.state_mut().set_look(look);
+        h.run();
+        // It has 3:1 (see the tests of `style`).
+        let clear = h.ctx.global_style().visuals.widgets.inactive.bg_stroke;
+        assert_eq!(lines(&h, "separator"), [clear]);
+        let hidden = lines(&h, "separator, not shown here");
+        assert!(hidden.len() > 5, "dashes: {hidden:?}");
+        assert!(hidden.iter().all(|s| *s == clear));
+        let first = h.query_all_by_label("separator, Windows").next().unwrap();
+        let at = first.rect();
+        assert!(!h.output().shapes.iter().any(|s| matches!(&s.shape,
+            Shape::LineSegment { points, stroke } if at.contains(points[0]) && *stroke == clear)));
+    }
+}
+
+/// The texts drawn in the row `label`, from the left.
+fn texts(h: &H, label: &str) -> Vec<String> {
+    let at = column_row(h, label).rect();
+    let shapes = h.output().shapes.iter();
+    let mut texts: Vec<_> = shapes
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) if at.contains(t.pos) => Some((t.pos.x, t.galley.text().to_string())),
+            _ => None,
+        })
+        .collect();
+    texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    texts.into_iter().map(|(_, t)| t).collect()
+}
+
+/// The muted colour alone would not tell it from Windows' entries.
+#[test]
+fn a_row_that_does_not_show_says_so() {
+    let (_td, h) = start("item(title='a' type='taskbar')\nremove(find='cut')\n");
+    assert_eq!(texts(&h, "a, not shown here"), ["a", "Not shown"]);
+    assert_eq!(
+        texts(&h, "Cut, Windows, not shown here"),
+        ["Cut", "Not shown"]
+    );
+    assert_eq!(texts(&h, "Copy, Windows"), ["Copy", "Windows"]);
 }

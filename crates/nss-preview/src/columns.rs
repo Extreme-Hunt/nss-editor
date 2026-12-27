@@ -160,7 +160,7 @@ impl Columns {
             let i = all.add(Some(w.key.clone()), w.kind, title, w.parent);
             all.list[i].placed = tree.listing.placed.contains(&w.key);
         }
-        all.add_written(&declarations(project), None, "single");
+        all.add_written(&declarations(project), None);
         all.show(&tree.root, None, &mut Vec::new(), &mut 0);
         all.settle(tree);
         all
@@ -250,8 +250,7 @@ impl Columns {
         i
     }
 
-    /// `mode`: what an entry without one follows.
-    fn add_written(&mut self, decls: &[Decl], menu: Option<usize>, mode: &str) {
+    fn add_written(&mut self, decls: &[Decl], menu: Option<usize>) {
         for d in decls {
             let kind = match &d.entry {
                 Entry::Item(_) => NodeKind::Item,
@@ -266,17 +265,16 @@ impl Columns {
                 },
                 nth: d.nth,
             };
-            let own_mode = written_mode(&d.entry);
             let untitled = untitled(&d.entry);
             let title = written_title(&d.entry).unwrap_or_else(|| untitled.clone());
             let i = self.add(Some(key), kind, title, menu);
             self.list[i].untitled = Some(untitled);
-            self.list[i].row.conditional = own_mode.as_ref().is_some_and(|m| m != mode)
+            self.list[i].row.conditional = has_narrow_mode(&d.entry)
                 || ["where", "find"]
                     .iter()
                     .any(|name| matches!(prop_of(&d.entry, name), Prop::Val(_)))
                 || has_computed_vis(&d.entry);
-            self.add_written(&d.kids, Some(i), own_mode.as_deref().unwrap_or(mode));
+            self.add_written(&d.kids, Some(i));
         }
     }
 
@@ -458,12 +456,18 @@ fn choice(entry: &Entry, name: &str) -> Option<String> {
     }
 }
 
-/// The entry's own `mode`: one of its words, else as written.
-fn written_mode(entry: &Entry) -> Option<String> {
+/// Whether the entry's `mode` leaves out one selected thing, or may: nearly every submenu says
+/// "one or several", and that is no condition to a reader.
+fn has_narrow_mode(entry: &Entry) -> bool {
     let Prop::Val(value) = prop_of(entry, "mode") else {
-        return None;
+        return false;
     };
-    Some(choice(entry, "mode").unwrap_or_else(|| raw(&value)))
+    let word = choice(entry, "mode").or_else(|| match literal_value(&value)? {
+        LiteralValue::Str(s) => Some(s.to_lowercase()),
+        _ => None,
+    });
+    let narrow = |m: &str| matches!(m.trim(), "none" | "multi_unique" | "multi_single");
+    word.is_none_or(|w| w.split('|').all(narrow))
 }
 
 fn has_computed_vis(entry: &Entry) -> bool {

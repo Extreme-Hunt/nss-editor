@@ -10,7 +10,7 @@ use eframe::egui;
 use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit, map_range};
 use nss_model::edit_entries::{FileMove, insert_entry};
 use nss_model::locate::{container_holding, entry_starting_at};
-use nss_model::project::{Project, key_of};
+use nss_model::project::Project;
 use nss_model::templates::{NewEntry, entry_template};
 use nss_model::{Entry, Root};
 use nss_preview::columns::{Columns, Row, RowKey};
@@ -27,15 +27,26 @@ use crate::document::EditKind;
 use crate::preview_cache::node_at;
 use crate::preview_state::same_file;
 
+/// Where a drag starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragFrom {
+    /// An outline row: its offsets are of the live text.
+    Outline,
+    /// A row of the columns that the menu doesn't show. It moves in the text, but its offsets come
+    /// from the preview's build.
+    Hidden,
+    /// What the menu shows, in the preview or the columns.
+    Preview,
+}
+
 /// What the lists and the preview carry while an entry is dragged.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DragPayload {
     pub dragged: Dragged,
-    /// Picked up in the preview: its offsets come from the preview's tree.
-    pub from_preview: bool,
+    pub from: DragFrom,
     /// The workspace generation its offsets belong to.
     pub generation: u64,
-    /// For a preview drag, the preview build it was taken from.
+    /// The preview build they were taken from; none for an outline row.
     pub build: Option<u64>,
 }
 
@@ -91,7 +102,7 @@ fn drop_files(payload: &DragPayload, target: &DropTarget, plan: Option<&DropPlan
 
 /// Whether a drop of `payload` on `target` reads the preview's tree.
 fn uses_preview(payload: &DragPayload, target: &DropTarget) -> bool {
-    payload.from_preview || matches!(target, DropTarget::Preview { .. })
+    payload.from == DragFrom::Preview || matches!(target, DropTarget::Preview { .. })
 }
 
 /// Where a slot is, next to a row's entry or in it.
@@ -260,8 +271,10 @@ fn plan_new(
                 let old = project.file(&new.path)?;
                 Some((new.path.clone(), vec![diff_edit(&old.text, &new.text)?]))
             });
+            let mut files: Vec<_> = files.collect();
+            files.sort_by_key(|(file, _)| same_file(file, &drop.entry.0));
             return Ok(Added {
-                files: files.collect(),
+                files,
                 entry: drop.entry,
                 note: None,
             });
@@ -325,72 +338,71 @@ impl App {
     /// Whether `files` all still are what their rows describe (see `row_is_current`); with
     /// `preview`, also not shown from a last good version.
     pub(crate) fn files_current(&self, files: &[PathBuf], preview: bool) -> bool {
-        let Some(ws) = self.ws.as_ref() else {
-            return false;
-        };
-        let stale: Vec<_> = ws.stale_files().iter().map(|f| key_of(f)).collect();
-        files
-            .iter()
-            .all(|f| self.row_is_current(f, preview) && !(preview && stale.contains(&key_of(f))))
+        self.files_refusal(files, preview).is_none()
+    }
+
+    /// Why one of `files` is not (see `row_refusal`).
+    fn files_refusal(&self, files: &[PathBuf], preview: bool) -> Option<String> {
+        files.iter().find_map(|f| self.row_refusal(f, preview))
     }
 
     /// Picks up `dragged` (a row's entry or system item): only from a row that describes the
     /// live text, stamped with the generation (and preview build) its offsets belong to.
-    pub(crate) fn start_drag(&mut self, ctx: &egui::Context, dragged: Dragged, from_preview: bool) {
+    pub(crate) fn start_drag(&mut self, ctx: &egui::Context, dragged: Dragged, from: DragFrom) {
         let Some(ws) = self.ws.as_ref() else {
             return;
         };
-        let built = !from_preview || self.preview.built_for == ws.generation();
-        if !built || !self.files_current(&dragged_files(&dragged), from_preview) {
-            self.status_note = Some(FILE_CHANGED.into());
+        let of_build = from != DragFrom::Outline;
+        let built = !of_build || self.preview.built_for == ws.generation();
+        let why = (!built).then(|| FILE_CHANGED.to_string());
+        if let Some(why) = why.or_else(|| self.files_refusal(&dragged_files(&dragged), of_build)) {
+            self.status_note = Some(why);
             return;
         }
         let payload = DragPayload {
             dragged,
-            from_preview,
+            from,
             generation: ws.generation(),
-            build: from_preview.then(|| self.preview.rebuild_count()),
+            build: of_build.then(|| self.preview.rebuild_count()),
         };
         egui::DragAndDrop::set_payload(ctx, payload);
     }
 
-    /// Whether the drop's offsets all describe the live text: the payload's stamp is the
+    /// Why the drop's offsets don't all describe the live text, if so. They do when the payload's stamp is the
     /// current generation (and preview build), and every file of the drop is current. Both are
     /// needed: the stamp alone does not see typing since the last refresh (the generation only
     /// moves on a refresh), which `files_current` catches by comparing each document's text
     /// with the refreshed one.
-    fn drop_is_current(
+    fn drop_refusal(
         &self,
         payload: &DragPayload,
         target: &DropTarget,
         plan: Option<&DropPlan>,
-    ) -> bool {
-        let Some(ws) = self.ws.as_ref() else {
-            return false;
-        };
-        let stamped = payload.generation == ws.generation()
+    ) -> Option<String> {
+        let generation = self.ws.as_ref().map(|ws| ws.generation());
+        let stamped = Some(payload.generation) == generation
             && payload
                 .build
                 .is_none_or(|b| b == self.preview.rebuild_count());
-        stamped
-            && self.files_current(
-                &drop_files(payload, target, plan),
-                uses_preview(payload, target),
-            )
+        if !stamped {
+            return Some(FILE_CHANGED.into());
+        }
+        let of_build = payload.build.is_some() || uses_preview(payload, target);
+        self.files_refusal(&drop_files(payload, target, plan), of_build)
     }
 
     /// The plan for dropping `payload` on `target` and its description, planned on the project
-    /// (whose offsets equal the live text, as the drop is current) and the current tree; `None`
-    /// when a file changed. Cached per target, generation and preview build.
+    /// (whose offsets equal the live text, as the drop is current) and the current tree; `Err`
+    /// says why when a file changed or has errors. Cached per target, generation and preview build.
     fn current_drop_plan(
         &mut self,
         payload: &DragPayload,
         target: &DropTarget,
-    ) -> Option<(DropPlan, String)> {
-        if !self.drop_is_current(payload, target, None) {
-            return None;
+    ) -> Result<(DropPlan, String), String> {
+        if let Some(why) = self.drop_refusal(payload, target, None) {
+            return Err(why);
         }
-        let ws = self.ws.as_ref()?;
+        let ws = self.ws.as_ref().ok_or(FILE_CHANGED)?;
         let key = (
             payload.clone(),
             target.clone(),
@@ -431,19 +443,21 @@ impl App {
                 (plan, text)
             }
         };
-        self.drop_is_current(payload, target, Some(&plan))
-            .then_some((plan, text))
+        match self.drop_refusal(payload, target, Some(&plan)) {
+            Some(why) => Err(why),
+            None => Ok((plan, text)),
+        }
     }
 
     /// What dropping `payload` on `target` would do, for the tooltip.
     pub(crate) fn drop_hint(&mut self, payload: &DragPayload, target: &DropTarget) -> DropHint {
         match self.current_drop_plan(payload, target) {
-            Some((plan, text)) => DropHint {
+            Ok((plan, text)) => DropHint {
                 refused: matches!(plan, DropPlan::Refused(_)),
                 text,
             },
-            None => DropHint {
-                text: FILE_CHANGED.into(),
+            Err(text) => DropHint {
+                text,
                 refused: true,
             },
         }
@@ -455,9 +469,12 @@ impl App {
     /// the status bar.
     pub(crate) fn apply_drop(&mut self, payload: &DragPayload, target: &DropTarget) {
         self.drop_cache = None;
-        let Some((plan, _)) = self.current_drop_plan(payload, target) else {
-            self.status_note = Some(FILE_CHANGED.into());
-            return;
+        let plan = match self.current_drop_plan(payload, target) {
+            Ok((plan, _)) => plan,
+            Err(why) => {
+                self.status_note = Some(why);
+                return;
+            }
         };
         self.drop_cache = None;
         if matches!(plan, DropPlan::Refused(_)) {
@@ -474,17 +491,58 @@ impl App {
     fn apply_drop_plan(&mut self, plan: &DropPlan) -> Result<(PathBuf, TextSize), String> {
         let ws = self.ws.as_ref().ok_or(NOT_DROPPED)?;
         let drop = drop_edits(ws.project(), plan).map_err(|why| format!("{NOT_DROPPED}: {why}"))?;
-        let failed = |e: EditError| format!("{NOT_DROPPED}: {e}");
-        let mut files = drop.files.into_iter();
-        match (files.next(), files.next()) {
-            (Some((from, source)), Some((to, target))) => self
-                .edit_two_files(FileMove { source, target }, &from, &to)
-                .map_err(failed)?,
-            (Some((file, edits)), None) => self
-                .edit_file(&file, EditKind::Other, |_| edits)
-                .map_err(failed)?,
-            _ => return Err(NOT_DROPPED.into()),
-        }
+        self.edit_files(drop.files)
+            .map_err(|e| format!("{NOT_DROPPED}: {e}"))?;
         Ok(drop.entry)
+    }
+
+    /// Edits one file, or two as one step: both or neither. What moves goes from the first to the
+    /// second.
+    pub(crate) fn edit_files(
+        &mut self,
+        files: Vec<(PathBuf, Vec<TextEdit>)>,
+    ) -> Result<(), EditError> {
+        let mut files = files.into_iter();
+        match (files.next(), files.next()) {
+            (Some((from, source)), Some((to, target))) => {
+                self.edit_two_files(FileMove { source, target }, &from, &to)
+            }
+            (Some((file, edits)), None) => self.edit_file(&file, EditKind::Other, |_| edits),
+            _ => Err(EditError::UnknownFile),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two files change together or not at all.
+    #[test]
+    fn a_failing_edit_of_two_files_changes_neither() {
+        let td = tempfile::tempdir().unwrap();
+        for name in ["shell.nss", "x.nss"] {
+            std::fs::write(td.path().join(name), "item(title='a')\n").unwrap();
+        }
+        let mut app = App::new(Some(td.path().to_path_buf()), None);
+        let add = |at: u32| {
+            vec![TextEdit {
+                range: rowan::TextRange::empty(at.into()),
+                insert: "// b\n".into(),
+            }]
+        };
+        let file = |name: &str| td.path().join(name);
+        let text = |app: &App, name: &str| {
+            let ws = app.workspace().unwrap();
+            ws.doc(&file(name)).unwrap().text().to_string()
+        };
+        let beyond = vec![(file("shell.nss"), add(0)), (file("x.nss"), add(999))];
+        assert!(app.edit_files(beyond).is_err());
+        assert_eq!(text(&app, "shell.nss"), "item(title='a')\n");
+        let good = vec![(file("shell.nss"), add(0)), (file("x.nss"), add(0))];
+        app.edit_files(good).unwrap();
+        for name in ["shell.nss", "x.nss"] {
+            assert!(text(&app, name).starts_with("// b\n"), "{name}");
+        }
     }
 }

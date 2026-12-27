@@ -208,30 +208,39 @@ impl App {
         same_text && (!preview || self.preview.built_for == ws.generation())
     }
 
-    /// A left click on a row selects its entry and moves the text caret there (without focusing
-    /// the editor, so Del deletes the entry). A row that no longer matches the text does nothing
-    /// but say so: its range could point at another entry. Whether it did.
+    /// Why nothing can be done with a row of `file`, if so: its range could point at another entry.
+    /// With `preview` it is of the last build, which shows a file with errors as it last was.
+    pub(crate) fn row_refusal(&self, file: &std::path::Path, preview: bool) -> Option<String> {
+        use nss_model::project::key_of;
+        if preview
+            && let Some(ws) = &self.ws
+            && let stale = ws.stale_files()
+            && stale.iter().any(|f| key_of(f) == key_of(file))
+        {
+            let shown = file.strip_prefix(ws.root()).unwrap_or(file);
+            return Some(format!(
+                "{} has errors; the menu shows its last good version",
+                shown.display()
+            ));
+        }
+        (!self.row_is_current(file, preview)).then(|| FILE_CHANGED.into())
+    }
+
+    /// A click on a row (or a right-click, for its menu) selects its entry and moves the text caret
+    /// there, without focusing the editor, so Del deletes the entry. A row that no longer matches
+    /// the text does nothing but say so (see [`Self::row_refusal`]). Whether it did.
     pub(crate) fn click_row(&mut self, sel: Selection, preview: bool) -> bool {
-        let current = self.row_is_current(&sel.file, preview);
+        self.status_note = self.row_refusal(&sel.file, preview);
+        let current = self.status_note.is_none();
         if current {
             self.select(sel);
-            self.status_note = None;
-        } else {
-            self.status_note = Some(FILE_CHANGED.into());
         }
         current
     }
 
-    /// A right-click on a row selects its entry, unless the row is out of date.
-    pub(crate) fn select_row_for_menu(&mut self, sel: Selection, preview: bool) {
-        if self.row_is_current(&sel.file, preview) {
-            self.select(sel);
-        }
-    }
-
     /// Runs a row menu's `action` on the entry `sel` stands for: selects it first when it isn't
-    /// the selection. A row that no longer matches the text (edited since the last refresh)
-    /// does nothing: its range could point at another entry.
+    /// the selection. A row that no longer matches the text (see [`Self::row_refusal`]) does
+    /// nothing but say so.
     pub(crate) fn run_row_action(
         &mut self,
         ctx: &egui::Context,
@@ -239,8 +248,8 @@ impl App {
         action: RowAction,
         preview: bool,
     ) {
-        if !self.row_is_current(&sel.file, preview) {
-            self.status_note = Some(FILE_CHANGED.into());
+        if let Some(why) = self.row_refusal(&sel.file, preview) {
+            self.status_note = Some(why);
             return;
         }
         if self.here.selection.as_ref() != Some(&sel) {

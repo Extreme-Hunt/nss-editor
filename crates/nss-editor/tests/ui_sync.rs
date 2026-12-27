@@ -41,8 +41,8 @@ fn outline_node(harness: &H, label: &str) -> OutlineNode {
     find(&outline.menus, label).unwrap().clone()
 }
 
-/// The row of the fixture's `&Develop`, a menu with a condition.
-const DEVELOP: &str = "Develop, only sometimes";
+/// The row of the fixture's `&Develop`.
+const DEVELOP: &str = "Develop";
 
 fn at(byte: usize) -> TextSize {
     TextSize::new(byte as u32)

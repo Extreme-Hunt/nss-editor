@@ -52,6 +52,7 @@ menu(title='File manage' image=\\uE8B7)\n{\n\
 \tmenu(title='Empty') {}\n}\n\
 menu(title='Develop' image='<svg viewBox=\"0 0 16 16\"><path fill=\"@image.color1\" d=\"M1 1h14v3H1z\"/><path fill=\"@image.color2\" d=\"M1 6h14v9H1z\"/></svg>') { item(title='Editor' cmd='a.exe') }\n\
 item(title='Only on the taskbar' type='taskbar' cmd='a.exe')\n\
+separator(type='taskbar')\n\
 item(title='Open in editor' where=sel.count>0 image=#d05a2b cmd='a.exe')\n";
 
 /// The project in the given look at 1280x800, the size the window opens in. Its folder is in
