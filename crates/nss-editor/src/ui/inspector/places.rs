@@ -1,6 +1,8 @@
 //! "Shows on": a button for each place that is right-clicked, which turns it on or off in the
 //! entry's `type`.
 
+use std::rc::Rc;
+
 use eframe::egui::{
     self, Align, Button, FontId, Id, Label, Layout, Pos2, RichText, Shape, Stroke, UiBuilder, pos2,
     vec2,
@@ -31,6 +33,39 @@ const MIN_WIDTH: f32 = 52.0;
 pub(super) struct InMenus {
     pub chain: Chain,
     pub nesting: Nesting,
+}
+
+/// What "Shows on" says of an entry.
+pub(super) struct ShowsOn {
+    chain: Chain,
+    /// How it shows at each of [`Place::ALL`], and what a click there does to its `type`.
+    places: Vec<(Shows, TypeEdit)>,
+    /// Why it is on none of them.
+    elsewhere: Option<String>,
+}
+
+impl ShowsOn {
+    fn of(chain: &Chain) -> ShowsOn {
+        let look = |place: &Place| {
+            let shows = shows(chain, *place);
+            let is_on = !matches!(shows, Shows::No { .. });
+            (shows, with_place(chain, *place, !is_on))
+        };
+        ShowsOn {
+            chain: chain.clone(),
+            places: Place::ALL.iter().map(look).collect(),
+            elsewhere: only_elsewhere(chain).map(|names| format!("Shows only on {names}.")),
+        }
+    }
+}
+
+/// [`ShowsOn`] of `chain`, which takes too long to be worked out for each frame.
+fn shows_of(app: &mut App, chain: &Chain) -> Rc<ShowsOn> {
+    let known = &mut app.here.inspector.shows;
+    known.take_if(|known| known.chain != *chain);
+    known
+        .get_or_insert_with(|| Rc::new(ShowsOn::of(chain)))
+        .clone()
 }
 
 /// The submenus are those of the last build. Until the next one has seen an edit they stay, and
@@ -114,25 +149,26 @@ pub(super) fn shows_on(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, menus: &In
         (width - GAP * (columns - 1) as f32) / columns as f32,
         HEIGHT,
     );
-    let elsewhere = only_elsewhere(&menus.chain).map(|names| format!("Shows only on {names}."));
+    let shows = shows_of(app, &menus.chain);
     let scope = UiBuilder::new()
         .scope_id(Id::unique("details_places"))
         .accessibility_label("Places");
     ui.scope_builder(scope, |ui| {
-        if let Some(line) = &elsewhere {
+        if let Some(line) = &shows.elsewhere {
             ui.ctx()
                 .accesskit_node_builder(ui.unique_id(), |n| n.set_description(line.clone()));
         }
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
-        for row in Place::ALL.chunks(columns) {
+        let places: Vec<_> = Place::ALL.iter().zip(&shows.places).collect();
+        for row in places.chunks(columns) {
             ui.horizontal(|ui| {
-                for place in row {
-                    place_button(app, ui, cx, &menus.chain, *place, size);
+                for (place, (shows, edit)) in row {
+                    place_button(app, ui, cx, (**place, shows, edit), size);
                 }
             });
         }
     });
-    if let Some(line) = elsewhere {
+    if let Some(line) = &shows.elsewhere {
         ui.add(Label::new(RichText::new(line).small().weak()).wrap());
     }
     if let Some(why) = ignored {
@@ -158,20 +194,17 @@ fn place_button(
     app: &mut App,
     ui: &mut egui::Ui,
     cx: &FormCx,
-    chain: &Chain,
-    place: Place,
+    (place, shows, edit): (Place, &Shows, &TypeEdit),
     size: egui::Vec2,
 ) {
-    let shows = shows(chain, place);
     let is_on = !matches!(shows, Shows::No { .. });
-    let edit = with_place(chain, place, !is_on);
-    let state = match &shows {
+    let state = match shows {
         Shows::Yes => "shows".to_string(),
         Shows::Sometimes { why } => format!("sometimes: {why}"),
         Shows::No { .. } => "doesn't show".to_string(),
     };
     let label = format!("{}, {state}", name(place));
-    let refused = match &edit {
+    let refused = match edit {
         TypeEdit::Refused(why) => Some(why.clone()),
         _ => None,
     };
@@ -185,7 +218,7 @@ fn place_button(
         n.set_label(label);
         n.set_description(about.clone());
     });
-    mark(ui, r.rect.center_top() + vec2(0.0, 16.0), &shows);
+    mark(ui, r.rect.center_top() + vec2(0.0, 16.0), shows);
     let look = palette(ui.visuals());
     let color = if can_click { look.text } else { look.muted };
     ui.painter().text(
@@ -195,7 +228,7 @@ fn place_button(
         FontId::proportional(12.0),
         color,
     );
-    let tip = match &shows {
+    let tip = match shows {
         Shows::Sometimes { why } => format!("Sometimes: {why}.\n{about}"),
         _ => about,
     };
@@ -217,7 +250,7 @@ fn place_button(
     commit(app, ui, cx, spec, EditKind::Other, |root| {
         let quote = quote.unwrap_or_else(|| preferred_quote(root, "type"));
         match edit {
-            TypeEdit::Set(text) => Some(FieldState::Expr(string_literal_styled(&text, quote))),
+            TypeEdit::Set(text) => Some(FieldState::Expr(string_literal_styled(text, quote))),
             TypeEdit::Clear => Some(FieldState::Unset),
             TypeEdit::Refused(_) => None,
         }

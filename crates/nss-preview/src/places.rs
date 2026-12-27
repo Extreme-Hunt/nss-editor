@@ -42,7 +42,7 @@ pub enum Cause {
 
 /// An entry with the submenus it is written in and, when `menu=` moves it, those it lands in;
 /// outermost first. A submenu in both lists has to come from the same parse to count once.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Chain {
     pub entry: Entry,
     pub written_in: Vec<Entry>,

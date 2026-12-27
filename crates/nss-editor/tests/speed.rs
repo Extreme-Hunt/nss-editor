@@ -1,0 +1,182 @@
+//! How long a frame takes with the largest project there is, as a user would feel it. Run it on a
+//! quiet machine, a few times, against another version:
+//! `cargo test --release -p nss-editor --test speed -- --ignored --nocapture`
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use common::copy_dir;
+use eframe::egui::{self, Event, Pos2, RawInput, Rect, Vec2, pos2, vec2};
+use nss_editor::app::{App, Selection, Tab};
+use nss_editor::document::EditKind;
+use nss_editor::workspace::REFRESH_DELAY;
+use nss_eval::FakeSystem;
+use nss_preview::columns::RowKey;
+
+/// What is open, and where the pointer is when it scrolls. In a version without tabs this is all
+/// of the window, scrolled at another place.
+const SCREENS: [(&str, Tab, Pos2); 3] = [
+    ("Menu", Tab::Menu, pos2(100.0, 400.0)),
+    ("Preview", Tab::Preview, pos2(200.0, 400.0)),
+    ("Text", Tab::Text, pos2(500.0, 300.0)),
+];
+
+fn open(app: &mut App, tab: Tab) {
+    app.set_tab(tab);
+}
+
+struct Window {
+    ctx: egui::Context,
+    app: App,
+    time: f64,
+}
+
+impl Window {
+    /// One frame with what is drawn made into triangles, as the app does.
+    fn frame(&mut self, events: Vec<Event>) -> Duration {
+        self.time += 1.0 / 60.0;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            time: Some(self.time),
+            events,
+            ..RawInput::default()
+        };
+        let start = Instant::now();
+        let out = self.ctx.run_ui(input, |ui| self.app.show(ui));
+        std::hint::black_box(self.ctx.tessellate(out.shapes, out.pixels_per_point));
+        start.elapsed()
+    }
+
+    /// The frames until nothing moves.
+    fn frames(&mut self) -> Duration {
+        (0..4).map(|_| self.frame(Vec::new())).sum()
+    }
+}
+
+/// "median (from the 10th to the 90th of 100)", in ms.
+fn told(mut all: Vec<Duration>) -> String {
+    all.sort();
+    let at = |share: usize| all[(all.len() - 1) * share / 100].as_secs_f64() * 1000.0;
+    format!("{:6.2} ({:.2} to {:.2})", at(50), at(10), at(90))
+}
+
+/// The entry whose text starts at `needle`.
+fn entry(app: &App, file: &Path, needle: &str) -> Selection {
+    let text = app.workspace().unwrap().doc(file).unwrap().text();
+    let from = text.find(needle).unwrap();
+    let to = from + text[from..].find(')').unwrap() + 1;
+    let at = |i: usize| rowan::TextSize::new(i as u32);
+    Selection {
+        file: file.to_path_buf(),
+        range: rowan::TextRange::new(at(from), at(to)),
+    }
+}
+
+/// Two of Windows' entries in the right-click menu.
+fn windows_entries(app: &App) -> Vec<RowKey> {
+    let all = &app.preview().tree.as_ref().unwrap().root;
+    let key = |title| all.iter().find(|n| n.title == title).unwrap().key();
+    vec![key("Copy").unwrap(), key("Delete").unwrap()]
+}
+
+#[test]
+#[ignore = "measures time; for a release build on a quiet machine"]
+fn frames_of_the_largest_project() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user");
+    for (screen, tab, scrolled) in SCREENS {
+        let td = tempfile::tempdir().unwrap();
+        copy_dir(&fixture, td.path());
+        println!("{screen}");
+        let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.set_system(Box::new(FakeSystem::new()));
+        app.set_build_budget(None);
+        let time = 0.0;
+        let ctx = egui::Context::default();
+        let mut w = Window { ctx, app, time };
+        w.frames();
+        open(&mut w.app, tab);
+        let images: PathBuf = td.path().join("imports/images.nss");
+        w.app.open_file(&images);
+        w.frames();
+        let idle: Vec<_> = (0..200).map(|_| w.frame(Vec::new())).collect();
+
+        w.frame(vec![Event::PointerMoved(scrolled)]);
+        let wheel = |i: usize| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: Vec2::new(
+                0.0,
+                if (i / 50).is_multiple_of(2) {
+                    -40.0
+                } else {
+                    40.0
+                },
+            ),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let scroll: Vec<_> = (0..200).map(|i| w.frame(vec![wheel(i)])).collect();
+        w.frames();
+
+        let develop = td.path().join("imports/develop.nss");
+        let entries = [
+            entry(&w.app, &develop, "item(title='Notepad'"),
+            entry(&w.app, &develop, "item(title='Nvim'"),
+        ];
+        let select = |w: &mut Window, i: usize| {
+            let start = Instant::now();
+            w.app.select(entries[i % 2].clone());
+            let took = start.elapsed();
+            took + w.frames()
+        };
+        let selection: Vec<_> = (0..60).map(|i| select(&mut w, i)).collect();
+
+        // Typing in the largest file: at first the text alone, then the menu built of it.
+        let edit = |w: &mut Window, wait: Duration| {
+            let ws = w.app.workspace_mut().unwrap();
+            ws.set_refresh_delay(wait);
+            let doc = ws.doc_mut(&images).unwrap();
+            let text = match doc.text().strip_suffix(" // x") {
+                Some(text) => text.to_string(),
+                None => format!("{} // x", doc.text()),
+            };
+            let start = Instant::now();
+            doc.set_text(text, EditKind::Typing, start);
+            ws.edited(start);
+            start.elapsed() + w.frames()
+        };
+        w.app.open_file(&images);
+        w.frames();
+        let typing: Vec<_> = (0..40).map(|_| edit(&mut w, Duration::MAX)).collect();
+        let builds = w.app.preview().rebuild_count();
+        let built: Vec<_> = (0..40).map(|_| edit(&mut w, Duration::ZERO)).collect();
+        assert_eq!(w.app.preview().rebuild_count(), builds + 40);
+
+        for (what, all) in [
+            ("nothing", idle),
+            ("a scroll", scroll),
+            ("a selection, 4 frames", selection),
+            ("typing, 4 frames", typing),
+            ("an edit with its build, 4 frames", built),
+        ] {
+            println!("  {what:34}{}", told(all));
+        }
+
+        // What rules change it is looked up for each.
+        if let Tab::Menu = tab {
+            w.app
+                .workspace_mut()
+                .unwrap()
+                .set_refresh_delay(REFRESH_DELAY);
+            let keys = windows_entries(&w.app);
+            let select = |w: &mut Window, i: usize| {
+                w.app.select_windows(keys[i % 2].clone());
+                w.frames()
+            };
+            let all = (0..60).map(|i| select(&mut w, i)).collect();
+            println!("  {:34}{}", "a Windows entry, 4 frames", told(all));
+        }
+    }
+}

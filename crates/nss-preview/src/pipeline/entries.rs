@@ -8,7 +8,10 @@ use nss_model::Entry;
 use super::assemble::first_group_end;
 use super::decls::literal_text;
 use super::props::{prop_of, raw};
-use super::{B, Builder, Cond, Decl, HiddenNew, Info, MovedNew, Prop, Saved, no_source, this_item};
+use super::{
+    B, Builder, Cond, Decl, HiddenMenu, HiddenNew, Info, MovedNew, Prop, Saved, no_source,
+    this_item,
+};
 
 /// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
 pub(super) fn menu_ids(dest: &str) -> Vec<String> {
@@ -239,25 +242,31 @@ impl<'a> Builder<'a> {
         if n.kind != NodeKind::Separator
             && let Some(key) = n.key()
         {
-            self.hidden_new.push(HiddenNew {
-                key,
-                menu,
-                this: this_item(n, info),
-                ev: self.ev.clone(),
-            });
+            let menu = match literal_text(&menu) {
+                Some(text) => HiddenMenu::Text(text),
+                None => HiddenMenu::Computed(Box::new((menu, this_item(n, info), self.ev.clone()))),
+            };
+            self.hidden_new.push(HiddenNew { key, menu });
         }
     }
 
     /// Finds the menus the `menu=` of hidden entries name; one that isn't there leaves its entry
     /// where it is written.
     pub(super) fn place_hidden(&mut self) {
-        for mut h in std::mem::take(&mut self.hidden_new) {
-            self.ctx.this.replace(Some(h.this));
-            let out = h.ev.eval(&h.menu);
-            if out.undetermined.is_some() {
-                continue;
-            }
-            let ids = menu_ids(&out.value.to_text());
+        for h in std::mem::take(&mut self.hidden_new) {
+            let named = match h.menu {
+                HiddenMenu::Text(text) => text,
+                HiddenMenu::Computed(computed) => {
+                    let (menu, this, mut ev) = *computed;
+                    self.ctx.this.replace(Some(this));
+                    let out = ev.eval(&menu);
+                    if out.undetermined.is_some() {
+                        continue;
+                    }
+                    out.value.to_text()
+                }
+            };
+            let ids = menu_ids(&named);
             if let Some((_, menu)) = self.menus.iter().find(|(at, _)| *at == ids) {
                 self.listing.landed.insert(h.key, Some(menu.clone()));
             }

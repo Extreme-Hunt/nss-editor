@@ -249,9 +249,13 @@ struct MovedNew {
 /// the menu is finished, with an evaluator of its own: it can set variables and take time.
 struct HiddenNew<'a> {
     key: RowKey,
-    menu: SyntaxNode,
-    this: ThisItem,
-    ev: Evaluator<'a>,
+    menu: HiddenMenu<'a>,
+}
+
+enum HiddenMenu<'a> {
+    Text(String),
+    /// Boxed, as it is large: it has a copy of all variables.
+    Computed(Box<(SyntaxNode, ThisItem, Evaluator<'a>)>),
 }
 
 /// The menu whose entries are being put in order.

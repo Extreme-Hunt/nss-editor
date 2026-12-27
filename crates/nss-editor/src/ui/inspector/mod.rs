@@ -20,6 +20,7 @@ mod windows_facts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui::text_edit::TextEditState;
@@ -72,6 +73,8 @@ pub(crate) struct InspectorState {
     editing: Option<egui::Id>,
     /// The submenus around the entry, as of the last build that saw it.
     nesting: Option<Nesting>,
+    /// What "Shows on" says of the entry as last drawn.
+    shows: Option<Rc<places::ShowsOn>>,
     /// "Shows on" has all of `type` below its five places.
     all_places: bool,
     /// While one of Windows' entries is selected.
