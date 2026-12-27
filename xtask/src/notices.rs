@@ -3,7 +3,8 @@
 //! Adapted from ReasonCraft's `xtask/src/notices.rs`. Runs cargo-about over the app's run-time
 //! dependencies (see `xtask/about.toml`) and writes `crates/nss-editor/assets/licences/crates.txt`,
 //! which ships with the app: each distinct licence text once, with the crates under it, then the
-//! `NOTICE` file of each crate that has one. Regenerate it whenever `Cargo.lock` changes.
+//! `NOTICE` file of each crate that has one. Regenerate it before a release when `Cargo.lock`
+//! changed: `cargo xtask check-notices` says so, and packaging runs that.
 
 use std::collections::BTreeSet;
 use std::process::Command;
@@ -11,6 +12,9 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::{Result, workspace_dir, write};
+
+/// The licence texts, from the workspace's folder.
+const CRATES: &str = "crates/nss-editor/assets/licences/crates.txt";
 
 /// The line that opens each licence in `crates.txt`.
 const RULE: &str = "========================================================================";
@@ -77,11 +81,39 @@ pub fn notices() -> Result<()> {
             text.trim_matches('\n')
         );
     }
-    let path = root.join("crates/nss-editor/assets/licences/crates.txt");
+    let path = root.join(CRATES);
     std::fs::create_dir_all(path.parent().ok_or("no parent folder")?)?;
     write(&path, file.as_bytes())?;
     println!("{} licence texts for the crates", entries.len());
     Ok(())
+}
+
+/// Fails when `crates.txt` names a version that is no longer in `Cargo.lock`.
+pub fn check() -> Result<()> {
+    let read = |file| std::fs::read_to_string(workspace_dir().join(file));
+    let old = outdated(&read(CRATES)?, &read("Cargo.lock")?);
+    if old.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "the licence texts are for other versions of: {}\nrun `cargo xtask notices`",
+        old.join(", ")
+    )
+    .into())
+}
+
+/// The crates of `notices` whose version is not in `lock`.
+fn outdated(notices: &str, lock: &str) -> Vec<String> {
+    let lock = lock.replace("\r\n", "\n");
+    let used = notices.lines().filter_map(|l| l.strip_prefix("Used by: "));
+    let old: BTreeSet<&str> = used
+        .flat_map(|crates| crates.split(", "))
+        .filter(|one| {
+            let entry = one.replacen(' ', "\"\nversion = \"", 1);
+            !lock.contains(&format!("name = \"{entry}\""))
+        })
+        .collect();
+    old.into_iter().map(str::to_owned).collect()
 }
 
 /// The workspace's own crates, which are NSS Editor, not third-party.
@@ -126,4 +158,21 @@ fn notice_files(about: &Value) -> Result<Vec<(String, Vec<String>, String)>> {
         ));
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::outdated;
+
+    #[test]
+    fn another_version_in_the_lock_file_is_noticed() {
+        let notices = "MIT\nUsed by: one 1.0.0, two 2.1.0\n\ntext\n";
+        let lock = |two| {
+            format!(
+                "name = \"one\"\r\nversion = \"1.0.0\"\r\n\r\nname = \"two\"\r\nversion = \"{two}\"\r\n"
+            )
+        };
+        assert!(outdated(notices, &lock("2.1.0")).is_empty());
+        assert_eq!(outdated(notices, &lock("2.2.0")), ["two 2.1.0"]);
+    }
 }

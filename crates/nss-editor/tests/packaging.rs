@@ -111,23 +111,6 @@ fn every_licence_text_is_listed() {
     }
 }
 
-/// `cargo xtask notices` was run since the dependencies last changed.
-#[test]
-fn the_crates_notices_know_the_locked_versions() {
-    let lock = read("Cargo.lock");
-    let notices = read("crates/nss-editor/assets/licences/crates.txt");
-    for used in notices.lines().filter_map(|l| l.strip_prefix("Used by: ")) {
-        for one in used.split(", ") {
-            let (name, version) = one.split_once(' ').unwrap();
-            let entry = format!("name = \"{name}\"\nversion = \"{version}\"");
-            assert!(
-                lock.replace("\r\n", "\n").contains(&entry),
-                "{one}: run `cargo xtask notices`"
-            );
-        }
-    }
-}
-
 /// `cargo xtask icons` was run since the SVG last changed.
 #[test]
 fn the_icons_are_drawn_from_the_svg() {

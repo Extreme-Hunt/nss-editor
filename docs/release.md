@@ -30,6 +30,7 @@ Windows x64 only: Nilesoft Shell exists only there, and the project builds with 
 1. Set `version` under `[workspace.package]` in `Cargo.toml` (`X.Y.Z` or `X.Y.Z-pre`), and run `cargo check` to update
    `Cargo.lock`. The exe, `nss-editor --version`, the installer and the file names all take it from there.
 2. After a change in dependencies: `cargo xtask notices` (needs `cargo install cargo-about`), and read what changed.
+   `package.ps1` stops when you forgot.
 3. `cargo test --workspace`, then `pwsh packaging/windows/package.ps1`.
 4. Run the checks below.
 
