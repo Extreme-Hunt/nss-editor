@@ -28,6 +28,7 @@ use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
+use crate::ui::WholeNumber;
 use crate::ui::complete;
 use crate::ui::preview;
 use crate::ui::style::add_slider;
@@ -223,12 +224,14 @@ fn live_number(
     let lo = min.unwrap_or(f64::MIN);
     let hi = max.unwrap_or(f64::MAX).max(lo);
     let mut v = current;
-    fn typed(v: &mut f64, lo: f64, hi: f64, int: bool) -> DragValue<'_> {
-        DragValue::new(v)
-            .range(lo..=hi)
-            .speed(0.1)
-            .max_decimals(if int { 0 } else { 2 })
-    }
+    let typed = |ui: &mut egui::Ui, v: &mut f64| {
+        let field = DragValue::new(v).range(lo..=hi);
+        if int {
+            ui.add(WholeNumber { field, drag: 0.1 })
+        } else {
+            ui.add(field.speed(0.1).max_decimals(2))
+        }
+    };
     // A new drag, a click on the slider or typing into a box starts a new undo step.
     let starts = |r: &Response| r.drag_started() || r.clicked() || r.gained_focus();
     let (response, new_step): (Response, bool) = match (min, max) {
@@ -238,15 +241,13 @@ fn live_number(
                 slider = slider.integer();
             }
             let slid = ui.name_inputs(label, |ui| add_slider(ui, slider));
-            let boxed = ui.name_inputs(format!("{label} number"), |ui| {
-                ui.add(typed(&mut v, lo, hi, int))
-            });
+            let boxed = ui.name_inputs(format!("{label} number"), |ui| typed(ui, &mut v));
             focus_editor(app, ui, key, &slid);
             let new_step = starts(&slid) || starts(&boxed);
             (slid | boxed, new_step)
         }
         _ => {
-            let r = ui.name_inputs(label, |ui| ui.add(typed(&mut v, lo, hi, int)));
+            let r = ui.name_inputs(label, |ui| typed(ui, &mut v));
             focus_editor(app, ui, key, &r);
             let new_step = starts(&r);
             (r, new_step)
@@ -473,12 +474,12 @@ fn number(
     let lo = min.unwrap_or(f64::MIN);
     let hi = max.unwrap_or(f64::MAX).max(lo);
     let r = ui.name_inputs(label, |ui| {
-        ui.add(
-            DragValue::new(&mut v)
-                .range(lo..=hi)
-                .speed(if int { 0.1 } else { 0.05 })
-                .max_decimals(if int { 0 } else { 6 }),
-        )
+        let field = DragValue::new(&mut v).range(lo..=hi);
+        if int {
+            ui.add(WholeNumber { field, drag: 0.1 })
+        } else {
+            ui.add(field.speed(0.05).max_decimals(6))
+        }
     });
     focus_editor(app, ui, key, &r);
     if int {

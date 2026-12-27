@@ -28,13 +28,13 @@ use crate::app::App;
 use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{builtin_glyph, svg_problem};
 use crate::shell_font::SHELL_FONT_FAMILY;
-use crate::ui::focus_ring;
 use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::over::{self, Item, Listed, Next, Over};
 use crate::ui::preview::{
     Picture, PictureIcon, glyph_font_named, paint_icon_on, recolored, usable,
 };
 use crate::ui::style::palette;
+use crate::ui::{WholeNumber, focus_ring};
 
 /// The most images a picker grid rasterises in one frame.
 pub(crate) const NEW_IMAGES_PER_FRAME: usize = 16;
@@ -1093,7 +1093,10 @@ fn file(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> List
     });
     over::field_label(ui, "Icon index");
     ui.name_inputs("file index", |ui| {
-        ui.add(DragValue::new(&mut p.index).speed(0.1))
+        ui.add(WholeNumber {
+            field: DragValue::new(&mut p.index),
+            drag: 0.1,
+        })
     });
     let src = IconSource::File {
         path: p.path.trim().to_string(),

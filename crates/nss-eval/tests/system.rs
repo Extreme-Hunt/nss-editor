@@ -765,3 +765,38 @@ fn replacing_one_leaves_the_rest_byte_for_byte() {
         "{saved}"
     );
 }
+
+/// What is added ends its lines as the file does, also after a last line without an end.
+#[test]
+fn adding_one_keeps_the_line_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let new = Scenario {
+        name: "New".into(),
+        ..scenario(false)
+    };
+    for text in [KEPT.to_string(), format!("{KEPT}\n")] {
+        for end in ["\n", "\r\n"] {
+            let before = text.replace('\n', end);
+            let file = scenarios_file(dir.path(), &before);
+            save_scenario(dir.path(), &new).unwrap();
+            let saved = std::fs::read_to_string(&file).unwrap();
+            let added = saved.strip_prefix(before.trim_end()).unwrap();
+            assert!(
+                added.starts_with(&format!("{end}{end}[[scenario]]")),
+                "{added:?}"
+            );
+            assert_eq!(
+                saved.matches('\n').count() == saved.matches("\r\n").count(),
+                end == "\r\n",
+                "{saved:?}"
+            );
+            assert!(load_scenarios(dir.path()).0.contains(&new));
+        }
+    }
+    // A list in brackets is written anew.
+    let file = scenarios_file(dir.path(), "scenario = [\r\n {name = 'A'},\r\n]\r\n");
+    save_scenario(dir.path(), &new).unwrap();
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(saved.matches('\n').count(), saved.matches("\r\n").count());
+    assert!(load_scenarios(dir.path()).0.contains(&new));
+}

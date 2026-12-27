@@ -188,10 +188,15 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
             t if t.ends_with('\n') => "\n",
             _ => "\n\n",
         };
-        text = format!("{text}{gap}{added}");
+        text = format!("{text}{}", with_ends_of(&text, format!("{gap}{added}")));
         // A list written inline (`scenario = [...]`) cannot be added to that way.
         if parse(&text).as_ref() != Ok(&table) {
-            text = toml::to_string(&table).map_err(io::Error::other)?;
+            let whole = toml::to_string(&table).map_err(io::Error::other)?;
+            text = match with_ends_of(&text, whole.clone()) {
+                // A line end in a value is a part of it.
+                ends if parse(&ends).as_ref() == Ok(&table) => ends,
+                _ => whole,
+            };
         }
     }
     std::fs::create_dir_all(&dir)?;
@@ -244,6 +249,14 @@ fn is_same(text: &str, table: Table) -> bool {
     parse(text).is_ok_and(|read| written(read) == written(table))
 }
 
+/// `added`, with its lines ending as those of `text`.
+fn with_ends_of(text: &str, added: String) -> String {
+    match text.contains("\r\n") {
+        true => added.replace('\n', "\r\n"),
+        false => added,
+    }
+}
+
 /// `text` with `new` in the place of entry number `i`, or without that.
 fn with_entry(text: &str, i: usize, new: Option<&Value>) -> Option<String> {
     let doc = DeTable::parse(text).ok()?;
@@ -259,10 +272,7 @@ fn with_entry(text: &str, i: usize, new: Option<&Value>) -> Option<String> {
         Some(new) => {
             let list = Value::Array(vec![new.clone()]);
             let new = toml::to_string(&Table::from_iter([(LIST.to_string(), list)])).ok()?;
-            match text.contains("\r\n") {
-                true => new.replace('\n', "\r\n"),
-                false => new,
-            }
+            with_ends_of(text, new)
         }
     };
     if is_inline && new.is_empty() {

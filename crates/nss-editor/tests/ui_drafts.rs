@@ -359,6 +359,43 @@ fn a_number_being_typed_is_saved() {
     assert_eq!(on_disk(&shell(&td)), "item(title='a' pos=23)\n");
 }
 
+/// The arrow keys go by one in a field for whole numbers, with bounds or without; dragging stays
+/// as fine as it was.
+#[test]
+fn the_arrow_keys_step_whole_numbers() {
+    for (text, field) in [
+        ("settings.showdelay=200\n", "showdelay value number"),
+        ("settings.priority=200\n", "priority value"),
+        ("item(title='a' pos=200)\n", "pos value number"),
+    ] {
+        let (td, mut harness) = opened(text, &text[..4]);
+        focus(&mut harness, field);
+        for (key, now) in [
+            (Key::ArrowUp, "201"),
+            (Key::ArrowUp, "202"),
+            (Key::ArrowDown, "201"),
+        ] {
+            harness.key_press(key);
+            harness.run();
+            let wanted = text.replace("200", now);
+            assert_eq!(text_of(&harness, &shell(&td)), wanted, "{field}");
+        }
+        harness.key_press(Key::Tab);
+        harness.run();
+        let at = harness.get_by_label(field).rect().center();
+        harness.drag_at(at);
+        harness.run();
+        harness.hover_at(at + eframe::egui::vec2(20.0, 0.0));
+        harness.run();
+        harness.drop_at(at + eframe::egui::vec2(20.0, 0.0));
+        harness.run();
+        let now = text_of(&harness, &shell(&td));
+        let digits: String = now.chars().filter(char::is_ascii_digit).collect();
+        let by = digits.parse::<i32>().unwrap() - 201;
+        assert!((1..=4).contains(&by), "{field}: {now}");
+    }
+}
+
 #[test]
 fn closing_while_a_number_is_typed_asks_to_save() {
     let (_td, mut harness) = opened("settings.showdelay=200\n", "settings");

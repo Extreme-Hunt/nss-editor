@@ -496,9 +496,9 @@ fn click_bar(h: &mut H) {
     h.run();
 }
 
-/// The bar of the project at `root` with `edited` unsaved, in every tab and at every width, also for a
-/// changed situation: it has
-/// `texts` and its fixed parts, nothing is cut off or overlaps, and the rest is in More.
+/// The bar of the project at `root` with `edited` unsaved, in every tab and at every width, also
+/// for a changed situation: it has `texts` and its fixed parts, nothing is cut off or overlaps, and
+/// the rest is in More.
 fn bar_fits(root: &Path, install: &Install, edited: &[&str], texts: [&str; 2]) {
     let mut each = Vec::new();
     for width in [1280.0, 900.0, 640.0] {

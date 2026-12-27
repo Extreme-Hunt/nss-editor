@@ -258,6 +258,32 @@ fn picker_file_index() {
 }
 
 #[test]
+fn the_arrow_keys_step_the_file_index() {
+    let (td, mut harness) = fixture_with_commit_image(r"'C:\Windows\explorer.exe,2'");
+    select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
+    open_picker(&mut harness, "image");
+    let index = |h: &H| {
+        let page = icon_page(h).unwrap();
+        let field = page.get_by_label("file index");
+        field.accesskit_node().numeric_value()
+    };
+    icon_page(&harness)
+        .unwrap()
+        .get_by_label("file index")
+        .focus();
+    harness.run();
+    for (key, now) in [
+        (Key::ArrowUp, 3.0),
+        (Key::ArrowDown, 2.0),
+        (Key::ArrowDown, 1.0),
+    ] {
+        harness.key_press(key);
+        harness.run();
+        assert_eq!(index(&harness), Some(now));
+    }
+}
+
+#[test]
 fn picker_writes_an_svg_file() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);

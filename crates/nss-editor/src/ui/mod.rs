@@ -391,6 +391,22 @@ pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
     }
 }
 
+/// A field for a whole number. egui goes by the same step for the arrow keys as for each point it is
+/// dragged; a fraction of one, right for dragging, would be rounded away for the keys.
+pub(crate) struct WholeNumber<'a> {
+    pub field: egui::DragValue<'a>,
+    /// By how much a point dragged changes it.
+    pub drag: f64,
+}
+
+impl egui::Widget for WholeNumber<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let dragged = ui.ctx().is_being_dragged(ui.next_auto_id());
+        let step = if dragged { self.drag } else { 1.0 };
+        ui.add(self.field.speed(step).max_decimals(0))
+    }
+}
+
 /// Focuses `button` while nothing has the focus: a dialog's starting point for the keyboard.
 pub(crate) fn focus_first(button: &egui::Response) {
     if button.ctx.memory(|m| m.focused().is_none()) {

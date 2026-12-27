@@ -15,6 +15,7 @@ use nss_eval::{Named, Scenario, builtin_scenarios, scenario_named};
 
 use crate::app::App;
 use crate::preview_state::{PreviewState, set_path};
+use crate::ui::WholeNumber;
 use crate::ui::inspector::finish_title;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Next, Over, TALL_ROW};
 use crate::ui::preview;
@@ -488,13 +489,14 @@ fn count(typed: &mut Option<usize>, p: &mut PreviewState, ui: &mut egui::Ui, sc:
     // What a saved one has stays when it is only looked at.
     let field = DragValue::new(&mut count)
         .range(has.min(1)..=has.max(MOST))
-        // The arrow keys go by as much.
-        .speed(1.0)
         .custom_formatter(move |n, _| match is_none {
             true => "None".into(),
             false => n.to_string(),
         });
-    let field = |ui: &mut egui::Ui| ui.add_sized(vec2(96.0, ui.spacing().interact_size.y), field);
+    let field = |ui: &mut egui::Ui| {
+        let size = vec2(96.0, ui.spacing().interact_size.y);
+        ui.add_sized(size, WholeNumber { field, drag: 1.0 })
+    };
     let field = ui.add_enabled_ui(why.is_none(), field).inner;
     let field = field.labelled_by(label);
     if let Some(why) = why {
