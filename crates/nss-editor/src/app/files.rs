@@ -12,7 +12,7 @@ use crate::recovery::{self};
 use crate::ui;
 use crate::workspace::Workspace;
 
-use super::{App, Pending, SaveError, TabState};
+use super::{App, Pending, SaveError, Tab, TabState};
 
 /// The nearest folder above `file` that holds a `shell.nss`.
 fn project_root_of(file: &Path) -> Option<&Path> {
@@ -102,6 +102,9 @@ impl App {
         self.typing_target = None;
         self.key_targets.clear();
         self.dialogs.diff = None;
+        if self.tab == Tab::Text {
+            self.open_some_file();
+        }
         Ok(())
     }
 
@@ -124,6 +127,12 @@ impl App {
         self.tabs.remove(i);
         self.pending_cursor.take_if(|(file, _)| file == path);
         self.pending_anchor.take_if(|(file, _)| file == path);
+        // Opened again later, it is not what another tab goes back to.
+        for state in self.away.values_mut() {
+            if state.active.take_if(|file| file == path).is_some() {
+                state.caret = None;
+            }
+        }
         if self.active.as_deref() == Some(path) {
             self.active = self
                 .tabs

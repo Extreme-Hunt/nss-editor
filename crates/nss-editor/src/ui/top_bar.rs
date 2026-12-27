@@ -79,27 +79,34 @@ impl Part {
             }
             _ => ui.add_enabled(enabled, flat(text)),
         };
-        if response.on_hover_text(self.shortcut()).clicked() {
+        let response = match self.shortcut() {
+            Some(keys) => response.on_hover_text(keys),
+            None => response,
+        };
+        if response.clicked() {
             self.run(app, ui);
         }
     }
 
     /// The entry in More.
     pub(crate) fn menu_entry(self, app: &mut App, ui: &mut egui::Ui) {
-        let button = Button::new(self.text(app, ui)).shortcut_text(self.shortcut());
+        let mut button = Button::new(self.text(app, ui));
+        if let Some(keys) = self.shortcut() {
+            button = button.shortcut_text(keys);
+        }
         if ui.add_enabled(self.enabled(app), button).clicked() {
             ui.close();
             self.run(app, ui);
         }
     }
 
-    fn shortcut(self) -> String {
+    fn shortcut(self) -> Option<String> {
         match self {
-            Part::Find => "Ctrl+Shift+F".into(),
-            Part::Look => String::new(),
+            Part::Find => Some("Ctrl+Shift+F".into()),
+            Part::Look => None,
             Part::Tab(tab) => {
                 let at = Tab::ALL.iter().position(|t| *t == tab).unwrap_or_default();
-                format!("Ctrl+{}", at + 1)
+                Some(format!("Ctrl+{}", at + 1))
             }
         }
     }

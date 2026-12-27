@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Key, Modifiers, Rect, vec2};
+use eframe::egui::{self, Key, Modifiers, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
 use nss_editor::config::{Look, load_settings, save_settings};
@@ -443,6 +443,17 @@ fn bar_parts(h: &H) -> Vec<(String, Rect)> {
         .collect()
 }
 
+/// Edits `file` as a form does.
+fn insert_at_start(h: &mut H, file: &Path, text: &str) {
+    let edit = nss_model::edit::TextEdit {
+        range: rowan::TextRange::empty(0.into()),
+        insert: text.into(),
+    };
+    h.state_mut()
+        .edit_file(file, nss_editor::document::EditKind::Other, |_| vec![edit])
+        .unwrap();
+}
+
 #[test]
 fn the_top_bar_fits() {
     let td = tempfile::tempdir().unwrap();
@@ -452,13 +463,53 @@ fn the_top_bar_fits() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("shell.nss"), TEXT).unwrap();
     let inst = tempfile::tempdir().unwrap();
+    let install = install_at(inst.path(), None);
+    bar_fits(&root, &install, &["shell.nss"], ["Not live", "Save 1 "]);
+}
+
+/// The same with numbers of two digits.
+#[cfg(windows)]
+#[test]
+fn a_crowded_top_bar_fits() {
+    let td = tempfile::tempdir().unwrap();
+    let root = td
+        .path()
+        .join("A project with quite a long name for a folder");
+    let files: Vec<String> = (10..21).map(|i| format!("part{i}/a.nss")).collect();
+    let mut text = TEXT.to_string();
+    for file in &files {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), "item(titel='x' title='x')\n").unwrap();
+        text.push_str(&format!("import '{file}'\n"));
+    }
+    std::fs::write(root.join("shell.nss"), text).unwrap();
+    // `shell.nss` leads into the project, but not to its file; the folders have no link.
+    let inst = tempfile::tempdir().unwrap();
+    let link = inst.path().join("shell.nss");
+    assert!(make_junction(&root.join("part10"), &link));
+    let install = install_at(inst.path(), None);
+    let app = App::new(Some(root.clone()), None).with_install(Some(install.clone()));
+    let h = harness_on(app, Tab::Menu);
+    h.get_by_role_and_label(Role::Tab, "Text, 12 problems");
+    let bar = h.get_by_label("Top bar");
+    // Drawn as "Live, except 12"; its name is the sentence.
+    bar.get_by_label_contains("and 9 more: Apply links them");
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    bar_fits(&root, &install, &files, ["Live, except", "Save 11 "]);
+}
+
+/// The bar of the project at `root` with `edited` unsaved, in every tab and at every width: it has
+/// `texts` and its fixed parts, nothing is cut off or overlaps, and the rest is in More.
+fn bar_fits(root: &Path, install: &Install, edited: &[&str], texts: [&str; 2]) {
     for width in [1280.0, 900.0, 640.0] {
         for tab in Tab::ALL {
-            let app = App::new(Some(root.clone()), None)
-                .with_install(Some(install_at(inst.path(), None)));
+            let app = App::new(Some(root.to_path_buf()), None).with_install(Some(install.clone()));
             let mut h = harness_on(app, Tab::Text);
             h.set_size(vec2(width, 800.0));
-            type_in_editor(&mut h, "//");
+            for file in edited {
+                insert_at_start(&mut h, &root.join(file), "//");
+            }
+            settle(&mut h);
             assert!(h.state_mut().set_scenario("Folder background"));
             open_tab(&mut h, tab);
             let what = format!("{width} {tab:?}");
@@ -476,8 +527,8 @@ fn the_top_bar_fits() {
             for always in [
                 tab.name(),
                 "Right-click on",
-                "Not live",
-                "Save 1",
+                texts[0],
+                texts[1],
                 "Apply",
                 "More",
             ] {
@@ -785,4 +836,112 @@ fn a_long_menu_shows_its_last_entry() {
     h.get_by_label("Delete entry Del").click();
     settle(&mut h);
     assert!(!text(&h).contains("'one'"));
+}
+
+fn active_name(h: &H) -> String {
+    let file = h.state().active().unwrap().file_name().unwrap();
+    file.to_string_lossy().into_owned()
+}
+
+/// Two files: the entries, and a theme with a rule.
+fn two_files() -> (tempfile::TempDir, H) {
+    project(&[
+        ("shell.nss", b"import 'look.nss'\nitem(title='one')\n"),
+        (
+            "look.nss",
+            b"theme { font.size = 12 }\nmodify(find='Cut' pos=bottom)\n",
+        ),
+    ])
+}
+
+/// A form edits the file its value is in, without a caret there: Undo and Save are for that file
+/// when its tab opens again.
+#[test]
+fn undo_and_save_act_on_the_file_a_form_edited() {
+    let (td, mut h) = two_files();
+    let on_disk = |name: &str| std::fs::read_to_string(td.path().join(name)).unwrap();
+    let theme = |h: &H| {
+        let ws = h.state().workspace().unwrap();
+        let doc = ws.doc(&ws.root().join("look.nss")).unwrap();
+        doc.text().to_string()
+    };
+    open_tab(&mut h, Tab::Menu);
+    row(&mut h, "one");
+    open_tab(&mut h, Tab::Theme);
+    let before = theme(&h);
+    h.get_by_label("Inspector")
+        .get_by_label("Clear Size")
+        .click();
+    settle(&mut h);
+    let edited = theme(&h);
+    assert_ne!(edited, before);
+    assert_eq!(active_name(&h), "look.nss");
+
+    open_tab(&mut h, Tab::Menu);
+    assert_eq!(active_name(&h), "shell.nss");
+    press(&mut h, Modifiers::COMMAND, Key::D);
+    settle(&mut h);
+    assert_eq!(text(&h).matches("'one'").count(), 2);
+
+    open_tab(&mut h, Tab::Theme);
+    press(&mut h, Modifiers::COMMAND, Key::S);
+    assert_eq!(on_disk("look.nss"), edited);
+    assert_eq!(on_disk("shell.nss").matches("'one'").count(), 1);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(theme(&h), before);
+    assert_eq!(text(&h).matches("'one'").count(), 2);
+}
+
+/// A file opened from the list has no caret yet.
+#[test]
+fn text_comes_back_with_its_file() {
+    let (_td, mut h) = two_files();
+    open_in_tree(&mut h, "shell.nss");
+    open_tab(&mut h, Tab::Rules);
+    row(&mut h, "modify: Cut");
+    assert_eq!(active_name(&h), "look.nss");
+    open_tab(&mut h, Tab::Text);
+    assert_eq!(active_name(&h), "shell.nss");
+}
+
+#[test]
+fn a_closed_file_stays_closed() {
+    let (_td, mut h) = two_files();
+    open_in_tree(&mut h, "shell.nss");
+    open_tab(&mut h, Tab::Rules);
+    row(&mut h, "modify: Cut");
+    open_tab(&mut h, Tab::Text);
+    click(&mut h, "Close look.nss");
+    for _ in 0..2 {
+        open_tab(&mut h, Tab::Rules);
+        assert_eq!(active_name(&h), "shell.nss");
+        open_tab(&mut h, Tab::Text);
+        assert!(!has_tab(&h, "look.nss"));
+    }
+}
+
+#[test]
+fn another_project_opened_in_text_shows_its_text() {
+    let (_td, mut h) = two_files();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("shell.nss"), "item(title='other')\n").unwrap();
+    h.state_mut().open_project(other.path()).unwrap();
+    h.run();
+    assert_eq!(h.state().tab(), Tab::Text);
+    assert!(has_editor(&h));
+    assert!(active_text(&h).contains("'other'"));
+}
+
+#[test]
+fn only_parts_with_a_shortcut_have_a_tooltip() {
+    let (_td, mut h) = start(Tab::Menu);
+    for (part, tip) in [("Find", true), ("Light mode", false)] {
+        h.get_by_label("Top bar").get_by_label(part).hover();
+        h.run();
+        let layers = h.ctx.memory(|m| m.areas().visible_layer_ids());
+        let shown = layers.iter().any(|l| l.order == egui::Order::Tooltip);
+        assert_eq!(shown, tip, "{part}");
+        h.remove_cursor();
+        h.run();
+    }
 }

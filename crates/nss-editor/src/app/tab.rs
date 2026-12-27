@@ -79,7 +79,10 @@ pub(crate) struct TabState {
     pub inspector: InspectorState,
     /// The selection the outline last revealed (opened parents, scrolled to).
     pub revealed: Option<Selection>,
-    /// The editor's caret when the tab was left; it goes back there.
+    /// The active file when the tab was left: Undo and Save act on it again. A form makes its
+    /// file active without a caret there.
+    pub(super) active: Option<PathBuf>,
+    /// The editor's caret in `active` when the tab was left; it goes back there.
     pub(super) caret: Option<(PathBuf, usize)>,
 }
 
@@ -132,14 +135,25 @@ impl App {
         }
         let next = self.away.remove(&to).unwrap_or_default();
         let mut left = std::mem::replace(&mut self.here, next);
-        left.caret = self.pending_cursor.take().or_else(|| self.caret.clone());
+        let in_active = |at: &(PathBuf, usize)| self.active.as_ref() == Some(&at.0);
+        let pending = self.pending_cursor.take().filter(in_active);
+        left.caret = pending.or_else(|| self.caret.clone().filter(in_active));
+        left.active = self.active.clone();
         self.away.insert(from, left);
         self.pending_anchor = None;
         // A caret no selection of this tab goes with: the text it is in decides, once focused.
         self.synced_cursor = None;
-        if let Some(at) = self.here.caret.take() {
-            // The file too: Undo and Save act on the active one.
-            self.open_file(&at.0);
+        let caret = self.here.caret.take();
+        // Not visited yet, or its file was closed: the file stays.
+        let is_open = |file: &PathBuf| {
+            let has_doc = self.ws.as_ref().is_some_and(|ws| ws.doc(file).is_some());
+            has_doc && self.tabs.contains(file)
+        };
+        let Some(file) = self.here.active.take().filter(is_open) else {
+            return;
+        };
+        self.active = Some(file);
+        if let Some(at) = caret {
             self.caret = Some(at.clone());
             self.synced_cursor = Some(at.clone());
             self.pending_cursor = Some(at);
