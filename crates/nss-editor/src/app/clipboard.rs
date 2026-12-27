@@ -176,12 +176,12 @@ impl App {
             return;
         };
         let offset = TextSize::new(u32::try_from(byte).unwrap_or(u32::MAX));
-        self.selection = entry_at(&doc.parsed().root, offset).map(|e| Selection {
+        self.here.selection = entry_at(&doc.parsed().root, offset).map(|e| Selection {
             file: file.clone(),
             range: e.syntax().text_range(),
         });
-        self.windows_item = None;
-        self.key_form = None;
+        self.here.windows_item = None;
+        self.here.key_form = None;
         self.synced_cursor = Some((file, byte));
     }
 
@@ -189,26 +189,25 @@ impl App {
     /// selection is still the entry clicked before it.
     pub(crate) fn windows_item_note(&self) -> Option<String> {
         // With the focus in the code the caret says what is meant, not the last click.
-        let name = self.windows_item.as_ref()?;
+        let name = self.here.windows_item.as_ref()?;
         self.cursor_byte()
             .is_none()
             .then(|| format!("{name} is an item of Windows, not an entry in these files"))
     }
 
     /// Why no entry of the project's files is selected, if none is.
-    fn no_entry(&mut self) -> Option<String> {
-        if let Some(why) = self.windows_item_note() {
-            return Some(why);
-        }
-        self.current_entry().is_none().then(|| NO_ENTRY.to_string())
+    pub(crate) fn no_entry(&mut self) -> Option<String> {
+        self.no_entries_here()
+            .or_else(|| self.windows_item_note())
+            .or_else(|| self.current_entry().is_none().then(|| NO_ENTRY.to_string()))
     }
 
     /// Why each action is not possible now, for the menus.
     pub(crate) fn entry_blocks(&mut self) -> EntryBlocks {
-        let paste = self
-            .add_target_file()
-            .is_none()
-            .then(|| "Open a project first".to_string());
+        let no_project = self.add_target_file().is_none();
+        let paste = no_project
+            .then(|| "Open a project first".to_string())
+            .or_else(|| self.no_entries_here());
         if let Some(why) = self.no_entry() {
             let why = Some(why);
             return EntryBlocks {
@@ -287,8 +286,8 @@ impl App {
         }
         ctx.copy_text(text);
         match next {
-            Some(offset) => self.select_after_edit(&file, offset),
-            None => self.selection = None,
+            Some(offset) => self.select_neighbour(&file, offset),
+            None => self.here.selection = None,
         }
     }
 
@@ -324,6 +323,10 @@ impl App {
     /// Pastes the entries in `text` after the selected entry (into it when it is an empty menu),
     /// else at the end of the file an add goes to.
     pub fn paste_text(&mut self, text: &str) {
+        if let Some(why) = self.no_entries_here() {
+            self.status_note = Some(why);
+            return;
+        }
         let Some(file) = self.add_target_file() else {
             return;
         };

@@ -83,7 +83,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 let area = ui.available_rect_before_wrap();
                 backdrop.paint(&ctx, ui.painter(), area, app.system.as_ref());
                 let backdrop = &*backdrop;
-                ui.scope_builder(UiBuilder::new().accessibility_label("Preview"), |ui| {
+                ui.scope_builder(UiBuilder::new().accessibility_label("Menu preview"), |ui| {
                     // It fades to the window's colour, which is not what is behind the menu.
                     ui.spacing_mut().scroll.fade.strength = 0.0;
                     egui::ScrollArea::both()
@@ -242,7 +242,7 @@ fn clicked(app: &mut App, path: &NodePath) {
         }
         None => {
             let id = node.sys_id.clone().unwrap_or_else(|| node.title.clone());
-            app.windows_item = Some(id.clone());
+            app.here.windows_item = Some(id.clone());
             app.status_note = Some(format!("system item: {id}"));
         }
     }

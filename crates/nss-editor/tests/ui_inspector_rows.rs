@@ -437,26 +437,25 @@ fn rows_fit_the_narrowest_panel() {
     let mut f = item(text, "menu(");
     f.h.set_size(vec2(760.0, 1600.0));
     f.h.run();
-    // Drag the column's edge (the frame's margin left of the code) as far as it goes.
-    let tab = f.h.get_by_label("Tabs").get_by_label("shell.nss").rect();
-    let edge = pos2(tab.min.x - 8.0, 700.0);
-    f.h.hover_at(edge);
-    f.h.step();
-    f.h.drag_at(edge);
-    f.h.step();
-    f.h.hover_at(edge - vec2(100.0, 0.0));
-    f.h.step();
-    f.h.drop_at(edge - vec2(100.0, 0.0));
-    f.h.run();
+    // Drags the form's edge (the frame's margin left of its heading) as far as it goes.
+    let narrow = |h: &mut H| {
+        let left = h.get_by_label("INSPECTOR").rect().min.x;
+        let edge = pos2(left - 8.0, 700.0);
+        h.hover_at(edge);
+        h.step();
+        h.drag_at(edge);
+        h.step();
+        let to = pos2(740.0, 700.0);
+        h.hover_at(to);
+        h.step();
+        h.drop_at(to);
+        h.step();
+        h.run();
+    };
     let check = |f: &Form| {
-        // The column ends where the code begins.
-        let right =
-            f.h.get_by_label("Tabs")
-                .get_by_label("shell.nss")
-                .rect()
-                .min
-                .x;
-        assert!(right < 260.0, "{right}");
+        let left = f.h.get_by_label("INSPECTOR").rect().min.x;
+        let right = f.h.ctx.content_rect().max.x;
+        assert!(right - left < 260.0, "{left}");
         let mut controls = Vec::new();
         for n in f.h.get_by_label("Inspector").children_recursive() {
             let a = n.accesskit_node();
@@ -468,7 +467,10 @@ fn rows_fit_the_narrowest_panel() {
                 || name.starts_with("Set ");
             if ours {
                 let rect = n.rect();
-                assert!(rect.max.x <= right, "{name}: {rect:?} {right}");
+                assert!(
+                    rect.min.x >= left && rect.max.x <= right,
+                    "{name}: {rect:?} {left} {right}"
+                );
                 controls.push((name, rect));
             }
         }
@@ -483,10 +485,12 @@ fn rows_fit_the_narrowest_panel() {
             }
         }
     };
+    narrow(&mut f.h);
     check(&f);
     f.h.state_mut().show_key_form("theme");
     f.h.run();
     settle(&mut f.h);
+    narrow(&mut f.h);
     check(&f);
 }
 

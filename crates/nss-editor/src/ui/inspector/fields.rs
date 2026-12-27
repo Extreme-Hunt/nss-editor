@@ -55,7 +55,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
     let written = prop.as_ref().map(|p| p.value_text().unwrap_or_default());
     keep_draft(app, ui, &key, written);
     let state = field_state(&cx.entry, spec);
-    let mode = app.inspector.mode_of(&key, &state);
+    let mode = app.here.inspector.mode_of(&key, &state);
     let alias = prop
         .as_ref()
         .map(|p| p.name_text())
@@ -171,7 +171,7 @@ fn switch(
     to: Switch,
     state: &FieldState,
 ) {
-    if !app.inspector.switch(ui, key, spec.widget, state, to) {
+    if !app.here.inspector.switch(ui, key, spec.widget, state, to) {
         return;
     }
     commit(app, ui, cx, spec, EditKind::Other, |root| match to.to {
@@ -276,7 +276,7 @@ pub(super) fn expr_field(
     };
     let text = widgets::expr_edit(app, ui, key, &label, current, after)?;
     // What is typed as ƒx stays ƒx, even when it reads back as a literal.
-    app.inspector.expr_mode.insert(key.clone());
+    app.here.inspector.expr_mode.insert(key.clone());
     Some(FieldState::Expr(text))
 }
 

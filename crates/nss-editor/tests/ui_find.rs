@@ -165,7 +165,10 @@ fn a_selection_in_one_line_is_searched_for() {
     press(&mut h, CTRL, Key::A);
     press(&mut h, CTRL, Key::F);
     assert_eq!(
-        h.get_by_label("Find").accesskit_node().value().as_deref(),
+        h.get_by_role_and_label(Role::TextInput, "Find")
+            .accesskit_node()
+            .value()
+            .as_deref(),
         Some("item")
     );
 }
@@ -181,7 +184,7 @@ fn matches_follow_edits_and_undo_in_the_field_is_its_own() {
     type_keys(&mut h, "item() ");
     assert!(count(&h, "2 matches") || count(&h, "2 of 2"));
     let edited = active_text(&h);
-    h.get_by_label("Find").focus();
+    h.get_by_role_and_label(Role::TextInput, "Find").focus();
     h.run();
     press(&mut h, CTRL, Key::Z);
     assert_eq!(active_text(&h), edited);
@@ -215,17 +218,13 @@ fn edit_menu_opens_both() {
     for _ in 0..4 {
         press(&mut h, Modifiers::SHIFT, Key::ArrowRight);
     }
-    h.get_by_role_and_label(Role::Button, "Edit").click();
-    h.run();
-    h.get_by_label_contains("Find…").click();
-    h.run();
-    let field = h.get_by_label("Find").accesskit_node();
+    open_more(&mut h, &["Edit", "Find…"]);
+    let field = h
+        .get_by_role_and_label(Role::TextInput, "Find")
+        .accesskit_node();
     assert!(field.is_focused());
     assert_eq!(field.value().as_deref(), Some("item"));
-    h.get_by_role_and_label(Role::Button, "Edit").click();
-    h.run();
-    h.get_by_label_contains("Find in project…").click();
-    h.run();
+    open_more(&mut h, &["Edit", "Find in project…"]);
     let field = h.get_by_role_and_label(Role::TextInput, "Find in project");
     assert!(field.accesskit_node().is_focused());
 }

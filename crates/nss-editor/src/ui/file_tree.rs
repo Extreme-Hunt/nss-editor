@@ -14,16 +14,6 @@ use crate::drop::FILE_CHANGED;
 use crate::import_places::{ImportAt, NoRow};
 use crate::ui::{file_label, file_name, style};
 
-/// What the tree leaves the outline below it: its header and the first menus. And what the tree
-/// keeps in a panel too low for that: three rows.
-const MIN_OUTLINE: f32 = 144.0;
-const MIN_TREE: f32 = 72.0;
-
-/// The tree's share of a panel of this height: half, or less in a low one.
-fn max_height(panel: f32) -> f32 {
-    (panel * 0.5).min((panel - MIN_OUTLINE).max(MIN_TREE))
-}
-
 /// What the rows were asked to do this frame.
 #[derive(Default)]
 struct Asked {
@@ -34,10 +24,7 @@ struct Asked {
 }
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    let Some(ws) = &app.ws else {
-        ui.weak("No project open. File ▸ Open folder…");
-        return;
-    };
+    let Some(ws) = &app.ws else { return };
     // Relative folder → files; the root's own files are under "".
     let mut groups: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     let unreadable = ws.unreadable().keys().map(PathBuf::as_path);
@@ -50,25 +37,27 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         groups.entry(dir).or_default().push(f.to_path_buf());
     }
     let mut asked = Asked::default();
-    ui.scope_builder(egui::UiBuilder::new().accessibility_label("Files"), |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("file_tree")
-            .max_height(max_height(ui.available_height()))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for (dir, files) in &groups {
-                    if dir.as_os_str().is_empty() {
-                        file_rows(app, ui, files, &mut asked);
-                    } else {
-                        egui::CollapsingHeader::new(dir.display().to_string())
-                            .id_salt(dir)
-                            .default_open(true)
-                            .show(ui, |ui| file_rows(app, ui, files, &mut asked));
+    ui.scope_builder(
+        egui::UiBuilder::new().accessibility_label("Project files"),
+        |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("file_tree")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    for (dir, files) in &groups {
+                        if dir.as_os_str().is_empty() {
+                            file_rows(app, ui, files, &mut asked);
+                        } else {
+                            egui::CollapsingHeader::new(dir.display().to_string())
+                                .id_salt(dir)
+                                .default_open(true)
+                                .show(ui, |ui| file_rows(app, ui, files, &mut asked));
+                        }
                     }
-                }
-                other_imports(ui, ws.import_places().others(), app, &mut asked);
-            });
-    });
+                    other_imports(ui, ws.import_places().others(), app, &mut asked);
+                });
+        },
+    );
     if let Some(path) = asked.open {
         app.open_text();
         app.open_file(&path);
@@ -229,7 +218,7 @@ fn other_imports(ui: &mut egui::Ui, others: &[(ImportAt, NoRow)], app: &App, ask
                         &format!("{} ({})", at.line.path, place(at)),
                         asked,
                     );
-                    other_import(ui, at, *why, app.selection.as_ref(), asked);
+                    other_import(ui, at, *why, app.here.selection.as_ref(), asked);
                 });
             }
         });
@@ -290,7 +279,7 @@ fn go_to(app: &mut App, at: ImportAt) {
         app.select_text(selection);
         // The Enter that chose this would replace the marked text.
         app.pending_focus = false;
-        app.selection = None;
+        app.here.selection = None;
         app.status_note = None;
     } else {
         app.status_note = Some(FILE_CHANGED.into());

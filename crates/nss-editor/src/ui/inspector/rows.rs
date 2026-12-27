@@ -215,7 +215,7 @@ impl Row<'_> {
         let r = self.control(ui, set, "set", quiet("Set"), None);
         name(&r, format!("Set {}", self.label));
         // An editor that was asked for and could not be opened leaves the focus here.
-        if app.inspector.take_focus(ui, self.key, None) {
+        if app.here.inspector.take_focus(ui, self.key, None) {
             r.request_focus();
             r.scroll_to_me(None);
         }
@@ -280,7 +280,11 @@ impl Row<'_> {
         let mut switch = to.map(|to| Switch { to, focus: None }).or(other);
         let r = self.control(ui, clear, "clear", quiet("×"), None);
         name(&r, format!("Clear {}", self.label));
-        if app.inspector.take_focus(ui, self.key, Some(Part::Head)) {
+        if app
+            .here
+            .inspector
+            .take_focus(ui, self.key, Some(Part::Head))
+        {
             r.request_focus();
             r.scroll_to_me(None);
         }
@@ -433,7 +437,7 @@ fn ways_menu(
 
 /// Gives `editor`, the first control of `key`'s editor, the focus if the row was just opened.
 pub(super) fn focus_editor(app: &mut App, ui: &egui::Ui, key: &FieldKey, editor: &Response) {
-    if app.inspector.take_focus(ui, key, Some(Part::Editor)) {
+    if app.here.inspector.take_focus(ui, key, Some(Part::Editor)) {
         editor.request_focus();
         editor.scroll_to_me(None);
     }

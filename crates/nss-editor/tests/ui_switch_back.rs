@@ -194,13 +194,16 @@ fn links_into(inst: &Path, name: &str, project: &Path) -> bool {
     std::fs::canonicalize(target).unwrap() == std::fs::canonicalize(project.join(name)).unwrap()
 }
 
-fn open_project_menu(h: &mut H) {
-    h.get_all_by_label("Project").next().unwrap().click();
-    h.run();
+fn open_shell_menu(h: &mut H) {
+    common::open_more(h, &["Shell"]);
 }
 
 fn menu_item(h: &mut H, label: &str) {
-    open_project_menu(h);
+    let menu = match label {
+        "Open active project" => "File",
+        _ => "Shell",
+    };
+    common::open_more(h, &[menu]);
     // The start screen may have a button of the same name, off without an install.
     let enabled = |i: &egui_kittest::Node| !i.accesskit_node().is_disabled();
     h.get_all_by_label(label).find(enabled).unwrap().click();
@@ -478,13 +481,12 @@ fn changing_the_install_forgets_the_log_mark() {
     s.h.get_by_label("I'll Ctrl+right-click myself").click();
     s.h.run();
     let check_enabled = |h: &mut H| {
-        open_project_menu(h);
+        open_shell_menu(h);
         let on = !h
             .get_by_label("Check shell.log")
             .accesskit_node()
             .is_disabled();
-        h.key_press(eframe::egui::Key::Escape);
-        h.run();
+        common::close_menus(h);
         on
     };
     assert!(check_enabled(&mut s.h));
@@ -548,12 +550,21 @@ fn reload_after_saving_the_active_project() {
 }
 
 #[test]
-fn the_status_bar_says_whether_the_project_is_live() {
+fn the_top_bar_says_whether_the_project_is_live() {
     let td = tempfile::tempdir().unwrap();
     std::fs::write(td.path().join("shell.nss"), "item(title='x')\n").unwrap();
     let project = td.path().to_path_buf();
     let mut s = setup_app(|_, _| App::new(Some(project.clone()), None));
-    let status = |s: &Setup| common::status_text(&s.h);
+    // The names, which are the whole sentences.
+    let status = |s: &Setup| {
+        let bar = s.h.get_by_label("Top bar");
+        let names = bar.children_recursive();
+        let names = names.filter_map(|n| {
+            let n = n.accesskit_node();
+            n.label().or_else(|| n.value())
+        });
+        names.collect::<Vec<_>>().join(" | ")
+    };
     assert!(
         status(&s).contains("Not live: Apply to use it"),
         "{}",
@@ -659,7 +670,7 @@ fn hand_picked_install_is_trusted_only_when_it_is_the_detected_one() {
         let dir = install.dir.clone();
         s.h.state_mut().set_install(Some(install));
         s.h.run();
-        open_project_menu(&mut s.h);
+        open_shell_menu(&mut s.h);
         for item in ["Apply…", "Switch back…"] {
             assert_eq!(
                 s.h.get_by_label(item).accesskit_node().is_disabled(),
@@ -691,10 +702,10 @@ fn hand_picked_install_is_trusted_only_when_it_is_the_detected_one() {
     assert!(s.seen.lock().unwrap().restarts.is_empty());
 }
 
-/// The active marker and the registry's `config` override are read again as the Project menu
+/// The active marker and the registry's `config` override are read again as the More menu
 /// opens (another program may have changed them), but not on other frames.
 #[test]
-fn project_menu_refreshes_the_active_marker() {
+fn more_refreshes_the_active_marker() {
     let config_override: Arc<Mutex<Option<PathBuf>>> = Arc::default();
     let shared = config_override.clone();
     let mut s = setup_app(move |root, _| {
@@ -718,15 +729,14 @@ fn project_menu_refreshes_the_active_marker() {
         s.h.step();
     }
     assert!(!active(&s), "read only as the menu opens");
-    open_project_menu(&mut s.h);
+    common::open_more(&mut s.h, &[]);
     assert!(active(&s));
-    s.h.key_press(eframe::egui::Key::Escape);
-    s.h.run();
+    common::close_menus(&mut s.h);
 
     *config_override.lock().unwrap() = None;
     s.h.run();
     assert!(active(&s));
-    open_project_menu(&mut s.h);
+    common::open_more(&mut s.h, &[]);
     assert!(!active(&s));
 }
 

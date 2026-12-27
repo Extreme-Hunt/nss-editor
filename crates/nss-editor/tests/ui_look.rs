@@ -7,7 +7,7 @@ use common::*;
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Color32, Key, Modifiers, Shape, Stroke, Theme};
 use egui_kittest::kittest::Queryable;
-use nss_editor::app::App;
+use nss_editor::app::{App, Tab};
 use nss_editor::config::{Look, Settings, load_settings, save_settings};
 
 const LIGHT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
@@ -74,24 +74,6 @@ fn an_unknown_saved_look_is_system() {
     assert!(loaded.install_dir.is_some());
 }
 
-#[test]
-fn the_view_menu_has_the_look() {
-    let mut h = harness_for(App::new(None, None));
-    for (label, look) in [
-        ("Light", Look::Light),
-        ("Dark", Look::Dark),
-        ("Same as Windows", Look::System),
-    ] {
-        h.get_by_label("View").click();
-        h.run();
-        h.get_by_label("Look").click();
-        h.run();
-        h.get_by_role_and_label(Role::RadioButton, label).click();
-        h.run();
-        assert_eq!(h.state().look(), look);
-    }
-}
-
 /// The situation decides the menu's own theme.
 #[test]
 fn the_look_leaves_the_menus_theme() {
@@ -110,10 +92,14 @@ fn the_look_leaves_the_menus_theme() {
 #[test]
 fn buttons_and_fields_are_36_high() {
     let (_td, mut h) = project(&[("shell.nss", b"item(title='a' cmd='b')\n")]);
-    h.get_by_label("Preview").get_by_label("a").click();
+    open_tab(&mut h, Tab::Menu);
+    h.get_by_label("Outline").get_by_label("a").click();
     h.run();
     assert_eq!(h.get_by_label("title value").rect().height(), 36.0);
-    assert_eq!(h.get_by_label("Hide text").rect().height(), 36.0);
+    for label in ["Menu", "Find", "Apply…", "More"] {
+        let bar = h.get_by_label("Top bar");
+        assert_eq!(bar.get_by_label(label).rect().height(), 36.0, "{label}");
+    }
 }
 
 /// The line around controls, and the ring around what has the keyboard focus.
@@ -139,22 +125,23 @@ fn marks_in_menus_have_their_line() {
         h.state_mut().set_look(look);
         h.run();
         let (line, _) = line_and_ring(&h);
-        h.get_by_label("View").click();
-        h.run();
-        for label in ["Project panel", "Preview"] {
-            assert!(has_mark(&h, Role::CheckBox, label, line), "{label}");
-        }
+        open_more(&mut h, &[]);
+        let same = "Same light or dark as Windows";
+        assert!(has_mark(&h, Role::CheckBox, same, line));
         // Pointed at, too.
-        h.get_by_role_and_label(Role::CheckBox, "Preview").hover();
+        h.get_by_role_and_label(Role::CheckBox, same).hover();
         h.run();
-        assert!(has_mark(&h, Role::CheckBox, "Preview", line), "hovered");
+        assert!(has_mark(&h, Role::CheckBox, same, line), "hovered");
         // An entry that is no box has no line of its own.
-        let entry = h.get_by_role_and_label(Role::Button, "Zoom in Ctrl++");
+        let entry = h.get_by_role_and_label(Role::Button, "Exit");
         assert_eq!(outlines(&h, entry.rect()), []);
-        h.get_by_label("Look").click();
+        close_menus(&mut h);
+        h.get_by_label_contains("Right-click on").click();
         h.run();
-        let other = Look::ALL.into_iter().find(|l| *l != look).unwrap();
-        assert!(has_mark(&h, Role::RadioButton, other.label(), line));
+        let now = h.state().preview().scenario().name.clone();
+        let other = h.state().preview().scenarios.iter().find(|s| s.name != now);
+        let other = other.unwrap().name.clone();
+        assert!(has_mark(&h, Role::RadioButton, &other, line), "{other}");
     }
 }
 
@@ -168,14 +155,13 @@ fn menus_show_the_keyboard_focus() {
         let rect = h.get_by_role_and_label(Role::Button, label).rect();
         assert!(outlines(h, rect).contains(&ring), "{label}");
     };
-    // The menu bar and its menus.
-    check(&mut h, "View");
-    h.get_by_label("View").click();
-    h.run();
+    // The top bar and its menus.
+    check(&mut h, "More");
+    open_more(&mut h, &["Zoom"]);
     check(&mut h, "Zoom in Ctrl++");
-    h.key_press(Key::Escape);
-    h.run();
+    close_menus(&mut h);
     // A row's menu.
+    open_tab(&mut h, Tab::Menu);
     h.get_by_label("Outline").get_by_label("a").focus();
     h.run();
     h.key_press_modifiers(Modifiers::SHIFT, Key::F10);

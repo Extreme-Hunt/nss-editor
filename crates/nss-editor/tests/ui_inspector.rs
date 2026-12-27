@@ -194,8 +194,7 @@ fn edit_title_keeps_quotes() {
     );
     settle(&mut harness);
     assert!(
-        harness
-            .get_by_label("Preview")
+        region(&mut harness, "Menu preview")
             .query_by_label("DevelopTools")
             .is_some()
     );
@@ -440,14 +439,12 @@ fn outline_click_never_flickers_back_to_the_caret() {
     )
     .syntax()
     .text_range();
-    harness
-        .get_by_label("Outline")
+    region(&mut harness, "Outline")
         .get_by_label("Open with VS Code")
         .scroll_to_me();
     harness.run();
     assert_eq!(selected_range(&harness), Some(x));
-    harness
-        .get_by_label("Outline")
+    region(&mut harness, "Outline")
         .get_by_label("Open with VS Code")
         .click();
     let mut seen = Vec::new();

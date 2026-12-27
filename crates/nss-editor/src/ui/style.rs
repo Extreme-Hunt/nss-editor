@@ -27,10 +27,6 @@ pub(crate) struct Palette {
     pub hairline: Color32,
     pub focus_ring: Color32,
     pub accent: Color32,
-    #[allow(
-        dead_code,
-        reason = "the solid buttons and rows of the columns window use it"
-    )]
     pub on_accent: Color32,
     /// Behind what is selected.
     pub soft_accent: Color32,
@@ -133,11 +129,15 @@ pub(crate) fn subheading(text: impl Into<String>) -> RichText {
     RichText::new(text).text_style(subheading_style())
 }
 
-/// Lower controls, for a window too narrow to show the panels side by side: with the full height
-/// they would leave the menu and the code no room.
-pub(crate) fn compact(style: &mut Style) {
-    style.spacing.interact_size.y = 20.0;
-    style.spacing.button_padding = vec2(4.0, 2.0);
+/// The one button that matters most where it is: filled with the accent colour.
+pub(crate) fn primary(style: &mut Style) {
+    let p = palette(&style.visuals);
+    let w = &mut style.visuals.widgets;
+    for state in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+        state.weak_bg_fill = p.accent;
+        state.fg_stroke.color = p.on_accent;
+    }
+    w.inactive.bg_stroke = Stroke::NONE;
 }
 
 /// Menus: egui's own style for them also takes the ring off the entry with the keyboard focus. Every
@@ -166,7 +166,12 @@ pub(crate) fn outline_marks(style: &mut Style) {
 
 /// The frame of the panel with the details of what is selected.
 pub(crate) fn details_frame(style: &Style) -> Frame {
-    Frame::side_top_panel(style).fill(palette(&style.visuals).panel)
+    side_frame(style).fill(palette(&style.visuals).panel)
+}
+
+/// The frame of a panel beside the middle: its content starts at the same height.
+pub(crate) fn side_frame(style: &Style) -> Frame {
+    Frame::side_top_panel(style).inner_margin(8.0)
 }
 
 /// Sets the fonts and both looks; which one shows is egui's theme preference.

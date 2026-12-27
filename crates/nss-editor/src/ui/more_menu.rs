@@ -1,103 +1,82 @@
-//! File, Edit, View and Project menus.
+//! More, at the end of the top bar: what is used least, and what the bar has no room for.
 //!
 //! What does something calls `ui.close()`: egui closes a menu on a mouse click only, not when Enter
 //! or assistive technology presses the button.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use eframe::egui;
 
 use crate::app::App;
-use crate::config::{IndentSetting, Look, PreviewPos};
+use crate::config::{IndentSetting, Look};
 use crate::install::active_project;
 use crate::projects::{CopyReport, copy_project, export_zip, new_project};
+use crate::ui::status::shorten_path;
+use crate::ui::top_bar::{Part, other_look};
 use crate::ui::{apply, entry_action_buttons, install_folder, reload, style, switch_back};
 
-pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    egui::Panel::top("menu_bar").show(ui, |ui| {
-        let bar = egui::MenuBar::new().style(style::menu);
-        bar.config(style::menu_config()).ui(ui, |ui| {
-            ui.menu_button("File", |ui| file_menu(app, ui));
-            ui.menu_button("Edit", |ui| edit_menu(app, ui));
-            let project = ui.menu_button("Project", |ui| {
-                // Shell or another program may have changed the links or the registry since:
-                // read them again as the menu opens, not every frame it stays open.
-                if !app.project_menu_open {
-                    app.project_menu_open = true;
-                    app.refresh_install_state();
-                }
-                project_menu(app, ui)
-            });
-            if project.inner.is_none() {
-                app.project_menu_open = false;
+/// What a menu leaves of the window's height: the top bar and a margin.
+const ABOVE_AND_BELOW: f32 = 80.0;
+/// The width of a project's path in a menu.
+const PATH_WIDTH: f32 = 360.0;
+
+/// A menu's entries; they scroll where the window is too low for them.
+pub(crate) fn entries(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+    let height = ui.ctx().content_rect().height() - ABOVE_AND_BELOW;
+    // Else the first guess of a popup's size limits it.
+    ui.set_max_height(height);
+    // Beside the entries: a floating bar covers their shortcuts.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, body);
+}
+
+/// More's entries; `moved` are the parts of the bar that have no room there.
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, moved: &[Part]) {
+    entries(ui, |ui| {
+        for part in moved {
+            part.menu_entry(app, ui);
+        }
+        if !moved.is_empty() {
+            ui.separator();
+        }
+        ui.menu_button("File", |ui| entries(ui, |ui| file_menu(app, ui)));
+        ui.menu_button("Edit", |ui| entries(ui, |ui| edit_menu(app, ui)));
+        ui.menu_button("Shell", |ui| entries(ui, |ui| shell_menu(app, ui)));
+        ui.menu_button("Zoom", zoom_items);
+        ui.separator();
+        ui.scope(|ui| {
+            style::outline_marks(ui.style_mut());
+            let mut same = app.look() == Look::System;
+            let name = "Same light or dark as Windows";
+            if ui.checkbox(&mut same, name).changed() {
+                // Off: what shows now stays.
+                let (_, now) = other_look(ui);
+                app.set_look(if same { Look::System } else { now });
             }
-            ui.menu_button("View", |ui| {
-                ui.scope(|ui| {
-                    style::outline_marks(ui.style_mut());
-                    ui.checkbox(&mut app.panels.left, "Project panel");
-                    ui.checkbox(&mut app.panels.right, "Inspector panel");
-                    ui.checkbox(&mut app.panels.bottom, "Problems panel");
-                    let preview = ui.checkbox(&mut app.panels.preview, "Preview");
-                    if preview.clicked() && !app.panels.preview {
-                        // The text is all there is now.
-                        app.open_some_file();
-                    }
-                    let mut text = app.text_shown();
-                    let toggle = egui::Checkbox::new(&mut text, "Text");
-                    let toggle = ui
-                        .add_enabled(app.ws.is_some() && app.panels.preview, toggle)
-                        .on_hover_text("Ctrl+E")
-                        .on_disabled_hover_text(
-                            "The text always shows while the preview is hidden",
-                        );
-                    if toggle.clicked() {
-                        app.set_text_shown(text);
-                    }
-                });
-                ui.menu_button("Preview position", |ui| {
-                    style::outline_marks(ui.style_mut());
-                    for pos in PreviewPos::ALL {
-                        let current = app.preview_pos();
-                        if ui.radio(current == pos, pos.label()).clicked() {
-                            app.set_preview_pos(pos);
-                            ui.close();
-                        }
-                    }
-                    if app.preview_stacked {
-                        ui.weak("Above the editor while the window is narrow");
-                    }
-                });
-                ui.menu_button("Look", |ui| {
-                    style::outline_marks(ui.style_mut());
-                    for look in Look::ALL {
-                        if ui.radio(app.look() == look, look.label()).clicked() {
-                            app.set_look(look);
-                            ui.close();
-                        }
-                    }
-                });
-                ui.separator();
-                zoom_items(ui);
-                ui.separator();
-                // The group's form or list in the inspector, as its outline group shows it.
-                for (label, section) in [
-                    ("Theme", "theme"),
-                    ("Settings", "settings"),
-                    ("Variables", "variables"),
-                    ("Images", "images"),
-                ] {
-                    if ui
-                        .add_enabled(app.ws.is_some(), egui::Button::new(label))
-                        .clicked()
-                    {
-                        app.panels.right = true;
-                        app.show_key_form(section);
-                        ui.close();
-                    }
-                }
-            });
         });
+        ui.separator();
+        if ui.button("Exit").clicked() {
+            // Goes through the close request, so unsaved changes are prompted for.
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     });
+}
+
+/// A button per recent project; the one clicked.
+pub(crate) fn recent_items(app: &App, ui: &mut egui::Ui) -> Option<PathBuf> {
+    let mut pick = None;
+    for path in &app.recent {
+        let whole = path.display().to_string();
+        let shown = shorten_path(ui, &whole, PATH_WIDTH);
+        if ui.button(shown).on_hover_text(whole).clicked() {
+            ui.close();
+            pick = Some(path.clone());
+        }
+    }
+    pick
 }
 
 /// Zoom in, out and reset. egui handles the shortcuts itself; `App::show` saves the factor.
@@ -155,6 +134,7 @@ pub(crate) fn open_active(app: &mut App) {
 }
 
 fn file_menu(app: &mut App, ui: &mut egui::Ui) {
+    let has_project = app.ws.is_some();
     if ui.button("Open folder…").clicked() {
         ui.close();
         open_folder(app);
@@ -162,16 +142,59 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     let mut pick = None;
     ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
         ui.menu_button("Recent", |ui| {
-            for p in &app.recent {
-                if ui.button(p.display().to_string()).clicked() {
-                    ui.close();
-                    pick = Some(p.clone());
-                }
-            }
+            entries(ui, |ui| pick = recent_items(app, ui))
         });
     });
     if let Some(p) = pick {
         let _ = app.open_project(&p);
+    }
+    if ui.button("New project…").clicked() {
+        ui.close();
+        create_project(app);
+    }
+    let copy = egui::Button::new("Copy project…");
+    if ui.add_enabled(has_project, copy).clicked()
+        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+        && let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf())
+    {
+        ui.close();
+        // Copied from disk: asked before the open, which may leave the unsaved edits behind.
+        let unsaved = app.dirty_count() > 0;
+        match copy_project(&root, &dir) {
+            Ok(report) => {
+                let _ = app.open_project(&dir);
+                // After the open, which clears the note.
+                app.status_note = Some(report_note(
+                    "Copied",
+                    "to the new project",
+                    &report,
+                    unsaved,
+                ));
+            }
+            Err(e) => app.status_error = Some(format!("Could not copy the project: {e}")),
+        }
+    }
+    if ui.button("Open active project").clicked() {
+        ui.close();
+        open_active(app);
+    }
+    ui.separator();
+    let to_folder = egui::Button::new("Export to folder…");
+    if ui.add_enabled(has_project, to_folder).clicked()
+        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+    {
+        ui.close();
+        export(app, "folder", |root| copy_project(root, &dir));
+    }
+    let to_zip = egui::Button::new("Export to zip…");
+    if ui.add_enabled(has_project, to_zip).clicked()
+        && let Some(file) = rfd::FileDialog::new()
+            .add_filter("Zip archive", &["zip"])
+            .set_file_name("project.zip")
+            .save_file()
+    {
+        ui.close();
+        export(app, "zip", |root| export_zip(root, &file));
     }
     ui.separator();
     let save = egui::Button::new("Save").shortcut_text("Ctrl+S");
@@ -180,14 +203,9 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
         app.user_save(false);
     }
     let save_all = egui::Button::new("Save all").shortcut_text("Ctrl+Shift+S");
-    if ui.add_enabled(app.ws.is_some(), save_all).clicked() {
+    if ui.add_enabled(has_project, save_all).clicked() {
         ui.close();
         app.user_save(true);
-    }
-    ui.separator();
-    if ui.button("Exit").clicked() {
-        // Goes through the close request, so unsaved changes are prompted for.
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 
@@ -256,7 +274,7 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
         app.run_entry_action(ui.ctx(), action);
     }
     ui.separator();
-    let has_entry = app.windows_item_note().is_none() && app.current_entry().is_some();
+    let has_entry = app.no_entry().is_none();
     let delete = egui::Button::new("Delete entry").shortcut_text("Del");
     if ui.add_enabled(has_entry, delete).clicked() {
         ui.close();
@@ -264,71 +282,9 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn project_menu(app: &mut App, ui: &mut egui::Ui) {
-    let has_project = app.ws.is_some();
-    if ui.button("New project…").clicked() {
-        ui.close();
-        create_project(app);
-    }
-    let copy = egui::Button::new("Copy project…");
-    if ui.add_enabled(has_project, copy).clicked()
-        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-        && let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf())
-    {
-        ui.close();
-        // Copied from disk: asked before the open, which may leave the unsaved edits behind.
-        let unsaved = app.dirty_count() > 0;
-        match copy_project(&root, &dir) {
-            Ok(report) => {
-                let _ = app.open_project(&dir);
-                // After the open, which clears the note.
-                app.status_note = Some(report_note(
-                    "Copied",
-                    "to the new project",
-                    &report,
-                    unsaved,
-                ));
-            }
-            Err(e) => app.status_error = Some(format!("Could not copy the project: {e}")),
-        }
-    }
-    if ui.button("Open active project").clicked() {
-        ui.close();
-        open_active(app);
-    }
-    ui.separator();
-    let to_folder = egui::Button::new("Export to folder…");
-    if ui.add_enabled(has_project, to_folder).clicked()
-        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-    {
-        ui.close();
-        export(app, "folder", |root| copy_project(root, &dir));
-    }
-    let to_zip = egui::Button::new("Export to zip…");
-    if ui.add_enabled(has_project, to_zip).clicked()
-        && let Some(file) = rfd::FileDialog::new()
-            .add_filter("Zip archive", &["zip"])
-            .set_file_name("project.zip")
-            .save_file()
-    {
-        ui.close();
-        export(app, "zip", |root| export_zip(root, &file));
-    }
-    ui.separator();
+/// What concerns the Shell install; Apply is in the bar.
+fn shell_menu(app: &mut App, ui: &mut egui::Ui) {
     let foreign_install = app.install.is_some() && !app.install_is_detected();
-    let apply = egui::Button::new("Apply…");
-    if ui
-        .add_enabled(apply::can_apply(app), apply)
-        .on_disabled_hover_text(if foreign_install {
-            apply::NOT_DETECTED
-        } else {
-            "Needs a Shell install and an open project"
-        })
-        .clicked()
-    {
-        ui.close();
-        apply::open(app);
-    }
     let switch = egui::Button::new("Switch back…");
     if ui
         .add_enabled(switch_back::can_open(app), switch)

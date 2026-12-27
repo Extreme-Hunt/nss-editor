@@ -281,7 +281,7 @@ fn a_click_accepts_and_keeps_the_focus() {
     // A click elsewhere takes the focus as always.
     press(&mut h, Modifiers::CTRL, Key::Space);
     assert!(is_open(&h));
-    h.get_by_role_and_label(Role::Button, "Edit").click();
+    h.get_by_role_and_label(Role::Button, "More").click();
     h.run();
     assert!(!is_open(&h));
 }

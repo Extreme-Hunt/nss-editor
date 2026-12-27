@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::*;
 use eframe::egui::{Color32, Rect, Shape, vec2};
 use egui_kittest::kittest::Queryable;
-use nss_editor::app::App;
+use nss_editor::app::{App, Tab};
 use nss_editor::config::{Backdrop, load_settings, save_settings};
 
 const DARK: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
@@ -38,12 +38,12 @@ fn rects(harness: &H) -> Vec<(Rect, Color32, bool)> {
     out
 }
 
-fn row_rect(harness: &H, label: &str) -> Rect {
-    harness.get_by_label("Preview").get_by_label(label).rect()
+fn row_rect(harness: &mut H, label: &str) -> Rect {
+    region(harness, "Menu preview").get_by_label(label).rect()
 }
 
 /// A rectangle of exactly `fill` (untextured) covers the row.
-fn painted_under(harness: &H, label: &str, fill: Color32) -> bool {
+fn painted_under(harness: &mut H, label: &str, fill: Color32) -> bool {
     let row = row_rect(harness, label);
     rects(harness)
         .iter()
@@ -51,7 +51,7 @@ fn painted_under(harness: &H, label: &str, fill: Color32) -> bool {
 }
 
 /// The checkerboard (a repeated texture) covers the row, and no flat colour does.
-fn checkered_under(harness: &H, label: &str) -> bool {
+fn checkered_under(harness: &mut H, label: &str) -> bool {
     let row = row_rect(harness, label);
     let all = rects(harness);
     all.iter().any(|(r, _, tex)| *tex && r.contains_rect(row))
@@ -62,6 +62,7 @@ fn checkered_under(harness: &H, label: &str) -> bool {
 
 /// Steps until the backdrop's image work is done (it runs off the UI thread).
 fn settle(harness: &mut H) {
+    open_tab(harness, Tab::Preview);
     for _ in 0..500 {
         harness.step();
         if !harness.state().backdrop_loading() {
@@ -143,7 +144,7 @@ fn missing_image_falls_back() {
         .set_backdrop(Backdrop::Image(td.path().join("missing.png")));
     settle(&mut harness);
     assert!(harness.state().backdrop_note().is_some());
-    assert!(checkered_under(&harness, "Alpha"));
+    assert!(checkered_under(&mut harness, "Alpha"));
     assert!(harness.query_by_label_contains("missing.png").is_some());
 
     let broken = td.path().join("broken.png");
@@ -151,13 +152,13 @@ fn missing_image_falls_back() {
     harness.state_mut().set_backdrop(Backdrop::Image(broken));
     settle(&mut harness);
     assert!(harness.state().backdrop_note().is_some());
-    assert!(checkered_under(&harness, "Alpha"));
+    assert!(checkered_under(&mut harness, "Alpha"));
 
     // The harness's fake system has no wallpaper.
     harness.state_mut().set_backdrop(Backdrop::Wallpaper);
     settle(&mut harness);
     assert_eq!(harness.state().backdrop_note(), Some("No wallpaper image"));
-    assert!(checkered_under(&harness, "Alpha"));
+    assert!(checkered_under(&mut harness, "Alpha"));
     assert!(harness.query_by_label("No wallpaper image").is_some());
 
     // A good choice clears the note.
@@ -172,8 +173,8 @@ fn switching_backdrop_changes_the_colour_under_the_menu() {
     harness.set_size(vec2(1280.0, 800.0));
     harness.run();
     assert_eq!(harness.state().backdrop(), &Backdrop::Dark);
-    assert!(painted_under(&harness, "Alpha", DARK));
-    assert!(!painted_under(&harness, "Alpha", LIGHT));
+    assert!(painted_under(&mut harness, "Alpha", DARK));
+    assert!(!painted_under(&mut harness, "Alpha", LIGHT));
 
     harness.get_by_label("Backdrop").click();
     harness.run();
@@ -185,8 +186,8 @@ fn switching_backdrop_changes_the_colour_under_the_menu() {
         .click();
     harness.run();
     assert_eq!(harness.state().backdrop(), &Backdrop::Light);
-    assert!(painted_under(&harness, "Alpha", LIGHT));
-    assert!(!painted_under(&harness, "Alpha", DARK));
+    assert!(painted_under(&mut harness, "Alpha", LIGHT));
+    assert!(!painted_under(&mut harness, "Alpha", DARK));
 }
 
 #[test]
@@ -200,7 +201,7 @@ fn blur_is_computed_once_not_per_frame() {
     assert_eq!(harness.state().backdrop_blurs(), 1);
 
     // The image is drawn behind the menu, and its blurred copy inside the menu.
-    let row = row_rect(&harness, "Alpha");
+    let row = row_rect(&mut harness, "Alpha");
     let textured: Vec<Rect> = rects(&harness)
         .into_iter()
         .filter(|(r, _, tex)| *tex && r.contains_rect(row))
@@ -230,7 +231,7 @@ fn opaque_menu_has_no_blurred_sample() {
     write_png(&png, 96, 64);
     harness.state_mut().set_backdrop(Backdrop::Image(png));
     settle(&mut harness);
-    let row = row_rect(&harness, "Alpha");
+    let row = row_rect(&mut harness, "Alpha");
     let textured = rects(&harness)
         .into_iter()
         .filter(|(r, _, tex)| *tex && r.contains_rect(row))
@@ -249,7 +250,7 @@ fn wallpaper_comes_from_the_system() {
     harness.state_mut().set_backdrop(Backdrop::Wallpaper);
     settle(&mut harness);
     assert_eq!(harness.state().backdrop_note(), None);
-    let row = row_rect(&harness, "Alpha");
+    let row = row_rect(&mut harness, "Alpha");
     assert!(
         rects(&harness)
             .iter()
@@ -290,8 +291,8 @@ fn switching_away_during_a_load_drops_the_image() {
     }
     assert_eq!(harness.state().backdrop(), &Backdrop::Light);
     assert_eq!(harness.state().backdrop_note(), None);
-    assert!(painted_under(&harness, "Alpha", LIGHT));
-    let row = row_rect(&harness, "Alpha");
+    assert!(painted_under(&mut harness, "Alpha", LIGHT));
+    let row = row_rect(&mut harness, "Alpha");
     assert!(
         !rects(&harness)
             .iter()

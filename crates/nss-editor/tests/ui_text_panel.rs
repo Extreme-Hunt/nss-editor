@@ -1,4 +1,4 @@
-//! The preview is the main view; the text opens when it is asked for.
+//! The menu is the main view; the text is a tab of its own, and what works without it.
 
 mod common;
 
@@ -6,9 +6,7 @@ use common::*;
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
-use nss_editor::app::App;
-use nss_editor::config::load_settings;
-use nss_editor::install::{FoundBy, Install};
+use nss_editor::app::{App, Tab};
 use nss_editor::workspace::FsChange;
 
 const TEXT: &str = "item(title='one' cmd='a')\nitem(title='two' cmd='b' where=1+1)\nitem(titel='three' title='three')\ntheme { name = 'modern' }\n";
@@ -16,21 +14,15 @@ const TEXT: &str = "item(title='one' cmd='a')\nitem(title='two' cmd='b' where=1+
 struct T {
     h: H,
     dir: tempfile::TempDir,
-    config: tempfile::TempDir,
 }
 
 fn start_with(text: &str) -> T {
     let dir = tempfile::tempdir().unwrap();
-    let config = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("shell.nss"), text).unwrap();
-    let app = App::new(
-        Some(dir.path().to_path_buf()),
-        Some(config.path().to_path_buf()),
-    );
+    let app = App::new(Some(dir.path().to_path_buf()), None);
     T {
         h: harness_as_started(app),
         dir,
-        config,
     }
 }
 
@@ -43,12 +35,11 @@ impl T {
         self.h.query_by_role(Role::MultilineTextInput).is_some()
     }
 
-    fn saved(&self) -> bool {
-        load_settings(self.config.path()).show_text
-    }
-
-    fn click(&mut self, label: &str) {
-        self.h.get_by_label(label).click();
+    /// A click on the Text tab, whose name has the number of problems.
+    fn open_text(&mut self) {
+        let mut tabs = self.h.query_all_by_role(Role::Tab);
+        tabs.next_back().unwrap().click();
+        drop(tabs);
         self.h.run();
     }
 
@@ -71,78 +62,23 @@ impl T {
 }
 
 #[test]
-fn starts_with_the_preview_filling_the_middle() {
+fn starts_without_text_and_the_preview_fills_its_tab() {
     let mut t = start();
     assert!(!t.editor());
     assert!(t.h.query_by_label("Tabs").is_none());
-    let hidden = t.h.state().preview_rect().expect("the preview").height();
-    t.click("Show text");
+    open_tab(&mut t.h, Tab::Preview);
+    assert!(!t.editor());
+    let height = t.h.state().preview_rect().expect("the preview").height();
+    assert!(height > 600.0, "{height}");
+    t.open_text();
     assert!(t.editor());
-    let shown = t.h.state().preview_rect().expect("the preview").height();
-    assert!(hidden > 600.0 && hidden > shown + 200.0, "{hidden} {shown}");
 }
 
 #[test]
-fn the_button_opens_a_file_when_none_was_open() {
+fn the_tab_opens_a_file_when_none_was_open() {
     let mut t = start();
-    t.click("Show text");
+    t.open_text();
     assert!(active_text(&t.h).contains("title='one'"));
-}
-
-#[test]
-fn the_choice_is_saved() {
-    let mut t = start();
-    t.click("Show text");
-    assert!(t.saved());
-    t.click("Hide text");
-    assert!(!t.saved() && !t.editor());
-
-    t.click("View");
-    t.h.get_by_role_and_label(Role::CheckBox, "Text").click();
-    t.h.run();
-    assert!(t.saved() && t.editor());
-
-    t.press(Modifiers::COMMAND, Key::E);
-    assert!(!t.saved() && !t.editor());
-    t.press(Modifiers::COMMAND, Key::E);
-    assert!(t.saved() && t.editor());
-
-    let again = App::new(None, Some(t.config.path().to_path_buf()));
-    assert!(again.text_shown());
-}
-
-#[test]
-fn asking_for_text_opens_it_without_saving() {
-    type Ask = fn(&mut T);
-    let asks: [(&str, Ask); 5] = [
-        ("tree", |t| open_in_tree(&mut t.h, "shell.nss")),
-        ("find", |t| t.press(Modifiers::COMMAND, Key::F)),
-        ("problem", |t| {
-            let problem = t.h.get_by_label_contains("titel");
-            problem.click();
-            t.h.run();
-        }),
-        ("source link", |t| {
-            t.h.state_mut().show_key_form("theme");
-            t.h.run();
-            t.click("shell.nss:4");
-        }),
-        ("search result", |t| {
-            t.press(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
-            assert!(!t.editor(), "only the result opens the text");
-            t.h.get_by_role_and_label(Role::TextInput, "Find in project")
-                .type_text("two");
-            t.h.run();
-            t.h.get_by_label_contains("title='two'").click();
-            t.h.run();
-        }),
-    ];
-    for (name, ask) in asks {
-        let mut t = start();
-        ask(&mut t);
-        assert!(t.editor(), "{name}");
-        assert!(!t.saved(), "{name}");
-    }
 }
 
 #[test]
@@ -158,51 +94,20 @@ fn edit_in_text_opens_the_text_at_the_value() {
 }
 
 #[test]
-fn selecting_an_entry_keeps_the_text_hidden() {
+fn selecting_an_entry_stays_in_the_tab() {
     let mut t = start();
     t.outline("two");
     assert!(!t.editor());
     assert!(t.h.state().selection().is_some());
     // Shown later, the text is at the entry.
-    t.click("Show text");
+    t.open_text();
     let at = TEXT.find("item(title='two'").unwrap();
     assert_eq!(t.h.state().caret_byte(), Some(at));
     assert!(t.h.state().selection().is_some());
 }
 
 #[test]
-fn hiding_the_preview_shows_the_text() {
-    let mut t = start();
-    t.click("View");
-    t.h.get_by_role_and_label(Role::CheckBox, "Preview").click();
-    t.h.run();
-    assert!(t.editor());
-    assert!(!t.saved());
-}
-
-#[test]
-fn entry_shortcuts_use_the_selection_while_hidden() {
-    // The caret was in "one" when the text was hidden.
-    let mut t = start_with("item(title='one')\nitem(title='two')\n");
-    t.click("Show text");
-    t.h.get_by_role(Role::MultilineTextInput).focus();
-    t.h.run();
-    t.press(Modifiers::COMMAND, Key::E);
-
-    t.outline("two");
-    t.press(Modifiers::COMMAND, Key::D);
-    assert_eq!(t.text().matches("'two'").count(), 2, "{}", t.text());
-    t.press(Modifiers::ALT, Key::ArrowUp);
-    t.press(Modifiers::ALT, Key::ArrowUp);
-    let text = t.text();
-    assert!(text.find("'two'") < text.find("'one'"), "{text}");
-    t.press(Modifiers::NONE, Key::Delete);
-    assert_eq!(t.text().matches("'two'").count(), 1, "{}", t.text());
-    assert!(!t.editor());
-}
-
-#[test]
-fn undo_works_while_hidden() {
+fn undo_works_without_the_text() {
     let mut t = start_with("item(title='one')\nitem(title='two')\n");
     t.outline("two");
     t.press(Modifiers::NONE, Key::Delete);
@@ -212,7 +117,7 @@ fn undo_works_while_hidden() {
 }
 
 #[test]
-fn conflicts_and_save_errors_show_while_hidden() {
+fn conflicts_and_save_errors_show_without_the_text() {
     let mut t = start();
     t.outline("two");
     t.press(Modifiers::COMMAND, Key::D);
@@ -241,46 +146,33 @@ fn conflicts_and_save_errors_show_while_hidden() {
 fn the_layout_fits_1280x800() {
     let mut t = start();
     t.h.set_size(vec2(1280.0, 800.0));
-    t.h.run();
+    open_tab(&mut t.h, Tab::Preview);
     let preview = t.h.state().preview_rect().unwrap();
     assert!(
         preview.width() >= 640.0 && preview.height() >= 600.0,
         "{preview:?}"
     );
-    let button = t.h.get_by_label("Show text").rect();
-    assert!(button.max.x <= 1280.0 && button.max.y <= 800.0);
-    // The errors and notes to its left stay clear of it.
-    t.h.state_mut().open_text();
-    t.h.run();
-    assert!(t.h.get_by_label("Hide text").rect().max.x <= 1280.0);
 }
 
 /// At 200 % zoom a 1280 wide window has 640 points.
 #[test]
-fn the_status_fits_beside_a_long_path() {
+fn a_long_path_fits_the_status_line() {
     for (width, folder) in [(640.0, 10), (640.0, 60), (1280.0, 170)] {
         let td = tempfile::tempdir().unwrap();
         let root = td.path().join("p".repeat(folder));
-        let inst = td.path().join("inst");
-        std::fs::create_dir_all(root.join("imports")).unwrap();
-        std::fs::create_dir_all(&inst).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("shell.nss"), TEXT).unwrap();
-        let install = Install {
-            dir: inst,
-            found_by: FoundBy::Manual,
-            config_override: None,
-        };
-        let app = App::new(Some(root), None).with_install(Some(install));
-        let mut h = harness_as_started(app);
+        let mut h = harness_as_started(App::new(Some(root), None));
         h.set_size(vec2(width, 800.0));
         h.run();
-        let live = h.get_by_label("Not live: Apply to use it").rect();
-        let button = h.get_by_label("Show text").rect();
+        let path = h
+            .get_by_label("Status bar")
+            .get_by_label_contains("ppp")
+            .rect();
         assert!(
-            live.max.x <= button.min.x,
-            "{width} {folder}: {live:?} {button:?}"
+            path.min.x >= 0.0 && path.max.x <= width,
+            "{width} {folder}: {path:?}"
         );
-        assert!(live.width() > 100.0, "{width} {folder}: {live:?}");
-        assert!(button.max.x <= width, "{width} {folder}: {button:?}");
+        assert!(path.max.y <= 800.0, "{width} {folder}: {path:?}");
     }
 }

@@ -5,12 +5,12 @@ mod common;
 use common::*;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
-use nss_editor::app::Selection;
+use nss_editor::app::{Selection, Tab};
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
-fn has_row(h: &H, label: &str) -> bool {
-    h.get_by_label("Outline")
+fn has_row(h: &mut H, label: &str) -> bool {
+    region(h, "Outline")
         .query_by_role_and_label(Role::Button, label)
         .is_some()
 }
@@ -20,12 +20,12 @@ fn has_text(h: &H, text: &str) -> bool {
 }
 
 fn hover(h: &mut H, label: &str) {
-    h.get_by_label("Outline").get_by_label(label).hover();
+    region(h, "Outline").get_by_label(label).hover();
     h.run();
 }
 
 fn open_group(h: &mut H, label: &str) {
-    h.get_by_label("Outline").get_by_label(label).click();
+    region(h, "Outline").get_by_label(label).click();
     h.run();
 }
 
@@ -47,8 +47,8 @@ fn select(td: &tempfile::TempDir, h: &mut H, needle: &str) {
 #[test]
 fn a_row_and_the_heading_show_the_evaluated_title() {
     let (td, mut h) = project(&[("shell.nss", b"$greet='Hello'\nitem(title=greet)\n")]);
-    assert!(has_row(&h, "Hello"));
-    assert!(!has_row(&h, "greet"));
+    assert!(has_row(&mut h, "Hello"));
+    assert!(!has_row(&mut h, "greet"));
     hover(&mut h, "Hello");
     assert!(has_text(&h, "Title: greet"));
     select(&td, &mut h, "item(");
@@ -57,23 +57,23 @@ fn a_row_and_the_heading_show_the_evaluated_title() {
 
 #[test]
 fn a_title_has_no_markers_and_no_shortcut() {
-    let (_td, h) = project(&[(
+    let (_td, mut h) = project(&[(
         "shell.nss",
         b"item(title='&Save && close')\nitem(title=\"&Open\\tCtrl+O\")\n",
     )]);
-    assert!(has_row(&h, "Save & close"));
-    assert!(has_row(&h, "Open"));
+    assert!(has_row(&mut h, "Save & close"));
+    assert!(has_row(&mut h, "Open"));
 }
 
 #[test]
 fn a_title_that_says_nothing_keeps_the_written_name() {
-    let (_td, h) = project(&[(
+    let (_td, mut h) = project(&[(
         "shell.nss",
         b"item(title=nosuch.thing(1))\nitem(title='' image=icon.copy)\nitem(image=icon.cut)\n",
     )]);
-    assert!(has_row(&h, "nosuch.thing(1) ?"));
-    assert!(has_row(&h, "icon.copy"));
-    assert!(has_row(&h, "icon.cut"));
+    assert!(has_row(&mut h, "nosuch.thing(1) ?"));
+    assert!(has_row(&mut h, "icon.copy"));
+    assert!(has_row(&mut h, "icon.cut"));
 }
 
 #[test]
@@ -82,10 +82,10 @@ fn hidden_entries_are_named_too() {
         "shell.nss",
         b"$greet='Hello'\nitem(where=false title=greet)\nitem(type='taskbar' title=greet+' bar')\nmenu(where=false title='m') {\n $own='Inner'\n item(title=own)\n}\n",
     )]);
-    assert!(has_row(&h, "Hello"));
-    assert!(has_row(&h, "Hello bar"));
+    assert!(has_row(&mut h, "Hello"));
+    assert!(has_row(&mut h, "Hello bar"));
     open_group(&mut h, "Expand m");
-    assert!(has_row(&h, "Inner"));
+    assert!(has_row(&mut h, "Inner"));
     hover(&mut h, "Hello");
     assert!(has_text(&h, "Title: greet"));
     assert!(has_text(&h, "Hidden: "));
@@ -97,11 +97,11 @@ fn a_rule_is_named_by_the_title_it_gives() {
         "shell.nss",
         b"$greet='Hello'\nmodify(find='copy' title=greet)\nmodify(find='cut' title=this.title+'!')\nremove(find='edit')\n",
     )]);
-    open_group(&mut h, "modify rules (3)");
-    assert!(has_row(&h, "modify: Hello"));
+    open_tab(&mut h, Tab::Rules);
+    assert!(has_row(&mut h, "modify: Hello"));
     // It differs per item, so there is no one title.
-    assert!(has_row(&h, "modify: cut"));
-    assert!(has_row(&h, "remove: edit"));
+    assert!(has_row(&mut h, "modify: cut"));
+    assert!(has_row(&mut h, "remove: edit"));
     hover(&mut h, "modify: Hello");
     assert!(has_text(&h, "modify: copy"));
 }
@@ -113,12 +113,12 @@ fn an_open_menu_stays_open_when_the_scenario_renames_it() {
         b"menu(type='*' title=if(window.is_taskbar, 'Bar', 'One')) {\n item(title='a')\n}\n",
     )]);
     open_group(&mut h, "Expand One");
-    assert!(has_row(&h, "a"));
+    assert!(has_row(&mut h, "a"));
     assert!(h.state_mut().set_scenario("Taskbar"));
     h.run();
-    assert!(has_row(&h, "Bar"));
-    assert!(has_row(&h, "a"), "the menu folded up");
-    h.get_by_label("Outline").get_by_label("Collapse Bar");
+    assert!(has_row(&mut h, "Bar"));
+    assert!(has_row(&mut h, "a"), "the menu folded up");
+    region(&mut h, "Outline").get_by_label("Collapse Bar");
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn titles_are_evaluated_once_per_build() {
         "shell.nss",
         b"$greet='Hello'\nitem(where=false title=greet)\n",
     )]);
-    assert!(has_row(&h, "Hello"));
+    assert!(has_row(&mut h, "Hello"));
     let count = h.state().preview().field_evaluations();
     assert!(count > 0);
     for _ in 0..5 {
@@ -147,8 +147,8 @@ fn a_file_with_errors_keeps_the_written_names() {
         "$greet='Hello'\nitem(title=greet)\nitem(title='b'\n",
     );
     settle(&mut h);
-    assert!(has_row(&h, "greet"));
-    assert!(!has_row(&h, "Hello"));
+    assert!(has_row(&mut h, "greet"));
+    assert!(!has_row(&mut h, "Hello"));
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn a_file_that_is_not_imported_shows_its_titles_in_file_mode() {
         ("off.nss", b"item(title=greet)\n"),
     ]);
     open_in_tree(&mut h, "off.nss");
-    h.get_by_label("Outline").get_by_label("File").click();
+    region(&mut h, "Outline").get_by_label("File").click();
     h.run();
-    assert!(has_row(&h, "Hello"));
+    assert!(has_row(&mut h, "Hello"));
 }

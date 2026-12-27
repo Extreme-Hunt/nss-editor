@@ -12,7 +12,7 @@ use crate::recovery::{self};
 use crate::ui;
 use crate::workspace::Workspace;
 
-use super::{App, Pending, SaveError};
+use super::{App, Pending, SaveError, TabState};
 
 /// The nearest folder above `file` that holds a `shell.nss`.
 fn project_root_of(file: &Path) -> Option<&Path> {
@@ -90,8 +90,8 @@ impl App {
         self.watch_retry = None;
         self.tabs.clear();
         self.active = None;
-        self.selection = None;
-        self.windows_item = None;
+        self.here = TabState::default();
+        self.away.clear();
         self.pending_cursor = None;
         self.pending_anchor = None;
         self.pending_focus = false;
@@ -100,10 +100,7 @@ impl App {
         self.synced_cursor = None;
         self.cursor_fix = None;
         self.typing_target = None;
-        self.inspector = ui::inspector::InspectorState::default();
-        self.key_form = None;
         self.key_targets.clear();
-        self.revealed = None;
         self.dialogs.diff = None;
         Ok(())
     }

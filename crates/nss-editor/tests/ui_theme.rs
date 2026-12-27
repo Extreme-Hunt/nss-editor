@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::*;
+use eframe::egui::accesskit::Role;
 use eframe::egui::accesskit::Toggled;
 use eframe::egui::{self, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -48,11 +49,9 @@ fn settle(harness: &mut H) {
     harness.run();
 }
 
-/// Opens the form of `entry` ("Theme" or "Settings") from the View menu.
+/// Opens the form of `entry` ("Theme" or "Settings"), which its tab shows.
 fn open_form(harness: &mut H, entry: &str) {
-    harness.get_by_label("View").click();
-    harness.run();
-    harness.get_by_label(entry).click();
+    harness.get_by_role_and_label(Role::Tab, entry).click();
     harness.run();
 }
 
@@ -115,7 +114,6 @@ fn assert_untouched(harness: &H) {
 fn inspecting_theme_never_edits() {
     let (_td, mut harness) = fixture();
     file_scenario(&mut harness);
-    // Settings first: the theme form has a "View" row, which the menu's name would collide with.
     open_form(&mut harness, "Settings");
     open_form(&mut harness, "Theme");
     // The list of what can be added, looked at and closed.
@@ -433,25 +431,21 @@ fn settings_showdelay_drives_preview() {
     harness.run();
     settle(&mut harness);
     assert_eq!(harness.state().preview().show_delay(), Duration::ZERO);
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("Develop")
         .scroll_to_me();
     harness.run();
     assert!(
-        harness
-            .get_by_label("Preview")
+        region(&mut harness, "Menu preview")
             .query_by_label("git")
             .is_none()
     );
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("Develop")
         .hover();
     harness.step();
     assert!(
-        harness
-            .get_by_label("Preview")
+        region(&mut harness, "Menu preview")
             .query_by_label("git")
             .is_some()
     );
@@ -578,7 +572,7 @@ fn chosen_target_gets_new_keys() {
     // The combo's entry, not the file tree's row of the same name.
     harness
         .query_all_by_label("shell.nss")
-        .find(|n| n.rect().left() > 600.0)
+        .find(|n| n.accesskit_node().role() == Role::Button)
         .expect("shell.nss in the combo")
         .click_accesskit();
     harness.run();

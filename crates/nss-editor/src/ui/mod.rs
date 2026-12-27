@@ -12,7 +12,7 @@ pub(crate) mod gutter;
 pub(crate) mod image_picker;
 pub(crate) mod inspector;
 pub(crate) mod install_folder;
-pub(crate) mod menu_bar;
+pub(crate) mod more_menu;
 pub(crate) mod outline;
 pub(crate) mod preview;
 pub(crate) mod problems;
@@ -24,6 +24,7 @@ pub(crate) mod status;
 pub(crate) mod style;
 pub(crate) mod switch_back;
 pub(crate) mod tabs;
+pub(crate) mod top_bar;
 
 use std::path::Path;
 
@@ -239,7 +240,7 @@ impl App {
             self.status_note = Some(FILE_CHANGED.into());
             return;
         }
-        if self.selection.as_ref() != Some(&sel) {
+        if self.here.selection.as_ref() != Some(&sel) {
             self.select(sel);
         }
         match action {

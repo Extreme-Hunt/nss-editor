@@ -51,7 +51,7 @@ fn check(harness: &mut H, path: &str) {
 fn toggle(harness: &mut H, label: &str) {
     let checkbox = |h: &H, act: fn(&egui_kittest::Node<'_>)| {
         act(&h
-            .get_by_label("Files")
+            .get_by_label("Project files")
             .get_by_role_and_label(Role::CheckBox, label));
     };
     // The list may be longer than its share of the panel.
@@ -62,14 +62,12 @@ fn toggle(harness: &mut H, label: &str) {
     settle(harness);
 }
 
-fn state(harness: &H, label: &str) -> Option<bool> {
-    let row = harness
-        .get_by_label("Files")
-        .query_by_role_and_label(Role::CheckBox, label)?;
+fn state(harness: &mut H, label: &str) -> Option<bool> {
+    let row = region(harness, "Project files").query_by_role_and_label(Role::CheckBox, label)?;
     Some(row.accesskit_node().toggled() == Some(Toggled::True))
 }
 
-fn checked(harness: &H, path: &str) -> bool {
+fn checked(harness: &mut H, path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap();
     state(harness, &format!("Import {name}")).expect("a checkbox")
 }
@@ -90,8 +88,8 @@ fn switch_theme_by_toggles() {
     let (_td, mut harness, shell) = fixture_shell();
     let before = text_of(&harness, &shell);
     assert_eq!(item_text_normal(&harness), Rgba::parse("#cad3f5").unwrap());
-    assert!(checked(&harness, MACCHIATO));
-    assert!(!checked(&harness, MOCHA));
+    assert!(checked(&mut harness, MACCHIATO));
+    assert!(!checked(&mut harness, MOCHA));
     check(&mut harness, MACCHIATO);
     check(&mut harness, MOCHA);
     let on = format!("import '{MOCHA}'");
@@ -101,8 +99,8 @@ fn switch_theme_by_toggles() {
         .replace(&off, &format!("// {off}"));
     assert_ne!(expected, before);
     assert_eq!(text_of(&harness, &shell), expected);
-    assert!(!checked(&harness, MACCHIATO));
-    assert!(checked(&harness, MOCHA));
+    assert!(!checked(&mut harness, MACCHIATO));
+    assert!(checked(&mut harness, MOCHA));
     settle(&mut harness);
     assert_eq!(item_text_normal(&harness), Rgba::parse("#cdd6f4").unwrap());
 }
@@ -125,7 +123,7 @@ fn one_undo_step_per_toggle() {
 
 /// Opens the menu of a file row with the keyboard and takes its entry.
 fn go_to_import(harness: &mut H, file: &str) {
-    harness.get_by_label("Files").get_by_label(file).focus();
+    region(harness, "Project files").get_by_label(file).focus();
     harness.run();
     harness.key_press_modifiers(Modifiers::SHIFT, Key::F10);
     harness.run();
@@ -161,8 +159,7 @@ fn a_file_row_leads_to_its_switched_off_import() {
 fn escape_closes_a_file_rows_menu_and_goes_back_to_the_row() {
     let (_td, mut harness, _) = fixture_shell();
     let focused = |h: &H| h.ctx.memory(|m| m.focused());
-    harness
-        .get_by_label("Files")
+    region(&mut harness, "Project files")
         .get_by_label("goto.nss")
         .focus();
     harness.run();
@@ -181,16 +178,16 @@ fn escape_closes_a_file_rows_menu_and_goes_back_to_the_row() {
 
 #[test]
 fn shell_nss_has_no_checkbox_and_the_names_line_up() {
-    let (_td, harness) = project(&[
+    let (_td, mut harness) = project(&[
         ("shell.nss", b"import 'a.nss'\n"),
         ("a.nss", b"import 'shell.nss'\n"),
         ("b.nss", b""),
     ]);
-    assert_eq!(state(&harness, "Import a.nss"), Some(true));
-    assert_eq!(state(&harness, "Import shell.nss"), None);
-    assert_eq!(state(&harness, "Import b.nss"), None);
+    assert_eq!(state(&mut harness, "Import a.nss"), Some(true));
+    assert_eq!(state(&mut harness, "Import shell.nss"), None);
+    assert_eq!(state(&mut harness, "Import b.nss"), None);
     let left = |name: &str| {
-        let row = harness.get_by_label("Files").get_by_label(name);
+        let row = harness.get_by_label("Project files").get_by_label(name);
         row.rect().left()
     };
     assert_eq!(left("a.nss"), left("shell.nss"));
@@ -207,11 +204,11 @@ fn imports_without_one_file_are_in_a_group() {
         ("notes.txt", b""),
     ]);
     let file = td.path().join("shell.nss");
-    assert_eq!(state(&harness, "Import a.nss"), Some(true));
-    assert_eq!(state(&harness, "Import twice.nss"), None);
+    assert_eq!(state(&mut harness, "Import a.nss"), Some(true));
+    assert_eq!(state(&mut harness, "Import twice.nss"), None);
     // Nothing that is on is missing: closed.
     assert_eq!(
-        state(&harness, "Import twice.nss (shell.nss, line 2)"),
+        state(&mut harness, "Import twice.nss (shell.nss, line 2)"),
         None
     );
     harness.get_by_label("other imports (5)").click();
@@ -224,14 +221,14 @@ fn imports_without_one_file_are_in_a_group() {
         ("Import gone.nss (shell.nss, line 6)", false),
     ];
     for (label, on) in all {
-        assert_eq!(state(&harness, label), Some(on), "{label}");
+        assert_eq!(state(&mut harness, label), Some(on), "{label}");
     }
     // Each switches its own line.
     toggle(&mut harness, "Import TWICE.nss (shell.nss, line 3)");
     let expected = shell.replace("// import \"TWICE", "import \"TWICE");
     assert_eq!(text_of(&harness, &file), expected);
     // Its name leads to the entry.
-    let files = harness.get_by_label("Files");
+    let files = region(&mut harness, "Project files");
     files
         .get_by_role_and_label(Role::Button, "TWICE.nss (line 3)")
         .click();
@@ -242,16 +239,16 @@ fn imports_without_one_file_are_in_a_group() {
 
 #[test]
 fn a_missing_import_opens_the_group_and_is_marked() {
-    let (_td, harness) = project(&[("shell.nss", b"import 'gone.nss'\n")]);
+    let (_td, mut harness) = project(&[("shell.nss", b"import 'gone.nss'\n")]);
     harness
-        .get_by_label("Files")
+        .get_by_label("Project files")
         .get_by_label("other imports (1, 1 missing)");
     assert_eq!(
-        state(&harness, "Import gone.nss (shell.nss, line 1)"),
+        state(&mut harness, "Import gone.nss (shell.nss, line 1)"),
         Some(true)
     );
     harness
-        .get_by_label("Files")
+        .get_by_label("Project files")
         .get_by_label("gone.nss (missing)");
 }
 
@@ -270,26 +267,27 @@ fn imports_of_files_shell_does_not_reach() {
         text_of(&harness, &td.path().join("shell.nss")),
         "// import 'a.nss'\n"
     );
-    assert_eq!(state(&harness, "Import a.nss"), Some(false));
-    assert_eq!(state(&harness, "Import b.nss"), Some(true));
+    assert_eq!(state(&mut harness, "Import a.nss"), Some(false));
+    assert_eq!(state(&mut harness, "Import b.nss"), Some(true));
     assert!(harness.query_by_label_contains("other imports").is_none());
 }
 
 #[test]
-fn the_menus_show_below_the_files_in_a_small_window() {
+fn the_menus_and_the_files_show_in_a_small_window() {
     let (_td, mut harness, _) = fixture_shell();
     harness.set_size(vec2(760.0, 560.0));
     harness.run();
-    let inspector = harness.get_by_label("INSPECTOR").rect();
-    let outline = harness.get_by_label("Outline");
-    for row in ["menus", "Pin/Unpin", "More options"] {
-        let row = outline.get_by_label(row).rect();
-        assert!(row.bottom() <= inspector.top(), "{row:?} {inspector:?}");
+    for (part, rows) in [
+        ("Outline", &["menus", "Pin/Unpin", "More options"][..]),
+        ("Project files", &["develop.nss"][..]),
+    ] {
+        for label in rows {
+            let row = region(&mut harness, part).get_by_label(label).rect();
+            let status = harness.get_by_label("Status bar");
+            let status = status.get_by_role(Role::Label).rect();
+            assert!(row.bottom() <= status.top(), "{label}: {row:?} {status:?}");
+        }
     }
-    // The files keep their first rows.
-    let files = harness.get_by_label("Files");
-    let develop = files.get_by_label("develop.nss").rect();
-    assert!(develop.bottom() < outline.get_by_label("OUTLINE").rect().top());
 }
 
 #[test]
@@ -356,8 +354,8 @@ fn select_at(harness: &mut H, file: &Path, needle: &str) {
     harness.run();
 }
 
-fn outline_row(harness: &H, label: &str) -> Rect {
-    harness.get_by_label("Outline").get_by_label(label).rect()
+fn outline_row(harness: &mut H, label: &str) -> Rect {
+    region(harness, "Outline").get_by_label(label).rect()
 }
 
 fn pointer_to(harness: &mut H, pos: Pos2) {
@@ -409,8 +407,8 @@ fn crlf_bom_actions_keep_encoding() {
     harness.run();
     settle(&mut harness);
     // A move: drag p below q2 (the text is p, q2, New item, then the menu).
-    let p = outline_row(&harness, "p");
-    let q = outline_row(&harness, "q2");
+    let p = outline_row(&mut harness, "p");
+    let q = outline_row(&mut harness, "q2");
     pointer_to(&mut harness, p.center());
     button(&mut harness, p.center(), true);
     pointer_to(&mut harness, p.center() + vec2(12.0, 0.0));
@@ -420,8 +418,7 @@ fn crlf_bom_actions_keep_encoding() {
     harness.step();
     // An import toggle.
     settle(&mut harness);
-    harness
-        .get_by_label("Files")
+    region(&mut harness, "Project files")
         .get_by_role_and_label(Role::CheckBox, "Import x.nss")
         .click();
     harness.run();

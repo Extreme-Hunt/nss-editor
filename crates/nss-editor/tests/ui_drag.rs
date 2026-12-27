@@ -36,13 +36,12 @@ fn selected_text(harness: &mut H) -> Option<String> {
     Some(entry.syntax().text().to_string())
 }
 
-fn outline_row(harness: &H, label: &str) -> Rect {
-    harness.get_by_label("Outline").get_by_label(label).rect()
+fn outline_row(harness: &mut H, label: &str) -> Rect {
+    region(harness, "Outline").get_by_label(label).rect()
 }
 
-fn preview_row(harness: &H, label: &str) -> Rect {
-    harness
-        .get_by_label("Preview")
+fn preview_row(harness: &mut H, label: &str) -> Rect {
+    region(harness, "Menu preview")
         .get_by_role_and_label(Role::MenuItem, label)
         .rect()
 }
@@ -106,8 +105,8 @@ fn undo(harness: &mut H) {
 fn outline_drag_reorders() {
     let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
     let f = shell(&td);
-    let a = outline_row(&harness, "a");
-    let c = outline_row(&harness, "c");
+    let a = outline_row(&mut harness, "a");
+    let c = outline_row(&mut harness, "c");
     start_drag(&mut harness, a.center());
     pointer_to(&mut harness, lower(c));
     assert!(
@@ -132,8 +131,8 @@ fn outline_drag_reorders() {
 fn outline_drag_into_menu() {
     let (td, mut harness) = project(&[("shell.nss", ITEM_AND_MENU)]);
     let f = shell(&td);
-    let a = outline_row(&harness, "a");
-    let m = outline_row(&harness, "m");
+    let a = outline_row(&mut harness, "a");
+    let m = outline_row(&mut harness, "m");
     drag(&mut harness, a.center(), lower(m));
     assert_eq!(
         text(&harness, &f),
@@ -156,9 +155,8 @@ fn fixture_file() -> (tempfile::TempDir, H) {
 
 /// The topmost row of the submenu that `menu`'s row opened: rows right of the root panel's
 /// middle.
-fn first_child_row(harness: &H, menu: Rect) -> Rect {
-    harness
-        .get_by_label("Preview")
+fn first_child_row(harness: &mut H, menu: Rect) -> Rect {
+    region(harness, "Menu preview")
         .get_all_by_role(Role::MenuItem)
         .map(|n| n.rect())
         .filter(|r| r.left() > menu.center().x)
@@ -168,8 +166,7 @@ fn first_child_row(harness: &H, menu: Rect) -> Rect {
 
 /// Drags the preview row `label` (in the root menu) onto the top slot of the submenu `menu`.
 fn drag_to_top_of(harness: &mut H, menu: &str, label: &str) {
-    harness
-        .get_by_label("Preview")
+    region(harness, "Menu preview")
         .get_by_role_and_label(Role::MenuItem, menu)
         .scroll_to_me();
     harness.run();
@@ -210,9 +207,6 @@ fn preview_drag_into_a_windows_submenu_sets_menu_pos() {
 #[test]
 fn preview_drag_system_item_adds_modify_rule() {
     let (td, mut harness) = fixture_file();
-    // Without the text the preview shows both rows at once.
-    harness.state_mut().set_text_shown(false);
-    harness.run();
     let modify = td.path().join("imports").join("modify.nss");
     let before = text(&harness, &modify);
     drag_to_top_of(&mut harness, "More options", "Cut");
@@ -238,8 +232,8 @@ fn refused_drops_change_nothing() {
     // On its own slot.
     let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
     let f = shell(&td);
-    let a = outline_row(&harness, "a");
-    let b = outline_row(&harness, "b");
+    let a = outline_row(&mut harness, "a");
+    let b = outline_row(&mut harness, "b");
     start_drag(&mut harness, a.center());
     pointer_to(&mut harness, upper(b));
     assert!(hint(
@@ -252,7 +246,7 @@ fn refused_drops_change_nothing() {
     // A menu into itself.
     let (td, mut harness) = project(&[("shell.nss", ITEM_AND_MENU)]);
     let f = shell(&td);
-    let m = outline_row(&harness, "m");
+    let m = outline_row(&mut harness, "m");
     start_drag(&mut harness, m.center());
     pointer_to(&mut harness, lower(m));
     assert!(hint(
@@ -267,8 +261,8 @@ fn refused_drops_change_nothing() {
 fn escape_cancels() {
     let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
     let f = shell(&td);
-    let a = outline_row(&harness, "a");
-    let c = outline_row(&harness, "c");
+    let a = outline_row(&mut harness, "a");
+    let c = outline_row(&mut harness, "c");
     start_drag(&mut harness, a.center());
     pointer_to(&mut harness, lower(c));
     assert!(hint(&harness, "Move 'a'"));
@@ -289,8 +283,8 @@ fn outline_drag_between_files() {
         ("b.nss", b"item(title='b')\n"),
     ]);
     let (f, g) = (shell(&td), td.path().join("b.nss"));
-    let a = outline_row(&harness, "a");
-    let b = outline_row(&harness, "b");
+    let a = outline_row(&mut harness, "a");
+    let b = outline_row(&mut harness, "b");
     start_drag(&mut harness, b.center());
     pointer_to(&mut harness, upper(a));
     assert!(hint(
@@ -334,8 +328,8 @@ fn type_at_start(harness: &mut H, f: &Path, insert: &str, delete: u32) {
 fn a_row_out_of_date_is_not_picked_up() {
     let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
     let f = shell(&td);
-    let a = outline_row(&harness, "a");
-    let c = outline_row(&harness, "c");
+    let a = outline_row(&mut harness, "a");
+    let c = outline_row(&mut harness, "c");
     // `item(title='a')` deleted, not refreshed yet: row `a` still shows, at offset 0, where
     // `item(title='b')` is after the refresh.
     type_at_start(&mut harness, &f, "", 16);
@@ -356,7 +350,7 @@ fn a_row_out_of_date_is_not_picked_up() {
 fn a_refresh_during_the_drag_refuses_the_drop() {
     let (td, mut harness) = project(&[("shell.nss", THREE_ITEMS)]);
     let f = shell(&td);
-    let a = outline_row(&harness, "a");
+    let a = outline_row(&mut harness, "a");
     start_drag(&mut harness, a.center());
     // Picked up from current text; then `item(title='a')` goes and the refresh lands: the
     // file is current again, but offset 0 is now `item(title='b')`.
@@ -364,7 +358,7 @@ fn a_refresh_during_the_drag_refuses_the_drop() {
     let edited = text(&harness, &f);
     settle(&mut harness);
     // Without the stamp this would move `item(title='b')` after `c`.
-    let c = outline_row(&harness, "c");
+    let c = outline_row(&mut harness, "c");
     pointer_to(&mut harness, lower(c));
     assert!(hint(&harness, "The file changed; try again"));
     release(&mut harness, lower(c));
@@ -401,7 +395,10 @@ fn the_drop_mark_shows_on_any_menu() {
         harness.state_mut().set_look(look);
         harness.run();
         let v = harness.ctx.global_style().visuals.clone();
-        let (a, c) = (preview_row(&harness, "a"), preview_row(&harness, "c"));
+        let (a, c) = (
+            preview_row(&mut harness, "a"),
+            preview_row(&mut harness, "c"),
+        );
         start_drag(&mut harness, a.center());
         for (row, color) in [(c, v.selection.stroke.color), (a, v.error_fg_color)] {
             pointer_to(&mut harness, lower(row));
@@ -421,7 +418,10 @@ fn the_drop_mark_shows_on_any_menu() {
 fn a_menu_dropped_into_has_an_edged_ring() {
     let (_td, mut harness) = project(&[("shell.nss", ITEM_AND_MENU)]);
     let v = harness.ctx.global_style().visuals.clone();
-    let (a, m) = (outline_row(&harness, "a"), outline_row(&harness, "m"));
+    let (a, m) = (
+        outline_row(&mut harness, "a"),
+        outline_row(&mut harness, "m"),
+    );
     start_drag(&mut harness, a.center());
     pointer_to(&mut harness, m.center());
     let edge = Stroke::new(4.0, v.panel_fill);

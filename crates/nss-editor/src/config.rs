@@ -81,34 +81,6 @@ pub fn push_recent(dir: &Path, project: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(list)
 }
 
-/// Where the preview sits relative to the editor; saved in `settings.json`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PreviewPos {
-    #[default]
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-impl PreviewPos {
-    pub const ALL: [PreviewPos; 4] = [
-        PreviewPos::Top,
-        PreviewPos::Bottom,
-        PreviewPos::Left,
-        PreviewPos::Right,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            PreviewPos::Top => "Above the editor",
-            PreviewPos::Bottom => "Below the editor",
-            PreviewPos::Left => "Left of the editor",
-            PreviewPos::Right => "Right of the editor",
-        }
-    }
-}
-
 /// Whether the app is light or dark; saved in `settings.json`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Look {
@@ -117,18 +89,6 @@ pub enum Look {
     System,
     Light,
     Dark,
-}
-
-impl Look {
-    pub const ALL: [Look; 3] = [Look::System, Look::Light, Look::Dark];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Look::System => "Same as Windows",
-            Look::Light => "Light",
-            Look::Dark => "Dark",
-        }
-    }
 }
 
 /// The indent "Format document" uses; saved in `settings.json`.
@@ -183,7 +143,8 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-/// The user's saved choices, stored as `settings.json` next to `recent.json`.
+/// The user's saved choices, stored as `settings.json` next to `recent.json`. What an earlier
+/// version saved and this one has no use for is skipped.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -195,12 +156,6 @@ pub struct Settings {
     /// What the preview draws behind the menu.
     #[serde(deserialize_with = "Backdrop::lenient")]
     pub preview_backdrop: Backdrop,
-    /// Which side of the editor the preview is docked to.
-    #[serde(deserialize_with = "or_default")]
-    pub preview_pos: PreviewPos,
-    /// Whether the text is shown at the start.
-    #[serde(deserialize_with = "or_default")]
-    pub show_text: bool,
     /// Saving formats the file first (off by default).
     #[serde(deserialize_with = "or_default")]
     pub format_on_save: bool,

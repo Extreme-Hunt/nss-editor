@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Tab;
 
 #[test]
 fn file_tree_opens_tab() {
@@ -23,7 +24,7 @@ fn tree_lists_every_project_file() {
     let ws = harness.state().workspace().unwrap();
     let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
     assert_eq!(files.len(), 12);
-    let tree = harness.get_by_label("Files");
+    let tree = harness.get_by_label("Project files");
     for f in &files {
         let name = f.file_name().unwrap().to_str().unwrap();
         assert!(tree.query_by_label(name).is_some(), "{name} missing");
@@ -400,14 +401,16 @@ fn widgets_that_draw_themselves_show_the_focus() {
         "shell.nss",
         b"theme { background { gradient.stop = [[0, #ff0000], [1, #0000ff]] } }\n@pic = icon.copy\nmenu(title='m') { item(title='a') }\n",
     )]);
-    let check = |harness: &mut H, region: &str, label: &str| {
-        let rect = |h: &H| h.get_by_label(region).get_by_label(label).rect();
+    let check = |harness: &mut H, part: &str, label: &str| {
+        let rect = |h: &H| h.get_by_label(part).get_by_label(label).rect();
         assert!(!has_focus_ring(harness, rect(harness)), "{label}");
-        harness.get_by_label(region).get_by_label(label).focus();
+        harness.get_by_label(part).get_by_label(label).focus();
         harness.run();
         assert!(has_focus_ring(harness, rect(harness)), "{label}");
     };
-    check(&mut harness, "Preview", "m");
+    open_tab(&mut harness, Tab::Preview);
+    check(&mut harness, "Menu preview", "m");
+    open_tab(&mut harness, Tab::Menu);
     check(&mut harness, "Outline", "Expand m");
     harness.state_mut().show_key_form("images");
     harness.run();
@@ -421,23 +424,26 @@ fn rows_and_tabs_tell_their_state_and_name() {
         b"menu(title='m') { item(title='a') }\nitem(title='b')\n",
     )]);
     let row = |h: &H, name: &str| {
-        let node = h.get_by_label("Preview").get_by_label(name);
+        let node = h.get_by_label("Menu preview").get_by_label(name);
         let node = node.accesskit_node();
         (node.toggled(), node.data().is_expanded())
     };
     use egui::accesskit::Toggled::{False, True};
+    open_tab(&mut harness, Tab::Preview);
     assert_eq!(row(&harness, "m"), (Some(False), Some(false)));
     assert_eq!(row(&harness, "b"), (Some(False), None));
-    harness.get_by_label("Preview").get_by_label("m").click();
+    region(&mut harness, "Menu preview")
+        .get_by_label("m")
+        .click();
     harness.run();
     assert_eq!(row(&harness, "m"), (Some(True), Some(true)));
     // The arrow in the outline.
-    harness
-        .get_by_label("Outline")
+    region(&mut harness, "Outline")
         .get_by_label("Expand m")
         .click();
     harness.run();
-    harness.get_by_label("Outline").get_by_label("Collapse m");
+    region(&mut harness, "Outline").get_by_label("Collapse m");
+    open_tab(&mut harness, Tab::Text);
     // Each tab's close button says which file, and is as high as the tab.
     let tabs = harness.get_by_label("Tabs");
     let close = tabs.get_by_label("Close shell.nss").rect();
@@ -558,7 +564,7 @@ fn messages_clear_when_something_succeeds() {
     };
     // A form or outline edit.
     fail(&mut harness);
-    harness.get_by_label("Outline").get_by_label("a").click();
+    region(&mut harness, "Outline").get_by_label("a").click();
     harness.run();
     harness.key_press(Key::Delete);
     harness.run();

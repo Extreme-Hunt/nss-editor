@@ -10,6 +10,7 @@ use nss_model::edit_entries::FileMove;
 use nss_model::locate::entry_at;
 
 use crate::document::{EditKind, History};
+use crate::workspace::Workspace;
 
 use super::{App, Selection};
 
@@ -33,6 +34,27 @@ pub(super) fn map_offset(byte: usize, edits: &[TextEdit]) -> usize {
         }
     }
     byte.saturating_add_signed(delta)
+}
+
+/// Where `sel` is after `edits` changed the text of `file`; `None` when its entry did not
+/// survive (an edit took its start or ran past its end, or no entry holds it any more).
+fn follow_selection(
+    ws: Option<&mut Workspace>,
+    sel: Selection,
+    file: &Path,
+    edits: &[TextEdit],
+) -> Option<Selection> {
+    if sel.file != file {
+        return Some(sel);
+    }
+    let range = map_range(sel.range, edits)?;
+    let past_end = edits.iter().any(|e| {
+        let r = e.range;
+        r.start() < sel.range.end() && r.end() > sel.range.end()
+    });
+    let entry = entry_at(&ws?.doc_mut(file)?.parsed().root, range.start())?;
+    let holds = !past_end && entry.syntax().text_range().contains_range(range);
+    holds.then_some(Selection { range, ..sel })
 }
 
 impl App {
@@ -121,8 +143,20 @@ impl App {
         if edits.is_empty() {
             return;
         }
-        if let Some(note) = self.inspector.follow(file, edits) {
-            self.status_note = Some(note);
+        // The tabs that are not open remember an entry and half-typed text, too.
+        for state in std::iter::once(&mut self.here).chain(self.away.values_mut()) {
+            if let Some(note) = state.inspector.follow(file, edits) {
+                self.status_note = Some(note);
+            }
+        }
+        for state in self.away.values_mut() {
+            if let Some((f, byte)) = &mut state.caret
+                && f == file
+            {
+                *byte = map_offset(*byte, edits);
+            }
+            let sel = state.selection.take();
+            state.selection = sel.and_then(|s| follow_selection(self.ws.as_mut(), s, file, edits));
         }
         if carets {
             for slot in [
@@ -142,31 +176,17 @@ impl App {
                 self.cursor_fix = self.caret.clone();
             }
         }
-        let Some(sel) = self.selection.clone().filter(|s| s.file == file) else {
+        let Some(sel) = self.here.selection.take() else {
             return;
         };
-        let Some(range) = map_range(sel.range, edits) else {
-            // An edit took the selection's start. An edit from the UI selects the entry at the
-            // edit; typing leaves it to the caret (the cursor → selection sync).
-            self.selection = None;
-            if carets {
-                let first = edits.iter().map(|e| e.range.start()).min();
-                self.select_after_edit(file, first.unwrap_or_default());
-            }
-            return;
-        };
-        let past_end = edits.iter().any(|e| {
-            let r = e.range;
-            r.start() < sel.range.end() && r.end() > sel.range.end()
-        });
-        let holds = !past_end
-            && self
-                .ws
-                .as_mut()
-                .and_then(|ws| ws.doc_mut(file))
-                .and_then(|doc| entry_at(&doc.parsed().root, range.start()))
-                .is_some_and(|e| e.syntax().text_range().contains_range(range));
-        self.selection = holds.then_some(Selection { range, ..sel });
+        let start_gone = sel.file == file && map_range(sel.range, edits).is_none();
+        self.here.selection = follow_selection(self.ws.as_mut(), sel, file, edits);
+        if start_gone && carets {
+            // An edit from the UI took the selection's start: the entry at the edit is selected.
+            // Typing leaves that to the caret (the cursor → selection sync).
+            let first = edits.iter().map(|e| e.range.start()).min();
+            self.select_neighbour(file, first.unwrap_or_default());
+        }
     }
 
     /// Call before a `Typing` edit of `file` typed into `target` (the text editor or one form
@@ -203,7 +223,7 @@ impl App {
 
     pub(crate) fn undo(&mut self, now: Instant) {
         // Text typed into a form that is not in the document yet goes first.
-        if self.inspector.discard_unapplied() {
+        if self.here.inspector.discard_unapplied() {
             return;
         }
         self.history_step(now, History::Undo);

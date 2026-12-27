@@ -4,7 +4,7 @@ use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Button};
 
 use crate::app::App;
-use crate::ui::menu_bar;
+use crate::ui::more_menu;
 use crate::ui::status::shorten_path;
 use crate::ui::style::subheading;
 
@@ -37,7 +37,7 @@ fn content(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         if ui.button("Open folder…").clicked() {
-            menu_bar::open_folder(app);
+            more_menu::open_folder(app);
         }
         let active = Button::new("Open active project");
         if ui
@@ -46,10 +46,10 @@ fn content(app: &mut App, ui: &mut egui::Ui) {
             .on_disabled_hover_text("No Shell install was found")
             .clicked()
         {
-            menu_bar::open_active(app);
+            more_menu::open_active(app);
         }
         if ui.button("New project…").clicked() {
-            menu_bar::create_project(app);
+            more_menu::create_project(app);
         }
     });
     if app.recent.is_empty() {

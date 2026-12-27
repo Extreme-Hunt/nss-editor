@@ -317,7 +317,7 @@ fn text_edit(
     after: f32,
 ) -> Option<String> {
     let id = value_id(key);
-    let mut buf = match app.inspector.drafts.get(key) {
+    let mut buf = match app.here.inspector.drafts.get(key) {
         Some(d) if d.mode == Mode::Value => d.text.clone(),
         _ => current,
     };
@@ -358,7 +358,7 @@ pub(super) fn expr_edit(
     after: f32,
 ) -> Option<String> {
     let id = value_id(key);
-    let mut buf = match app.inspector.drafts.get(key) {
+    let mut buf = match app.here.inspector.drafts.get(key) {
         Some(d) if d.mode == Mode::Expr => d.text.clone(),
         _ => current.clone(),
     };
@@ -605,23 +605,23 @@ pub(super) fn image_picker(
     if r.clicked() {
         app.end_typing();
         let picker = ImagePicker::new(app, current);
-        app.inspector.picker = Some(OpenPicker {
+        app.here.inspector.picker = Some(OpenPicker {
             field: key.clone(),
             version: doc_version(app, &key.file),
             picker,
             drawn: false,
         });
     }
-    let mut open = app.inspector.picker.take_if(|p| &p.field == key)?;
+    let mut open = app.here.inspector.picker.take_if(|p| &p.field == key)?;
     match image_picker::show(app, ui.ctx(), &mut open.picker) {
         Outcome::Open => {
             open.drawn = true;
-            app.inspector.picker = Some(open);
+            app.here.inspector.picker = Some(open);
             None
         }
         Outcome::Cancel => None,
         Outcome::Ok(choice) => {
-            app.inspector.drafts.remove(key);
+            app.here.inspector.drafts.remove(key);
             Some(choice)
         }
     }

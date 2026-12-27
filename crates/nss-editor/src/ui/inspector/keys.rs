@@ -38,7 +38,7 @@ const MAX_PARTIAL_DEPTH: usize = 16;
 
 /// The section (`theme` or `settings`) a theme or settings entry of `file` belongs to: the keys
 /// of its enclosing sections, after those of the section a partial import of the file sits in.
-pub(super) fn section_of(app: &mut App, file: &Path, entry: &Entry) -> Option<&'static str> {
+pub(crate) fn section_of(app: &mut App, file: &Path, entry: &Entry) -> Option<&'static str> {
     let node = match entry {
         Entry::Section(s) => s.syntax().clone(),
         Entry::Assign(a) => a.syntax().clone(),
@@ -324,9 +324,9 @@ pub(super) fn form(
     // Once per selected key, and only once the build knows the assignment (one just added is
     // revealed when the build catches up). Remembered by key, not by place: an edit above the
     // assignment moves it, and must not scroll back to it.
-    let reveal = highlight.is_some() && app.inspector.key_revealed != highlight;
+    let reveal = highlight.is_some() && app.here.inspector.key_revealed != highlight;
     if reveal {
-        app.inspector.key_revealed.clone_from(&highlight);
+        app.here.inspector.key_revealed.clone_from(&highlight);
     }
     let fields = key_fields(section);
     let mut files = FrameFiles::default();
@@ -334,7 +334,7 @@ pub(super) fn form(
     for field in fields {
         let kv = keys.values.get(field.key);
         let row = Row::new(app, section, field, kv, &target, &mut files);
-        if kv.is_some() || row.site.is_some() || app.inspector.in_use(&row.key(field)) {
+        if kv.is_some() || row.site.is_some() || app.here.inspector.in_use(&row.key(field)) {
             shown.push((field, kv, row));
         } else {
             unset.push((field, row));
@@ -371,7 +371,7 @@ pub(super) fn form(
                 let lit = |field: &KeyField| highlight.as_deref() == Some(field.key);
                 let open_now = rows
                     .iter()
-                    .any(|(f, _, row)| (reveal && lit(f)) || app.inspector.opens(&row.key(f)));
+                    .any(|(f, _, row)| (reveal && lit(f)) || app.here.inspector.opens(&row.key(f)));
                 let label = format!("{group} group");
                 ui.scope_builder(UiBuilder::new().accessibility_label(label), |ui| {
                     let id = egui::Id::unique(("inspector_key_group", section, group));
@@ -505,7 +505,7 @@ fn switch(
     state: &FieldState,
 ) {
     let key = row.key(field);
-    if !app.inspector.switch(ui, &key, field.widget, state, to) {
+    if !app.here.inspector.switch(ui, &key, field.widget, state, to) {
         return;
     }
     let new = match to.to {
@@ -530,7 +530,7 @@ fn key_value(
     shown: Option<Shown>,
 ) {
     let key = row.key(field);
-    let mode = app.inspector.mode_of(&key, state);
+    let mode = app.here.inspector.mode_of(&key, state);
     let line = rows::Row {
         key: &key,
         label: field.label,

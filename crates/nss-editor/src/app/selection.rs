@@ -6,7 +6,7 @@ use nss_model::Entry;
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
-use super::{App, Selection};
+use super::{App, Selection, Tab};
 
 impl App {
     /// The active editor's caret, focused or not, as a byte offset.
@@ -27,7 +27,8 @@ impl App {
 
     /// Selects an entry (or any range, e.g. a problem's): opens its file and
     /// moves the text caret to the range's start (clamped to the text), scrolled
-    /// into view. The editor does not take keyboard focus.
+    /// into view. The editor does not take keyboard focus. When the open tab's list has no
+    /// entries of its kind, the tab whose list has opens.
     pub fn select(&mut self, sel: Selection) {
         let Some(file) = self
             .ws
@@ -37,24 +38,37 @@ impl App {
         else {
             return;
         };
+        let sel = Selection {
+            file: file.clone(),
+            ..sel
+        };
+        if !self.tab_shows(&sel) {
+            let tab = self.tab_of(&sel);
+            self.set_tab(tab);
+        }
         self.open_file(&file);
         let byte = usize::from(sel.range.start());
         self.pending_cursor = Some((file.clone(), byte));
         self.pending_anchor = None;
         self.pending_focus = false;
         // The cursor arriving there must not re-derive the selection.
-        self.synced_cursor = Some((file.clone(), byte));
-        self.selection = Some(Selection { file, ..sel });
-        self.windows_item = None;
-        self.key_form = None;
+        self.synced_cursor = Some((file, byte));
+        self.here.selection = Some(sel);
+        self.here.windows_item = None;
+        self.here.key_form = None;
     }
 
-    /// Shows the form of `section` (`theme` or `settings`) in the inspector, as when its
-    /// outline group is chosen: the selection is cleared.
+    /// Shows the form of `section` (`theme` or `settings`) or the list of `variables` or `images`
+    /// in its tab, as when its outline group is chosen: the tab's selection is cleared.
     pub fn show_key_form(&mut self, section: &'static str) {
-        self.selection = None;
-        self.windows_item = None;
-        self.key_form = Some(section);
+        self.set_tab(match section {
+            "theme" => Tab::Theme,
+            "settings" => Tab::Settings,
+            _ => Tab::Rules,
+        });
+        self.here.selection = None;
+        self.here.windows_item = None;
+        self.here.key_form = Some(section);
     }
 
     /// [`Self::select`], and the range is also selected in the text (the caret at its start)
@@ -79,14 +93,14 @@ impl App {
         }
     }
 
-    /// The editor is not on screen: it has no focus, and its find bar is closed.
+    /// The editor leaves the screen: it has no focus, and its find bar is closed.
     pub(super) fn leave_text(&mut self) {
         self.cursor = None;
         self.pending_focus = false;
         self.find.close();
     }
 
-    /// While the text is hidden, the caret goes along with the selection. The move itself waits
+    /// While the text is not on screen, the caret goes along with the selection. The move itself waits
     /// in `pending_cursor` for the editor, which then scrolls there.
     pub(super) fn follow_hidden_caret(&mut self) {
         if let Some(at) = &self.pending_cursor {
@@ -107,38 +121,47 @@ impl App {
         };
         let Some(root) = ws.parsed(&file) else { return };
         let offset = TextSize::new(u32::try_from(byte).unwrap_or(u32::MAX));
-        self.selection = entry_at(&root, offset).map(|e| Selection {
+        self.here.selection = entry_at(&root, offset).map(|e| Selection {
             file: file.clone(),
             range: e.syntax().text_range(),
         });
-        self.windows_item = None;
-        self.key_form = None;
+        self.here.windows_item = None;
+        self.here.key_form = None;
         self.synced_cursor = Some((file, byte));
     }
 
     /// The entry the selection starts at, in the live parse (not the refresh's).
     pub fn current_entry(&mut self) -> Option<(PathBuf, Entry)> {
-        let sel = self.selection.clone()?;
+        let sel = self.here.selection.clone()?;
         let doc = self.ws.as_mut()?.doc_mut(&sel.file)?;
         let entry = entry_at(&doc.parsed().root, sel.range.start())?;
         Some((sel.file, entry))
     }
 
-    /// Selects the entry at `offset` in `file`'s live parse; clears the selection when none is.
+    /// Selects the entry at `offset` in `file`'s live parse, a new one or one that was moved, in
+    /// a tab that can show it; clears the selection when none is.
     pub fn select_after_edit(&mut self, file: &Path, offset: TextSize) {
-        let range = self
-            .ws
-            .as_mut()
-            .and_then(|ws| ws.doc_mut(file))
-            .and_then(|doc| entry_at(&doc.parsed().root, offset))
-            .map(|e| e.syntax().text_range());
-        match range {
-            Some(range) => self.select(Selection {
-                file: file.to_path_buf(),
-                range,
-            }),
-            None => self.selection = None,
+        match self.live_entry(file, offset) {
+            Some(sel) => self.select(sel),
+            None => self.here.selection = None,
         }
+    }
+
+    /// After the selected entry went: selects the one at `offset`, unless that is another tab's.
+    pub(super) fn select_neighbour(&mut self, file: &Path, offset: TextSize) {
+        match self.live_entry(file, offset) {
+            Some(sel) if self.tab_shows(&sel) => self.select(sel),
+            _ => self.here.selection = None,
+        }
+    }
+
+    fn live_entry(&mut self, file: &Path, offset: TextSize) -> Option<Selection> {
+        let doc = self.ws.as_mut()?.doc_mut(file)?;
+        let entry = entry_at(&doc.parsed().root, offset)?;
+        Some(Selection {
+            file: file.to_path_buf(),
+            range: entry.syntax().text_range(),
+        })
     }
 
     /// Moves the active editor's caret to `byte` and focuses the editor.

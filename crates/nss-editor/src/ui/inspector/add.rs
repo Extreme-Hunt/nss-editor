@@ -82,13 +82,14 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, choices: &[Choice]) -> Opti
     ctx.accesskit_node_builder(button.id, |n| n.set_label("Add property"));
     // A cleared field's row is gone: the focus comes here.
     if app
+        .here
         .inspector
         .take_gone(ui, |name| choices.iter().any(|c| c.name == name))
     {
         button.request_focus();
         button.scroll_to_me(None);
     }
-    let mut list = std::mem::take(&mut app.inspector.add);
+    let mut list = std::mem::take(&mut app.here.inspector.add);
     let popup = Popup::from_toggle_button_response(&button)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     let id = popup.get_id();
@@ -111,7 +112,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, choices: &[Choice]) -> Opti
         button.request_focus();
     }
     list.open = open;
-    app.inspector.add = list;
+    app.here.inspector.add = list;
     picked
 }
 

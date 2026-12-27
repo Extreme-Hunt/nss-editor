@@ -23,7 +23,7 @@ fn recent_projects_open_with_a_click_or_the_keyboard() {
     push_recent(&cfg, &one).unwrap();
     push_recent(&cfg, &two).unwrap();
 
-    let mut h = harness_for(App::new(None, Some(cfg.clone())));
+    let mut h = harness_as_started(App::new(None, Some(cfg.clone())));
     // Nothing that needs a project is in the way.
     for panel in ["Outline", "Inspector"] {
         assert!(h.query_by_label(panel).is_none(), "{panel}");

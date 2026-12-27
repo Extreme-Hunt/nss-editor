@@ -12,7 +12,7 @@ and change it in a form, or show the `.nss` text and edit that. Your comments an
 - **Forms instead of syntax.** Set an item's title, icon, command, conditions and placement, and the theme and settings.
   A form shows what is set. **Add property** finds the rest by name or by what it does.
 - **Rearranges by dragging.** Move, copy, paste and duplicate entries in the outline; their comments go along.
-- **A real text editor**, with Ctrl+E or **Show text**. Highlighting, completion, formatting, and a list of problems with typo suggestions.
+- **A real text editor**, in the **Text** tab (Ctrl+E). Highlighting, completion, formatting, and a list of problems with typo suggestions.
 - **Keeps your config safe.** Unsaved text survives a crash, and applying a project can be switched back.
 
 ### Forms
@@ -45,11 +45,11 @@ There is no download yet: [build it](#build) first. You need Windows x64, and Ni
 
 1. Start NSS Editor and choose **Open active project** to open the config Shell uses now, or **New project**.
    A project is a folder with a `shell.nss` in it.
-2. To try things out safely, use **Project > Copy project** and work in the copy.
+2. To try things out safely, use **More > File > Copy project** and work in the copy.
 3. Click an item in the preview or the outline, change it, and save with Ctrl+S.
-4. The status bar says whether your project is **Live**. If it isn't, choose **Project > Apply**. It lists what will
+4. The top bar says whether your project is **Live**. If it isn't, choose **Apply**. It lists what will
    change, then asks for administrator rights. Once it is live, saving is enough.
-5. Ctrl+right-click on the desktop makes Shell load the changes. **Project > Switch back** undoes an Apply.
+5. Ctrl+right-click on the desktop makes Shell load the changes. **More > Shell > Switch back** undoes an Apply.
 
 ## How it treats your files
 

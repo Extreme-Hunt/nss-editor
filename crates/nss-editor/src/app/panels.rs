@@ -1,6 +1,6 @@
 //! The resizable panels: each has the size the user last dragged it to, saved in `settings.json`.
 
-use eframe::egui::{self, Rangef, Rect};
+use eframe::egui::{self, Rangef};
 
 use super::App;
 
@@ -11,11 +11,10 @@ const SMALLEST: f32 = 20.0;
 pub(super) enum Edge {
     Left,
     Right,
-    Top,
     Bottom,
 }
 
-/// A resizable panel. Sizes are in points, or in shares of `whole` when that is set.
+/// A resizable panel. Sizes are in points.
 pub(super) struct Sized {
     /// Its name in `settings.json`.
     pub(super) name: &'static str,
@@ -23,7 +22,6 @@ pub(super) struct Sized {
     /// `None`: as high as its content at first.
     pub(super) default: Option<f32>,
     pub(super) range: Rangef,
-    pub(super) whole: Option<f32>,
     pub(super) frame: Option<egui::Frame>,
 }
 
@@ -35,19 +33,19 @@ impl App {
         ui: &mut egui::Ui,
         panel: Sized,
         body: impl FnOnce(&mut App, &mut egui::Ui),
-    ) -> Rect {
-        let whole = panel.whole.unwrap_or(1.0);
-        let saved = self.panel_sizes.get(panel.name).map(|s| s * whole);
+    ) {
+        let saved = self.panel_sizes.get(panel.name).copied();
         let wanted = saved.filter(|s| *s >= SMALLEST).or(panel.default);
         // egui remembers a panel's size by its id. The capped one has its own, so it does not
         // stay behind when the window grows.
         let capped = wanted.is_some_and(|w| w > panel.range.max);
-        let salt = egui::Id::unique((panel.name, capped));
-        let handle = ui.scope_id().with(salt).with("__resize");
+        let salt = |capped: bool| egui::Id::unique((panel.name, capped));
+        let id = |capped: bool| ui.scope_id().with(salt(capped));
+        let (handle, uncapped) = (id(capped).with("__resize"), id(false));
+        let salt = salt(capped);
         let mut shown = match panel.edge {
             Edge::Left => egui::Panel::left(salt),
             Edge::Right => egui::Panel::right(salt),
-            Edge::Top => egui::Panel::top(salt),
             Edge::Bottom => egui::Panel::bottom(salt),
         }
         .resizable(true);
@@ -65,13 +63,16 @@ impl App {
         if ui.read_response(handle).is_some_and(|r| r.drag_stopped()) {
             let size = match panel.edge {
                 Edge::Left | Edge::Right => rect.width(),
-                Edge::Top | Edge::Bottom => rect.height(),
-            } / whole;
+                Edge::Bottom => rect.height(),
+            };
+            if capped {
+                // What it was before it was capped no longer counts.
+                ui.data_mut(|d| d.remove::<egui::containers::panel::PanelState>(uncapped));
+            }
             self.panel_sizes.insert(panel.name.into(), size);
             self.save_setting(|s| {
                 s.panel_sizes.insert(panel.name.into(), size);
             });
         }
-        rect
     }
 }

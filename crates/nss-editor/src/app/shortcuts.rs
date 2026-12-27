@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Event, InputState, Key, KeyboardShortcut, Modifiers};
 
-use super::App;
+use super::{App, Tab};
 use crate::ui;
 
 pub(super) const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -22,8 +22,19 @@ pub(super) const SAVE_ALL: KeyboardShortcut =
 pub(super) const FORMAT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::SHIFT.plus(Modifiers::ALT), Key::F);
 
-/// Shows or hides the text.
+/// To the text and back.
 pub(super) const TEXT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+
+/// They open the tabs, in the order of `Tab::ALL`.
+const TABS: [Key; 7] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+];
 
 pub(super) const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 
@@ -71,13 +82,13 @@ impl App {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, now: Instant) {
         // Behind the image picker nothing may act on the document either, but undo and redo stay
         // for the picker's own text fields.
-        if self.inspector.picker_open() && !self.modal_open() {
+        if self.here.inspector.picker_open() && !self.modal_open() {
             return;
         }
         // The find fields keep undo and redo for what is typed into them.
         let in_find = !self.modal_open() && ui::find::field_focused(ctx);
         // Most specific first: `consume_shortcut` ignores extra Shift.
-        let (redo, undo, save_all, save, format, text) = ctx.input_mut(|i| {
+        let (redo, undo, save_all, save, format, text, tab) = ctx.input_mut(|i| {
             let redo =
                 !in_find && (i.consume_shortcut(&REDO_SHIFT_Z) | i.consume_shortcut(&REDO_Y));
             let undo = !in_find && i.consume_shortcut(&UNDO);
@@ -85,7 +96,14 @@ impl App {
             let save = i.consume_shortcut(&SAVE);
             let format = consume_shortcut_and_text(i, &FORMAT);
             let text = i.consume_shortcut(&TEXT);
-            (redo, undo, save_all, save, format, text)
+            // AltGr counts as Ctrl+Alt, and types "{" with one of these keys on some keyboards.
+            let tab = (!i.modifiers.alt)
+                .then(|| {
+                    TABS.iter()
+                        .position(|key| i.consume_key(Modifiers::COMMAND, *key))
+                })
+                .flatten();
+            (redo, undo, save_all, save, format, text, tab)
         });
         // Behind a modal prompt the keys are swallowed: the document must not
         // change, or be saved, while the prompt asks about it.
@@ -107,8 +125,13 @@ impl App {
             self.entry_shortcuts(ctx);
         }
         self.find_shortcuts(ctx);
-        if text && self.ws.is_some() && self.panels.preview {
-            self.set_text_shown(!self.panels.text);
+        // After what acts on the entry: that is the tab's the keys were pressed in.
+        if self.ws.is_some() {
+            if text {
+                self.toggle_text();
+            } else if let Some(i) = tab {
+                self.set_tab(Tab::ALL[i]);
+            }
         }
         if undo {
             self.undo(now);

@@ -95,7 +95,7 @@ impl App {
 
     /// Reads the install's state again: the registry's `config` override (through the
     /// detector, for this install's folder) and whether Shell loads the open project (one link
-    /// read). Shell or another program may have changed either since; the Project menu calls
+    /// read). Shell or another program may have changed either since; More calls
     /// this as it opens.
     pub(crate) fn refresh_install_state(&mut self) {
         if let Some(install) = &mut self.install {

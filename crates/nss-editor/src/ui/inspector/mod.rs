@@ -33,6 +33,7 @@ use crate::ui::image_picker::ImagePicker;
 use crate::ui::style::subheading;
 use crate::workspace::norm;
 use fields::{Mode, Shown, add_field, decl_form, field_row, value_id};
+pub(crate) use keys::section_of;
 
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
@@ -78,6 +79,14 @@ impl InspectorState {
         self.picker.is_some()
     }
 
+    /// Its tab is left: no field has the focus then, so Undo is not for one out of sight, and the
+    /// image picker is closed. What is half typed stays.
+    pub(crate) fn leave(&mut self) {
+        self.drafts.values_mut().for_each(|d| d.focused = false);
+        self.focus_next = None;
+        self.picker = None;
+    }
+
     /// Closes a picker whose field was not drawn this frame (its entry is gone, or no longer
     /// selected): it would stay open unseen and keep swallowing the shortcuts. Call once a frame,
     /// after the panels.
@@ -89,10 +98,10 @@ impl InspectorState {
 /// Closes the image picker when the document changed behind it (another program wrote the file):
 /// its field may be another entry's now, and OK would write there. Call before the panels.
 pub(crate) fn close_stale_picker(app: &mut App) {
-    if let Some(p) = &app.inspector.picker
+    if let Some(p) = &app.here.inspector.picker
         && p.version != doc_version(app, &p.field.file)
     {
-        app.inspector.picker = None;
+        app.here.inspector.picker = None;
         app.status_note =
             Some("The file changed, so the image picker closed; nothing was written".into());
     }
@@ -208,7 +217,7 @@ fn doc_version(app: &App, file: &Path) -> Option<u64> {
 /// field has lost focus.
 fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<String>) {
     let id = value_id(key);
-    if let Some((old, _)) = app.inspector.refocus.take_if(|(_, new)| *new == id) {
+    if let Some((old, _)) = app.here.inspector.refocus.take_if(|(_, new)| *new == id) {
         // The entry moved while its field was typed into: focus and caret move along.
         if let Some(state) = TextEditState::load(ui.ctx(), old) {
             state.store(ui.ctx(), id);
@@ -216,7 +225,7 @@ fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<Stri
         ui.memory_mut(|m| m.request_focus(id));
     }
     let version = doc_version(app, &key.file);
-    let Some(draft) = app.inspector.drafts.get_mut(key) else {
+    let Some(draft) = app.here.inspector.drafts.get_mut(key) else {
         return;
     };
     let written = Some(written);
@@ -225,7 +234,7 @@ fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<Stri
     draft.written = written;
     draft.focused = ui.memory(|m| m.has_focus(id));
     if (changed || (!draft.focused && draft.unapplied.is_none()))
-        && let Some(draft) = app.inspector.drafts.remove(key)
+        && let Some(draft) = app.here.inspector.drafts.remove(key)
         && let Some(note) = dropped_note(key, &draft)
     {
         app.status_note = Some(note);
@@ -236,8 +245,13 @@ fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<Stri
 /// until [`settle_draft`] says otherwise.
 fn set_draft(app: &mut App, key: &FieldKey, mode: Mode, text: String) {
     let version = doc_version(app, &key.file);
-    let written = app.inspector.drafts.remove(key).and_then(|d| d.written);
-    app.inspector.drafts.insert(
+    let written = app
+        .here
+        .inspector
+        .drafts
+        .remove(key)
+        .and_then(|d| d.written);
+    app.here.inspector.drafts.insert(
         key.clone(),
         Draft {
             mode,
@@ -254,7 +268,7 @@ fn set_draft(app: &mut App, key: &FieldKey, mode: Mode, text: String) {
 /// marked with the reason. Without a draft (a button, a drag) a refusal goes to the status bar.
 fn settle_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, result: Result<(), EditError>) {
     let version = doc_version(app, &key.file);
-    let Some(draft) = app.inspector.drafts.get_mut(key) else {
+    let Some(draft) = app.here.inspector.drafts.get_mut(key) else {
         if let Err(e) = result {
             app.status_error = Some(format!("Could not change {}: {e}", key.name));
         }
@@ -273,7 +287,7 @@ fn settle_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, result: Result<(),
 
 /// What to show in place of the evaluated value while the field holds unapplied text.
 fn unapplied(app: &App, key: &FieldKey) -> Option<Shown> {
-    let draft = app.inspector.drafts.get(key)?;
+    let draft = app.here.inspector.drafts.get(key)?;
     draft.unapplied.clone().map(Shown::NotApplied)
 }
 
@@ -322,7 +336,7 @@ impl FormCx {
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     // The entry at the selection's start in the live text: the selected entry itself, or for a
     // problem's range the entry the problem is in.
-    let at = app.selection.as_ref().map(|s| s.range.start());
+    let at = app.here.selection.as_ref().map(|s| s.range.start());
     let current = app.current_entry();
     let here = current
         .as_ref()
@@ -331,16 +345,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     // outline group with nothing selected.
     let key_form = match &current {
         Some((file, entry)) => keys::section_of(app, file, entry),
-        None if app.selection.is_none() => app.key_form,
+        None if app.here.selection.is_none() => app.form_section(),
         None => None,
     };
     let state_for = match key_form {
         Some(_) => (None, key_form),
         None => (here, None),
     };
-    if app.inspector.entry != state_for {
+    if app.here.inspector.entry != state_for {
         let old = std::mem::replace(
-            &mut app.inspector,
+            &mut app.here.inspector,
             InspectorState {
                 entry: state_for,
                 ..InspectorState::default()
@@ -350,7 +364,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             app.status_note = Some(note);
         }
     }
-    app.key_form_shown = key_form.is_some();
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Inspector"),
         |ui| {
@@ -472,7 +485,8 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let mut unset = Vec::new();
     for spec in fields_for(cx.entry.kind_name()) {
         let set = cx.entry.prop(spec.name).is_some();
-        if !(set || always_shown(&cx.entry, spec) || app.inspector.in_use(&cx.key(spec.name))) {
+        if !(set || always_shown(&cx.entry, spec) || app.here.inspector.in_use(&cx.key(spec.name)))
+        {
             unset.push(spec);
             continue;
         }
@@ -484,7 +498,9 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     for (section, specs) in sections {
         let set = specs.iter().filter(|s| cx.entry.prop(s.name).is_some());
         let set = set.count();
-        let open = specs.iter().any(|s| app.inspector.opens(&cx.key(s.name)));
+        let open = specs
+            .iter()
+            .any(|s| app.here.inspector.opens(&cx.key(s.name)));
         let id = egui::Id::unique(("inspector_section", &cx.file, cx.start(), section));
         rows::group(ui, id, section_name(section), set, true, open, |ui| {
             for spec in specs {

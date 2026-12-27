@@ -51,7 +51,8 @@ impl App {
     /// The file an add goes to: the selection's, else the active tab's, else the root
     /// `shell.nss`.
     pub(super) fn add_target_file(&self) -> Option<PathBuf> {
-        self.selection
+        self.here
+            .selection
             .as_ref()
             .map(|s| s.file.clone())
             .or_else(|| self.active.clone())
@@ -70,6 +71,7 @@ impl App {
             return;
         };
         let at = self
+            .here
             .selection
             .as_ref()
             .filter(|s| s.file == file)
@@ -99,11 +101,12 @@ impl App {
     /// Deletes the selected entry. The selection moves to its next sibling, else the previous
     /// one, else its parent, else nothing.
     pub fn delete_selected(&mut self) {
-        if let Some(why) = self.windows_item_note() {
+        let why = self.no_entries_here().or_else(|| self.windows_item_note());
+        if let Some(why) = why {
             self.status_note = Some(why);
             return;
         }
-        let Some(sel) = self.selection.clone() else {
+        let Some(sel) = self.here.selection.clone() else {
             return;
         };
         let mut deleted = false;
@@ -124,8 +127,8 @@ impl App {
             self.status_error = Some(format!("Could not delete the entry: {e}"));
         } else if deleted {
             match next {
-                Some(offset) => self.select_after_edit(&sel.file, offset),
-                None => self.selection = None,
+                Some(offset) => self.select_neighbour(&sel.file, offset),
+                None => self.here.selection = None,
             }
         }
     }

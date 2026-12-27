@@ -376,11 +376,11 @@ fn a_mistyped_format_on_save_is_off_and_keeps_the_rest() {
     let td = tempfile::tempdir().unwrap();
     std::fs::write(
         td.path().join("settings.json"),
-        r#"{"preview_pos":"Left","indent":"Tabs","format_on_save":"yes"}"#,
+        r#"{"look":"Dark","indent":"Tabs","format_on_save":"yes"}"#,
     )
     .unwrap();
     let s = load_settings(td.path());
     assert!(!s.format_on_save);
     assert_eq!(s.indent, IndentSetting::Tabs);
-    assert_eq!(s.preview_pos, nss_editor::config::PreviewPos::Left);
+    assert_eq!(s.look, nss_editor::config::Look::Dark);
 }

@@ -11,7 +11,11 @@ mod panels;
 mod selection;
 mod settings;
 mod shortcuts;
+mod tab;
 mod watch;
+
+pub use tab::Tab;
+use tab::{Group, TabState};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -22,7 +26,7 @@ use eframe::egui::{self, ViewportCommand};
 use nss_eval::System;
 use rowan::TextRange;
 
-use crate::config::{IndentSetting, Look, PreviewPos, Settings, load_recent, read_settings};
+use crate::config::{IndentSetting, Look, Settings, load_recent, read_settings};
 use crate::fonts::ShellFont;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
@@ -35,23 +39,12 @@ use crate::ui::gutter::GutterCache;
 use crate::watcher::{WatchDirs, Watcher};
 use crate::workspace::Workspace;
 
-/// The entry selected in the outline, problems list or text: the outline,
-/// inspector and cursor all follow it.
+/// An entry selected in a list, the preview or the text: the lists, the inspector and the cursor
+/// of its tab follow it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub file: PathBuf,
     pub range: TextRange,
-}
-
-/// Which docked panels are shown (View menu).
-pub(crate) struct Panels {
-    pub left: bool,
-    pub right: bool,
-    pub bottom: bool,
-    pub preview: bool,
-    /// The tabs and the text; [`App::text_shown`] says whether they are on screen.
-    pub text: bool,
-    pub preview_pos: PreviewPos,
 }
 
 /// What the "unsaved changes" prompt is asked before.
@@ -112,6 +105,14 @@ pub(crate) struct SaveError {
 }
 
 pub struct App {
+    /// The tab that is open.
+    tab: Tab,
+    /// The tab Ctrl+E goes back to from Text.
+    before_text: Tab,
+    /// What the open tab has selected, and its form.
+    pub(crate) here: TabState,
+    /// The same of the others that were open.
+    away: HashMap<Group, TabState>,
     pub(crate) ws: Option<Workspace>,
     watcher: Option<Watcher>,
     /// The folders the current watcher watches, and the workspace's `file_set` they are for;
@@ -121,10 +122,6 @@ pub struct App {
     watch_retry: Option<Instant>,
     pub(crate) tabs: Vec<PathBuf>,
     pub(crate) active: Option<PathBuf>,
-    pub(crate) selection: Option<Selection>,
-    /// The Windows item that was clicked last in the preview, while no entry was selected since:
-    /// it has no entry to act on (`selection` stays what it was).
-    pub(crate) windows_item: Option<String>,
     /// A cursor move for a file's editor, applied when that editor is drawn.
     pub(crate) pending_cursor: Option<(PathBuf, usize)>,
     /// With `pending_cursor`: the other end of a text range to select (the caret stays at
@@ -147,19 +144,9 @@ pub struct App {
     /// What the last `Typing` edit typed into: a document coalesces typing into one undo step
     /// only while the target stays the same.
     typing_target: Option<(PathBuf, egui::Id)>,
-    /// The inspector form's drafts and chosen modes.
-    pub(crate) inspector: ui::inspector::InspectorState,
-    /// The section (`theme` or `settings`) whose form the inspector shows while no entry is
-    /// selected: its outline group or View menu entry was chosen.
-    pub(crate) key_form: Option<&'static str>,
-    /// The inspector showed a theme or settings form last frame (it needs the preview's build
-    /// for its sources, even with the preview hidden).
-    pub(crate) key_form_shown: bool,
     /// Where new keys of a section go, when the user chose another file than the default; kept
     /// for the project's session.
     pub(crate) key_targets: HashMap<&'static str, PathBuf>,
-    /// The selection the outline last revealed (opened parents, scrolled to).
-    pub(crate) revealed: Option<Selection>,
     pub(crate) outline_mode: OutlineMode,
     pub(crate) dialogs: Dialogs,
     pub(crate) recent: Vec<PathBuf>,
@@ -188,10 +175,7 @@ pub struct App {
     pub(crate) search: ui::find::ProjectSearch,
     /// The completion list, while it is up.
     pub(crate) complete: ui::complete::Completer,
-    pub(crate) panels: Panels,
     preview_rect: Option<egui::Rect>,
-    /// The preview is above the editor because the window is too narrow for the chosen side.
-    pub(crate) preview_stacked: bool,
     /// The last error, shown in the status bar until something succeeds (see `succeeded`) or the
     /// user dismisses it.
     pub(crate) status_error: Option<String>,
@@ -208,14 +192,14 @@ pub struct App {
     sent_title: String,
     /// The fonts and both looks are set (once, on the first frame).
     styled: bool,
-    /// Light, dark or as Windows (View menu; saved in `settings.json`).
+    /// Light, dark or as Windows (the top bar and More; saved in `settings.json`).
     look: Look,
     /// Whether Shell loads the open project (see `refresh_active`).
     live: Live,
     /// The install is the one the elevated helper finds (see `install_is_detected`).
     install_detected: bool,
-    /// The Project menu was open last frame (it refreshes the install's state as it opens).
-    pub(crate) project_menu_open: bool,
+    /// More was open last frame (it refreshes the install's state as it opens).
+    pub(crate) more_open: bool,
     pub(crate) preview: PreviewState,
     /// What the preview's evaluation asks about the machine.
     pub(crate) system: Box<dyn System>,
@@ -232,11 +216,11 @@ pub struct App {
     pub(crate) shell_font: Option<Arc<ShellFont>>,
     /// What the preview draws behind the menu, and its image work.
     pub(crate) backdrop: ui::backdrop::BackdropView,
-    /// Saving formats the file first (Edit menu; saved in `settings.json`).
+    /// Saving formats the file first (More; saved in `settings.json`).
     pub(crate) format_on_save: bool,
-    /// The indent formatting uses (Edit menu; saved in `settings.json`).
+    /// The indent formatting uses (More; saved in `settings.json`).
     pub(crate) indent: IndentSetting,
-    /// The zoom factor as last seen; a change (View menu, Ctrl+Plus and so on) is saved in
+    /// The zoom factor as last seen; a change (More, Ctrl+Plus and so on) is saved in
     /// `settings.json`.
     zoom: f32,
     /// The sizes the user gave the panels (`panels`; saved in `settings.json`).
@@ -275,14 +259,16 @@ impl App {
         let settings = settings.unwrap_or_default();
         let (system, real_system) = default_system();
         let mut app = App {
+            tab: Tab::Menu,
+            before_text: Tab::Menu,
+            here: TabState::default(),
+            away: HashMap::new(),
             ws: None,
             watcher: None,
             watched: None,
             watch_retry: None,
             tabs: Vec::new(),
             active: None,
-            selection: None,
-            windows_item: None,
             pending_cursor: None,
             pending_anchor: None,
             pending_focus: false,
@@ -291,11 +277,7 @@ impl App {
             synced_cursor: None,
             cursor_fix: None,
             typing_target: None,
-            inspector: ui::inspector::InspectorState::default(),
-            key_form: None,
-            key_form_shown: false,
             key_targets: HashMap::new(),
-            revealed: None,
             outline_mode: OutlineMode::Project,
             dialogs: Dialogs::default(),
             recent,
@@ -313,15 +295,6 @@ impl App {
             search: ui::find::ProjectSearch::default(),
             complete: ui::complete::Completer::default(),
             preview_rect: None,
-            preview_stacked: false,
-            panels: Panels {
-                left: true,
-                right: true,
-                bottom: true,
-                preview: true,
-                text: settings.show_text,
-                preview_pos: settings.preview_pos,
-            },
             status_error: None,
             save_errors: Vec::new(),
             watch_error: None,
@@ -332,7 +305,7 @@ impl App {
             look: settings.look,
             live: Live::default(),
             install_detected: false,
-            project_menu_open: false,
+            more_open: false,
             preview: PreviewState::new(None),
             system,
             real_system,
@@ -379,8 +352,9 @@ impl App {
         self.ws.as_mut()
     }
 
+    /// The open tab's selection.
     pub fn selection(&self) -> Option<&Selection> {
-        self.selection.as_ref()
+        self.here.selection.as_ref()
     }
 
     pub fn preview(&self) -> &PreviewState {
@@ -407,7 +381,7 @@ impl App {
         self.preview.invalidate();
     }
 
-    /// Where the preview panel was drawn last frame; `None` when it is hidden.
+    /// Where the preview was drawn last frame; `None` while its tab is not open.
     pub fn preview_rect(&self) -> Option<egui::Rect> {
         self.preview_rect
     }

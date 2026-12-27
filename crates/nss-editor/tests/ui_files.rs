@@ -95,7 +95,9 @@ fn unreadable_file_is_in_problems_and_the_tree() {
     ]);
     h.get_by_label("Problems")
         .get_by_label_contains("b.nss  error  can't be read: file is not valid UTF-8");
-    h.get_by_label("Files").get_by_label("b.nss").click();
+    region(&mut h, "Project files")
+        .get_by_label("b.nss")
+        .click();
     h.run();
     assert!(h.state().active().is_none(), "nothing to open");
 }

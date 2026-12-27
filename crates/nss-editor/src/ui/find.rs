@@ -17,7 +17,7 @@ use eframe::egui::{
     Response, Shape, Stroke, StrokeKind, TextStyle, pos2,
 };
 
-use crate::app::App;
+use crate::app::{App, Tab};
 use crate::highlight::{HighlightTheme, char_to_byte};
 use crate::search::{Match, find_all};
 use crate::ui::editor;
@@ -238,7 +238,7 @@ impl App {
     }
 
     fn focus_editor(&self, ctx: &egui::Context) {
-        if self.text_shown()
+        if self.tab() == Tab::Text
             && let Some(path) = &self.active
         {
             ctx.memory_mut(|m| m.request_focus(editor::id(path)));

@@ -7,7 +7,9 @@ use common::raster::shot;
 use common::*;
 use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
+use nss_editor::app::{App, Tab};
 use nss_editor::config::Look;
+use nss_editor::install::{FoundBy, Install};
 
 /// A made-up project with a bit of everything: submenus, separators, conditions, a rule, a theme
 /// and a problem.
@@ -39,6 +41,11 @@ menu(title='Tools' type='file|dir' image=\\uE0F6)\n{\n\
 /// The project in the given look at 1280x800, the size the window opens in. Its folder is in
 /// `target`, not in the user's temp folder: the window shows the path, which has a name in it.
 fn open(look: Look) -> (tempfile::TempDir, H) {
+    open_with(look, |app| app)
+}
+
+/// [`open`], with the app changed by `setup` first.
+fn open_with(look: Look, setup: impl FnOnce(App) -> App) -> (tempfile::TempDir, H) {
     let td = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = td.path().join("My menu");
     for (rel, text) in FILES {
@@ -46,7 +53,7 @@ fn open(look: Look) -> (tempfile::TempDir, H) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let mut h = harness(&root);
+    let mut h = harness_as_started(setup(App::new(Some(root), None)));
     h.set_size(vec2(1280.0, 800.0));
     h.state_mut().set_look(look);
     h.run();
@@ -55,29 +62,66 @@ fn open(look: Look) -> (tempfile::TempDir, H) {
 
 const LOOKS: [(Look, &str); 2] = [(Look::Light, "light"), (Look::Dark, "dark")];
 
+/// Every tab with something selected, at the size the window opens in and at two narrow ones: the
+/// last is what 200 % zoom leaves of 1280 points.
 #[test]
 #[ignore = "writes pictures to look at"]
-fn main_window() {
+fn every_tab() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
-        shot(&mut h, &format!("main-{name}"));
-        h.get_by_label("Preview").get_by_label("Copy path").click();
+        h.get_by_label("Outline").get_by_label("New").click();
         h.run();
-        shot(&mut h, &format!("main-selected-{name}"));
-        open_in_tree(&mut h, "tools.nss");
-        shot(&mut h, &format!("main-text-{name}"));
-        h.get_by_label("View").click();
+        open_tab(&mut h, Tab::Rules);
+        h.get_by_label("Outline")
+            .get_by_label_contains("Properties")
+            .click();
         h.run();
-        shot(&mut h, &format!("main-view-menu-{name}"));
+        for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
+            h.set_size(size);
+            for tab in Tab::ALL {
+                open_tab(&mut h, tab);
+                let tab = tab.name().to_lowercase();
+                shot(&mut h, &format!("tab-{tab}-{}-{name}", size.x));
+            }
+        }
     }
 }
 
-/// The rest of the bar above the preview, which gets the least height of all.
+/// The top bar with all it can hold: unsaved files, an install, a long name.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn a_full_bar() {
+    let inst = tempfile::tempdir().unwrap();
+    for (look, name) in LOOKS {
+        let install = Install {
+            dir: inst.path().to_path_buf(),
+            found_by: FoundBy::Manual,
+            config_override: None,
+        };
+        // Apply is on for the install its helper finds.
+        let (_td, mut h) = open_with(look, |app| {
+            let found = install.clone();
+            app.with_helper_detector(move || Some(found.clone()))
+                .with_install(Some(install))
+        });
+        h.state_mut().set_scenario("Folder background");
+        open_tab(&mut h, Tab::Text);
+        type_in_editor(&mut h, " ");
+        for width in [1280.0, 900.0, 640.0] {
+            h.set_size(vec2(width, 800.0));
+            h.run();
+            shot(&mut h, &format!("bar-{width}-{name}"));
+        }
+    }
+}
+
+/// The bar above the preview unfolded, which leaves the menu the least height.
 #[test]
 #[ignore = "writes pictures to look at"]
 fn edit_scenario() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
+        open_tab(&mut h, Tab::Preview);
         h.get_by_label("Edit scenario").click();
         h.run();
         shot(&mut h, &format!("scenario-{name}"));
@@ -86,15 +130,13 @@ fn edit_scenario() {
 
 #[test]
 #[ignore = "writes pictures to look at"]
-fn narrow_window() {
+fn the_start() {
     for (look, name) in LOOKS {
-        let (_td, mut h) = open(look);
-        // What 200 % zoom leaves of 1280x800.
-        h.set_size(vec2(640.0, 400.0));
+        let mut h = harness_as_started(App::new(None, None));
+        h.set_size(vec2(1280.0, 800.0));
+        h.state_mut().set_look(look);
         h.run();
-        h.get_by_label("Preview").get_by_label("New").click();
-        h.run();
-        shot(&mut h, &format!("narrow-{name}"));
+        shot(&mut h, &format!("start-{name}"));
     }
 }
 
@@ -103,6 +145,7 @@ fn narrow_window() {
 fn a_dialog() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
+        open_tab(&mut h, Tab::Text);
         open_in_tree(&mut h, "tools.nss");
         type_in_editor(&mut h, "x");
         request_close(&mut h);
@@ -117,11 +160,19 @@ fn a_dialog() {
 fn menus() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
-        h.get_by_label("View").click();
+        for (what, path) in [("more", &[][..]), ("edit", &["Edit"][..])] {
+            open_more(&mut h, path);
+            shot(&mut h, &format!("menu-{what}-{name}"));
+            close_menus(&mut h);
+        }
+        h.set_size(vec2(640.0, 400.0));
         h.run();
-        h.get_by_label("Look").click();
+        open_more(&mut h, &["Edit"]);
+        shot(&mut h, &format!("menu-narrow-{name}"));
+        let (_td, mut h) = open(look);
+        h.get_by_label_contains("Right-click on").click();
         h.run();
-        shot(&mut h, &format!("menu-{name}"));
+        shot(&mut h, &format!("menu-situation-{name}"));
         let (_td, mut h) = open(look);
         h.get_by_label("Outline").get_by_label("Copy path").focus();
         h.run();
@@ -137,7 +188,8 @@ fn menus() {
 fn a_drag() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
-        let row = |h: &H, label: &str| h.get_by_label("Preview").get_by_label(label).rect();
+        open_tab(&mut h, Tab::Preview);
+        let row = |h: &H, label: &str| h.get_by_label("Menu preview").get_by_label(label).rect();
         let (from, to) = (row(&h, "Copy path"), row(&h, "New"));
         h.hover_at(from.center());
         h.step();
@@ -164,6 +216,7 @@ fn a_gradient() {
         b"theme\n{\n\tbackground.gradient.stop=[[0, #ff0000], [0.5, #808080], [1, #0a53a0]]\n}\n";
     for (look, name) in LOOKS {
         let (td, mut h) = open(look);
+        open_tab(&mut h, Tab::Text);
         change_on_disk(&mut h, &td.path().join("My menu/imports/theme.nss"), {
             std::str::from_utf8(theme).unwrap()
         });

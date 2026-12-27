@@ -9,27 +9,23 @@ use common::*;
 use eframe::egui::accesskit::Toggled;
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
-use nss_editor::app::Selection;
+use nss_editor::app::{Selection, Tab};
 use nss_editor::document::EditKind;
 use nss_editor::workspace::FsChange;
 use nss_model::outline::OutlineNode;
 use rowan::{TextRange, TextSize};
 
 /// Scrolls a labelled row of a labelled region into view, then clicks it.
-fn click_row(harness: &mut H, region: &str, label: &str) {
-    harness
-        .get_by_label(region)
-        .get_by_label(label)
-        .scroll_to_me();
+fn click_row(harness: &mut H, part: &'static str, label: &str) {
+    region(harness, part).get_by_label(label).scroll_to_me();
     harness.run();
-    harness.get_by_label(region).get_by_label(label).click();
+    region(harness, part).get_by_label(label).click();
     harness.run();
 }
 
-fn is_selected_row(harness: &H, region: &str, label: &str) -> bool {
+fn is_selected_row(harness: &mut H, part: &'static str, label: &str) -> bool {
     let label = label.to_string();
-    harness
-        .get_by_label(region)
+    region(harness, part)
         .query_by(move |n| {
             n.label().as_deref() == Some(&label) && n.toggled() == Some(Toggled::True)
         })
@@ -94,8 +90,8 @@ fn cursor_selects_outline_entry() {
     assert_eq!(harness.state().cursor_byte(), Some(g));
     assert_eq!(harness.state().selection().unwrap().range, git.range);
     // The row is shown (its parent opened) and highlighted.
-    assert!(is_selected_row(&harness, "Outline", "git"));
-    assert!(!is_selected_row(&harness, "Outline", "Develop"));
+    assert!(is_selected_row(&mut harness, "Outline", "git"));
+    assert!(!is_selected_row(&mut harness, "Outline", "Develop"));
     harness
         .get_by_label("Inspector")
         .get_by_label("menu  \"git\"");
@@ -129,17 +125,24 @@ fn inspector_lists_props_and_flags() {
 fn file_outline_shows_active_file() {
     let (_td, mut harness) = fixture();
     open_develop(&mut harness);
-    // Project mode: modify rules are grouped, with their count.
-    assert!(
-        harness
-            .get_by_label("Outline")
+    // Project mode: grouped, and Rules has the modify rules with their count.
+    let grouped = |h: &mut H| {
+        region(h, "Outline")
             .query_by_label_contains("modify rules (")
             .is_some()
+    };
+    open_tab(&mut harness, Tab::Rules);
+    assert!(grouped(&mut harness));
+    open_tab(&mut harness, Tab::Menu);
+    assert!(
+        region(&mut harness, "Outline")
+            .query_by_label("menus")
+            .is_some()
     );
-    harness.get_by_label("Outline").get_by_label("File").click();
+    region(&mut harness, "Outline").get_by_label("File").click();
     harness.run();
-    let outline = harness.get_by_label("Outline");
-    assert!(outline.query_by_label_contains("modify rules (").is_none());
+    let outline = region(&mut harness, "Outline");
+    assert!(outline.query_by_label("menus").is_none());
     outline.get_by_label("Open with VS Code");
     outline.get_by_label("Develop");
     // Pin/Unpin lives in shell.nss, not the active file.
@@ -188,7 +191,7 @@ fn outline_click_places_cursor_after_non_ascii() {
     assert!(!text.starts_with('\u{feff}'));
     let i = text.find("item(title='x')").unwrap();
     assert_eq!(harness.state().caret_byte(), Some(i));
-    assert!(is_selected_row(&harness, "Outline", "x"));
+    assert!(is_selected_row(&mut harness, "Outline", "x"));
 }
 
 #[test]
@@ -197,6 +200,7 @@ fn cursor_after_non_ascii_selects_the_right_entry() {
     click_row(&mut harness, "Outline", "x");
     let text = active_text(&harness);
     let y = text.find("'y'").unwrap() + 1;
+    open_tab(&mut harness, Tab::Text);
     harness.state_mut().set_cursor_byte(y);
     harness.run();
     assert_eq!(harness.state().cursor_byte(), Some(y));
@@ -206,8 +210,8 @@ fn cursor_after_non_ascii_selects_the_right_entry() {
         harness.state().selection().unwrap().range,
         TextRange::new(at(start), at(end))
     );
-    assert!(is_selected_row(&harness, "Outline", "y"));
-    assert!(!is_selected_row(&harness, "Outline", "x"));
+    assert!(is_selected_row(&mut harness, "Outline", "y"));
+    assert!(!is_selected_row(&mut harness, "Outline", "x"));
 }
 
 #[test]
@@ -384,6 +388,7 @@ fn outline_nodes_stay_open_after_edit_above() {
     let (td, mut harness) = fixture();
     let git = outline_node(&harness, "git");
     let pin = outline_node(&harness, "Pin/Unpin");
+    open_tab(&mut harness, Tab::Menu);
     // Selecting `git` opens `&Develop`; then select elsewhere.
     harness.state_mut().select(Selection {
         file: git.file.clone(),
@@ -396,8 +401,7 @@ fn outline_nodes_stay_open_after_edit_above() {
     });
     harness.run();
     assert!(
-        harness
-            .get_by_label("Outline")
+        region(&mut harness, "Outline")
             .query_by_label("git")
             .is_some()
     );
@@ -407,8 +411,7 @@ fn outline_nodes_stay_open_after_edit_above() {
     let text = format!("// above\n{}", disk(&td));
     edit_and_refresh(&mut harness, &path, text);
     assert!(
-        harness
-            .get_by_label("Outline")
+        region(&mut harness, "Outline")
             .query_by_label("git")
             .is_some()
     );
@@ -419,6 +422,7 @@ fn selection_follows_text_changed_under_cursor() {
     let (td, mut harness) = project(&[("shell.nss", b"item(title='x')\nitem(title='y')\n")]);
     click_row(&mut harness, "Outline", "x");
     // The text changes under the focused editor's cursor, which does not move.
+    open_tab(&mut harness, Tab::Text);
     harness
         .get_by_role(egui::accesskit::Role::MultilineTextInput)
         .focus();
@@ -431,7 +435,7 @@ fn selection_follows_text_changed_under_cursor() {
         harness.state().selection().unwrap().range,
         TextRange::new(at(0), at(grown.len()))
     );
-    assert!(is_selected_row(&harness, "Outline", "x"));
+    assert!(is_selected_row(&mut harness, "Outline", "x"));
 }
 
 #[test]

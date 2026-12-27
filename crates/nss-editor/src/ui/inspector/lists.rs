@@ -25,7 +25,7 @@ use crate::ui::focus_ring;
 use crate::ui::image_picker::{NEW_IMAGES_PER_FRAME, Painted, paint_budgeted};
 use crate::ui::style::subheading;
 
-/// The group names the inspector routes here (`App::key_form`).
+/// The group names the inspector routes here (`App::form_section`).
 pub(super) const VARIABLES: &str = "variables";
 pub(super) const IMAGES: &str = "images";
 
@@ -56,14 +56,14 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, group: &str) {
     });
     ui.horizontal(|ui| {
         ui.label("Filter");
-        let mut filter = std::mem::take(&mut app.inspector.list_filter);
+        let mut filter = std::mem::take(&mut app.here.inspector.list_filter);
         ui.name_inputs(format!("{noun} filter"), |ui| {
             ui.add(egui::TextEdit::singleline(&mut filter).desired_width(f32::INFINITY))
         });
-        app.inspector.list_filter = filter;
+        app.here.inspector.list_filter = filter;
     });
     ui.separator();
-    let filter = app.inspector.list_filter.trim().to_lowercase();
+    let filter = app.here.inspector.list_filter.trim().to_lowercase();
     let shown: Vec<OutlineNode> = nodes
         .into_iter()
         .filter(|n| filter.is_empty() || n.label.to_lowercase().contains(&filter))

@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::*;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
-use nss_editor::app::Selection;
+use nss_editor::app::{Selection, Tab};
 use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
 use rowan::TextSize;
@@ -23,17 +23,15 @@ fn find<'a>(nodes: &'a [OutlineNode], label: &str) -> Option<&'a OutlineNode> {
     })
 }
 
-fn in_preview(harness: &H, label: &str) -> bool {
-    harness
-        .get_by_label("Preview")
+fn in_preview(harness: &mut H, label: &str) -> bool {
+    region(harness, "Menu preview")
         .query_by_label(label)
         .is_some()
 }
 
 /// Scrolls a preview row into view.
 fn reveal(harness: &mut H, label: &str) {
-    harness
-        .get_by_label("Preview")
+    region(harness, "Menu preview")
         .get_by_label(label)
         .scroll_to_me();
     harness.run();
@@ -45,7 +43,7 @@ fn preview_shows_user_menu() {
     harness.state_mut().set_scenario("File");
     harness.run();
     for label in ["Develop", "Terminal", "More options"] {
-        assert!(in_preview(&harness, label), "missing {label}");
+        assert!(in_preview(&mut harness, label), "missing {label}");
     }
 }
 
@@ -55,14 +53,13 @@ fn hover_opens_submenu() {
     harness.state_mut().set_show_delay(Duration::ZERO);
     harness.state_mut().set_scenario("File");
     harness.run();
-    assert!(!in_preview(&harness, "git"));
+    assert!(!in_preview(&mut harness, "git"));
     reveal(&mut harness, "Develop");
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("Develop")
         .hover();
     harness.step();
-    assert!(in_preview(&harness, "git"));
+    assert!(in_preview(&mut harness, "git"));
 }
 
 #[test]
@@ -71,8 +68,7 @@ fn click_selects_source() {
     harness.state_mut().set_scenario("File");
     harness.run();
     reveal(&mut harness, "Develop");
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("Develop")
         .click();
     harness.run();
@@ -102,7 +98,7 @@ fn selection_opens_preview_chain() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("File");
     harness.run();
-    assert!(!in_preview(&harness, "tig"));
+    assert!(!in_preview(&mut harness, "tig"));
     let git = find(&harness.state().workspace().unwrap().outline().menus, "git")
         .unwrap()
         .clone();
@@ -123,7 +119,7 @@ fn selection_opens_preview_chain() {
         nodes = &node.unwrap().children;
     }
     assert_eq!(node.unwrap().title, "git");
-    assert!(in_preview(&harness, "tig"));
+    assert!(in_preview(&mut harness, "tig"));
 }
 
 #[test]
@@ -131,10 +127,10 @@ fn scenario_switch_rebuilds() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("File");
     harness.run();
-    assert!(in_preview(&harness, "Develop"));
+    assert!(in_preview(&mut harness, "Develop"));
     harness.state_mut().set_scenario("Taskbar");
     harness.run();
-    assert!(!in_preview(&harness, "Develop"));
+    assert!(!in_preview(&mut harness, "Develop"));
 }
 
 #[test]
@@ -157,7 +153,7 @@ fn parse_error_keeps_last_good_preview() {
     let preview = ws.preview_project();
     assert_eq!(preview.file(&develop(&td)).unwrap().text, disk(&td));
     assert!(ws.refreshed_text(&develop(&td)).unwrap().ends_with("item("));
-    assert!(in_preview(&harness, "Develop"));
+    assert!(in_preview(&mut harness, "Develop"));
     let notes = &harness.state().preview().notes;
     assert!(
         notes.iter().any(|n| n.contains("last good version")),
@@ -184,14 +180,18 @@ fn typing_does_not_read_the_icons_again() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("File");
     harness.run();
+    // The preview reads the icons as it is drawn.
+    open_tab(&mut harness, Tab::Preview);
     open_develop(&mut harness);
     type_in_editor(&mut harness, " ");
     settle(&mut harness);
+    open_tab(&mut harness, Tab::Preview);
     let tries = harness.state().icon_raster_attempts();
     let builds = harness.state().preview().rebuild_count();
     assert!(tries > 0);
     type_in_editor(&mut harness, " ");
     settle(&mut harness);
+    open_tab(&mut harness, Tab::Preview);
     assert!(harness.state().preview().rebuild_count() > builds);
     assert_eq!(harness.state().icon_raster_attempts(), tries);
 }
@@ -242,8 +242,7 @@ fn hidden_items_grey_in_outline_with_reason() {
     // The row's tooltip shows the reason (the inspector shows it too, hence the count).
     let count = |h: &H| h.query_all_by_label_contains(&reason).count();
     let before = count(&harness);
-    harness
-        .get_by_label("Outline")
+    region(&mut harness, "Outline")
         .get_by_label("open file location")
         .hover();
     harness.run();
@@ -270,7 +269,7 @@ fn inspector_explains_only_from_the_live_text() {
         b"item(title='aa' where=true)\nitem(title='b' where=false)\n",
     )]);
     let f = td.path().join("shell.nss");
-    harness.get_by_label("Outline").get_by_label("b").click();
+    region(&mut harness, "Outline").get_by_label("b").click();
     harness.run();
     let explains = |h: &H, what: &str| {
         h.get_by_label("Inspector")
@@ -481,12 +480,14 @@ fn rebuild_keeps_hover_opened_chain() {
         range: git.range,
     });
     harness.run();
-    assert!(in_preview(&harness, "tig"));
+    assert!(in_preview(&mut harness, "tig"));
     // Hover a sibling submenu of the selection's: it opens in place of the selection's.
     reveal(&mut harness, "npm");
-    harness.get_by_label("Preview").get_by_label("npm").hover();
+    region(&mut harness, "Menu preview")
+        .get_by_label("npm")
+        .hover();
     harness.step();
-    assert!(!in_preview(&harness, "tig"), "git's panel was replaced");
+    assert!(!in_preview(&mut harness, "tig"), "git's panel was replaced");
     // The pointer leaves the preview, so a rebuild cannot re-open the chain by hovering.
     harness.hover_at(egui::pos2(2.0, 2.0));
     harness.step();
@@ -502,6 +503,7 @@ fn rebuild_keeps_hover_opened_chain() {
 
 /// Unfolds the scenario bar's settings.
 fn edit_scenario(harness: &mut H) {
+    open_tab(harness, Tab::Preview);
     harness.get_by_label("Edit scenario").click();
     harness.run();
 }
@@ -530,14 +532,14 @@ fn build_notes_fold_into_one_line() {
     harness.run();
     let notes = harness.state().preview().notes.clone();
     assert!(notes.len() > 1, "{notes:?}");
+    open_tab(&mut harness, Tab::Preview);
     assert!(harness.query_by_label(&notes[0]).is_none());
     harness
         .get_by_label(&format!("{} notes about this menu", notes.len()))
         .click();
     harness.run();
     // They sit under the menu, not over it.
-    let menu = harness
-        .get_by_label("Preview")
+    let menu = region(&mut harness, "Menu preview")
         .get_by_label("Terminal")
         .rect();
     let first = harness.get_by_label(&notes[0]).rect();
@@ -579,8 +581,7 @@ fn stale_file_rows_do_not_select() {
     );
     let before = harness.state().selection().cloned();
     reveal(&mut harness, "Develop");
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("Develop")
         .click();
     harness.run();
@@ -598,17 +599,16 @@ fn shift_shows_shift_only_entries() {
     let (_td, mut harness) = fixture();
     harness.state_mut().set_scenario("Taskbar");
     harness.run();
-    assert!(!in_preview(&harness, "Exit Explorer"));
+    assert!(!in_preview(&mut harness, "Exit Explorer"));
     harness.get_by_label("Shift").click();
     harness.run();
-    assert!(in_preview(&harness, "Exit Explorer"));
+    assert!(in_preview(&mut harness, "Exit Explorer"));
 }
 
 /// "Copy as path" sits in the config's "File manage" menu; open it and look.
 fn copy_as_path_shown(harness: &mut H) -> bool {
     reveal(harness, "File manage");
-    harness
-        .get_by_label("Preview")
+    region(harness, "Menu preview")
         .get_by_label("File manage")
         .hover();
     harness.run();

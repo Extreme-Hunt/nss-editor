@@ -223,24 +223,13 @@ fn setup(opts: Options) -> Setup {
     setup_with(None, opts)
 }
 
-/// Opens the Project menu (the menu bar's button: the outline has a "Project" toggle too).
-fn open_project_menu(h: &mut H) {
-    h.get_all_by_label("Project").next().unwrap().click();
-    h.run();
-}
-
 fn open_apply(h: &mut H) {
-    open_project_menu(h);
     h.get_by_label("Apply…").click();
     h.run();
 }
 
-fn apply_button_disabled(h: &mut H) -> bool {
-    open_project_menu(h);
-    let disabled = h.get_by_label("Apply…").accesskit_node().is_disabled();
-    h.key_press(eframe::egui::Key::Escape);
-    h.run();
-    disabled
+fn apply_button_disabled(h: &H) -> bool {
+    h.get_by_label("Apply…").accesskit_node().is_disabled()
 }
 
 /// Steps frames until a label containing `text` shows (the elevator runs on a thread).
@@ -370,7 +359,7 @@ fn apply_cancelled_changes_nothing() {
     // Closing it leaves Apply available again.
     s.h.get_by_label("Close").click();
     s.h.run();
-    assert!(!apply_button_disabled(&mut s.h));
+    assert!(!apply_button_disabled(&s.h));
 }
 
 #[test]
@@ -505,15 +494,15 @@ fn apply_needs_a_data_folder() {
 
 #[test]
 fn apply_disabled_without_an_install() {
-    let mut s = setup(Options {
+    let s = setup(Options {
         install: false,
         ..Options::default()
     });
-    assert!(apply_button_disabled(&mut s.h));
+    assert!(apply_button_disabled(&s.h));
 
     // The active project can be applied: it may have entries that aren't linked yet.
     let mut s = setup(Options::default());
-    assert!(!apply_button_disabled(&mut s.h));
+    assert!(!apply_button_disabled(&s.h));
     let project = s.project.clone();
     let inst = s.inst.clone();
     s.h.state_mut().set_install(Some(Install {
@@ -523,7 +512,7 @@ fn apply_disabled_without_an_install() {
     }));
     s.h.run();
     assert!(s.h.state().window_title().contains("(active)"));
-    assert!(!apply_button_disabled(&mut s.h));
+    assert!(!apply_button_disabled(&s.h));
 }
 
 // The helper ------------------------------------------------------------------------------

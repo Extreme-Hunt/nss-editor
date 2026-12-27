@@ -8,7 +8,7 @@ use common::*;
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
-use nss_editor::app::Selection;
+use nss_editor::app::{Selection, Tab};
 use nss_model::locate::entry_at;
 use nss_model::templates::NewEntry;
 use rowan::TextSize;
@@ -200,7 +200,7 @@ fn delete_key_after_a_row_click_deletes_the_entry() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
     // A row click moves the editor's caret, not the keyboard focus.
-    harness.get_by_label("Outline").get_by_label("a").click();
+    region(&mut harness, "Outline").get_by_label("a").click();
     harness.run();
     assert!(!harness.ctx.egui_wants_keyboard_input());
     harness.key_press(Key::Delete);
@@ -208,12 +208,13 @@ fn delete_key_after_a_row_click_deletes_the_entry() {
     assert_eq!(text(&harness, &f), "item(title='b')\n");
 
     // The same from the preview.
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("b")
         .scroll_to_me();
     harness.run();
-    harness.get_by_label("Preview").get_by_label("b").click();
+    region(&mut harness, "Menu preview")
+        .get_by_label("b")
+        .click();
     harness.run();
     harness.key_press(Key::Delete);
     harness.run();
@@ -224,8 +225,9 @@ fn delete_key_after_a_row_click_deletes_the_entry() {
 fn delete_key_in_text_editor_is_text_delete() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    harness.get_by_label("Outline").get_by_label("a").click();
+    region(&mut harness, "Outline").get_by_label("a").click();
     harness.run();
+    open_tab(&mut harness, Tab::Text);
     // Focused by hand (as a click in the text would): Del is the editor's.
     harness.get_by_role(Role::MultilineTextInput).focus();
     harness.run();
@@ -241,20 +243,17 @@ fn delete_key_in_text_editor_is_text_delete() {
 fn edit_menu_delete_entry_follows_the_selection() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    harness.get_by_role_and_label(Role::Button, "Edit").click();
-    harness.run();
+    open_more(&mut harness, &["Edit"]);
     assert!(
         harness
             .get_by_label("Delete entry Del")
             .accesskit_node()
             .is_disabled()
     );
-    harness.key_press(Key::Escape);
+    close_menus(&mut harness);
+    region(&mut harness, "Outline").get_by_label("a").click();
     harness.run();
-    harness.get_by_label("Outline").get_by_label("a").click();
-    harness.run();
-    harness.get_by_role_and_label(Role::Button, "Edit").click();
-    harness.run();
+    open_more(&mut harness, &["Edit"]);
     harness.get_by_label("Delete entry Del").click();
     harness.run();
     assert_eq!(text(&harness, &f), "item(title='b')\n");
@@ -270,7 +269,7 @@ fn inspector_add_button_adds() {
         .get_by_label("Add ▾")
         .click();
     harness.run();
-    harness.get_by_label("Menu").click();
+    harness.get_by_role_and_label(Role::Button, "Menu").click();
     harness.run();
     assert_eq!(
         text(&harness, &f),
@@ -282,8 +281,7 @@ fn inspector_add_button_adds() {
 fn outline_context_menu_adds_after_and_deletes() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    harness
-        .get_by_label("Outline")
+    region(&mut harness, "Outline")
         .get_by_label("a")
         .click_secondary();
     harness.run();
@@ -296,8 +294,7 @@ fn outline_context_menu_adds_after_and_deletes() {
         "item(title='a')\nseparator\nitem(title='b')\n"
     );
     settle(&mut harness);
-    harness
-        .get_by_label("Outline")
+    region(&mut harness, "Outline")
         .get_by_label("b")
         .click_secondary();
     harness.run();
@@ -312,13 +309,11 @@ fn outline_context_menu_adds_after_and_deletes() {
 fn preview_context_menu_acts_on_its_own_row() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("b")
         .scroll_to_me();
     harness.run();
-    harness
-        .get_by_label("Preview")
+    region(&mut harness, "Menu preview")
         .get_by_label("b")
         .click_secondary();
     harness.run();
@@ -355,8 +350,7 @@ fn stale_row_never_deletes_another_entry() {
         .unwrap();
     let edited = text(&harness, &f);
     harness.step();
-    harness
-        .get_by_label("Outline")
+    region(&mut harness, "Outline")
         .get_by_label("b")
         .click_secondary();
     harness.step();
@@ -375,7 +369,7 @@ fn stale_row_never_deletes_another_entry() {
 fn delete_key_in_a_form_field_is_a_text_delete() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    harness.get_by_label("Outline").get_by_label("a").click();
+    region(&mut harness, "Outline").get_by_label("a").click();
     harness.run();
     harness
         .get_by_label("Inspector")
@@ -393,6 +387,7 @@ fn delete_key_in_a_form_field_is_a_text_delete() {
 fn preview_system_rows_have_no_menu() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
+    open_tab(&mut harness, Tab::Preview);
     harness
         .get_by_role_and_label(Role::MenuItem, "Delete")
         .scroll_to_me();
@@ -429,7 +424,7 @@ fn typing_above_the_selection_then_delete_deletes_it() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
     // The caret goes to `b`'s start; typing there puts the text above `b`.
-    harness.get_by_label("Outline").get_by_label("b").click();
+    region(&mut harness, "Outline").get_by_label("b").click();
     harness.run();
     type_in_editor(&mut harness, "// x\n");
     assert_eq!(
@@ -440,8 +435,7 @@ fn typing_above_the_selection_then_delete_deletes_it() {
         selected_text(&mut harness).as_deref(),
         Some("item(title='b')")
     );
-    harness.get_by_role_and_label(Role::Button, "Edit").click();
-    harness.run();
+    open_more(&mut harness, &["Edit"]);
     harness.get_by_label("Delete entry Del").click();
     harness.run();
     assert_eq!(text(&harness, &f), "item(title='a')\n// x\n");
@@ -467,16 +461,13 @@ fn stale_row_left_click_changes_nothing() {
     let mapped = harness.state().selection().cloned();
     assert_ne!(mapped, before, "the selection moved with the text");
     harness.step();
-    for region in ["Outline", "Preview"] {
-        harness.get_by_label(region).get_by_label("b").click();
+    for part in ["Outline", "Menu preview"] {
+        region(&mut harness, part).get_by_label("b").click();
         harness.step();
         harness.step();
         assert!(harness.state().workspace().unwrap().refresh_pending());
-        assert_eq!(harness.state().selection().cloned(), mapped, "{region}");
-        assert!(
-            status_text(&harness).contains("The file changed"),
-            "{region}"
-        );
+        assert_eq!(harness.state().selection().cloned(), mapped, "{part}");
+        assert!(status_text(&harness).contains("The file changed"), "{part}");
     }
 }
 
@@ -484,7 +475,7 @@ fn stale_row_left_click_changes_nothing() {
 fn reload_from_disk_keeps_the_selection_on_its_entry() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    harness.get_by_label("Outline").get_by_label("b").click();
+    region(&mut harness, "Outline").get_by_label("b").click();
     harness.run();
     // Another program adds an entry above both; the clean file reloads. `b`'s old offset is
     // now `a`'s.
@@ -509,7 +500,7 @@ fn reload_from_disk_keeps_the_selection_on_its_entry() {
 fn delete_key_after_selecting_with_the_keyboard() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);
-    harness.get_by_label("Outline").get_by_label("a").focus();
+    region(&mut harness, "Outline").get_by_label("a").focus();
     harness.run();
     harness.key_press(Key::Enter);
     harness.run();
@@ -521,15 +512,15 @@ fn delete_key_after_selecting_with_the_keyboard() {
 
 #[test]
 fn row_menu_opens_and_works_with_the_keyboard() {
-    for (region, modifiers, key) in [
+    for (part, modifiers, key) in [
         ("Outline", Modifiers::SHIFT, Key::F10),
         ("Outline", Modifiers::NONE, Key::Menu),
-        ("Preview", Modifiers::SHIFT, Key::F10),
+        ("Menu preview", Modifiers::SHIFT, Key::F10),
     ] {
         let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
         let f = shell(&td);
         let focused = |h: &H| h.ctx.memory(|m| m.focused());
-        harness.get_by_label(region).get_by_label("a").focus();
+        region(&mut harness, part).get_by_label("a").focus();
         harness.run();
         let row = focused(&harness);
         harness.key_press_modifiers(modifiers, key);
@@ -537,14 +528,14 @@ fn row_menu_opens_and_works_with_the_keyboard() {
         assert_eq!(
             selected_text(&mut harness).as_deref(),
             Some("item(title='a')"),
-            "{region} {key:?}"
+            "{part} {key:?}"
         );
-        assert!(harness.query_by_label("Add after").is_some(), "{region}");
+        assert!(harness.query_by_label("Add after").is_some(), "{part}");
         // Escape goes back to the row.
         harness.key_press(Key::Escape);
         harness.run();
-        assert!(harness.query_by_label("Add after").is_none(), "{region}");
-        assert_eq!(focused(&harness), row, "{region}");
+        assert!(harness.query_by_label("Add after").is_none(), "{part}");
+        assert_eq!(focused(&harness), row, "{part}");
         // Into "Add after" (Enter), to its third kind and Enter: a separator after `a`.
         harness.key_press_modifiers(modifiers, key);
         harness.run();
@@ -555,7 +546,7 @@ fn row_menu_opens_and_works_with_the_keyboard() {
         assert_eq!(
             text(&harness, &f),
             "item(title='a')\nseparator\nitem(title='b')\n",
-            "{region} {key:?}"
+            "{part} {key:?}"
         );
     }
 }

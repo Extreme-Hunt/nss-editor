@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{self, ViewportCommand, ViewportEvent, ViewportId};
-use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::{Harness, Node};
 use egui_system_font_provider::SystemFontProvider;
-use nss_editor::app::App;
+use nss_editor::app::{App, Tab};
 use nss_editor::workspace::FsChange;
 use nss_eval::FakeSystem;
 
@@ -42,6 +42,56 @@ pub fn harness(root: &Path) -> H {
 pub fn harness_for(mut app: App) -> H {
     app.open_text();
     harness_as_started(app)
+}
+
+/// [`harness_for`] with `tab` open.
+pub fn harness_on(mut app: App, tab: Tab) -> H {
+    app.set_tab(tab);
+    harness_as_started(app)
+}
+
+/// Opens `tab` as its button does.
+pub fn open_tab(h: &mut H, tab: Tab) {
+    h.state_mut().set_tab(tab);
+    h.run();
+}
+
+/// A part of the window by its name. It opens the tab that has it when the open one does not.
+pub fn region<'h>(h: &'h mut H, name: &'static str) -> Node<'h> {
+    if h.query_by_label(name).is_none() {
+        let tab = match name {
+            "Outline" => Tab::Menu,
+            "Menu preview" => Tab::Preview,
+            "Project files" => Tab::Files,
+            _ => panic!("no tab for {name}"),
+        };
+        open_tab(h, tab);
+    }
+    h.get_by_label(name)
+}
+
+/// Opens More and presses its entries on the way to the last one: a submenu, or a command.
+pub fn open_more(h: &mut H, path: &[&str]) {
+    h.get_by_label("Top bar").get_by_label("More").click();
+    h.run();
+    for name in path {
+        // Menus come right after the bar, which may have a button of that name.
+        let bar = h.get_by_label("Top bar").get_by_label("More").rect();
+        let entry = h.query_all_by_label_contains(name).find(|n| {
+            let at = n.accesskit_node().raw_bounds();
+            at.is_some_and(|r| r.y0 as f32 > bar.max.y)
+        });
+        entry.unwrap_or_else(|| panic!("{name} in More")).click();
+        h.run();
+    }
+}
+
+/// Closes More and its submenus.
+pub fn close_menus(h: &mut H) {
+    while egui::Popup::is_any_open(&h.ctx) {
+        h.key_press(egui::Key::Escape);
+        h.run();
+    }
 }
 
 pub fn harness_as_started(mut app: App) -> H {
@@ -104,7 +154,7 @@ pub fn disk(td: &tempfile::TempDir) -> String {
 
 /// Clicks a file in the file tree.
 pub fn open_in_tree(harness: &mut H, name: &str) {
-    harness.get_by_label("Files").get_by_label(name).click();
+    region(harness, "Project files").get_by_label(name).click();
     harness.run();
 }
 
@@ -112,7 +162,9 @@ pub fn open_develop(harness: &mut H) {
     open_in_tree(harness, "develop.nss");
 }
 
+/// Types at the caret, in the Text tab.
 pub fn type_in_editor(harness: &mut H, text: &str) {
+    open_tab(harness, Tab::Text);
     harness.get_by_role(Role::MultilineTextInput).focus();
     harness.run();
     harness

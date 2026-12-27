@@ -81,6 +81,13 @@ fn unreadable_rows(app: &App) -> Vec<String> {
         .collect()
 }
 
+/// How many problems there are, for the Text tab's name.
+pub(crate) fn count(app: &App) -> usize {
+    let of_files = app.ws.as_ref();
+    let of_files = of_files.map_or(0, |ws| ws.unreadable().len() + ws.diagnostics().len());
+    of_files + app.shell_log.lines.len()
+}
+
 /// One row per unreadable file and per diagnostic, and one per `shell.log` line of the last check ("Shell: <line>",
 /// no file location; they stay until the next check).
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -94,8 +101,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.scope_builder(
         egui::UiBuilder::new().accessibility_label("Problems"),
         |ui| {
-            let count = unreadable.len() + rows.len() + app.shell_log.lines.len();
-            ui.label(subheading(format!("Problems ({count})")));
+            ui.label(subheading(format!("Problems ({})", count(app))));
             let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
             egui::ScrollArea::vertical()
                 .id_salt("problems")
@@ -114,7 +120,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                             Severity::Warning => ui.visuals().warn_fg_color,
                             Severity::Info => ui.visuals().text_color(),
                         };
-                        let selected = app.selection.as_ref() == Some(&sel);
+                        let selected = app.here.selection.as_ref() == Some(&sel);
                         let mut label = egui::RichText::new(text);
                         // The selection's own text colour on its fill; the row names the
                         // severity in words.
@@ -130,7 +136,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     );
     if let Some(sel) = clicked {
         // Its range is from the last refresh, like an outline row's.
-        app.open_text();
         app.click_row(sel, false);
     }
 }

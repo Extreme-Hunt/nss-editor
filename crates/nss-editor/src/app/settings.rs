@@ -1,8 +1,6 @@
 //! What `settings.json` keeps, and changing it.
 
-use crate::config::{
-    Backdrop, IndentSetting, Look, PreviewPos, Settings, read_settings, save_settings,
-};
+use crate::config::{Backdrop, IndentSetting, Look, Settings, read_settings, save_settings};
 
 use super::App;
 
@@ -21,24 +19,6 @@ impl App {
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
         self.backdrop.set(backdrop.clone());
         self.save_setting(|s| s.preview_backdrop = backdrop);
-    }
-
-    /// Docks the preview to `pos` and saves the choice in `settings.json`.
-    pub fn set_preview_pos(&mut self, pos: PreviewPos) {
-        self.panels.preview_pos = pos;
-        self.save_setting(|s| s.preview_pos = pos);
-    }
-
-    /// Shows or hides the text and saves the choice in `settings.json`.
-    pub fn set_text_shown(&mut self, on: bool) {
-        if on {
-            self.open_text();
-            self.open_some_file();
-        } else {
-            self.panels.text = false;
-            self.leave_text();
-        }
-        self.save_setting(|s| s.show_text = on);
     }
 
     /// Turns format on save on or off and saves the choice in `settings.json`.
@@ -86,21 +66,6 @@ impl App {
         change(&mut settings);
         save_settings(dir, &settings).map_err(|e| format!("Could not save the settings: {e}"))?;
         Ok(Some(settings))
-    }
-
-    /// Shows the text because something in it was asked for; the saved choice stays.
-    pub fn open_text(&mut self) {
-        self.panels.text = true;
-    }
-
-    /// Whether the text is on screen: also while the preview is hidden, so that the middle is
-    /// never empty.
-    pub fn text_shown(&self) -> bool {
-        self.panels.text || !self.panels.preview
-    }
-
-    pub fn preview_pos(&self) -> PreviewPos {
-        self.panels.preview_pos
     }
 
     pub fn backdrop(&self) -> &Backdrop {

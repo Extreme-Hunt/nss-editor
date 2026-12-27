@@ -1,6 +1,6 @@
-//! The outline under the file tree: the whole project grouped by kind, or
-//! the active file. Clicking a row selects its entry; the selected entry's
-//! row is highlighted and its parents are opened when the selection changes.
+//! The outline: the project's entries grouped by kind, each tab with its own groups, or in Menu
+//! the active file's. Clicking a row selects its entry; the selected entry's row is highlighted
+//! and its parents are opened when the selection changes.
 //!
 //! Rows are drag sources. While an entry is dragged, the upper half of a row means "before it",
 //! the lower half "after it", or for a menu "into it, at the end".
@@ -15,7 +15,7 @@ use nss_model::templates::NewEntry;
 use nss_model::{Entry, Root};
 use nss_preview::{Dragged, DropTarget, SourceRef};
 
-use crate::app::{App, OutlineMode, Selection};
+use crate::app::{App, OutlineMode, Selection, Tab};
 use crate::preview_state::{PreviewState, ShownTitle};
 use crate::ui::style::subheading;
 use crate::ui::{DropMark, RowAction, add_menu, drag_payload, drop_feedback, focus_ring, row_menu};
@@ -108,13 +108,15 @@ fn contains(nodes: &[OutlineNode], sel: Option<&Selection>) -> bool {
 }
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    let sel = app.selection.clone();
+    let sel = app.here.selection.clone();
+    let key_form = app.form_section();
+    let tab = app.tab();
     let payload = drag_payload(ui.ctx());
     let mut rows = Rows {
         preview: &mut app.preview,
         system: app.system.as_ref(),
         sel: sel.as_ref(),
-        reveal: sel.is_some() && sel != app.revealed,
+        reveal: sel.is_some() && sel != app.here.revealed,
         clicked: None,
         right_clicked: None,
         action: None,
@@ -126,8 +128,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     let mut add: Option<NewEntry> = None;
     let mut group_clicked: Option<&'static str> = None;
-    let key_form = app.key_form;
-    app.revealed = sel.clone();
+    app.here.revealed = sel.clone();
     let active = app.active.clone();
     let mode = &mut app.outline_mode;
     let ws = app.ws.as_mut();
@@ -136,8 +137,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         |ui| {
             ui.horizontal(|ui| {
                 ui.label(subheading("OUTLINE"));
-                ui.selectable_value(mode, OutlineMode::Project, "Project");
-                ui.selectable_value(mode, OutlineMode::File, "File");
+                if tab == Tab::Menu {
+                    ui.selectable_value(mode, OutlineMode::Project, "Project");
+                    ui.selectable_value(mode, OutlineMode::File, "File");
+                }
                 add = add_menu(ui, ws.is_some());
             });
             let Some(ws) = ws else { return };
@@ -152,7 +155,15 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 .id_salt("outline")
                 .auto_shrink(false)
                 .show(ui, |ui| match *mode {
-                    OutlineMode::Project => {
+                    OutlineMode::File if tab == Tab::Menu => {
+                        match active.as_deref().and_then(|p| ws.file_outline(p)) {
+                            Some(nodes) => node_rows(ui, nodes, &mut rows),
+                            None => {
+                                ui.weak("No file open.");
+                            }
+                        }
+                    }
+                    _ => {
                         let o = ws.outline();
                         let groups = [
                             ("menus", "menus".to_string(), &o.menus),
@@ -171,12 +182,16 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                             ("settings", "settings".to_string(), &o.settings),
                         ];
                         for (salt, title, nodes) in groups {
+                            if tab_of_group(salt) != tab {
+                                continue;
+                            }
+                            let open = !matches!(salt, "vars" | "images");
                             let reveal = rows.reveal && contains(nodes, rows.sel);
                             if let Some(section) = form_section(salt) {
                                 // The header itself is a row: it shows the section's form.
                                 let id = ui.make_persistent_id(("outline_group", salt));
                                 let mut state =
-                                    CollapsingState::load_with_default_open(ui.ctx(), id, false);
+                                    CollapsingState::load_with_default_open(ui.ctx(), id, open);
                                 if reveal {
                                     state.set_open(true);
                                 }
@@ -193,17 +208,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                             }
                             egui::CollapsingHeader::new(title)
                                 .id_salt(("outline_group", salt))
-                                .default_open(salt == "menus")
+                                .default_open(open)
                                 .open(reveal.then_some(true))
                                 .show(ui, |ui| node_rows(ui, nodes, &mut rows));
                         }
                     }
-                    OutlineMode::File => match active.as_deref().and_then(|p| ws.file_outline(p)) {
-                        Some(nodes) => node_rows(ui, nodes, &mut rows),
-                        None => {
-                            ui.weak("No file open.");
-                        }
-                    },
                 });
         },
     );
@@ -240,6 +249,15 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         && let Some(target) = drop_target(app, &slot.row, slot.place)
     {
         drop_feedback(app, ui, &payload, target, slot.mark);
+    }
+}
+
+fn tab_of_group(group: &str) -> Tab {
+    match group {
+        "menus" => Tab::Menu,
+        "theme" => Tab::Theme,
+        "settings" => Tab::Settings,
+        _ => Tab::Rules,
     }
 }
 
