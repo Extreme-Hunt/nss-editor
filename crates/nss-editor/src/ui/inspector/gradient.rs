@@ -264,7 +264,7 @@ fn selected_stop(
             new[i].color = c;
             change = Some(stops_change(EditKind::Typing, new));
         }
-        ui.label("opacity");
+        ui.label("Opacity");
         let mut has_opacity = stop.opacity.is_some();
         let toggled = ui
             .name_inputs("gradient stop opacity set", |ui| {

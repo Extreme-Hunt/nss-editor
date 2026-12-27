@@ -963,7 +963,7 @@ fn a_missing_report_is_no_failure() {
     });
     open_apply(&mut s.h);
     s.h.get_by_label("Apply (administrator)").click();
-    wait_for(&mut s.h, "applied, but the helper left no report");
+    wait_for(&mut s.h, "Applied, but the helper left no report");
     assert!(s.h.query_by_label_contains("failed").is_none());
     s.h.get_by_label("Close").click();
     s.h.run();
@@ -1215,7 +1215,7 @@ fn the_result_leads_to_reload_shell() {
         });
         open_apply(&mut s.h);
         s.h.get_by_label("Apply (administrator)").click();
-        wait_for(&mut s.h, "applied, but the helper left no report");
+        wait_for(&mut s.h, "Applied, but the helper left no report");
         leave(&mut s.h);
         s.h.run();
         assert!(!page_is_open(&s.h), "{way}");
@@ -1233,7 +1233,7 @@ fn reload_shell_opens_the_question_every_time() {
         });
         open_apply(&mut s.h);
         s.h.get_by_label("Apply (administrator)").click();
-        wait_for(&mut s.h, "applied, but the helper left no report");
+        wait_for(&mut s.h, "Applied, but the helper left no report");
         // From More: its menus come before the page, which has a button of that name.
         common::open_more(&mut s.h, &["Shell", "Reload Shell…"]);
         let asked = |h: &H| {
@@ -1260,7 +1260,7 @@ fn switch_back_after_apply_still_leads_to_reload_shell() {
     });
     open_apply(&mut s.h);
     s.h.get_by_label("Apply (administrator)").click();
-    wait_for(&mut s.h, "applied, but the helper left no report");
+    wait_for(&mut s.h, "Applied, but the helper left no report");
     // The fake changes nothing: something for the restore to put back.
     std::fs::remove_dir(s.inst.join("imports")).unwrap();
     for button in ["Switch back…", "Restore", "Cancel", "Close"] {

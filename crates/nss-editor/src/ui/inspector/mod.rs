@@ -393,8 +393,8 @@ fn entry_name(app: &mut App, cx: &FormCx) -> String {
     shown_name(app, &cx.file, &cx.entry, cx.refreshed.as_ref())
 }
 
-const NOTHING: &str = "Select an entry to see and change it";
-const NOTHING_AT_CARET: &str = "Put the cursor in an entry to see its form";
+const NOTHING: &str = "Choose an entry to see and change it.";
+const NOTHING_AT_CARET: &str = "Put the cursor in an entry to see its form.";
 
 /// The form for what is selected.
 pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
@@ -464,14 +464,11 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 Some((_, e)) => key_form.is_none() && has_form(e),
                 None => windows.is_some() || app.tab() == Tab::Rules,
             };
-            // In Files it is in a column, which says what it is of.
-            if !own_heading && app.tab() != Tab::Files {
+            // Files has it in a column, which says what it is of; the columns have their own Add.
+            if !own_heading && !matches!(app.tab(), Tab::Files | Tab::Menu) {
                 ui.horizontal(|ui| {
                     ui.label(subheading("Details"));
-                    // The columns have their own.
-                    if app.tab() != Tab::Menu {
-                        crate::ui::add_button(app, ui);
-                    }
+                    crate::ui::add_button(app, ui);
                 });
                 ui.separator();
             }
@@ -487,9 +484,12 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
             }
             let (Some((file, entry)), Some(at)) = (current, at) else {
                 let why = app.refused_note();
-                let nothing = match app.tab() {
-                    Tab::Text => NOTHING_AT_CARET,
-                    _ => NOTHING,
+                let nothing = match app.list_kind() {
+                    Some(RuleKind::Rules) => "Choose a rule to see and change it.",
+                    Some(RuleKind::Variables) => "Choose a variable to see and change it.",
+                    Some(RuleKind::Images) => "Choose an image to see and change it.",
+                    None if app.tab() == Tab::Text => NOTHING_AT_CARET,
+                    None => NOTHING,
                 };
                 ui.weak(why.unwrap_or_else(|| nothing.into()));
                 return;

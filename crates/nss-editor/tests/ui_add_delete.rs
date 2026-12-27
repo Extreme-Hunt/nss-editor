@@ -265,7 +265,9 @@ fn the_details_add_below() {
     let f = shell(&td);
     select_at(&mut harness, &f, "item(title='a')");
     click_in_form(&mut harness, "Add below");
-    harness.get_by_role_and_label(Role::Button, "Menu").click();
+    harness
+        .get_by_role_and_label(Role::Button, "Submenu")
+        .click();
     harness.run();
     assert_eq!(
         text(&harness, &f),
@@ -285,7 +287,9 @@ fn the_form_of_a_rule_adds_below_it() {
         .get_by_label("Add below")
         .click();
     harness.run();
-    harness.get_by_role_and_label(Role::Button, "Menu").click();
+    harness
+        .get_by_role_and_label(Role::Button, "Submenu")
+        .click();
     harness.run();
     assert_eq!(
         text(&harness, &f),

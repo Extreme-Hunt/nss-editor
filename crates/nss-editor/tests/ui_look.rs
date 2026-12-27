@@ -164,3 +164,45 @@ fn menus_show_the_keyboard_focus() {
     h.run();
     check(&mut h, "Duplicate Ctrl+D");
 }
+
+/// The largest size `text` is drawn in: a row can have it, too.
+fn size_of(h: &H, text: &str) -> f32 {
+    let shapes = h.output().shapes.iter();
+    let sizes = shapes.filter_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == text => {
+            Some(t.galley.job.sections[0].format.font_id.size)
+        }
+        _ => None,
+    });
+    sizes.fold(0.0, f32::max)
+}
+
+/// What is chosen has a heading of one size over its details, wherever it is chosen.
+#[test]
+fn details_have_headings_of_one_size() {
+    let text = b"remove(find='print')\nitem(title='a' cmd='b')\n";
+    let (td, mut h) = project(&[("shell.nss", text)]);
+    menu_row(&mut h, "Open with, Windows").click();
+    h.run();
+    assert_eq!(size_of(&h, "Open with"), 18.0);
+    open_tab(&mut h, Tab::Rules);
+    list_row(&h, "print").click();
+    h.run();
+    assert_eq!(size_of(&h, "Hide print"), 18.0);
+    let cfg = td.path().join("cfg");
+    let root = td.path().join("Mine");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("shell.nss"), text).unwrap();
+    nss_editor::config::push_recent(&cfg, &root).unwrap();
+    let h = harness_as_started(App::new(None, Some(cfg)));
+    assert_eq!(size_of(&h, "Mine"), 18.0);
+}
+
+/// Nothing over it either, as beside the other lists.
+#[test]
+fn an_empty_menu_details_has_no_heading() {
+    let (_td, mut h) = project(&[("shell.nss", b"item(title='a' cmd='b')\n")]);
+    open_tab(&mut h, Tab::Menu);
+    h.get_by_label("Choose an entry to see and change it.");
+    assert!(h.query_by_label("Details").is_none());
+}

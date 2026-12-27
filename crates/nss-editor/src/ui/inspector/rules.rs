@@ -36,7 +36,6 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
     Some(match name {
         "find" => FINDS,
         "menu" => "To the submenu",
-        "pos" => "Place",
         _ => return None,
     })
 }

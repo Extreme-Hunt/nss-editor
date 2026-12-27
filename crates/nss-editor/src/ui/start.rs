@@ -444,7 +444,7 @@ fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut 
     ui.spacing_mut().item_spacing = vec2(INSET, 4.0);
     over::above_buttons(&mut ui, "start_project", |ui| {
         ui.set_max_width(ui.available_width() - 8.0);
-        ui.add(Label::new(style::subheading(file_name(&path))).wrap());
+        ui.add(Label::new(RichText::new(file_name(&path)).heading()).wrap());
         let muted = |text: &str| Label::new(RichText::new(text).color(look.muted)).wrap();
         ui.add(muted(&shown_path(&path)));
         if is_open {

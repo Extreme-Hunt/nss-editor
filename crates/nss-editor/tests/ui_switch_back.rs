@@ -313,7 +313,7 @@ fn restore_builds_inverse_plan() {
         assert!(s.h.query_all_by_label("link removed").next().is_none());
     }
     s.h.get_by_label("Restore (administrator)").click();
-    wait_for(&mut s.h, "applied:");
+    wait_for(&mut s.h, "Applied:");
     assert!(links_into(&s.inst, "imports", &s.a) && links_into(&s.inst, "themes", &s.a));
     assert_eq!(entry_state(&s.inst.join("shell.nss")), EntryState::RealFile);
     assert_eq!(s.seen.lock().unwrap().relinks, 3);
@@ -961,7 +961,7 @@ fn restore_brings_real_folders_back() {
     s.h.get_by_label("Restore").click();
     s.h.run();
     s.h.get_by_label("Restore (administrator)").click();
-    wait_for(&mut s.h, "applied: 2 entries changed");
+    wait_for(&mut s.h, "Applied: 2 entries changed");
     assert_eq!(files(&s.inst), before);
     s.h.get_by_label("Close").click();
     s.h.run();
@@ -1091,7 +1091,7 @@ fn restored() -> Setup {
     menu_item(&mut s.h, "Switch back…");
     restore_chosen(&mut s.h);
     s.h.get_by_label("Restore (administrator)").click();
-    wait_for(&mut s.h, "applied:");
+    wait_for(&mut s.h, "Applied:");
     s
 }
 
@@ -1163,7 +1163,7 @@ fn a_look_at_the_list_does_not_ask_twice() {
     s.h.run();
     // The result is still open: it asks when it is left.
     assert!(s.h.query_by_role(Role::Dialog).is_none());
-    s.h.get_by_label_contains("applied:");
+    s.h.get_by_label_contains("Applied:");
     press(&mut s.h, "Close");
     asks_once(&mut s.h);
 }
@@ -1174,7 +1174,7 @@ fn a_second_restore_asks_once_for_both() {
     press(&mut s.h, "Switch back…");
     restore_chosen(&mut s.h);
     s.h.get_by_label("Restore (administrator)").click();
-    wait_for(&mut s.h, "applied:");
+    wait_for(&mut s.h, "Applied:");
     press(&mut s.h, "Close");
     asks_once(&mut s.h);
     assert_eq!(s.seen.lock().unwrap().relinks, 4);

@@ -59,8 +59,8 @@ pub(crate) enum RowAction {
 
 /// The kinds of entry the Add menus offer, with their labels.
 const ADD_KINDS: [(NewEntry, &str); 7] = [
-    (NewEntry::Item, "Item"),
-    (NewEntry::Menu, "Menu"),
+    (NewEntry::Item, "Entry"),
+    (NewEntry::Menu, "Submenu"),
     (NewEntry::Separator, "Separator"),
     (NewEntry::Modify, "Modify rule"),
     (NewEntry::Remove, "Remove rule"),

@@ -1136,7 +1136,7 @@ fn svg(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Liste
     match problem {
         Some(why) if !p.svg.trim().is_empty() => {
             ui.label(
-                RichText::new(format!("can't render: {why}")).color(ui.visuals().warn_fg_color),
+                RichText::new(format!("Can't be drawn: {why}")).color(ui.visuals().warn_fg_color),
             );
         }
         Some(_) => {}
@@ -1172,7 +1172,7 @@ fn live_preview(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, src: IconSou
             );
         }
         None => {
-            ui.weak("can't render this file");
+            ui.weak("This file can't be drawn");
         }
     }
 }

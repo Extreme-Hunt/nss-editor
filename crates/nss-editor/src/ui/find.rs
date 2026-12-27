@@ -878,6 +878,10 @@ fn query_and_files(app: &mut App, ui: &mut egui::Ui) {
     });
     let search = &mut app.search;
     if search.files.is_empty() {
+        // A narrow window doesn't have the matches beside it.
+        if over::is_narrow(ui.ctx()) {
+            note(ui, nothing(search));
+        }
         return;
     }
     // One file goes without saying that it is all.
@@ -918,6 +922,22 @@ fn query_and_files(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// Why there are no matches.
+fn nothing(search: &ProjectSearch) -> &'static str {
+    match search.query.text.is_empty() {
+        true => {
+            "Type what to look for. All files of the project are searched, also those that Shell doesn't read."
+        }
+        false => "No file of the project has this text.",
+    }
+}
+
+fn note(ui: &mut egui::Ui, text: &str) {
+    let muted = palette(ui.visuals()).muted;
+    let place = egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 4));
+    place.show(ui, |ui| ui.label(RichText::new(text).color(muted)));
+}
+
 /// The matches; whether the chosen one is to be opened.
 fn matches(app: &mut App, ui: &mut egui::Ui) -> bool {
     over::column_heading(ui, "");
@@ -930,27 +950,14 @@ fn matches(app: &mut App, ui: &mut egui::Ui) -> bool {
         .add(egui::Label::new(subheading(summary(&app.search))).truncate());
     ui.ctx()
         .accesskit_node_builder(count.id, |n| n.set_live(Live::Polite));
-    let muted = palette(ui.visuals()).muted;
-    let say = |ui: &mut egui::Ui, text: &str| {
-        let place = egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 4));
-        place.show(ui, |ui| ui.label(RichText::new(text).color(muted)));
-    };
     if app.search.capped {
         let text =
             format!("Only the first {MAX_RESULTS} matches are listed. A longer text finds fewer.");
-        say(ui, &text);
+        note(ui, &text);
     }
     let listed: Vec<(&FileHits, &Hit)> = app.search.listed().collect();
     if listed.is_empty() {
-        say(
-            ui,
-            match app.search.query.text.is_empty() {
-                true => {
-                    "Type what to look for. All files of the project are searched, also those that Shell doesn't read."
-                }
-                false => "No file of the project has this text.",
-            },
-        );
+        note(ui, nothing(&app.search));
         return false;
     }
     let chosen = app.search.chosen.min(listed.len() - 1);

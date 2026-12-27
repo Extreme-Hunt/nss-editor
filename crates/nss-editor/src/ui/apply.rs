@@ -1405,7 +1405,7 @@ fn outcome(noun: &str, e: Elevation, plan: &RelinkPlan) -> Outcome {
         Elevation::Done(r) if r.ok => (vec![(r.summary(), false)], true),
         Elevation::Applied => (
             vec![(
-                "applied, but the helper left no report of what it changed".to_string(),
+                "Applied, but the helper left no report of what it changed".to_string(),
                 false,
             )],
             true,

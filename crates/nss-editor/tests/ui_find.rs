@@ -542,3 +542,21 @@ fn an_edit_keeps_the_nearest_match_chosen() {
     let first = results(&h)[0].clone();
     assert_eq!(chosen(&h), Some(first));
 }
+
+/// In a narrow window the matches are the next step, which nothing leads to without one.
+#[test]
+fn a_narrow_search_says_that_nothing_was_found() {
+    const NONE: &str = "No file of the project has this text.";
+    let (_td, mut h) = tools();
+    for size in [egui::vec2(640.0, 400.0), egui::vec2(1280.0, 800.0)] {
+        h.set_size(size);
+        h.run();
+        search(&mut h, "nvim");
+        assert!(h.query_by_label(NONE).is_none());
+        press(&mut h, Modifiers::COMMAND, Key::A);
+        search(&mut h, "nowhere");
+        // Once, wherever it is.
+        h.get_by_label(NONE);
+        press(&mut h, Modifiers::NONE, Key::Escape);
+    }
+}

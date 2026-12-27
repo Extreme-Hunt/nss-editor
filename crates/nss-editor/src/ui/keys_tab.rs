@@ -553,7 +553,7 @@ fn value_heading(ui: &mut egui::Ui, title: RichText, narrow: bool) {
 fn value_bar(app: &mut App, ui: &mut egui::Ui, section: &str) {
     let state = &mut app.here.keys;
     let back_to = match (state.search.is_on(), state.key) {
-        (true, _) => "what was found",
+        (true, _) => "Found",
         (false, key) => key.map_or("the properties", |k| k.group),
     };
     let to_menu = state.take_focus(Focus::ToMenu);

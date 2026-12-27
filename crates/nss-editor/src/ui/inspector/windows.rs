@@ -15,7 +15,8 @@ use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
 use crate::app::App;
 use crate::drop::FILE_CHANGED;
-use crate::ui::style::{self, palette, subheading};
+use crate::ui::style::{self, palette};
+use crate::ui::top_bar::flat;
 use crate::workspace::{REFRESH_DELAY, Workspace};
 
 const GAP: f32 = 9.0;
@@ -376,7 +377,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
     if !facts.tried {
         ui.ctx().request_repaint_after(REFRESH_DELAY);
     }
-    ui.label(subheading(&facts.title));
+    ui.heading(&facts.title);
     let muted = palette(ui.visuals()).muted;
     if let Some(name) = &facts.original {
         ui.label(RichText::new(format!("Windows calls it '{name}'")).color(muted));
@@ -608,7 +609,7 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
         if go.inner.clicked() {
             done = place_it(app, &facts.key, &asked);
         }
-        cancel |= ui.button("Cancel").clicked();
+        cancel |= ui.add(flat("Cancel")).clicked();
     });
     if cancel {
         app.here.inspector.windows.refused = None;

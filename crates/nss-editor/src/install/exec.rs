@@ -55,7 +55,7 @@ impl ExecReport {
         let Some((name, why)) = &self.failed else {
             let n = self.done.len();
             return format!(
-                "applied: {n} {} changed",
+                "Applied: {n} {} changed",
                 if n == 1 { "entry" } else { "entries" }
             );
         };

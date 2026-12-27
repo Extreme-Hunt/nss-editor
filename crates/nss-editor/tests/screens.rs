@@ -79,16 +79,35 @@ fn open_with(look: Look, setup: impl FnOnce(App) -> App) -> (tempfile::TempDir, 
         std::fs::write(path, text).unwrap();
     }
     let mut h = harness_with_icons(setup(App::new(Some(root), None)));
-    h.set_size(vec2(1280.0, 800.0));
+    resize(&mut h, vec2(1280.0, 800.0));
     h.state_mut().set_look(look);
     h.run();
     (td, h)
 }
 
+/// The sizes everything is looked at in: the one the window opens in, narrow ones, of which the last
+/// is what 200 % zoom leaves of 1280 points (a page has one of its columns there), and a large one.
+const SIZES: [egui::Vec2; 4] = [
+    vec2(1280.0, 800.0),
+    vec2(900.0, 700.0),
+    ZOOMED,
+    vec2(1920.0, 1080.0),
+];
+const ZOOMED: egui::Vec2 = vec2(640.0, 400.0);
+
+/// Gives the window `size`, with the zoom that goes with it.
+fn resize(h: &mut H, size: egui::Vec2) {
+    h.set_pixels_per_point(if size.x == ZOOMED.x { 2.0 } else { 1.0 });
+    // egui scales the size it was given once, in the frame after the zoom changed.
+    h.step();
+    h.set_size(size);
+    h.step();
+    h.step();
+}
+
 const LOOKS: [(Look, &str); 2] = [(Look::Light, "light"), (Look::Dark, "dark")];
 
-/// Every tab with something selected, at the size the window opens in and at two narrow ones: the
-/// last is what 200 % zoom leaves of 1280 points.
+/// Every tab with something selected.
 #[test]
 #[ignore = "writes pictures to look at"]
 fn every_tab() {
@@ -99,8 +118,8 @@ fn every_tab() {
         open_tab(&mut h, Tab::Rules);
         list_row(&h, "Properties").click();
         h.run();
-        for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
-            h.set_size(size);
+        for size in SIZES {
+            resize(&mut h, size);
             for tab in Tab::ALL {
                 open_tab(&mut h, tab);
                 let tab = tab.name().to_lowercase();
@@ -130,8 +149,8 @@ fn a_full_bar() {
         h.state_mut().set_scenario("Folder background");
         open_tab(&mut h, Tab::Text);
         type_in_editor(&mut h, " ");
-        for width in [1280.0, 900.0, 640.0] {
-            h.set_size(vec2(width, 800.0));
+        for width in SIZES.map(|s| s.x) {
+            resize(&mut h, vec2(width, 800.0));
             h.run();
             shot(&mut h, &format!("bar-{width}-{name}"));
         }
@@ -155,7 +174,7 @@ paths = ['C:\\Users\\example\\Pictures\\lake.png', 'C:\\Users\\example\\Pictures
             App::new(Some(root), None)
         });
         for size in SIZES {
-            h.set_size(size);
+            resize(&mut h, size);
             h.run();
             let narrow = size.x < 900.0;
             let back = |h: &mut H| {
@@ -249,8 +268,8 @@ fn preview() {
         let system = nss_eval::FakeSystem::new().with_wallpaper(picture.to_str().unwrap());
         h.state_mut().set_system(Box::new(system));
         let shell = td.path().join("My menu").join("shell.nss");
-        for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
-            h.set_size(size);
+        for size in SIZES {
+            resize(&mut h, size);
             open_tab(&mut h, Tab::Preview);
             h.state_mut().set_scenario("File");
             h.run();
@@ -319,8 +338,12 @@ fn the_start() {
         config_override: Some(live.join("shell.nss")),
     };
     let look_at = |h: &mut H, what: &str| {
-        for _ in 0..10 {
+        // What is asked of a project is read in the background.
+        for _ in 0..100 {
             settle(h);
+            if h.query_by_label_contains("being read").is_none() {
+                break;
+            }
         }
         assert!(h.query_by_label_contains("being read").is_none());
         shot(h, &format!("start-{what}"));
@@ -331,7 +354,7 @@ fn the_start() {
             let start = |cfg: Option<&Path>, install: Option<Install>| {
                 let app = App::new(None, cfg.map(Path::to_path_buf)).with_install(install);
                 let mut h = harness_with_icons(app);
-                h.set_size(size);
+                resize(&mut h, size);
                 h.state_mut().set_look(look);
                 h.run();
                 h
@@ -443,7 +466,7 @@ impl Stage {
             .with_elevator(Box::new(Told(Mutex::new(rx))))
             .with_data_dir(self.data.clone());
         let mut h = harness_with_icons(app);
-        h.set_size(vec2(1280.0, 800.0));
+        resize(&mut h, vec2(1280.0, 800.0));
         h.state_mut().set_look(look);
         h.run();
         (h, tx)
@@ -472,7 +495,7 @@ impl Stage {
 /// A picture at each size: in a narrow window of each column up to that with the details.
 fn apply_shots(h: &mut H, what: &str, list: &str, name: &str) {
     for size in SIZES {
-        h.set_size(size);
+        resize(h, size);
         h.run();
         shot(h, &format!("apply-{what}-{}-{name}", size.x));
         if size.x >= 900.0 {
@@ -529,7 +552,7 @@ fn applying() {
         h.get_by_label("Apply…").click();
         h.run();
         apply_shots(&mut h, "errors", "Checks", name);
-        h.set_size(vec2(1280.0, 800.0));
+        resize(&mut h, vec2(1280.0, 800.0));
         h.run();
         click_in_list(&mut h, "Checks", "Errors and warnings");
         shot(&mut h, &format!("apply-errors-counted-1280-{name}"));
@@ -585,7 +608,7 @@ fn applying() {
                 h.step();
             }
             for size in SIZES {
-                h.set_size(size);
+                resize(&mut h, size);
                 for _ in 0..3 {
                     h.step();
                 }
@@ -602,12 +625,12 @@ fn dialogs() {
     for (look, name) in LOOKS {
         let at_sizes = |h: &mut H, what: &str| {
             for size in SIZES {
-                h.set_size(size);
+                resize(h, size);
                 h.run();
                 h.run();
                 shot(h, &format!("dialog-{what}-{}-{name}", size.x));
             }
-            h.set_size(vec2(1280.0, 800.0));
+            resize(h, vec2(1280.0, 800.0));
             h.run();
         };
         let stage = Stage::new();
@@ -685,7 +708,7 @@ fn menus() {
             shot(&mut h, &format!("menu-{what}-{name}"));
             close_menus(&mut h);
         }
-        h.set_size(vec2(640.0, 400.0));
+        resize(&mut h, vec2(640.0, 400.0));
         h.run();
         open_more(&mut h, &["Edit"]);
         shot(&mut h, &format!("menu-narrow-{name}"));
@@ -758,13 +781,13 @@ fn columns() {
             column_row(h, label).click();
             h.run();
         };
-        for (width, height) in [(1280.0, 800.0), (900.0, 700.0), (640.0, 400.0)] {
+        for (width, height) in SIZES.map(|s| (s.x, s.y)) {
             let look_at = |h: &mut H, what: &str| {
                 // Icon fonts come a frame late.
                 settle(h);
                 shot(h, &format!("columns-{what}-{width}-{name}"));
             };
-            h.set_size(vec2(width, height));
+            resize(&mut h, vec2(width, height));
             open_tab(&mut h, Tab::Preview);
             open_tab(&mut h, Tab::Menu);
             while h.query_by_label_contains("Back to").is_some() {
@@ -790,7 +813,7 @@ fn columns() {
             click(&mut h, "Empty, not shown here");
             look_at(&mut h, "empty");
         }
-        h.set_size(vec2(1280.0, 800.0));
+        resize(&mut h, vec2(1280.0, 800.0));
         h.run();
         click(&mut h, "File manage");
         let (from, to) = (
@@ -874,8 +897,8 @@ fn details() {
         let file = td.path().join("My menu/shell.nss");
         change_on_disk(&mut h, &file, &text);
         settle(&mut h);
-        for (width, height) in [(1280.0, 800.0), (900.0, 700.0), (640.0, 400.0)] {
-            h.set_size(vec2(width, height));
+        for (width, height) in SIZES.map(|s| (s.x, s.y)) {
+            resize(&mut h, vec2(width, height));
             for (what, title, _) in DETAILS {
                 let find = match title {
                     "separator" => text.rfind("separator").unwrap(),
@@ -954,11 +977,11 @@ menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe
         for (width, height) in [(1280.0, 800.0), (640.0, 400.0)] {
             // Only the rows in sight are there to click: all of them are in a high window.
             let show = |h: &mut H, row: &str| {
-                h.set_size(vec2(1280.0, 1600.0));
+                resize(h, vec2(1280.0, 1600.0));
                 h.run();
                 column_row(h, row).click();
                 h.run();
-                h.set_size(vec2(width, height));
+                resize(h, vec2(width, height));
                 h.run();
                 h.key_press(Key::Enter);
                 h.run();
@@ -1023,9 +1046,6 @@ menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe
     }
 }
 
-/// The sizes a page is looked at in; a narrow window has one of its columns.
-const SIZES: [egui::Vec2; 3] = [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)];
-
 /// [`DEEP`] with the entry at `needle` selected.
 fn deep(look: Look, needle: &str) -> (tempfile::TempDir, H) {
     let (td, mut h) = open(look);
@@ -1049,7 +1069,7 @@ fn adding_a_property() {
             h.run();
             h.get_by_label("Add property").click();
             h.run();
-            h.set_size(size);
+            resize(&mut h, size);
             h.run();
             let take = |h: &mut H, what: &str| shot(h, &format!("add-{what}-{}-{name}", size.x));
             take(&mut h, "open");
@@ -1099,7 +1119,7 @@ fn the_icon_picker() {
                 h.run();
                 h.get_by_label("Change icon").click();
                 h.run();
-                h.set_size(size);
+                resize(&mut h, size);
                 h.run();
                 let narrow = size.x < 900.0;
                 let shot_of =
@@ -1198,14 +1218,14 @@ fn open_rules(look: Look) -> (tempfile::TempDir, H) {
 #[test]
 #[ignore = "writes pictures to look at"]
 fn rules() {
-    let sizes = [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)];
+    let sizes = SIZES;
     for (look, name) in LOOKS {
         for size in sizes {
             let (_td, mut h) = open_rules(look);
             let sized = |h: &mut H, what: &str| {
                 shot(h, &format!("rules-{what}-{}-{name}", size.x));
             };
-            h.set_size(size);
+            resize(&mut h, size);
             h.run();
             sized(&mut h, "start");
             for (kind, row, what) in [
@@ -1283,7 +1303,7 @@ const LOOK: &str = "theme\n{\n\tbackground\n\t{\n\t\tcolor = #1e2030\n\t\topacit
 #[test]
 #[ignore = "writes pictures to look at"]
 fn theme_and_settings() {
-    let sizes = [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)];
+    let sizes = SIZES;
     for (look, name) in LOOKS {
         let (td, mut h) = open(look);
         let root = td.path().join("My menu");
@@ -1303,11 +1323,11 @@ item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
         settle(&mut h);
         let all = |h: &mut H, what: &str| {
             for size in sizes {
-                h.set_size(size);
+                resize(h, size);
                 h.run();
                 shot(h, &format!("{what}-{}-{name}", size.x));
             }
-            h.set_size(sizes[0]);
+            resize(h, sizes[0]);
             h.run();
         };
         open_tab(&mut h, Tab::Theme);
@@ -1348,10 +1368,8 @@ item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
         h.get_by_label("Search properties").type_text("size");
         h.run();
         all(&mut h, "theme-search");
-        h.set_size(sizes[2]);
-        list_row(&h, "Size, Font").click();
-        h.run();
-        h.get_by_label("Back to what was found").click();
+        resize(&mut h, sizes[2]);
+        h.get_by_label("Back to Found").click();
         h.run();
         shot(&mut h, &format!("theme-found-640-{name}"));
         list_row(&h, "Size, Font").click();
@@ -1359,7 +1377,7 @@ item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
         h.get_by_label("See the menu").click();
         h.run();
         shot(&mut h, &format!("theme-menu-640-{name}"));
-        h.set_size(sizes[0]);
+        resize(&mut h, sizes[0]);
         open_tab(&mut h, Tab::Settings);
         all(&mut h, "settings-start");
         for (key, what) in [
@@ -1418,7 +1436,7 @@ fn files() {
         let (_td, mut h) = open_files(look);
         for size in SIZES {
             let width = size.x;
-            h.set_size(size);
+            resize(&mut h, size);
             open_tab(&mut h, Tab::Files);
             let back = |h: &mut H| {
                 while h.query_by_label_contains("Back to").is_some() {
@@ -1472,7 +1490,7 @@ fn text() {
         open_in_tree(&mut h, "tools.nss");
         for size in SIZES {
             let width = size.x;
-            h.set_size(size);
+            resize(&mut h, size);
             let look_at = |h: &mut H, what: &str| {
                 settle(h);
                 shot(h, &format!("text-{what}-{width}-{name}"));
@@ -1517,7 +1535,7 @@ fn find() {
         let (_td, mut h) = open_files(look);
         for size in SIZES {
             let width = size.x;
-            h.set_size(size);
+            resize(&mut h, size);
             for (what, text) in [("one", "notepad"), ("more", "item"), ("none", "nowhere")] {
                 h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
                 h.run();

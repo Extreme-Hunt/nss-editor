@@ -831,3 +831,36 @@ fn a_narrow_window_shows_one_column() {
     button(&mut h, "Add to Rules");
     assert_eq!(shown(&h), (false, false, true));
 }
+
+/// Each kind says what to choose, in the words the other lists use.
+#[test]
+fn a_list_with_nothing_chosen_says_what_to_choose() {
+    let (_td, mut h) = one("$a=1\n@x=\\uE17C\nremove(find='cut')\n");
+    for (kind, thing) in [
+        ("Rules", "rule"),
+        ("Variables", "variable"),
+        ("Images", "image"),
+    ] {
+        open_kind(&mut h, kind);
+        let said = format!(
+            "Choose a{} {thing} to see and change it.",
+            if thing == "image" { "n" } else { "" }
+        );
+        assert!(has(&h, &said), "{}", text_in(&h, "Details panel"));
+    }
+}
+
+/// `pos` is called the same in a rule and in an entry of the menu.
+#[test]
+fn the_place_has_one_name() {
+    let (_td, mut h) = one("modify(find='cut' pos=top)\nitem(title='a' pos=top cmd='a')\n");
+    click_row(&mut h, "cut");
+    assert!(text_in(&h, "Details panel").contains("Place"));
+    menu_row(&mut h, "a").click();
+    h.run();
+    let said = text_in(&h, "Details panel");
+    assert!(
+        said.contains("Place") && !said.contains("Position"),
+        "{said}"
+    );
+}

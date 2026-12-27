@@ -17,7 +17,7 @@ use crate::workspace::{ConflictKind, Resolution};
 fn unified_diff(mine: &str, disk: &str) -> String {
     similar::TextDiff::from_lines(mine, disk)
         .unified_diff()
-        .header("mine", "disk")
+        .header("yours", "on disk")
         .to_string()
 }
 

@@ -105,7 +105,7 @@ static CATALOG: &[FieldSpec] = &[
     f("keys", "Keys", Basic, Text, false),
     f(
         "pos",
-        "Position",
+        "Place",
         Placement,
         ChoiceOrInt(&["auto", "top", "middle", "bottom"]),
         false,

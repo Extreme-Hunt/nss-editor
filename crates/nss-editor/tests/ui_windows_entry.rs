@@ -449,8 +449,8 @@ fn rules_that_change_it_are_listed_and_open_in_rules() {
     let renames = at("Rename to 'Snip', change the icon");
     let moves = at("Move to Mine, first");
     assert!(at("Rules that change it") < renames && renames < moves);
-    at("shell.nss, line 2");
-    at("shell.nss, line 3");
+    at("shell.nss:2");
+    at("shell.nss:3");
     e.details().get_by_label("Move to Mine, first").click();
     e.h.run();
     let app = e.h.state();

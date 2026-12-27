@@ -46,7 +46,7 @@ pub(super) struct RuleLine {
     pub source: SourceRef,
     /// What it does: `Move to More options`.
     pub does: String,
-    /// `imports/modify.nss, line 3`
+    /// `imports/modify.nss:3`
     pub place: String,
 }
 
@@ -110,7 +110,7 @@ pub(super) fn facts_of(app: &mut App, key: &RowKey) -> Option<Facts> {
         };
         let rule = entry_starting_at(&Root::parse(&file.text).0, source.range.start());
         if let Some((rule, line)) = rule.zip(line_of(&project, &source)) {
-            let place = format!("{}, line {line}", relative(ws.root(), &source.file));
+            let place = format!("{}:{line}", relative(ws.root(), &source.file));
             rules.push((source, rule, place));
         }
     }

@@ -11,7 +11,7 @@ use nss_editor::app::Tab;
 
 const SHELL: &str = "import 'imports/tools.nss'\nimport 'imports/gone.nss'\nitem(title='Copy path' cmd='a')\n// The end.\n";
 const TOOLS: &str = "menu(title='Develop')\n{\n    item(title='Notepad' cmd='notepad.exe')\n    item(title='Neovim' titel='x' cmd='nvim.exe')\n}\n$used = 1\n";
-const NOTHING: &str = "Put the cursor in an entry to see its form";
+const NOTHING: &str = "Put the cursor in an entry to see its form.";
 
 fn start() -> (tempfile::TempDir, H) {
     project(&[

@@ -1320,7 +1320,7 @@ fn a_narrow_window_has_one_column_at_a_time() {
     assert_eq!(there(&h), [false, true, false, false]);
     list_row(&h, "Opacity, Background").click();
     h.run();
-    h.get_by_label("Back to what was found").click();
+    h.get_by_label("Back to Found").click();
     h.run();
     assert_eq!(focused(&h), "Opacity, Background");
 }

@@ -314,7 +314,7 @@ fn an_empty_project_explains_add() {
         h.query_by_label_contains("Nothing of yours is here")
             .is_some()
     );
-    h.get_by_label("Select an entry to see and change it");
+    h.get_by_label("Choose an entry to see and change it.");
     add(&mut h, "Right-click menu", "Entry");
     settle(&mut h);
     assert_eq!(text(&h).trim(), "item(title='New item')");
