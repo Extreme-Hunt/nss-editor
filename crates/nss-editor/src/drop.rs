@@ -368,10 +368,10 @@ impl App {
         egui::DragAndDrop::set_payload(ctx, payload);
     }
 
-    /// Why the drop's offsets don't all describe the live text, if so. They do when the payload's stamp is the
-    /// current generation (and preview build), and every file of the drop is current. Both are
-    /// needed: the stamp alone does not see typing since the last refresh (the generation only
-    /// moves on a refresh), which `files_current` catches by comparing each document's text
+    /// Why the drop's offsets don't all describe the live text, if so. They do when the payload's
+    /// stamp is the current generation (and preview build), and every file of the drop is current.
+    /// Both are needed: the stamp alone does not see typing since the last refresh (the generation
+    /// only moves on a refresh), which `files_current` catches by comparing each document's text
     /// with the refreshed one.
     fn drop_refusal(
         &self,

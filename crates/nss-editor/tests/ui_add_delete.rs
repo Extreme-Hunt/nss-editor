@@ -461,12 +461,13 @@ fn stale_row_left_click_changes_nothing() {
     let mapped = harness.state().selection().cloned();
     assert_ne!(mapped, before, "the selection moved with the text");
     harness.step();
-    for part in ["Columns", "Menu preview"] {
+    // In the columns the row gets the keyboard, so what was selected is not any more.
+    for (part, selected) in [("Menu preview", mapped), ("Columns", None)] {
         region(&mut harness, part).get_by_label("b").click();
         harness.step();
         harness.step();
         assert!(harness.state().workspace().unwrap().refresh_pending());
-        assert_eq!(harness.state().selection().cloned(), mapped, "{part}");
+        assert_eq!(harness.state().selection().cloned(), selected, "{part}");
         assert!(status_text(&harness).contains("The file changed"), "{part}");
     }
 }

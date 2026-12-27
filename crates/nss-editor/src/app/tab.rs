@@ -209,8 +209,11 @@ impl App {
         }
     }
 
-    /// Why no entry can be acted on in the open tab, when it shows none.
+    /// Why no entry can be acted on in the open tab, when it shows none or the row that was gone to
+    /// can't be selected.
     pub(super) fn no_entries_here(&self) -> Option<String> {
-        (self.tab == Tab::Files).then(|| "Files shows no entries: select one in Menu".to_string())
+        (self.tab == Tab::Files)
+            .then(|| "Files shows no entries: select one in Menu".to_string())
+            .or_else(|| self.refused_note())
     }
 }

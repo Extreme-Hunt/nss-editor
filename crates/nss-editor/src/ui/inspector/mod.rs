@@ -411,7 +411,8 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 return;
             }
             let (Some((file, entry)), Some(at)) = (current, at) else {
-                ui.weak(app.windows_item_note().unwrap_or_else(|| NOTHING.into()));
+                let why = app.windows_item_note().or_else(|| app.refused_note());
+                ui.weak(why.unwrap_or_else(|| NOTHING.into()));
                 return;
             };
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());

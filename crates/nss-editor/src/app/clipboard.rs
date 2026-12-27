@@ -122,6 +122,9 @@ impl App {
                     !ours
                 });
             });
+            if !events.is_empty() {
+                self.select_focused(ctx);
+            }
             for event in events {
                 match event {
                     Event::Copy => self.copy_selected(ctx),
@@ -142,6 +145,7 @@ impl App {
         ] {
             if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 self.select_at_cursor();
+                self.select_focused(ctx);
                 self.run_entry_action(ctx, action);
             }
         }

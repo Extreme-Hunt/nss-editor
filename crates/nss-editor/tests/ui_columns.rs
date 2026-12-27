@@ -912,7 +912,7 @@ fn the_submenus_of_a_file_with_errors_open_and_close() {
     assert!(h.state().selection().is_none());
 }
 
-/// What is selected stays so meanwhile, and the open submenu too.
+/// Nothing is selected meanwhile, and the open submenu stays so.
 #[test]
 fn a_submenu_that_cannot_be_selected_stays_open() {
     let x = "menu(title='m' type='*') { item(title='i') }\n";
@@ -933,7 +933,8 @@ fn a_submenu_that_cannot_be_selected_stays_open() {
         h.state_mut().set_scenario(scenario);
         h.run();
         assert_eq!(columns(&h), [ROOT, "Entries of m"], "{scenario}");
-        assert!(is_selected(&h, "a"));
+        assert!(h.state().selection().is_none());
+        assert!(!is_selected(&h, "a") && !is_selected(&h, "m"));
     }
 }
 
@@ -1015,4 +1016,167 @@ fn a_row_that_does_not_show_says_so() {
         ["Cut", "Not shown"]
     );
     assert_eq!(texts(&h, "Copy, Windows"), ["Copy", "Windows"]);
+}
+
+/// The keys for the selected entry, as the window gets them.
+fn entry_keys() -> Vec<(&'static str, Event)> {
+    let key = |modifiers, key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    vec![
+        ("Del", key(Modifiers::NONE, Key::Delete)),
+        ("Ctrl+X", Event::Cut),
+        ("Ctrl+C", Event::Copy),
+        ("Ctrl+V", Event::Paste("item(title='p')".into())),
+        ("Ctrl+D", key(Modifiers::COMMAND, Key::D)),
+        ("Alt+Down", key(Modifiers::ALT, Key::ArrowDown)),
+    ]
+}
+
+fn send(h: &mut H, event: Event) {
+    let modifiers = match &event {
+        Event::Key { modifiers, .. } => *modifiers,
+        _ => Modifiers::NONE,
+    };
+    h.event_modifiers(event, modifiers);
+    h.step();
+    h.step();
+}
+
+/// The keyboard is on a row that can't be selected: what was selected before is not meant.
+#[test]
+fn keys_on_a_row_that_cannot_be_selected_do_nothing() {
+    let x = "menu(title='m') { item(title='i') }\n";
+    let good = "item(title='a')\nimport 'x.nss'\nitem(title='z')\n";
+    for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
+        for (name, event) in entry_keys() {
+            let (td, mut h) = start_with(&[("shell.nss", good), ("x.nss", x)]);
+            h.set_size(size);
+            h.run();
+            let file = td.path().join("x.nss");
+            let broken = format!("{x}item(title='q'\n");
+            change_on_disk(&mut h, &file, &broken);
+            settle(&mut h);
+            column_row(&h, "m").focus();
+            h.run();
+            press(&mut h, Key::ArrowUp);
+            assert_eq!(selected(&mut h).as_deref(), Some("item(title='a')"));
+            press(&mut h, Key::ArrowDown);
+            assert!(has_focus(&column_row(&h, "m")));
+            assert!(h.state().selection().is_none(), "{name}");
+            if size.x > 900.0 {
+                let details = h.get_by_label("Inspector");
+                assert!(
+                    details
+                        .query_by_label_contains("x.nss has errors")
+                        .is_some()
+                );
+                assert!(h.query_by_label("title value").is_none());
+            }
+            send(&mut h, event);
+            assert_eq!(text(&h), good, "{name} at {size:?}");
+            let ws = h.state().workspace().unwrap();
+            assert_eq!(ws.doc(&file).unwrap().text(), broken, "{name}");
+            let status = status_text(&h);
+            assert!(status.contains("x.nss has errors"), "{name}: {status}");
+        }
+    }
+}
+
+/// Until the build has seen an edit its rows can't be selected. The one with the focus is then.
+#[test]
+fn a_row_reached_right_after_an_edit_is_selected_with_the_next_build() {
+    for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
+        let (_td, mut h) = start("item(title='a')\nitem(title='b')\nitem(title='c')\n");
+        h.set_size(size);
+        h.run();
+        column_row(&h, "b").focus();
+        h.run();
+        press(&mut h, Key::ArrowUp);
+        assert!(is_selected(&h, "a"));
+        let keys = entry_keys();
+        let key = |name| keys.iter().find(|k| k.0 == name).unwrap().1.clone();
+        send(&mut h, key("Ctrl+D"));
+        h.key_press(Key::ArrowDown);
+        h.step();
+        let twice = text(&h);
+        assert_eq!(twice.matches("'a'").count(), 2);
+        send(&mut h, key("Del"));
+        assert!(h.state().workspace().unwrap().refresh_pending());
+        assert_eq!(text(&h), twice);
+        assert!(status_text(&h).contains("The file changed"));
+
+        settle(&mut h);
+        assert!(is_selected(&h, "b") && has_focus(&column_row(&h, "b")));
+        assert_eq!(selected(&mut h).as_deref(), Some("item(title='b')"));
+        send(&mut h, key("Del"));
+        let without = "item(title='a')\nitem(title='a')\nitem(title='c')\n";
+        assert_eq!(text(&h), without, "{size:?}");
+    }
+}
+
+/// Tab goes over the rows without selecting them; a key is for the one it stopped at.
+#[test]
+fn keys_act_on_the_row_with_the_focus() {
+    let del = || entry_keys().remove(0).1;
+    let (_td, mut h) = start(NESTED);
+    click(&mut h, "m");
+    click(&mut h, "b");
+    column_row(&h, "m").focus();
+    h.run();
+    assert!(is_selected(&h, "b"));
+    send(&mut h, del());
+    assert_eq!(text(&h), "item(title='a')\n");
+
+    // A right-click takes the focus along, too.
+    let (_td, mut h) = start("item(title='a')\nitem(title='b')\n");
+    click(&mut h, "a");
+    column_row(&h, "b").click_secondary();
+    h.run();
+    press(&mut h, Key::Escape);
+    assert!(has_focus(&column_row(&h, "b")));
+    send(&mut h, del());
+    assert_eq!(text(&h), "item(title='a')\n");
+}
+
+/// The same key again before the build has seen the first: it is for the same entry.
+#[test]
+fn a_key_pressed_twice_moves_twice() {
+    let (_td, mut h) = start("item(title='a')\nitem(title='b')\nitem(title='c')\n");
+    click(&mut h, "a");
+    for _ in 0..2 {
+        send(&mut h, entry_keys().pop().unwrap().1);
+    }
+    assert!(h.state().workspace().unwrap().refresh_pending());
+    let moved = "item(title='b')\nitem(title='c')\nitem(title='a')\n";
+    assert_eq!(text(&h), moved);
+    settle(&mut h);
+    assert!(is_selected(&h, "a") && has_focus(&column_row(&h, "a")));
+}
+
+/// The menus with these actions say why they do nothing.
+#[test]
+fn the_edit_menu_has_nothing_for_a_row_that_cannot_be_selected() {
+    let x = "menu(title='m') { item(title='i') }\n";
+    let good = "item(title='a')\nimport 'x.nss'\n";
+    let (td, mut h) = start_with(&[("shell.nss", good), ("x.nss", x)]);
+    let file = td.path().join("x.nss");
+    change_on_disk(&mut h, &file, &format!("{x}item(title='q'\n"));
+    settle(&mut h);
+    click(&mut h, "a");
+    click(&mut h, "m");
+    open_more(&mut h, &["Edit"]);
+    for name in [
+        "Cut entry",
+        "Paste entry",
+        "Duplicate entry",
+        "Delete entry",
+    ] {
+        let entry = h.get_by_label_contains(name);
+        assert!(entry.accesskit_node().is_disabled(), "{name}");
+    }
 }

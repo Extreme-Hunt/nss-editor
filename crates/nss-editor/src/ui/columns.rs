@@ -642,7 +642,8 @@ impl<'a> Column<'a> {
                 depth: self.depth,
                 row: r.clone(),
                 open: !app.columns.narrow,
-                focus: false,
+                // Opened with a key, the menu has the focus.
+                focus: response.secondary_clicked(),
                 details: false,
                 title: false,
             });

@@ -119,6 +119,7 @@ impl App {
             && !ctx.text_edit_focused()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
         if delete {
+            self.select_focused(ctx);
             self.delete_selected();
         }
         if !elsewhere {

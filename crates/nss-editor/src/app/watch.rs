@@ -15,7 +15,8 @@ pub(super) const WATCH_RETRY: Duration = Duration::from_secs(3);
 impl App {
     /// A reload from disk replaced a document's text behind the app's back: the selection and
     /// caret move with it as with any other edit, so nothing acts on a stale offset. An entry that
-    /// is gone was not deleted here: no other one is selected for it.
+    /// is gone, or can't be told from what changed around it (above it and inside it at once), was
+    /// not deleted here: no other one is selected for it.
     pub(super) fn follow_reloads(&mut self) {
         let Some(ws) = self.ws.as_mut() else { return };
         for (file, old, new) in ws.take_reloads() {

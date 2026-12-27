@@ -17,7 +17,7 @@ use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::row_id;
 
-use super::tab::Group;
+use super::tab::{Group, Tab};
 use super::{App, Placement, Selection};
 
 #[derive(Default)]
@@ -32,9 +32,9 @@ pub(crate) struct ColumnsState {
     /// The edits that build has not seen, by file. Of a file with errors it shows the last good
     /// text, so these are kept until it has none.
     edits: Vec<(PathBuf, Vec<TextEdit>)>,
-    /// The path was opened from rows that can't be selected (their file has errors): it stays,
-    /// though what is selected is somewhere else.
-    looking: bool,
+    /// The row that was gone to last, when it can't be selected: its file has errors, or was
+    /// edited since the build. Nothing else is selected meanwhile, and it is as soon as it can be.
+    refused: Option<RowKey>,
     /// Scroll to this row, and to the last column.
     pub(crate) reveal_row: Option<RowKey>,
     pub(crate) reveal_column: bool,
@@ -128,7 +128,8 @@ impl App {
         let Some(ws) = &self.ws else { return };
         let build = self.preview.rebuild_count();
         let rebuilt = build != self.columns.build;
-        let before = self.columns.selected.clone();
+        let reached = |c: &ColumnsState| c.refused.clone().or_else(|| c.selected.clone());
+        let before = reached(&self.columns);
         if rebuilt {
             self.columns.build = build;
             let stale = ws.stale_files();
@@ -139,21 +140,86 @@ impl App {
                 && self.column_path.pop().is_some()
             {}
             let selected = self.columns.selected.take();
-            self.columns.selected = selected
-                .and_then(|key| moved(key, &seen))
-                .filter(|key| self.preview.row(key).is_some());
+            let refused = self.columns.refused.take();
+            let follow = |key: Option<RowKey>| {
+                key.and_then(|key| moved(key, &seen))
+                    .filter(|key| self.preview.row(key).is_some())
+            };
+            self.columns.selected = follow(selected);
+            self.columns.refused = follow(refused);
         }
         // The other tabs have a selection of their own.
         let is_open = self.tab.group() == Group::Entry;
         if is_open && (rebuilt || self.columns.synced.as_ref() != Some(&self.chosen())) {
             self.find_selected();
         }
+        if is_open {
+            self.select_refused();
+        }
         // The row has another place now: the keyboard focus goes along.
-        if let (Some(old), Some(new)) = (before, &self.columns.selected)
-            && old != *new
+        if let (Some(old), Some(new)) = (before, reached(&self.columns))
+            && old != new
             && ctx.memory(|m| m.focused()) == Some(row_id(&old))
         {
-            ctx.memory_mut(|m| m.request_focus(row_id(new)));
+            ctx.memory_mut(|m| m.request_focus(row_id(&new)));
+        }
+    }
+
+    /// Selects the refused row once it can be, unless something else was selected since.
+    fn select_refused(&mut self) {
+        let Some(key) = self.columns.refused.take() else {
+            return;
+        };
+        if self.chosen() != (None, None) {
+            return;
+        }
+        if self.refusal(&key).is_some() {
+            self.columns.refused = Some(key);
+        } else if let RowKey::Own { source, .. } = &key
+            && self.click_shown(source)
+        {
+            self.columns.selected = Some(key);
+            self.columns.synced = Some(self.chosen());
+        }
+    }
+
+    fn refusal(&self, key: &RowKey) -> Option<String> {
+        match key {
+            RowKey::Own { source, .. } => self.row_refusal(&source.file, true),
+            RowKey::Windows { .. } => None,
+        }
+    }
+
+    /// Why nothing is selected, when a row was gone to that can't be.
+    pub(crate) fn refused_note(&self) -> Option<String> {
+        let key = self.columns.refused.as_ref()?;
+        let here = self.tab.group() == Group::Entry && self.chosen() == (None, None);
+        here.then(|| self.refusal(key).unwrap_or_else(|| FILE_CHANGED.into()))
+    }
+
+    /// Call before a key acts on the selected entry: it is for the row that has the focus, which
+    /// Tab, a screen reader or a right-click may have given it without selecting it. When that
+    /// can't be selected nothing is, and the status line says why.
+    pub(super) fn select_focused(&mut self, ctx: &egui::Context) {
+        let Some(focused) = ctx
+            .memory(|m| m.focused())
+            .filter(|_| self.tab == Tab::Menu)
+        else {
+            return;
+        };
+        // An edit may have moved the selection on (to a copy, say): the focus follows it with the
+        // next build.
+        if self.columns.selected.as_ref().map(row_id) == Some(focused) {
+            return;
+        }
+        for depth in 0..=self.column_path.len() {
+            let list = self.column_path[..depth].to_vec();
+            let has_focus = |r: &&Row| r.key.as_ref().map(row_id) == Some(focused);
+            let rows = self.preview.column(&list);
+            if let Some(row) = rows.and_then(|rows| rows.iter().find(has_focus)).cloned() {
+                self.select_row(&list, &row, false);
+                return;
+            }
         }
     }
 
@@ -201,10 +267,6 @@ impl App {
             return;
         };
         let was_selected = self.columns.selected.as_ref() == Some(&key);
-        if was_selected && self.columns.looking {
-            return;
-        }
-        self.columns.looking = false;
         let closed = was_selected && self.column_path[..] == path[..path.len() - 1];
         if closed || !self.is_menu(&key) {
             path.pop();
@@ -230,7 +292,8 @@ impl App {
 
     /// Selects `row` of the column of the menu at `list`; with `open` its own column opens when it
     /// is a submenu. False when the row does not match the text any more: the status line says so,
-    /// and only the columns open and close.
+    /// the columns open and close all the same, and nothing is selected, so that no key or button
+    /// acts on an entry that was left.
     pub(crate) fn select_row(&mut self, list: &[RowKey], row: &Row, open: bool) -> bool {
         let Some(key) = &row.key else { return false };
         let selected = match key {
@@ -241,11 +304,14 @@ impl App {
                 true
             }
         };
-        if selected {
-            self.columns.selected = Some(key.clone());
-            self.columns.synced = Some(self.chosen());
+        if !selected {
+            self.here.selection = None;
+            self.here.windows = None;
+            self.here.key_form = None;
         }
-        self.columns.looking = !selected;
+        self.columns.selected = selected.then(|| key.clone());
+        self.columns.refused = (!selected).then(|| key.clone());
+        self.columns.synced = Some(self.chosen());
         self.columns.reveal_row = Some(key.clone());
         let mut path = list.to_vec();
         if open && row.kind == NodeKind::Menu {
