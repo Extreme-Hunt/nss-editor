@@ -6,7 +6,7 @@ Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
 **Next:** [columns](plans/2026-12-27-columns.md) ([design](superpowers/specs/2026-12-27-columns-design.md)), approved, being built on branch `columns`.
   - [x] Stage 1: two looks, top bar and tabs (tasks 1-2)
   - [x] Stage 2: columns, details, Windows' entries, Preview tab (tasks 3-8)
-  - [ ] Stage 3: the other tabs and pages (tasks 9-14)
+  - [x] Stage 3: the other tabs and pages (tasks 9-14)
   - [ ] Stage 4: check everything, README (task 15)
 
 **Now:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), built, on a branch.
