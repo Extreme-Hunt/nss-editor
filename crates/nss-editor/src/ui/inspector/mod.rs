@@ -46,7 +46,8 @@ use fields::{Mode, Shown, value_id};
 pub(crate) use icon::IconFor;
 pub(crate) use keys::{
     KeyList, KeyRow, add_page, field as key_field, focus_editor, form as key_form, keys_of,
-    list as key_list, relative, section_of, target_picker, winner,
+    list as key_list, relative, section_of, selected_statement, statement_at, target_picker,
+    winner,
 };
 pub(crate) use windows::{
     WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,
@@ -467,8 +468,10 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 });
                 ui.separator();
             }
-            if let Some((section, names)) = &key_form {
-                keys::statement(app, ui, section, names);
+            if let Some((section, names)) = &key_form
+                && let Some((file, _)) = &current
+            {
+                keys::statement(app, ui, section, file, names);
                 return;
             }
             if let Some(key) = &windows {

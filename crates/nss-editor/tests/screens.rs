@@ -934,6 +934,13 @@ item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
             LOOK_BASE.find("opacity").unwrap(),
         );
         all(&mut h, "theme-overridden");
+        std::fs::write(root.join("unused.nss"), "theme.font.size = 20\n").unwrap();
+        h.state_mut().open_project(&root).unwrap();
+        h.state_mut().set_scenario("File");
+        settle(&mut h);
+        open_tab(&mut h, Tab::Theme);
+        select_at(&mut h, &root.join("unused.nss"), 0);
+        all(&mut h, "theme-not-read");
         h.get_by_label("Search properties").focus();
         h.run();
         h.get_by_label("Search properties").type_text("size");

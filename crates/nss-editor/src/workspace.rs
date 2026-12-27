@@ -102,6 +102,9 @@ pub struct Workspace {
     stale: Vec<PathBuf>,
     /// Counts refreshes: what the preview was built from.
     generation: u64,
+    /// The sections that files are imported into, as far as they were asked for since the last
+    /// refresh (see `inspector::keys`).
+    pub(crate) import_prefixes: BTreeMap<PathBuf, Option<Vec<String>>>,
     /// Documents whose text a reload from disk replaced, with the text before and after, in
     /// order, until the app takes them (see [`Self::take_reloads`]).
     reloads: Vec<TextChange>,
@@ -155,6 +158,7 @@ impl Workspace {
             last_good: BTreeMap::new(),
             stale: Vec::new(),
             generation: 0,
+            import_prefixes: BTreeMap::new(),
             reloads: Vec::new(),
             unreadable: BTreeMap::new(),
             retry_at: None,
@@ -321,6 +325,7 @@ impl Workspace {
         self.track_last_good();
         self.pending = None;
         self.generation += 1;
+        self.import_prefixes.clear();
     }
 
     /// Records each error-free file's text as its last good one, and lists the files with

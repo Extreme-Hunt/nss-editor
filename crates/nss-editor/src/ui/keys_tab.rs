@@ -116,6 +116,11 @@ fn show_unset(app: &mut App, field: Option<&'static KeyField>) {
     (keys.arrived, keys.waiting) = (false, false);
 }
 
+/// Shows no key, and nothing is selected.
+pub(crate) fn show_none(app: &mut App) {
+    show_unset(app, None);
+}
+
 /// Shows the key `field`, which is about to be added.
 pub(crate) fn show_key(app: &mut App, field: &'static KeyField) {
     show_unset(app, Some(field));
@@ -172,9 +177,20 @@ pub(crate) fn choose_focused(app: &mut App, focused: Id) {
     let Some(field) = row.map(|i| list.rows[listed[i]].field) else {
         return;
     };
-    let is_chosen = app.here.keys.key.is_some_and(|k| k.key == field.key);
-    if !is_chosen || app.here.selection.is_none() {
+    if !is_held(app, section, field) {
         choose(app, section, field);
+    }
+}
+
+/// Whether the key `field` is chosen, and selected as far as it can be: an assignment of it is, or
+/// there is none.
+fn is_held(app: &mut App, section: &str, field: &KeyField) -> bool {
+    if app.here.keys.key.is_none_or(|k| k.key != field.key) {
+        return false;
+    }
+    match app.here.selection {
+        Some(_) => inspector::selected_statement(app, section, field).is_some(),
+        None => inspector::winner(app, section, field.key).is_none(),
     }
 }
 
@@ -194,7 +210,7 @@ fn sync(app: &mut App, section: &'static str) -> Option<Rc<KeyList>> {
         && let Some((file, entry)) = app.current_entry()
         && let Some((of, names)) = inspector::keys_of(app, &file, &entry)
         && of == section
-        && let Some(name) = names.first()
+        && let Some((name, _)) = names.first()
     {
         let field = inspector::key_field(section, name);
         app.here.inspector.leave();
@@ -441,8 +457,10 @@ fn keys(app: &mut App, ui: &mut egui::Ui, section: &'static str, list: &KeyList)
         let is_chosen = chosen == Some(place.index);
         over::row(ui, &place, &item, is_chosen, Sense::CLICK)
     });
-    if let Some(i) = did.chosen.or(to).filter(|i| chosen != Some(*i)) {
-        choose(app, section, list.rows[listed[i]].field);
+    if let Some(field) = did.chosen.or(to).map(|i| list.rows[listed[i]].field)
+        && !is_held(app, section, field)
+    {
+        choose(app, section, field);
         ui.ctx().request_repaint();
     }
     if did.click || did.enter {

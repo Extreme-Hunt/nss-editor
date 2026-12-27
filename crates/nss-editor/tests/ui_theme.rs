@@ -1347,3 +1347,322 @@ fn a_statement_in_the_text_shows_its_keys() {
         LOOK.replace("\tbackground.opacity = 80\n", "")
     );
 }
+
+/// The text that is selected; empty when nothing is.
+fn selected(h: &H) -> String {
+    let Some(sel) = h.state().selection() else {
+        return String::new();
+    };
+    text_of(h, &sel.file)[sel.range].to_string()
+}
+
+const OPACITY: &str = "background.opacity = 80";
+
+/// Makes `text` the text of `file`, as an edit.
+fn write(h: &mut H, file: &Path, text: &str) {
+    let len = rowan::TextSize::of(text_of(h, file).as_str());
+    let edit = nss_model::edit::TextEdit {
+        range: rowan::TextRange::up_to(len),
+        insert: text.into(),
+    };
+    let kind = nss_editor::document::EditKind::Other;
+    let result = h.state_mut().edit_file(file, kind, |_| vec![edit]);
+    result.unwrap();
+}
+
+/// A link, a search result or a problem can go to a whole section. Its first key is shown then, and
+/// is what the shortcuts act on.
+#[test]
+fn a_section_that_is_gone_to_acts_on_the_key_it_shows() {
+    let without = LOOK.replace(&format!("\t{OPACITY}\n"), "");
+    let command = egui::Modifiers::COMMAND;
+    type Act = fn(&mut H);
+    let acts: [(&str, Act, usize); 3] = [
+        ("Delete", |h| h.key_press(Key::Delete), 0),
+        ("cut", |h| h.event(egui::Event::Cut), 0),
+        (
+            "duplicate",
+            |h| h.key_press_modifiers(egui::Modifiers::COMMAND, Key::D),
+            2,
+        ),
+    ];
+    for (name, act, left) in acts {
+        let (td, mut h) = look();
+        let look = td.path().join("look.nss");
+        select_at(&mut h, &look, "theme");
+        assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Opacity"));
+        assert_eq!(selected(&h), OPACITY, "{name}");
+        act(&mut h);
+        h.run();
+        let text = text_of(&h, &look);
+        assert_eq!(text.matches(OPACITY).count(), left, "{name}: {text}");
+        assert!(text.contains("font.size = 12"), "{name}: {text}");
+        if left == 0 {
+            assert_eq!(text, without, "{name}");
+        }
+        h.key_press_modifiers(command, Key::Z);
+        h.run();
+        assert_eq!(text_of(&h, &look), LOOK, "{name}");
+    }
+}
+
+/// Also before the tab was drawn with it.
+#[test]
+fn a_section_is_never_deleted_in_its_place() {
+    let (td, mut h) = look();
+    let look = td.path().join("look.nss");
+    let all = |h: &H, file: &Path| Selection {
+        file: file.to_path_buf(),
+        range: rowan::TextRange::up_to(rowan::TextSize::of(text_of(h, file).trim_end())),
+    };
+    let sel = all(&h, &look);
+    h.state_mut().select(sel);
+    h.state_mut().delete_selected();
+    let without = LOOK.replace(&format!("\t{OPACITY}\n"), "");
+    assert_eq!(text_of(&h, &look), without);
+    // One that sets nothing shows no key, and nothing is selected.
+    let empty = "theme\n{\n}\n";
+    change_on_disk(&mut h, &td.path().join("other.nss"), empty);
+    settle(&mut h);
+    let other = td.path().join("other.nss");
+    let sel = all(&h, &other);
+    h.state_mut().select(sel);
+    h.run();
+    assert!(said(&h).contains("Choose a property"), "{}", said(&h));
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(text_of(&h, &other), empty);
+}
+
+/// The row of the chosen key selects what sets it when that isn't the selection.
+#[test]
+fn a_click_on_the_chosen_key_selects_what_sets_it() {
+    let (td, mut h) = look();
+    show_key(&mut h, "background.opacity");
+    h.get_by_label("Clear Opacity").click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(selected(&h), "");
+    list_row(&h, "Opacity").click();
+    h.run();
+    assert_eq!(selected(&h), "theme.background.opacity = 40");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run();
+    settle(&mut h);
+    // One that is overridden, gone to on purpose, stays.
+    select_at(&mut h, &td.path().join("other.nss"), "theme");
+    assert_eq!(selected(&h), "theme.background.opacity = 40");
+    list_row(&h, "Opacity").click();
+    h.run();
+    assert_eq!(selected(&h), "theme.background.opacity = 40");
+    // A shortcut on its row acts on what counts now, once the selected one went.
+    show_key(&mut h, "font.size");
+    show_key(&mut h, "background.opacity");
+    h.get_by_label("Clear Opacity").click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(selected(&h), "");
+    list_row(&h, "Opacity").focus();
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(text_of(&h, &td.path().join("other.nss")), "");
+}
+
+const UNUSED: &str =
+    "theme\n{\n\tborder.size = 3\n\tbackground.opacity = 7\n\tbackground.colr = 1\n}\n";
+const NOT_READ: &str = "unused.nss isn't read through shell.nss, so this sets nothing.";
+
+/// `look`'s files and one that nothing imports.
+fn with_unused() -> (tempfile::TempDir, H) {
+    let (td, mut h) = project(&[
+        ("shell.nss", b"import 'look.nss'\n"),
+        ("look.nss", LOOK.as_bytes()),
+        ("unused.nss", UNUSED.as_bytes()),
+    ]);
+    file_scenario(&mut h);
+    settle(&mut h);
+    (td, h)
+}
+
+#[test]
+fn a_key_in_a_file_that_is_not_read_is_edited_where_it_is() {
+    use nss_editor::app::Tab;
+    let (td, mut h) = with_unused();
+    let (look, unused) = (td.path().join("look.nss"), td.path().join("unused.nss"));
+    for tab in [Tab::Theme, Tab::Text] {
+        open_tab(&mut h, tab);
+        select_at(&mut h, &unused, "border.size");
+        assert_eq!(h.state().tab(), tab);
+        let text = said(&h);
+        assert!(text.contains(NOT_READ), "{tab:?}: {text}");
+        assert!(!text.contains("Not set"), "{tab:?}: {text}");
+        assert!(h.query_by_label("Set Size").is_none(), "{tab:?}");
+        let set = |h: &mut H, value: f64| {
+            h.get_by_label("Inspector")
+                .get_by_label("border.size value")
+                .set_value_accesskit(value);
+            h.run();
+            settle(h);
+        };
+        set(&mut h, 5.0);
+        let changed = UNUSED.replace("border.size = 3", "border.size = 5");
+        assert_eq!(text_of(&h, &unused), changed, "{tab:?}");
+        set(&mut h, 3.0);
+        // One that a file which is read sets as well: its own value, and what counts.
+        select_at(&mut h, &unused, "background.opacity");
+        let text = said(&h);
+        assert!(text.contains(NOT_READ), "{tab:?}: {text}");
+        assert!(text.contains("Set in look.nss:3"), "{tab:?}: {text}");
+        h.get_by_label("Clear Opacity").click();
+        h.run();
+        settle(&mut h);
+        let cleared = UNUSED.replace("\tbackground.opacity = 7\n", "");
+        assert_eq!(text_of(&h, &unused), cleared, "{tab:?}");
+        assert_eq!(text_of(&h, &look), LOOK, "{tab:?}");
+        write(&mut h, &unused, UNUSED);
+        settle(&mut h);
+        assert_eq!(text_of(&h, &unused), UNUSED);
+    }
+    // Two of the same key in it: the one that is selected.
+    let twice = "theme.border.size = 1\ntheme.border.size = 2\n";
+    write(&mut h, &unused, twice);
+    settle(&mut h);
+    select_at(&mut h, &unused, "theme.border.size = 1");
+    h.get_by_label("Clear Size").click();
+    h.run();
+    assert_eq!(text_of(&h, &unused), "theme.border.size = 2\n");
+    // One that Shell doesn't know.
+    write(&mut h, &unused, "theme.background.colr = 1\n");
+    settle(&mut h);
+    open_tab(&mut h, Tab::Theme);
+    select_at(&mut h, &unused, "theme");
+    let text = said(&h);
+    assert!(text.contains(NOT_READ), "{text}");
+    assert!(text.contains("Shell doesn't know this key"), "{text}");
+}
+
+/// The section as a whole in the text. A name that Shell doesn't know, half typed perhaps, is only
+/// said there.
+#[test]
+fn a_section_in_a_file_that_is_not_read_shows_its_own_values() {
+    let (td, mut h) = with_unused();
+    let unused = td.path().join("unused.nss");
+    open_tab(&mut h, nss_editor::app::Tab::Text);
+    select_at(&mut h, &unused, "theme");
+    let text = said(&h);
+    assert_eq!(text.matches(NOT_READ).count(), 3, "{text}");
+    assert!(!text.contains("Not set"), "{text}");
+    assert!(text.contains("background.colr"), "{text}");
+    assert!(text.contains("Shell doesn't know this key"), "{text}");
+    assert!(h.query_by_label("background.colr value").is_none());
+    h.get_by_label("Clear Size").click();
+    h.run();
+    assert_eq!(
+        text_of(&h, &unused),
+        UNUSED.replace("\tborder.size = 3\n", "")
+    );
+}
+
+/// Whether a key is set is only known once the preview has caught up.
+#[test]
+fn a_key_is_not_called_unset_while_a_build_is_pending() {
+    let (td, mut h) = look();
+    let other = td.path().join("other.nss");
+    show_key(&mut h, "border.size");
+    assert!(said(&h).contains("Not set"));
+    hold_refresh(&mut h);
+    let text = format!("{}theme.border.size = 4\n", text_of(&h, &other));
+    write(&mut h, &other, &text);
+    h.run();
+    let text = said(&h);
+    assert!(!text.contains("Not set") && text.contains('…'), "{text}");
+    assert!(h.query_by_label("Set Size").is_none());
+    h.state_mut().workspace_mut().unwrap().refresh();
+    h.run();
+    settle(&mut h);
+    assert!(said(&h).contains("Set in other.nss:2"), "{}", said(&h));
+}
+
+#[test]
+fn a_section_in_the_text_says_which_of_its_keys_are_overridden() {
+    let (td, mut h) = look();
+    let other = td.path().join("other.nss");
+    let text = "theme\n{\n\tbackground.opacity = 40\n\tborder.size = 1\n}\n";
+    change_on_disk(&mut h, &other, text);
+    settle(&mut h);
+    open_tab(&mut h, nss_editor::app::Tab::Text);
+    select_at(&mut h, &other, "theme");
+    let form = said(&h);
+    let line = "other.nss:3 sets nothing: look.nss:3 wins";
+    assert_eq!(form.matches("sets nothing").count(), 1, "{form}");
+    assert!(form.contains(line), "{form}");
+    // Clear is of the value that is shown, and says where that is.
+    h.get_by_label("Clear Opacity").hover();
+    h.run();
+    h.get_by_label("Take it out of look.nss");
+    h.get_by_label("Clear Opacity").click();
+    h.run();
+    let look = td.path().join("look.nss");
+    assert_eq!(
+        text_of(&h, &look),
+        LOOK.replace(&format!("\t{OPACITY}\n"), "")
+    );
+    assert_eq!(text_of(&h, &other), text);
+}
+
+#[test]
+fn where_a_key_is_set_is_underlined() {
+    let (_td, mut h) = look();
+    show_key(&mut h, "background.opacity");
+    let shapes = &h.output().shapes;
+    for link in ["look.nss:3", "other.nss:1"] {
+        let is_underlined = shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == link => {
+                let sections = &t.galley.job.sections;
+                sections.iter().all(|s| s.format.underline.width >= 1.0)
+            }
+            _ => false,
+        });
+        assert!(is_underlined, "{link}");
+    }
+}
+
+/// 3:1 is what marks need.
+#[test]
+fn the_track_of_a_slider_stands_out() {
+    let light = |c: egui::Color32| {
+        let [r, g, b, _] = egui::Rgba::from(c).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let stops = "theme.background.gradient.stop = [[0, #ff0000, 50], [1, #0000ff, 50]]\n";
+    for look in [Look::Light, Look::Dark] {
+        let text = format!("settings.showdelay = 200\n{stops}");
+        let (_td, mut h) = project(&[("shell.nss", text.as_bytes())]);
+        h.state_mut().set_look(look);
+        for (tab, key, name) in [
+            ("Settings", "showdelay", "showdelay value"),
+            ("Theme", "background.gradient.stop", "gradient stop opacity"),
+        ] {
+            open_form(&mut h, tab);
+            show_key(&mut h, key);
+            let slider = h.get_by_role_and_label(Role::Slider, name).rect();
+            let track = h.output().shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r)
+                    if slider.expand(1.0).contains_rect(r.rect)
+                        && r.rect.width() > r.rect.height() * 4.0 =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            });
+            let panel = match look {
+                Look::Dark => egui::Color32::from_rgb(0x23, 0x27, 0x2c),
+                _ => egui::Color32::WHITE,
+            };
+            let (track, back) = (light(track.expect("a track")), light(panel));
+            let ratio = track.max(back) / track.min(back);
+            assert!(ratio >= 3.0, "{look:?} {tab}: {ratio:.2}");
+        }
+    }
+}

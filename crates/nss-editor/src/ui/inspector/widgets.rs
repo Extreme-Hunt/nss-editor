@@ -30,6 +30,7 @@ use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
 use crate::ui::complete;
 use crate::ui::preview;
+use crate::ui::style::add_slider;
 
 /// The size of the mark of a type in the grid.
 const MARK: f32 = 12.0;
@@ -236,7 +237,7 @@ fn live_number(
             if int {
                 slider = slider.integer();
             }
-            let slid = ui.name_inputs(label, |ui| ui.add(slider));
+            let slid = ui.name_inputs(label, |ui| add_slider(ui, slider));
             let boxed = ui.name_inputs(format!("{label} number"), |ui| {
                 ui.add(typed(&mut v, lo, hi, int))
             });

@@ -8,6 +8,8 @@ use nss_preview::columns::RowKey;
 use rowan::TextSize;
 
 use super::{App, Selection, Tab};
+use crate::ui::inspector::statement_at;
+use crate::ui::keys_tab;
 
 impl App {
     /// The active editor's caret, focused or not, as a byte offset.
@@ -29,7 +31,8 @@ impl App {
     /// Selects an entry (or any range, e.g. a problem's): opens its file and
     /// moves the text caret to the range's start (clamped to the text), scrolled
     /// into view. The editor does not take keyboard focus. When the open tab's list has no
-    /// entries of its kind, the tab whose list has opens.
+    /// entries of its kind, the tab whose list has opens. Theme and Settings show one key at a
+    /// time: of a whole section, that is its first one, and only that gets selected.
     pub fn select(&mut self, sel: Selection) {
         let Some(file) = self
             .ws
@@ -44,6 +47,12 @@ impl App {
             let tab = self.tab_of(&sel);
             self.set_tab(tab);
         }
+        let sel = match self.tab.section().map(|_| statement_at(self, &sel)) {
+            Some(Some(statement)) => statement,
+            // A section that sets nothing.
+            Some(None) => return keys_tab::show_none(self),
+            None => sel,
+        };
         let file = sel.file.clone();
         self.open_file(&file);
         let byte = usize::from(sel.range.start());

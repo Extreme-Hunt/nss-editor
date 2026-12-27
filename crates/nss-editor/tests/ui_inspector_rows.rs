@@ -464,9 +464,11 @@ fn rows_fit_the_narrowest_panel() {
                 || name.starts_with("Set ");
             if ours {
                 let rect = n.rect();
+                // The square that a box to tick is in the middle of sticks out into the margin.
+                let is_box = a.role() == Role::CheckBox;
+                let margin = if is_box { 16.0 } else { 0.0 };
                 assert!(
-                    // The square a box to tick is in the middle of sticks out into the margin.
-                    rect.min.x >= left - 16.0 && rect.max.x <= right,
+                    rect.min.x >= left - margin && rect.max.x <= right,
                     "{name}: {rect:?} {left} {right}"
                 );
                 controls.push((name, rect));

@@ -164,6 +164,17 @@ pub(crate) fn outline_marks(style: &mut Style) {
     style.visuals.widgets.inactive.bg_stroke = line;
 }
 
+/// Adds `slider`. egui fills its track with the colour of boxes to tick, which hardly shows and,
+/// unlike a box, the track has no line around it.
+pub(crate) fn add_slider(ui: &mut egui::Ui, slider: egui::Slider<'_>) -> egui::Response {
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.bg_fill = palette(visuals).control_line;
+        ui.add(slider)
+    })
+    .inner
+}
+
 /// The frame of the panel with the details of what is selected.
 pub(crate) fn details_frame(style: &Style) -> Frame {
     side_frame(style)
@@ -247,7 +258,7 @@ fn fill(style: &mut Style, p: &Palette, semibold: &FontFamily) {
     let line = Stroke::new(1.0, p.control_line);
     v.widgets.noninteractive = widget(p.background, Stroke::new(1.0, p.hairline));
     v.widgets.inactive = WidgetVisuals {
-        // Slider rails and check boxes have to stand out from the panel.
+        // Check boxes have to stand out from the panel.
         bg_fill: p.hover,
         ..widget(p.background, line)
     };

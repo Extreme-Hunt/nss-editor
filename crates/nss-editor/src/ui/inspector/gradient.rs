@@ -23,7 +23,7 @@ use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::focus_ring;
 use crate::ui::preview::gradient_mesh;
-use crate::ui::style::palette;
+use crate::ui::style::{add_slider, palette};
 
 const BAR_HEIGHT: f32 = 22.0;
 const HANDLE: Vec2 = Vec2::new(12.0, 14.0);
@@ -282,12 +282,11 @@ fn selected_stop(
             // to 0..=100 and rounded.
             let mut v = o;
             let response = ui.name_inputs("gradient stop opacity", |ui| {
-                ui.add(
-                    Slider::new(&mut v, 0.0..=100.0)
-                        .integer()
-                        .clamping(SliderClamping::Edits)
-                        .show_value(true),
-                )
+                let slider = Slider::new(&mut v, 0.0..=100.0)
+                    .integer()
+                    .clamping(SliderClamping::Edits)
+                    .show_value(true);
+                add_slider(ui, slider)
             });
             if response.drag_started() || response.clicked() || response.gained_focus() {
                 app.end_typing();
