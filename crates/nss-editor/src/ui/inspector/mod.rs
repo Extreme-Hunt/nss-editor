@@ -31,7 +31,7 @@ use nss_model::locate::entry_starting_at;
 use nss_model::outline::entry_label;
 use nss_model::{Entry, Root};
 use nss_preview::Explain;
-use nss_preview::columns::{Nesting, RowKey};
+use nss_preview::columns::Nesting;
 use rowan::{TextRange, TextSize};
 
 use crate::app::{App, Selection, Tab};
@@ -42,7 +42,8 @@ use crate::workspace::norm;
 use fields::{Mode, Shown, add_field, decl_form, field_row, value_id};
 pub(crate) use keys::section_of;
 pub(crate) use windows::{
-    WindowsAction, row_menu_entries, start as start_windows, write_left_title,
+    WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,
+    write_left_title,
 };
 
 /// What the form remembers between frames, for one entry.
@@ -96,13 +97,12 @@ impl InspectorState {
     }
 
     /// Its tab is left: no field has the focus then, so Undo is not for one out of sight, and the
-    /// image picker is closed. What is half typed stays, but for a title of one of Windows' entries:
-    /// it is returned to be written.
-    pub(crate) fn leave(&mut self) -> Option<(RowKey, String)> {
+    /// image picker is closed. What is half typed stays.
+    pub(crate) fn leave(&mut self) {
         self.drafts.values_mut().for_each(|d| d.focused = false);
         self.focus_next = None;
         self.picker = None;
-        self.windows.take_title()
+        self.windows.leave();
     }
 
     /// Closes a picker whose field was not drawn this frame (its entry is gone, or no longer
@@ -385,10 +385,12 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
         None => (here, None),
     };
     if app.here.inspector.entry != state_for {
+        let windows = std::mem::take(&mut app.here.inspector.windows);
         let old = std::mem::replace(
             &mut app.here.inspector,
             InspectorState {
                 entry: state_for,
+                windows,
                 ..InspectorState::default()
             },
         );

@@ -434,6 +434,10 @@ impl App {
             self.status_note = Some("Apply is still running; close once it has finished".into());
             return;
         }
+        if !ui::inspector::finish_title(self) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            return;
+        }
         if self.dirty_count() > 0 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialogs.unsaved = Some(Pending::Close);

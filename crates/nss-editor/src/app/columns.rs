@@ -53,7 +53,7 @@ pub(crate) struct ColumnsState {
     pub(crate) to_fields: bool,
     /// The Details button of the open column gets the focus: the details it opened are closed.
     pub(crate) to_details_button: bool,
-    /// How often it was worked out what the details of one of Windows' entries say.
+    /// How often rules were tried for what is said of one of Windows' entries.
     pub(crate) windows_lookups: u64,
     /// The keyboard focus was in the details in the last frame, so that Escape leads back.
     in_details: bool,

@@ -2,20 +2,22 @@
 //! rules that change it. A change is a rule in the user's files (see [`App::change_windows`]).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
-    Align2, Button, ComboBox, Context, Id, Key, Modifiers, Popup, Response, RichText, TextEdit, Ui,
-    UiBuilder, vec2,
+    Align, Align2, Button, ComboBox, Id, Key, Modifiers, Popup, Rect, Response, RichText, TextEdit,
+    Ui, UiBuilder, vec2,
 };
 use nss_preview::Wish;
 use nss_preview::columns::RowKey;
 
-use super::windows_facts::{Facts, MenuChoice, RuleLine, current_facts, facts_of};
+use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
 use crate::app::{App, Selection, Tab};
 use crate::drop::FILE_CHANGED;
 use crate::ui::style::{self, palette, subheading};
+use crate::workspace::{REFRESH_DELAY, Workspace};
 
 const GAP: f32 = 9.0;
 
@@ -32,6 +34,8 @@ pub(crate) enum WindowsAction {
 pub(super) struct WindowsState {
     /// The entry the rest is of.
     key: Option<RowKey>,
+    /// Since when.
+    since: Option<Instant>,
     facts: Option<Arc<Facts>>,
     open: Option<Open>,
     /// Why the last change was not made, and the build that was said of.
@@ -49,8 +53,10 @@ struct Rename {
     text: String,
     /// It was only opened: it gets the focus, with all of its text selected.
     is_new: bool,
-    /// It was drawn since [`WindowsState::left_title`] last looked.
+    /// It was drawn since [`WindowsState::is_left`] last looked.
     drawn: bool,
+    /// The focus was lost to a mouse button that is still down.
+    leaving: bool,
 }
 
 struct Move {
@@ -59,6 +65,8 @@ struct Move {
     /// The entry it goes before or after.
     beside: Option<RowKey>,
     is_new: bool,
+    /// It was opened or got longer: it is scrolled into view.
+    reveal: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,19 +113,20 @@ impl WindowsState {
         typing
     }
 
-    /// The title typed for an entry whose field is no longer there: another one was selected, or
-    /// another tab opened. Leaving a field writes it.
-    pub(super) fn left_title(&mut self) -> Option<(RowKey, String)> {
+    /// Whether the field with the title being typed is no longer there. Leaving it writes it.
+    fn is_left(&mut self) -> bool {
         let Some(Open::Rename(r)) = &mut self.open else {
-            return None;
+            return false;
         };
-        if std::mem::take(&mut r.drawn) || r.is_new {
-            return None;
-        }
-        self.take_title()
+        !std::mem::take(&mut r.drawn) && !r.is_new && self.refused.is_none()
     }
 
-    pub(super) fn take_title(&mut self) -> Option<(RowKey, String)> {
+    /// Another tab was opened.
+    pub(super) fn leave(&mut self) {
+        self.focus = None;
+    }
+
+    fn take_title(&mut self) -> Option<(RowKey, String)> {
         let Some(Open::Rename(r)) = self.open.take_if(|o| matches!(o, Open::Rename(_))) else {
             return None;
         };
@@ -141,6 +150,7 @@ fn turn_to(app: &mut App, key: Option<&RowKey>) {
     app.left_title = left.or(app.left_title.take());
     app.here.inspector.windows = WindowsState {
         key: key.cloned(),
+        since: Some(Instant::now()),
         ..WindowsState::default()
     };
 }
@@ -152,16 +162,49 @@ pub(super) fn follow_selection(app: &mut App) {
 }
 
 /// Writes the title of a field that was left. Call after the panels.
-pub(crate) fn write_left_title(app: &mut App, ctx: &Context) {
-    let left = app.here.inspector.windows.left_title();
-    if let Some((key, title)) = left.or(app.left_title.take()) {
-        // A refusal is in the status bar: there are other details now.
-        let _ = app.change_windows(ctx, &key, &Wish::Title(title));
+pub(crate) fn write_left_title(app: &mut App) {
+    let is_left = app.here.inspector.windows.is_left();
+    if !is_left && app.left_title.is_none() {
+        return;
+    }
+    let done = finish_title(app);
+    let state = &mut app.here.inspector.windows;
+    // The field may be out of sight.
+    state.leave();
+    if is_left && done {
+        state.discard_title();
     }
 }
 
-/// Of the current build; the last known while the next is to come.
-fn facts(app: &mut App, key: &RowKey) -> Option<Arc<Facts>> {
+/// Writes the title that is being typed, before something that needs all of the text. `false` when
+/// it is refused: then the field stays, with the reason. That is said once; what was asked for
+/// after that goes on without the title.
+pub(crate) fn finish_title(app: &mut App) -> bool {
+    if let Some((key, title)) = app.left_title.take() {
+        // A refusal is in the status bar: there are other details now.
+        let _ = app.change_windows(&key, &Wish::Title(title));
+    }
+    let state = &app.here.inspector.windows;
+    let (Some(Open::Rename(r)), Some(key)) = (&state.open, state.key.clone()) else {
+        return true;
+    };
+    let title = r.text.clone();
+    let now = state.facts.as_ref().map(|f| f.title.as_str());
+    if now == Some(title.trim()) || is_refused(app) {
+        return true;
+    }
+    let done = change(app, &key, &Wish::Title(title));
+    if done {
+        let state = &mut app.here.inspector.windows;
+        state.open = None;
+        state.focus = Some(Focus::Rename);
+    }
+    done
+}
+
+/// What is known of `key`, brought up to date with the build; the last known while the next is to
+/// come. Rules are tried once the selection has rested, or `at_once`.
+fn facts(app: &mut App, key: &RowKey, at_once: bool) -> Option<Arc<Facts>> {
     let build = app.preview.rebuild_count();
     let known = &app.here.inspector.windows.facts;
     if known.as_ref().is_none_or(|f| f.build != build)
@@ -169,17 +212,47 @@ fn facts(app: &mut App, key: &RowKey) -> Option<Arc<Facts>> {
     {
         app.here.inspector.windows.facts = Some(Arc::new(new));
     }
+    let delay = app.ws.as_ref()?.refresh_delay();
+    let state = &mut app.here.inspector.windows;
+    let rested = state.since.is_some_and(|t| t.elapsed() >= delay);
+    if (rested || at_once)
+        && let Some(mut facts) = state.facts.take_if(|f| f.build == build && !f.tried)
+    {
+        try_rules(app, Arc::make_mut(&mut facts));
+        app.here.inspector.windows.facts = Some(facts);
+    }
     app.here.inspector.windows.facts.clone()
 }
 
-/// Starts `action` on `key`, which is selected.
-pub(crate) fn start(app: &mut App, ctx: &Context, key: &RowKey, action: WindowsAction) {
+/// Whether the open menu of the selected row `key` has to wait for [`look_at`]: its details may
+/// not be shown, or not for long enough.
+pub(crate) fn needs_a_look(app: &App, key: &RowKey) -> bool {
+    let current = |ws: &Workspace| app.preview.built_for == ws.generation();
+    let build = app.preview.rebuild_count();
+    let known = app.here.inspector.windows.facts_for(key);
+    app.here.windows.as_ref() == Some(key)
+        && app.ws.as_ref().is_some_and(current)
+        && !known.is_some_and(|f| f.build == build && f.tried)
+}
+
+/// Finds out what can be done to `key`.
+pub(crate) fn look_at(app: &mut App, key: &RowKey) {
     turn_to(app, Some(key));
+    facts(app, key, true);
+}
+
+/// Starts `action` on `key`, which is selected.
+pub(crate) fn start(app: &mut App, key: &RowKey, action: WindowsAction) {
+    turn_to(app, Some(key));
+    if !finish_title(app) {
+        return;
+    }
+    app.build_now();
     let wish = match action {
         WindowsAction::Hide => Wish::Hide,
         WindowsAction::Show => Wish::Show,
         WindowsAction::Rename | WindowsAction::Move => {
-            let Some(facts) = facts(app, key) else {
+            let Some(facts) = facts(app, key, false) else {
                 app.status_note = Some(FILE_CHANGED.into());
                 return;
             };
@@ -190,6 +263,7 @@ pub(crate) fn start(app: &mut App, ctx: &Context, key: &RowKey, action: WindowsA
                     text: facts.title.clone(),
                     is_new: true,
                     drawn: false,
+                    leaving: false,
                 })
             } else {
                 Open::Move(Move {
@@ -197,24 +271,24 @@ pub(crate) fn start(app: &mut App, ctx: &Context, key: &RowKey, action: WindowsA
                     place: Place::First,
                     beside: None,
                     is_new: true,
+                    reveal: true,
                 })
             });
             return;
         }
     };
     app.here.inspector.windows.open = None;
-    change(app, ctx, key, &wish);
+    change(app, key, &wish);
 }
 
 /// The menu it is in.
 fn home(facts: &Facts) -> Option<&MenuChoice> {
-    let parent = facts.parent.as_ref();
-    facts.menus.iter().find(|m| m.key.as_ref() == parent)
+    facts.menus.iter().find(|m| m.is_home)
 }
 
 /// Whether `wish` was done; the details say why not.
-fn change(app: &mut App, ctx: &Context, key: &RowKey, wish: &Wish) -> bool {
-    let refused = app.change_windows(ctx, key, wish).err();
+fn change(app: &mut App, key: &RowKey, wish: &Wish) -> bool {
+    let refused = app.change_windows(key, wish).err();
     let done = refused.is_none();
     refuse(app, refused);
     done
@@ -225,6 +299,13 @@ fn refuse(app: &mut App, why: Option<String>) {
     app.here.inspector.windows.refused = why.map(|why| (why, build));
 }
 
+/// Whether the last change was refused, and is as it was.
+fn is_refused(app: &App) -> bool {
+    let refused = &app.here.inspector.windows.refused;
+    let build = app.preview.rebuild_count();
+    refused.as_ref().is_some_and(|(_, of)| *of == build)
+}
+
 /// The entries of the menu of its row; the one chosen. `focus`: the first gets it.
 pub(crate) fn row_menu_entries(
     app: &App,
@@ -233,10 +314,15 @@ pub(crate) fn row_menu_entries(
     is_hidden: bool,
     focus: bool,
 ) -> Option<WindowsAction> {
-    let facts = app.here.inspector.windows.facts_for(key);
-    let can_show = facts.is_some_and(|f| matches!(f.show_again, Some(Ok(()))));
-    let why = facts.and_then(|f| f.show_again.as_ref()?.as_ref().err());
-    let why = why.map_or("No rule hides it", String::as_str);
+    let (can_show, why) = match app.here.inspector.windows.facts_for(key) {
+        // Not known yet: trying it says so.
+        None => (true, ""),
+        Some(facts) => match &facts.show_again {
+            Some(Ok(())) => (true, ""),
+            Some(Err(why)) => (false, why.as_str()),
+            None => (false, "No rule hides it"),
+        },
+    };
     let first = if is_hidden {
         (WindowsAction::Show, "Show it again", can_show, why)
     } else {
@@ -265,10 +351,13 @@ pub(crate) fn row_menu_entries(
 const NOT_SHOWN: &str = "It has to show for that";
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
-    let Some(facts) = facts(app, key) else {
+    let Some(facts) = facts(app, key, false) else {
         ui.weak("The menu is being built…");
         return;
     };
+    if !facts.tried {
+        ui.ctx().request_repaint_after(REFRESH_DELAY);
+    }
     ui.label(subheading(&facts.title));
     let muted = palette(ui.visuals()).muted;
     if let Some(name) = &facts.original {
@@ -296,8 +385,9 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
         Some(Open::Move(open)) => move_to(app, ui, &facts, open),
         None => {}
     }
-    let refused = app.here.inspector.windows.refused.clone();
-    if let Some((why, _)) = refused.filter(|(_, build)| *build == app.preview.rebuild_count()) {
+    if is_refused(app)
+        && let Some((why, _)) = app.here.inspector.windows.refused.clone()
+    {
         ui.add_space(GAP);
         ui.colored_label(ui.visuals().error_fg_color, why);
     }
@@ -313,7 +403,8 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
 
 fn about(facts: &Facts) -> String {
     const HERE: &str = "Windows puts this here.";
-    let file = &facts.files;
+    // Of the same length as a name, so nothing moves when that is known.
+    let file = facts.files.as_deref().unwrap_or("your files");
     match (&facts.hidden, &facts.show_again) {
         _ if facts.is_line => {
             "Windows puts this line here. No rule can change a line of Windows.".into()
@@ -360,7 +451,7 @@ fn buttons(app: &mut App, ui: &mut Ui, facts: &Facts) {
                     r.request_focus();
                 }
                 if r.on_disabled_hover_text(NOT_SHOWN).clicked() {
-                    start(app, ui.ctx(), &facts.key, action);
+                    start(app, &facts.key, action);
                 }
             }
         });
@@ -394,15 +485,23 @@ fn rename(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Rename) {
     if r.changed() {
         app.here.inspector.windows.refused = None;
     }
-    if !r.lost_focus() {
+    // Not before the button is up: what it writes shows a Save button, and the click would miss
+    // what it was meant for.
+    let left = r.lost_focus() || (open.leaving && !r.has_focus());
+    open.leaving = left && ui.input(|i| i.pointer.any_down());
+    if !left || open.leaving {
         app.here.inspector.windows.open = Some(Open::Rename(open));
         return;
     }
     let escape = take_escape(ui);
     let by_key = escape || ui.input(|i| i.key_pressed(Key::Enter));
+    if !by_key && is_refused(app) {
+        app.here.inspector.windows.open = Some(Open::Rename(open));
+        return;
+    }
     let done = escape || open.text.trim() == facts.title || {
         let wish = Wish::Title(open.text.clone());
-        change(app, ui.ctx(), &facts.key, &wish)
+        change(app, &facts.key, &wish)
     };
     let state = &mut app.here.inspector.windows;
     if done {
@@ -410,8 +509,8 @@ fn rename(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Rename) {
         ui.ctx().request_repaint();
         return;
     }
-    // Left with a title that can't be, it stays to be read; it was tried once.
-    state.open = by_key.then_some(Open::Rename(open));
+    // It stays to be corrected, with the reason.
+    state.open = Some(Open::Rename(open));
     if by_key {
         r.request_focus();
     }
@@ -431,7 +530,9 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
     };
     let menu = facts.menus.iter().find(|m| m.key == open.menu);
     let menu = menu.unwrap_or(root);
+    let to_reveal = std::mem::take(&mut open.reveal);
     ui.add_space(GAP);
+    let top = ui.cursor().min;
     caption(ui, "Submenu");
     let mut to = None;
     let list = choice(ui, "Submenu", &menu.label, |ui| {
@@ -453,6 +554,7 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
             let can = !(place.is_beside() && menu.entries.is_empty());
             let label = Button::selectable(place == open.place, name);
             if ui.add_enabled(can, label).clicked() {
+                open.reveal = true;
                 open.place = place;
             }
         }
@@ -483,14 +585,14 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
     ui.add_space(GAP);
     let mut done = false;
     let mut cancel = escape;
-    ui.horizontal_wrapped(|ui| {
+    let buttons = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let go = ui.scope(|ui| {
             style::primary(ui.style_mut());
             ui.button("Move")
         });
         if go.inner.clicked() {
-            done = place_it(app, ui.ctx(), &facts.key, &asked);
+            done = place_it(app, &facts.key, &asked);
         }
         cancel |= ui.button("Cancel").clicked();
     });
@@ -502,6 +604,9 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
         ui.ctx().request_repaint();
         return;
     }
+    if to_reveal {
+        reveal(ui, Rect::from_min_max(top, buttons.response.rect.max));
+    }
     if let Some(menu) = to {
         open.menu = menu;
         if open.place.is_beside() {
@@ -510,6 +615,14 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
     }
     open.beside = next_to.or(open.beside);
     app.here.inspector.windows.open = Some(Open::Move(open));
+}
+
+/// Scrolls to all of `rect`, or to its top when there isn't room for it.
+fn reveal(ui: &Ui, rect: Rect) {
+    // With the outlines of the buttons.
+    let rect = rect.expand(2.0);
+    let fits = rect.height() <= ui.clip_rect().height();
+    ui.scroll_to_rect(rect, (!fits).then_some(Align::TOP));
 }
 
 /// A list named `name` that has `shown` chosen.
@@ -533,31 +646,29 @@ struct Asked {
 }
 
 /// Moves `key`. The slot is that of the menu as it is now.
-fn place_it(app: &mut App, ctx: &Context, key: &RowKey, asked: &Asked) -> bool {
-    let facts = current_facts(app, ctx, key);
-    let menu = facts
-        .as_ref()
-        .and_then(|f| f.menus.iter().find(|m| m.key == asked.menu));
+fn place_it(app: &mut App, key: &RowKey, asked: &Asked) -> bool {
+    let menus = current_menus(app, key);
+    let menu = menus.iter().find(|m| m.key == asked.menu);
     let beside = menu.and_then(|m| {
         let is_it = |k: &RowKey| Some(k) == asked.beside.as_ref();
-        m.entries.iter().find(|e| is_it(&e.key)).map(|e| e.index)
+        m.entries.iter().find(|e| is_it(&e.key))
     });
-    let index = match asked.place {
-        Place::First => Some(0),
-        Place::Last => Some(usize::MAX),
-        Place::Before => beside,
-        Place::After => beside.map(|i| i + 1),
-    };
-    let Some((menu, index)) = menu.zip(index) else {
+    let slot = menu.and_then(|menu| match asked.place {
+        Place::First => Some((&menu.path, 0)),
+        Place::Last => Some((&menu.path, usize::MAX)),
+        Place::Before => beside.map(|e| (&e.parent, e.index)),
+        Place::After => beside.map(|e| (&e.parent, e.index + 1)),
+    });
+    let Some((parent, index)) = slot else {
         app.status_note = Some(FILE_CHANGED.into());
         refuse(app, Some(FILE_CHANGED.into()));
         return false;
     };
     let wish = Wish::MoveTo {
-        parent: menu.path.clone(),
+        parent: parent.clone(),
         index,
     };
-    change(app, ctx, key, &wish)
+    change(app, key, &wish)
 }
 
 /// What a rule does; it opens the rule in the Rules tab.

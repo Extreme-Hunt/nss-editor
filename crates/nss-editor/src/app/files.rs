@@ -49,8 +49,12 @@ impl App {
     /// Opens `root` as the project, replacing the current one. While the
     /// current project has unsaved changes it first asks (Save all, Discard,
     /// Cancel) and opens after the answer; `Ok` then means the question is up.
-    /// Errors also go to the status bar.
+    /// Errors also go to the status bar. A title typed for one of Windows' entries is written
+    /// first; one that is refused is said there, and nothing is opened.
     pub fn open_project(&mut self, root: &Path) -> io::Result<()> {
+        if !ui::inspector::finish_title(self) {
+            return Ok(());
+        }
         if self.dirty_count() > 0 {
             self.dialogs.unsaved = Some(Pending::Open(root.to_path_buf()));
             return Ok(());
@@ -200,6 +204,9 @@ impl App {
     /// Save (or Save all) as the user asked for it: when that saved changes of the project
     /// Shell loads, the Reload Shell prompt opens (unless ticked off for the session).
     pub(crate) fn user_save(&mut self, all: bool) {
+        // Refused, it stays in its field with the reason, and the rest is saved.
+        let refused = !ui::inspector::finish_title(self);
+        let refused = self.status_note.clone().filter(|_| refused);
         // Formatted first, so a file only formatting changed counts as saved changes.
         let files = match &self.ws {
             Some(ws) if all => ws.dirty_files(),
@@ -225,6 +232,8 @@ impl App {
                 .iter()
                 .any(|e| self.active.as_ref() == Some(&e.file))
         };
+        // Saving clears the notes about what went before.
+        self.status_note = refused.or(self.status_note.take());
         if dirty && saved {
             self.offer_reload();
         }

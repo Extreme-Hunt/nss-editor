@@ -24,7 +24,7 @@ use crate::install::{
 };
 use crate::projects::copy_project;
 use crate::ui::style::subheading;
-use crate::ui::{dialog, reload, switch_back};
+use crate::ui::{dialog, inspector, reload, switch_back};
 
 /// What the dialog changes the install to.
 enum Source {
@@ -249,7 +249,7 @@ pub(crate) fn can_apply(app: &App) -> bool {
 
 /// Opens the dialog for the open project.
 pub(crate) fn open(app: &mut App) {
-    if !can_apply(app) {
+    if !can_apply(app) || !inspector::finish_title(app) {
         return;
     }
     let (Some(install), Some(ws)) = (app.install.as_ref(), app.ws.as_ref()) else {

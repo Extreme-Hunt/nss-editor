@@ -406,6 +406,19 @@ fn system_item_with_rule_edits_rule() {
     );
 }
 
+/// It finds the title in every menu, so it is not this item's own.
+#[test]
+fn system_item_with_a_rule_for_every_menu_gets_its_own() {
+    let td = tempfile::tempdir().unwrap();
+    let text = "modify(find='\"cut\"' in='*' title='Snip')\n";
+    std::fs::write(td.path().join("shell.nss"), text).unwrap();
+    let project = Project::open(td.path()).unwrap();
+    let tree = build(&project);
+    let dragged = system(&tree, "Snip");
+    let plan = plan_drop(&project, &tree, &dragged, &preview(&tree, "", 0));
+    assert!(matches!(plan, DropPlan::NewModify { .. }), "{plan:?}");
+}
+
 #[test]
 fn refusals() {
     let (project, tree) = user();

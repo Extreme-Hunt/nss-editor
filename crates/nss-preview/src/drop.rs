@@ -421,7 +421,7 @@ enum Attempt<'a> {
 
 /// The first of `attempts` that keeps `promise`, or why there is none.
 fn first_right(promise: &Promise, attempts: Vec<Attempt>) -> Result<DropPlan, String> {
-    let why = RefCell::new(NO_WAY.to_string());
+    let why = RefCell::new(no_place());
     let right = |plan: DropPlan| match promise.outcome(&plan) {
         Outcome::Right => Ok(plan),
         Outcome::Off(early) => Err(Some(early)),
@@ -468,8 +468,15 @@ fn first_right(promise: &Promise, attempts: Vec<Attempt>) -> Result<DropPlan, St
     found.ok_or_else(|| why.take())
 }
 
-pub(crate) const NO_WAY: &str =
-    "no menu= or pos= puts it exactly there and leaves the rest as it is";
+/// The refusal when nothing that was tried is right.
+pub(crate) fn no_way(does_it: &str) -> String {
+    format!("no {does_it} and leaves the rest as it is")
+}
+
+fn no_place() -> String {
+    no_way("menu= or pos= puts it exactly there")
+}
+
 pub(crate) const FENCED: &str =
     "the separator here belongs to the entry next to it (sep=); drop on its other side";
 
@@ -563,15 +570,15 @@ fn plan_preview_entry(
         // there comes too late: move the entry itself.
         let (file, menu_start, index, menu) = match here.last().and_then(|m| m.source.as_ref()) {
             Some(menu) => {
-                let (file, found) = entry_of(project, menu).ok_or(NO_WAY)?;
+                let (file, found) = entry_of(project, menu).ok_or_else(no_place)?;
                 let Entry::Menu(m) = &found else {
-                    return Err(NO_WAY.into());
+                    return Err(no_place());
                 };
                 let end = Container::Menu(m.clone()).entries().len();
                 (file, Some(menu.range.start()), end, own_menu(None))
             }
             None => {
-                let after = after_top_ancestor(&e).ok_or(NO_WAY)?;
+                let after = after_top_ancestor(&e).ok_or_else(no_place)?;
                 let menu = (!here.is_empty()).then(|| entry_menu_path(here));
                 (from_file.clone(), None, after, own_menu(menu))
             }
@@ -686,8 +693,7 @@ pub(crate) fn plan_preview_system(
     });
     let mut attempts = Vec::new();
     if let Some((rule, entry)) = &last
-        && !rule_is_shared(tree, rule)
-        && names_only(entry, item.sys_id, &origin.title)
+        && is_only_for(tree, rule, entry, item.sys_id, &origin.title)
     {
         let menu = match &menu {
             _ if same_menu(popup(shown_in), slot.popup()) => Placement::Keep,
@@ -772,9 +778,24 @@ pub(crate) fn rule_places(
     }
 }
 
+/// Whether the rule `entry` at `rule` finds this item and can't find another, so that changing it
+/// changes nothing else.
+pub(crate) fn is_only_for(
+    tree: &MenuTree,
+    rule: &SourceRef,
+    entry: &Entry,
+    sys_id: Option<&str>,
+    title: &str,
+) -> bool {
+    // `in='*'` finds a title in every menu.
+    let within = entry.prop("in").and_then(|p| p.value_text());
+    let anywhere = within.is_some_and(|t| t.contains('*'));
+    !anywhere && !rule_is_shared(tree, rule) && names_only(entry, sys_id, title)
+}
+
 /// Whether the filters of `rule` can only ever name this one item: `where=this.id==id.x`, or a
 /// `find` of its whole title.
-pub(crate) fn names_only(rule: &Entry, sys_id: Option<&str>, title: &str) -> bool {
+fn names_only(rule: &Entry, sys_id: Option<&str>, title: &str) -> bool {
     let text = |name: &str| rule.prop(name).and_then(|p| p.value_text());
     match (text("where"), text("find")) {
         (Some(filter), None) => sys_id.is_some_and(|id| {
@@ -790,7 +811,7 @@ pub(crate) fn names_only(rule: &Entry, sys_id: Option<&str>, title: &str) -> boo
 }
 
 /// True when the rule changed other entries too, so editing it would move them as well.
-pub(crate) fn rule_is_shared(tree: &MenuTree, rule: &SourceRef) -> bool {
+fn rule_is_shared(tree: &MenuTree, rule: &SourceRef) -> bool {
     tree.rules
         .iter()
         .find(|r| is_entry(&r.source, rule))
@@ -960,7 +981,8 @@ fn change_text(change: &RuleChange) -> String {
     }
 }
 
-fn capitalised(s: &str) -> String {
+/// `s` with a capital letter.
+pub fn capitalised(s: &str) -> String {
     let mut chars = s.chars();
     chars.next().map_or_else(String::new, |c| {
         c.to_uppercase().chain(chars).collect::<String>()
@@ -968,7 +990,7 @@ fn capitalised(s: &str) -> String {
 }
 
 /// 1-based line of `src`'s start in its file.
-pub(crate) fn line_of(project: &Project, src: &SourceRef) -> Option<usize> {
+pub fn line_of(project: &Project, src: &SourceRef) -> Option<usize> {
     let text = &project.file(&src.file)?.text;
     let at = usize::from(src.range.start());
     Some(text.get(..at)?.matches('\n').count() + 1)

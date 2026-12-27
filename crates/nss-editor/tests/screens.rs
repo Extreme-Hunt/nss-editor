@@ -512,6 +512,18 @@ menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe
                 shot(&mut h, "row-menu");
                 h.key_press(Key::Escape);
                 h.run();
+            } else {
+                // Hidden by a rule of its own, near the top: in sight of the one column.
+                h.key_press(Key::Escape);
+                h.run();
+                h.get_by_label_contains("Back to").click();
+                h.run();
+                let row = "Print, Windows, not shown here";
+                column_row(&h, row).click_secondary();
+                h.run();
+                shot(&mut h, "row-menu");
+                h.key_press(Key::Escape);
+                h.run();
             }
         }
     }

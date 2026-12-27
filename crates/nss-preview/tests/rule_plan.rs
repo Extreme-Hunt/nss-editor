@@ -599,3 +599,57 @@ fn every_offered_change_of_the_users_menu_works() {
     }
     assert!(offered > 50 && refused.len() < 3, "{refused:#?}");
 }
+
+/// `in='*'` finds the title in every menu, whatever this situation has.
+#[test]
+fn a_rule_for_every_menu_is_not_edited_by_a_move() {
+    let rule = "modify(find='\"cut\"' in='*' title='Snip')\n";
+    let w = World::shell(rule);
+    let to = Wish::MoveTo {
+        parent: NodePath::default(),
+        index: 0,
+    };
+    let done = w.done("Cut", to);
+    assert!(
+        matches!(done.plan, DropPlan::NewModify { .. }),
+        "{}",
+        done.shell()
+    );
+    assert!(done.shell().contains(rule.trim_end()), "{}", done.shell());
+    assert_eq!(done.at("Cut").unwrap(), ("Snip".into(), vec![]));
+}
+
+/// What the config asks Windows is asked once, however many ways are tried.
+#[test]
+fn a_plan_asks_windows_each_question_once() {
+    let w = World::shell(
+        "item(title='a' vis=reg.exists('HKCU\\Software\\Example'))\n\
+         item(title='b' vis=path.exists('C:\\example'))\n\
+         modify(find='copy' pos=top)\n",
+    );
+    let (tree, key) = (w.tree(), w.key("Cut"));
+    let asked = |plan: &dyn Fn()| {
+        let before = w.system.calls().len();
+        plan();
+        w.system.calls().split_off(before)
+    };
+    let once = |calls: Vec<String>| {
+        assert!(calls.iter().any(|c| c.contains("Example")), "{calls:?}");
+        for call in &calls {
+            let n = calls.iter().filter(|c| *c == call).count();
+            assert_eq!(n, 1, "{call}: {calls:?}");
+        }
+    };
+    let last = Wish::MoveTo {
+        parent: NodePath::default(),
+        index: usize::MAX,
+    };
+    for wish in [Wish::Hide, title("Snip"), last] {
+        once(asked(&|| {
+            plan_rule(&w.project, &tree, &w.env(), &key, &wish);
+        }));
+    }
+    once(asked(&|| {
+        rule_files(&w.project, &tree, &w.env(), &key);
+    }));
+}

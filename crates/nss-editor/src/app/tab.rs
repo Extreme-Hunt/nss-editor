@@ -7,7 +7,7 @@ use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
 use nss_preview::columns::RowKey;
 
-use crate::ui::inspector::{InspectorState, section_of};
+use crate::ui::inspector::{InspectorState, finish_title, section_of};
 
 use super::{App, Selection};
 
@@ -123,6 +123,8 @@ impl App {
         if tab == self.tab {
             return;
         }
+        // Refused, it stays in its field with the reason.
+        finish_title(self);
         if self.tab == Tab::Text {
             self.leave_text();
         } else {
@@ -131,8 +133,7 @@ impl App {
         if self.tab == Tab::Menu {
             self.forget_refused();
         }
-        let left = self.here.inspector.leave();
-        self.left_title = left.or(self.left_title.take());
+        self.here.inspector.leave();
         let (from, to) = (self.tab.group(), tab.group());
         self.tab = tab;
         if from == to {

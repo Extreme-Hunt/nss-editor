@@ -45,7 +45,9 @@ impl App {
     /// font index is warmed on a background thread first; until it is ready the build is
     /// provisional (font checks answer false) and is redone once the scan finishes.
     pub(super) fn update_preview(&mut self, ctx: &egui::Context) {
-        let Some(ws) = self.ws.as_ref() else { return };
+        if self.ws.is_none() {
+            return;
+        }
         // Back from another program, which may have saved an icon file.
         if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
             self.icons.recheck_files();
@@ -56,6 +58,12 @@ impl App {
             let wake = ctx.clone();
             FontIndex::warm_in_background(move || wake.request_repaint());
         }
+        self.build_preview();
+    }
+
+    /// [`Self::update_preview`] in the middle of a frame.
+    pub(super) fn build_preview(&mut self) {
+        let Some(ws) = self.ws.as_ref() else { return };
         let fonts_pending = self.real_system && FontIndex::ready().is_none();
         let fonts_arrived = self.preview.is_provisional() && !fonts_pending;
         if !self.preview.needs_rebuild(ws) && !fonts_arrived {
@@ -135,7 +143,7 @@ impl App {
             self.show_tab(ui, now);
         }
         self.here.inspector.close_lost_picker();
-        ui::inspector::write_left_title(self, &ctx);
+        ui::inspector::write_left_title(self);
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
             ui::unsaved_prompt(self, &ctx);

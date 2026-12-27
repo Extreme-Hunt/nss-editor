@@ -286,8 +286,8 @@ fn placement_edits(
     Ok(diff_edit(&text, &done).into_iter().collect())
 }
 
-/// `modify(…)` for a new rule that does `change`, without the parts it keeps or removes. Strings take the file's
-/// usual quote for the property, unless that needs escapes to hold the text.
+/// `modify(…)` for a new rule that does `change`, without the parts it keeps or removes. Strings
+/// take the file's usual quote for the property, unless that needs escapes to hold the text.
 pub(crate) fn new_modify_text(root: &Root, filter: &RuleFilter, change: &RuleChange) -> String {
     let quoted = |text: &str, prop: &str| {
         let quote = match preferred_quote(root, prop) {

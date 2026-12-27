@@ -5,7 +5,7 @@
 use crate::columns::RowKey;
 use crate::drop::{
     DropPlan, FENCED, RuleAt, RuleChange, Slot, SystemItem, chain, clean_title, entry_of,
-    filter_for, is_moved_out, line_of, names_only, path_to, plan_preview_system, rule_is_shared,
+    filter_for, is_moved_out, is_only_for, line_of, no_way, path_to, plan_preview_system,
     rule_places, shown_path,
 };
 use crate::drop_check::{Expect, Verdict, check_rule};
@@ -13,6 +13,7 @@ use crate::drop_edits::DropEdits;
 use crate::layout::{NodePath, shown_title};
 use crate::pipeline::PreviewEnv;
 use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, same_file};
+use nss_eval::MemoSystem;
 use nss_model::edit::map_range;
 use nss_model::form::{FieldState, field_state, fields_for};
 use nss_model::project::Project;
@@ -45,8 +46,6 @@ impl Wish {
     }
 }
 
-const NO_WAY: &str = "no rule does that and leaves the rest of the menu as it is";
-
 /// The rule that does `wish` to Windows' entry `item`, or why there is none. `tree` must have been
 /// built from `project` as it is now, with `env`: every way to write it is tried and compared with
 /// it.
@@ -57,10 +56,29 @@ pub fn plan_rule(
     item: &RowKey,
     wish: &Wish,
 ) -> DropPlan {
+    // The menu is built once per attempt: ask Windows each question only once.
+    let system = MemoSystem::new(env.system);
+    let env = &PreviewEnv {
+        system: &system,
+        ..*env
+    };
+    Planner { project, tree, env }.plan_or_refuse(item, wish)
+}
+
+/// Why taking one rule away can't show the hidden entry `item` again, as far as the rules say it
+/// without a try: `None` when it is worth one.
+pub fn why_it_stays_hidden(
+    project: &Project,
+    tree: &MenuTree,
+    env: &PreviewEnv,
+    item: &RowKey,
+) -> Option<String> {
     let planner = Planner { project, tree, env };
-    planner
-        .plan(item, wish)
-        .unwrap_or_else(|why| DropPlan::Refused(format!("{}{why}", wish.refusal())))
+    let hider = planner.hidden(item).and_then(|(item, hidden)| {
+        planner.hider(&item, hidden)?;
+        Ok(())
+    });
+    hider.err()
 }
 
 /// The files the rules for `item` would go in: more than one when that depends on what is asked.
@@ -71,6 +89,11 @@ pub fn rule_files(
     env: &PreviewEnv,
     item: &RowKey,
 ) -> Vec<PathBuf> {
+    let system = MemoSystem::new(env.system);
+    let env = &PreviewEnv {
+        system: &system,
+        ..*env
+    };
     let planner = Planner { project, tree, env };
     let wishes = match planner.shown(item) {
         None => vec![Wish::Show],
@@ -90,7 +113,7 @@ pub fn rule_files(
     };
     let mut files: Vec<PathBuf> = Vec::new();
     for wish in &wishes {
-        let file = match plan_rule(project, tree, env, item, wish) {
+        let file = match planner.plan_or_refuse(item, wish) {
             DropPlan::EditRule { rule, .. } => rule.file,
             DropPlan::NewModify { at, .. } => at.file().to_path_buf(),
             _ => continue,
@@ -122,11 +145,21 @@ struct Item<'a> {
 }
 
 impl<'a> Planner<'a> {
-    fn plan(&self, key: &'a RowKey, wish: &Wish) -> Result<DropPlan, String> {
+    fn plan_or_refuse(&self, key: &RowKey, wish: &Wish) -> DropPlan {
+        self.plan(key, wish)
+            .unwrap_or_else(|why| DropPlan::Refused(format!("{}{why}", wish.refusal())))
+    }
+
+    fn item<'i>(
+        &'i self,
+        key: &'i RowKey,
+        title: &str,
+        rules: &'i [SourceRef],
+    ) -> Result<Item<'i>, String> {
         let RowKey::Windows { origin, sys_id, .. } = key else {
             return Err("only Windows' own entries are changed by a rule".into());
         };
-        let item = |title: &str, rules: &'a [SourceRef]| Item {
+        Ok(Item {
             key,
             origin,
             sys_id: sys_id.as_deref(),
@@ -135,24 +168,31 @@ impl<'a> Planner<'a> {
                 .iter()
                 .filter_map(|r| Some((r, entry_of(self.project, r)?.1)))
                 .collect(),
-        };
+        })
+    }
+
+    /// The entry `key`, which doesn't show.
+    fn hidden<'i>(&'i self, key: &'i RowKey) -> Result<(Item<'i>, &'i Hidden), String> {
+        let is_it = |h: &&Hidden| h.key().as_ref() == Some(key);
+        let hidden = self.tree.hidden.iter().find(is_it);
+        let hidden = hidden.ok_or("no rule hides it")?;
+        let item = self.item(key, &hidden.title, &hidden.modified_by)?;
+        Ok((item, hidden))
+    }
+
+    fn plan(&self, key: &RowKey, wish: &Wish) -> Result<DropPlan, String> {
         if *wish == Wish::Show {
-            let hidden = self
-                .tree
-                .hidden
-                .iter()
-                .find(|h| h.key().as_ref() == Some(key));
-            let hidden = hidden.ok_or("no rule hides it")?;
-            return self.show(&item(&hidden.title, &hidden.modified_by), hidden);
+            let (item, hidden) = self.hidden(key)?;
+            return self.show(&item, hidden);
         }
         let (path, node) = self.shown(key).ok_or("it isn't in this menu")?;
         if node.kind == NodeKind::Separator {
             return Err("no rule can find a line".into());
         }
-        if clean_title(&origin.title).is_empty() {
+        let item = self.item(key, &node.title, &node.modified_by)?;
+        if clean_title(&item.origin.title).is_empty() {
             return Err("it has no title to find it by".into());
         }
-        let item = item(&node.title, &node.modified_by);
         match wish {
             Wish::MoveTo { parent, index } => {
                 let slot = Slot::new(self.tree, parent, *index)?;
@@ -187,16 +227,8 @@ impl<'a> Planner<'a> {
         Some((path, node))
     }
 
-    /// Whether `rule` finds `item` and nothing else.
     fn is_its_own(&self, item: &Item, (source, rule): &(&SourceRef, Entry)) -> bool {
-        // `in='*'` finds a title in every menu.
-        let anywhere = rule
-            .prop("in")
-            .and_then(|p| p.value_text())
-            .is_some_and(|t| t.contains('*'));
-        !anywhere
-            && !rule_is_shared(self.tree, source)
-            && names_only(rule, item.sys_id, &item.origin.title)
+        is_only_for(self.tree, source, rule, item.sys_id, &item.origin.title)
     }
 
     /// The first way to write `change`, which sets `prop`, that does what `expect` says: in a rule
@@ -238,7 +270,7 @@ impl<'a> Planner<'a> {
                 change: change.clone(),
             }));
         }
-        let mut why = NO_WAY.to_string();
+        let mut why = no_way("rule does that");
         for plan in plans {
             match self.check(item, expect, &plan) {
                 Verdict::Right => return Ok(plan),
@@ -255,8 +287,12 @@ impl<'a> Planner<'a> {
         check_rule(self.project, self.env, self.tree, item.key, expect, plan)
     }
 
-    /// Takes the change away that hides `item`, when one rule that is only for it does.
-    fn show(&self, item: &Item, hidden: &Hidden) -> Result<DropPlan, String> {
+    /// The rule that hides `item`, when it is only for that and can be taken back.
+    fn hider<'i>(
+        &self,
+        item: &'i Item,
+        hidden: &Hidden,
+    ) -> Result<&'i (&'i SourceRef, Entry), String> {
         let by_rule = item.rules.last().filter(|(r, _)| **r == hidden.source);
         let hider = by_rule.ok_or("no rule hides it")?;
         let rule = self.place("rule", hider.0);
@@ -266,6 +302,11 @@ impl<'a> Planner<'a> {
         if !matches!(hider.1, Entry::Remove(_)) && !is_plain(&hider.1, "vis") {
             return Err(format!("{rule} works out its vis="));
         }
+        Ok(hider)
+    }
+
+    fn show(&self, item: &Item, hidden: &Hidden) -> Result<DropPlan, String> {
+        let hider = self.hider(item, hidden)?;
         let plan = DropPlan::EditRule {
             rule: hider.0.clone(),
             change: RuleChange::Show,
@@ -279,12 +320,10 @@ impl<'a> Planner<'a> {
                     .iter()
                     .any(|h| h.key().as_ref() == Some(item.key));
                 Err(if still {
-                    format!(
-                        "another rule than {} hides it, too",
-                        rule.replacen("the rule", "the one", 1)
-                    )
+                    let rule = self.place("one", hider.0);
+                    format!("another rule than {rule} hides it, too")
                 } else {
-                    NO_WAY.into()
+                    no_way("rule does that")
                 })
             }
         }

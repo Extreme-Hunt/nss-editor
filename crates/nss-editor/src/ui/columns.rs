@@ -77,6 +77,8 @@ enum Act {
     Details,
     Menu(Selection, crate::ui::RowAction),
     Windows(RowKey, WindowsAction),
+    /// The menu of this row needs to know what can be done to it.
+    LookAt(RowKey),
     Drag(Dragged, DragFrom),
 }
 
@@ -178,8 +180,9 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
             // What Rename it and Move it ask is there.
             let asks = matches!(action, WindowsAction::Rename | WindowsAction::Move);
             app.columns.details |= asks;
-            inspector::start_windows(app, ctx, &key, action);
+            inspector::start_windows(app, &key, action);
         }
+        Act::LookAt(key) => inspector::look_at(app, &key),
         Act::Drag(dragged, from) => app.start_drag(ctx, dragged, from),
     }
 }
@@ -654,6 +657,9 @@ impl<'a> Column<'a> {
             RowKey::Windows { .. } if r.kind == NodeKind::Separator => return,
             RowKey::Windows { .. } => {
                 let menu = row_menu(ui, response, |ui, focus| {
+                    if inspector::needs_a_look(app, key) {
+                        acts.push(Act::LookAt(key.clone()));
+                    }
                     inspector::row_menu_entries(app, ui, key, r.hidden.is_some(), focus)
                 });
                 let act = |action| Act::Windows(key.clone(), action);

@@ -1,6 +1,5 @@
 //! Changing one of Windows' own entries with a rule in the user's files.
 
-use eframe::egui;
 use nss_preview::columns::RowKey;
 use nss_preview::{DropPlan, Wish, drop_edits, plan_rule};
 
@@ -9,23 +8,18 @@ use crate::drop::FILE_CHANGED;
 
 impl App {
     /// Builds the menu of the text as it is now, for a change that is tried on it.
-    pub(crate) fn build_now(&mut self, ctx: &egui::Context) {
+    pub(crate) fn build_now(&mut self) {
         if let Some(ws) = self.ws.as_mut().filter(|ws| ws.refresh_pending()) {
             ws.refresh();
         }
-        self.update_preview(ctx);
+        self.build_preview();
     }
 
     /// Does `wish` to Windows' entry `key` as one undo step, or says why not, here and in the
     /// status bar; then nothing is written. The entry stays selected if it was, and comes into
     /// view where it is then.
-    pub(crate) fn change_windows(
-        &mut self,
-        ctx: &egui::Context,
-        key: &RowKey,
-        wish: &Wish,
-    ) -> Result<(), String> {
-        self.build_now(ctx);
+    pub(crate) fn change_windows(&mut self, key: &RowKey, wish: &Wish) -> Result<(), String> {
+        self.build_now();
         let done = self.write_rule(key, wish);
         match &done {
             Ok(()) => self.columns.reveal_moved = self.here.windows.as_ref() == Some(key),
@@ -59,7 +53,7 @@ impl App {
         Ok(())
     }
 
-    /// How often it was worked out what the details say of one of Windows' entries.
+    /// How often rules were tried for what is said of one of Windows' entries.
     pub fn windows_lookups(&self) -> u64 {
         self.columns.windows_lookups
     }

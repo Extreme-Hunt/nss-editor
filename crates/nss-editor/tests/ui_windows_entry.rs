@@ -2,18 +2,27 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Event, Key, Modifiers, vec2};
+use eframe::egui::{Event, Key, Modifiers, ViewportCommand, vec2};
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
+use nss_editor::install::{FoundBy, Install};
+use nss_eval::{System, Value};
 
 struct Entry {
     td: tempfile::TempDir,
     h: H,
+}
+
+fn entry_of(files: &[(&str, &str)], row: &str) -> Entry {
+    entry_in(files, row, |app| app)
 }
 
 /// A project of one `shell.nss`, with Windows' entry `row` selected in the columns.
@@ -21,14 +30,14 @@ fn entry(text: &str, row: &str) -> Entry {
     entry_of(&[("shell.nss", text)], row)
 }
 
-fn entry_of(files: &[(&str, &str)], row: &str) -> Entry {
+fn entry_in(files: &[(&str, &str)], row: &str, setup: impl FnOnce(App) -> App) -> Entry {
     let td = tempfile::tempdir().unwrap();
     for (name, text) in files {
         let path = td.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let mut h = harness_as_started(App::new(Some(td.path().to_path_buf()), None));
+    let mut h = harness_as_started(setup(App::new(Some(td.path().to_path_buf()), None)));
     h.set_size(vec2(1280.0, 1200.0));
     h.run();
     let mut e = Entry { td, h };
@@ -40,6 +49,31 @@ impl Entry {
     fn choose(&mut self, row: &str) {
         column_row(&self.h, row).click();
         self.h.run();
+        // Until it is known where its rules go.
+        settle(&mut self.h);
+    }
+
+    /// Changes how long the selection has to rest.
+    fn rest_for(&mut self, delay: Duration) {
+        let ws = self.h.state_mut().workspace_mut().unwrap();
+        ws.set_refresh_delay(delay);
+    }
+
+    fn open_row_menu(&mut self, row: &str) {
+        column_row(&self.h, row).click_secondary();
+        self.h.run();
+    }
+
+    /// Opens the title field of the selected entry and types `text`, no more.
+    fn half_rename(&mut self, text: &str) {
+        self.press("Rename it");
+        self.type_title(text);
+    }
+
+    fn has_title_field(&self) -> bool {
+        let details = self.details();
+        let mut fields = details.query_all_by_role_and_label(Role::TextInput, "Title");
+        fields.next().is_some()
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -596,4 +630,381 @@ fn in_a_narrow_window_the_actions_are_in_the_details() {
     assert!(e.has_button("Show it again"));
     e.key(Key::Escape);
     assert!(e.is_selected("Edit, Windows, not shown here"));
+}
+
+/// Going through the rows tries nothing; the actions are there all the same.
+#[test]
+fn walking_past_plans_nothing() {
+    let mut e = entry("item(title='a')\n", "Cut, Windows");
+    let looked = e.h.state().windows_lookups();
+    e.rest_for(Duration::MAX);
+    for _ in 0..4 {
+        e.key(Key::ArrowDown);
+        let is_line = e.says("Windows puts this line here");
+        let says = e.says("with a rule in your files.");
+        assert!(is_line || says, "{:?}", e.lines());
+    }
+    assert_eq!(e.h.state().windows_lookups(), looked);
+    column_row(&e.h, "Copy, Windows").click();
+    e.h.run();
+    e.press("Hide it");
+    assert!(e.text().contains("id.copy vis=hidden"), "{}", e.text());
+}
+
+#[test]
+fn the_file_is_named_once_the_selection_rests() {
+    let mut e = entry("item(title='a')\n", "Cut, Windows");
+    let delay = Duration::from_millis(150);
+    for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0)] {
+        e.h.set_size(size);
+        e.rest_for(Duration::MAX);
+        column_row(&e.h, "Edit, Windows").click();
+        e.h.run();
+        assert!(e.says("in your files."));
+        let before = e.button("Hide it").rect();
+        e.rest_for(delay);
+        settle(&mut e.h);
+        assert!(e.says("in shell.nss."), "{:?}", e.lines());
+        assert_eq!(e.button("Hide it").rect(), before, "nothing jumps");
+        e.choose("Cut, Windows");
+    }
+}
+
+/// What the rules say themselves needs no rest: no button that goes away again.
+#[test]
+fn what_hides_more_is_said_at_once() {
+    let mut e = entry("modify(find='cut' vis=hidden)\n", "Copy, Windows");
+    e.rest_for(Duration::MAX);
+    column_row(&e.h, "Cut, Windows, not shown here").click();
+    e.h.run();
+    assert!(!e.has_button("Show it again"));
+    assert!(e.says("can find other entries too"));
+}
+
+#[test]
+fn the_row_menu_shows_again_in_a_narrow_window() {
+    let rules =
+        "modify(where=this.id==id.edit vis=hidden)\nmodify(find='\"open\"|\"cut\"' vis=hidden)\n";
+    let mut e = entry(rules, "Copy, Windows");
+    // Its details were never shown.
+    e.rest_for(Duration::MAX);
+    e.h.set_size(vec2(640.0, 400.0));
+    e.h.run();
+    e.open_row_menu("Open, Windows, not shown here");
+    let show = e.h.get_by_label("Show it again");
+    assert!(show.accesskit_node().is_disabled());
+    show.hover();
+    e.h.run();
+    let says = |e: &Entry, what: &str| e.h.query_all_by_label_contains(what).count();
+    assert_eq!(says(&e, "No rule hides it"), 0);
+    assert_eq!(says(&e, "can find other entries too"), 1);
+    e.key(Key::Escape);
+
+    let looked = e.h.state().windows_lookups();
+    e.open_row_menu("Edit, Windows, not shown here");
+    e.h.run();
+    assert_eq!(e.h.state().windows_lookups(), looked + 1, "once");
+    let show = e.h.get_by_label("Show it again");
+    assert!(!show.accesskit_node().is_disabled());
+    show.click();
+    e.h.run();
+    assert!(!e.text().contains("id.edit"), "{}", e.text());
+}
+
+/// Notes the questions.
+struct Asked(Rc<RefCell<Vec<String>>>);
+
+impl Asked {
+    fn note(&self, what: &str, of: &str) {
+        self.0.borrow_mut().push(format!("{what} {of}"));
+    }
+}
+
+impl System for Asked {
+    fn path_exists(&self, p: &str) -> bool {
+        self.note("path_exists", p);
+        false
+    }
+    fn is_dir(&self, p: &str) -> bool {
+        self.note("is_dir", p);
+        false
+    }
+    fn attributes(&self, p: &str) -> Option<u32> {
+        self.note("attributes", p);
+        None
+    }
+    fn package_path(&self, p: &str) -> Option<String> {
+        self.note("package_path", p);
+        None
+    }
+    fn reg_get(&self, key: &str, value: &str) -> Option<Value> {
+        self.note("reg_get", &format!("{key} {value}"));
+        None
+    }
+    fn font_exists(&self, _: &str) -> bool {
+        false
+    }
+    fn env(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn known_folder(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn which(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The registry and the disk are asked once for all that is tried on an entry.
+#[test]
+fn each_question_is_asked_once() {
+    let text = "item(title='a' vis=reg.exists('HKCU\\Software\\Example'))\n";
+    let mut e = entry(text, "Cut, Windows");
+    let log = Rc::new(RefCell::new(Vec::new()));
+    e.h.state_mut().set_system(Box::new(Asked(log.clone())));
+    e.h.run();
+    settle(&mut e.h);
+    let asked = || {
+        let calls = std::mem::take(&mut *log.borrow_mut());
+        calls.iter().filter(|c| c.contains("Example")).count()
+    };
+    asked();
+    let looked = e.h.state().windows_lookups();
+    e.choose("Copy, Windows");
+    assert_eq!(e.h.state().windows_lookups(), looked + 1);
+    assert_eq!(asked(), 1, "for the details");
+    hold_refresh(&mut e.h);
+    e.button("Hide it").click();
+    e.h.run();
+    assert!(e.text().contains("vis=hidden"));
+    assert_eq!(asked(), 1, "for the action");
+}
+
+#[test]
+fn files_of_one_name_are_told_apart() {
+    let rules = "modify(find='print' tip='p')\nmodify(find='edit' tip='e')\n";
+    let files = [
+        (
+            "shell.nss",
+            "import 'one/modify.nss'\nimport 'two/modify.nss'\n",
+        ),
+        ("one/modify.nss", "modify(find='copy' tip='c')\n"),
+        ("two/modify.nss", rules),
+    ];
+    let e = entry_of(&files, "Cut, Windows");
+    assert!(e.says("with a rule in two/modify.nss."), "{:?}", e.lines());
+}
+
+/// Its entries are drawn in the menu around it.
+#[test]
+fn an_expanded_submenu_is_part_of_the_menu_around_it() {
+    let text = "menu(title='E' expanded=true) { item(title='a') item(title='b') menu(title='In it') { item(title='s') } }\nmodify(find='\"copy\"' menu='E/In it')\n";
+    let mut e = entry(text, "Cut, Windows");
+    e.press("Move it");
+    let menus = e.choices("Submenu");
+    assert!(menus.contains(&"In it".to_string()), "{menus:?}");
+    assert!(!menus.contains(&"E".to_string()), "{menus:?}");
+    e.pick("Place", "After…");
+    let beside = e.choices("Entry");
+    for title in ["a", "b", "In it", "Share"] {
+        assert!(beside.contains(&title.to_string()), "{title}: {beside:?}");
+    }
+    assert!(!beside.contains(&"E".to_string()), "{beside:?}");
+    e.pick("Entry", "a");
+    e.press("Move");
+    assert!(e.text().contains("id.cut pos="), "{:?}", e.lines());
+    // The menu it is in is the one that is offered first.
+    e.choose("E");
+    e.choose("In it");
+    e.choose("Copy, Windows");
+    e.press("Move it");
+    let list = e.details();
+    let list = list.get_by_role_and_label(Role::ComboBox, "Submenu");
+    assert_eq!(list.accesskit_node().value().as_deref(), Some("In it"));
+}
+
+/// The button of another action leaves the title, too.
+#[test]
+fn another_action_writes_the_title_first() {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.half_rename("Snip");
+    e.press("Hide it");
+    let text = e.text();
+    assert!(
+        text.contains("title='Snip'") && text.contains("vis=hidden"),
+        "{text}"
+    );
+}
+
+const PLAIN: &str = "item(title='a')\n";
+
+fn on_disk(e: &Entry) -> String {
+    std::fs::read_to_string(e.path("shell.nss")).unwrap()
+}
+
+#[test]
+fn saving_writes_the_title_first() {
+    for all in [false, true] {
+        let mut e = entry(PLAIN, "Cut, Windows");
+        e.half_rename("Snip");
+        let keys = match all {
+            true => Modifiers::COMMAND | Modifiers::SHIFT,
+            false => Modifiers::COMMAND,
+        };
+        e.h.key_press_modifiers(keys, Key::S);
+        e.h.run();
+        assert!(on_disk(&e).contains("title='Snip'"), "{}", on_disk(&e));
+        assert!(!e.has_title_field());
+    }
+}
+
+/// One that is refused stays to be corrected, as a value that is refused does in the form.
+#[test]
+fn saving_keeps_a_title_that_is_refused() {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.press("Hide it");
+    e.choose("Copy, Windows");
+    e.press("Rename it");
+    e.key(Key::Backspace);
+    e.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    e.h.run();
+    assert!(on_disk(&e).contains("vis=hidden"), "the rest is saved");
+    let why = "Can't rename it: a title can't be empty";
+    assert!(e.says(why) && e.has_title_field(), "{:?}", e.lines());
+    assert!(status_text(&e.h).contains(why), "{}", status_text(&e.h));
+}
+
+#[test]
+fn closing_the_window_asks_about_the_title() {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.half_rename("Snip");
+    request_close(&mut e.h);
+    assert!(sent_commands(&e.h).contains(&ViewportCommand::CancelClose));
+    assert!(e.text().contains("title='Snip'"));
+    e.h.run();
+    e.h.get_by_label("Save before closing?");
+    // Refused, the window stays open once, to say so.
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.press("Rename it");
+    e.key(Key::Backspace);
+    request_close(&mut e.h);
+    assert!(sent_commands(&e.h).contains(&ViewportCommand::CancelClose));
+    e.h.run();
+    assert!(e.has_title_field() && e.says("a title can't be empty"));
+    request_close(&mut e.h);
+    assert!(!sent_commands(&e.h).contains(&ViewportCommand::CancelClose));
+}
+
+#[test]
+fn opening_another_project_asks_about_the_title() {
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("shell.nss"), "").unwrap();
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.half_rename("Snip");
+    e.h.state_mut().open_project(other.path()).unwrap();
+    e.h.run();
+    assert!(e.text().contains("title='Snip'"));
+    e.h.get_by_label_contains("Save before opening");
+}
+
+fn install(dir: &Path) -> Install {
+    std::fs::write(dir.join("shell.dll"), "dll").unwrap();
+    std::fs::write(dir.join("shell.nss"), "").unwrap();
+    Install {
+        dir: dir.to_path_buf(),
+        found_by: FoundBy::Registry,
+        config_override: None,
+    }
+}
+
+#[test]
+fn applying_includes_the_title() {
+    let inst = tempfile::tempdir().unwrap();
+    let install = install(inst.path());
+    let mut e = entry_in(&[("shell.nss", PLAIN)], "Cut, Windows", |app| {
+        let found = install.clone();
+        app.with_helper_detector(move || Some(found.clone()))
+            .with_install(Some(install))
+    });
+    e.half_rename("Snip");
+    e.h.get_by_label("Apply…").click();
+    e.h.run();
+    assert!(e.text().contains("title='Snip'"));
+    e.h.get_by_label("Apply (administrator)");
+    e.h.get_by_label_contains("unsaved");
+}
+
+#[test]
+fn another_tab_keeps_a_title_that_is_refused() {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    for tab in [Tab::Files, Tab::Rules, Tab::Text] {
+        e.press("Rename it");
+        e.key(Key::Backspace);
+        open_tab(&mut e.h, tab);
+        settle(&mut e.h);
+        let why = "Can't rename it: a title can't be empty";
+        assert!(status_text(&e.h).contains(why), "{tab:?}");
+        open_tab(&mut e.h, Tab::Menu);
+        assert!(e.has_title_field() && e.says(why), "{tab:?}");
+        e.title().focus();
+        e.h.run();
+        e.key(Key::Escape);
+        assert!(!e.has_title_field());
+    }
+}
+
+/// In a low window what Move it asks doesn't open out of sight.
+#[test]
+fn the_move_button_is_in_sight() {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.h.set_size(vec2(640.0, 400.0));
+    e.h.run();
+    e.choose("Edit, Windows");
+    e.press("Move it");
+    let top = e.h.get_by_label_contains("Back to").rect().bottom();
+    let bar = e.h.get_by_label("Status bar");
+    let bar = bar.children_recursive();
+    let tops = bar.filter_map(|n| Some(n.accesskit_node().raw_bounds()?.y0 as f32));
+    let bottom = tops.fold(f32::MAX, f32::min);
+    let in_sight = |e: &Entry, node: Node| {
+        let rect = node.rect();
+        let sees = rect.top() >= top && rect.bottom() <= bottom;
+        assert!(sees, "{rect:?} in {top}..{bottom}: {:?}", e.lines());
+    };
+    let list = |e: &Entry, name: &str| {
+        let list = e.details();
+        in_sight(e, list.get_by_role_and_label(Role::ComboBox, name));
+    };
+    in_sight(&e, e.button("Move"));
+    list(&e, "Submenu");
+    // One more list.
+    e.pick("Place", "After…");
+    let fits = {
+        let first = e.details();
+        let first = first
+            .get_by_role_and_label(Role::ComboBox, "Submenu")
+            .rect();
+        e.button("Move").rect().bottom() - first.top() + 20.0 <= bottom - top
+    };
+    list(&e, "Submenu");
+    if fits {
+        in_sight(&e, e.button("Move"));
+    }
+    // Too low for all of it: from the top.
+    e.press("Cancel");
+    e.h.set_size(vec2(640.0, 260.0));
+    e.h.run();
+    e.press("Move it");
+    list(&e, "Submenu");
+}
+
+/// Left as it was, the field has nothing to say.
+#[test]
+fn an_unchanged_title_field_closes_with_its_tab() {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.press("Rename it");
+    open_tab(&mut e.h, Tab::Files);
+    open_tab(&mut e.h, Tab::Menu);
+    assert!(!e.has_title_field());
+    assert_eq!(e.text(), PLAIN);
 }

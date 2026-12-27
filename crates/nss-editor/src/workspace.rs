@@ -272,6 +272,10 @@ impl Workspace {
         self.refresh_delay = delay;
     }
 
+    pub fn refresh_delay(&self) -> Duration {
+        self.refresh_delay
+    }
+
     /// Whether a refresh is owed (the UI keeps repainting until `tick` runs it).
     pub fn refresh_pending(&self) -> bool {
         self.pending.is_some()
