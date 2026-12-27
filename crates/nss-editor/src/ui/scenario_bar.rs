@@ -1,15 +1,18 @@
-//! The scenario bar above the preview: which simulated right-click the preview evaluates.
-//! One row holds what is switched often; "Edit scenario" unfolds the rest, one topic per row.
-//! Edits change the current scenario in memory; "Save scenario as…" writes the list.
+//! The simulated right-click that the menu is shown for. The bar above the preview has what is
+//! switched often, the unfolded settings the rest, one topic per row.
+//!
+//! Both change a copy of the current scenario: a saved one only changes by "Save scenario as…".
 
 use std::time::Instant;
 
-use eframe::egui::{self, UiBuilder};
-use nss_eval::{BackOf, DriveKind, Scenario, Target};
+use eframe::egui::{self, Button, Frame, Margin, ScrollArea, UiBuilder, vec2};
+use nss_eval::{BackOf, DriveKind, Scenario, Target, builtin_scenarios};
 
 use crate::app::App;
 use crate::config::Backdrop;
 use crate::preview_state::PreviewState;
+use crate::ui::style::palette;
+use crate::ui::top_bar::button_width;
 use crate::workspace::REFRESH_DELAY;
 
 const TARGETS: [(Target, &str); 19] = [
@@ -34,6 +37,18 @@ const TARGETS: [(Target, &str); 19] = [
     (Target::Edit, "Text box"),
 ];
 
+/// The places of the bar.
+const PLACES: [(Target, &str); 5] = [
+    (Target::File, "File"),
+    (Target::Dir, "Folder"),
+    (Target::Drive(DriveKind::Fixed), "Drive"),
+    (Target::Back(BackOf::Desktop), "Desktop"),
+    (Target::Taskbar, "Taskbar"),
+];
+
+/// Not C:, as nothing else on a made-up selection's drive exists for the menu's conditions.
+const DRIVE: &str = r"D:\";
+
 fn target_name(t: Target) -> &'static str {
     TARGETS
         .iter()
@@ -41,13 +56,28 @@ fn target_name(t: Target) -> &'static str {
         .map_or("Start", |(_, n)| n)
 }
 
-/// `count` selected paths: the first as typed, the rest named after it.
-fn resize_paths(paths: &mut Vec<String>, count: usize) {
+/// What a changed scenario for `t` is called.
+fn scenario_name(t: Target) -> &'static str {
+    let place = PLACES.iter().find(|(x, _)| *x == t);
+    place.map_or_else(|| target_name(t), |(_, n)| n)
+}
+
+/// `count` selected paths: the first as typed, the rest of the same kind and named after it.
+fn resize_paths(paths: &mut Vec<String>, count: usize, target: Target) {
     if count <= paths.len() {
         paths.truncate(count);
         return;
     }
     let first = paths.first().cloned().unwrap_or_default();
+    if matches!(target, Target::Drive(_))
+        && let Some(letter) = drive_letter(&first)
+    {
+        for n in paths.len()..count {
+            let next = (letter - b'A' + (n % 26) as u8) % 26 + b'A';
+            paths.push(format!(r"{}:\", char::from(next)));
+        }
+        return;
+    }
     let (dir, name) = match first.rfind(['\\', '/']) {
         Some(i) => (&first[..=i], &first[i + 1..]),
         None => ("", first.as_str()),
@@ -66,6 +96,53 @@ fn resize_paths(paths: &mut Vec<String>, count: usize) {
     }
 }
 
+/// The upper case letter of a path that is a whole drive.
+fn drive_letter(path: &str) -> Option<u8> {
+    let (letter, rest) = path.as_bytes().split_first()?;
+    let is_drive = letter.is_ascii_alphabetic() && matches!(rest, b":" | b":\\" | b":/");
+    is_drive.then(|| letter.to_ascii_uppercase())
+}
+
+/// Why several things can't be selected there.
+fn no_several(target: Target) -> Option<&'static str> {
+    match target {
+        Target::File | Target::Dir | Target::Drive(_) => None,
+        Target::Back(BackOf::Desktop) | Target::Desktop => {
+            Some("Nothing is selected when the desktop is right-clicked")
+        }
+        Target::Taskbar => Some("Nothing is selected when the taskbar is right-clicked"),
+        _ => Some("Only for files, folders and drives"),
+    }
+}
+
+/// `sc` with one thing selected, or with a made-up second one.
+fn with_several(sc: &Scenario, several: bool) -> Scenario {
+    let mut sc = sc.clone();
+    resize_paths(&mut sc.paths, if several { 2 } else { 1 }, sc.target);
+    // The second one is not on the disk.
+    sc.use_real_paths &= !several;
+    sc
+}
+
+/// `sc` for a right-click on the example of `place`; everything that isn't about what is
+/// right-clicked stays.
+fn for_place(sc: &Scenario, (target, name): (Target, &str)) -> Scenario {
+    let example = builtin_scenarios().into_iter().find(|s| s.target == target);
+    let mut paths = example.map_or_else(|| vec![DRIVE.to_string()], |s| s.paths);
+    if no_several(sc.target).is_none() && no_several(target).is_none() {
+        let count = sc.paths.len().max(1);
+        resize_paths(&mut paths, count, target);
+    }
+    Scenario {
+        name: name.into(),
+        target,
+        paths,
+        // The example is made up.
+        use_real_paths: false,
+        ..sc.clone()
+    }
+}
+
 /// The builds the "Windows" control offers: 22H2 and 23H2.
 const WINDOWS_10: u32 = 19045;
 const WINDOWS_11: u32 = 22631;
@@ -78,110 +155,182 @@ fn windows_name(build: u32) -> String {
     }
 }
 
-/// What the backdrop's label, choice and "Image…" take side by side. Where the bar has less room
-/// left they are with the unfolded settings instead of on a second row.
-const BACKDROP_WIDTH: f32 = 250.0;
+/// Between two groups of the bar's buttons.
+const GROUP_GAP: f32 = 18.0;
+/// In a lower window the bar is one row that scrolls: it would take the menu's room.
+const MIN_HEIGHT_TO_WRAP: f32 = 560.0;
 /// What the unfolded settings leave for the menu, and what they get at least.
 const MIN_MENU_HEIGHT: f32 = 120.0;
 const MIN_DETAILS_HEIGHT: f32 = 50.0;
 /// The width of the row names in the unfolded settings.
 const NAME_WIDTH: f32 = 64.0;
 
-pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    let root = app.ws.as_ref().map(|ws| ws.root().to_path_buf());
-    let backdrop = app.backdrop.choice().clone();
-    let backdrop_note = app.backdrop.note().map(str::to_owned);
-    let mut new_backdrop = None;
-    let mut backdrop_fits = true;
-    let p = &mut app.preview;
-    let mut error = None;
-    ui.scope_builder(UiBuilder::new().accessibility_label("Scenario bar"), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let mut current = p.current;
-            let label = ui.label("Scenario");
-            egui::ComboBox::from_id_salt("nss_scenario_pick")
-                .selected_text(p.scenario().name.clone())
-                .show_ui(ui, |ui| {
-                    for (i, s) in p.scenarios.iter().enumerate() {
-                        ui.selectable_value(&mut current, i, &s.name);
-                    }
-                })
-                .response
-                .labelled_by(label.id);
-            p.select_scenario(current);
-
-            let mut sc: Scenario = p.scenario().clone();
-            ui.checkbox(&mut sc.keys.shift, "Shift")
-                .on_hover_text("Shift is held while right-clicking");
-            p.edit_scenario(sc);
-            let summary = summary(p.scenario());
-            let edit = egui::Button::new("Edit scenario").selected(p.scenario_open);
-            if ui.add(edit).on_hover_text(summary).clicked() {
-                p.scenario_open = !p.scenario_open;
+/// The bar: where the right-click is, how many are selected, whether Shift is held, and what is
+/// behind the menu.
+pub(crate) fn quick(app: &mut App, ui: &mut egui::Ui) {
+    let look = palette(ui.visuals());
+    let frame = Frame::new()
+        .fill(look.panel)
+        .inner_margin(Margin::symmetric(12, 6));
+    let wraps = ui.ctx().content_rect().height() >= MIN_HEIGHT_TO_WRAP;
+    let bar = frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing = vec2(2.0, 6.0);
+        ui.scope_builder(UiBuilder::new().accessibility_label("Scenario bar"), |ui| {
+            if wraps {
+                ui.horizontal_wrapped(|ui| groups(app, ui));
+                return;
             }
-            backdrop_fits = ui.available_size_before_wrap().x >= BACKDROP_WIDTH;
-            if backdrop_fits {
-                let label = ui.label("Backdrop").id;
-                new_backdrop = backdrop_picker(ui, label, &backdrop, backdrop_note.as_deref());
-            }
-        });
-        let mut sc: Scenario = p.scenario().clone();
-        if p.scenario_open {
-            // It scrolls where it would leave the menu no room.
-            egui::ScrollArea::vertical()
-                .id_salt("nss_scenario_details")
-                .max_height((ui.available_height() - MIN_MENU_HEIGHT).max(MIN_DETAILS_HEIGHT))
+            // By the wheel, too.
+            ui.style_mut().always_scroll_the_only_direction = true;
+            ScrollArea::horizontal()
+                .id_salt("nss_scenario_bar")
                 .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    details(p, ui, &mut sc);
-                    p.edit_scenario(sc);
-                    if !backdrop_fits {
-                        row(ui, "Backdrop", |ui, name| {
-                            let note = backdrop_note.as_deref();
-                            new_backdrop = backdrop_picker(ui, name, &backdrop, note);
-                        });
-                    }
-                    ui.horizontal_wrapped(|ui| save_as(p, ui, root.as_deref(), &mut error));
-                });
-        } else if let Some((draft, _)) = p.path_draft.take() {
-            // Folded while a path was being typed: it counts as finished.
-            set_first_path(&mut sc, draft);
-            p.edit_scenario(sc);
-            ui.ctx().request_repaint();
+                .show(ui, |ui| ui.horizontal(|ui| groups(app, ui)));
+        });
+    });
+    let edge = bar.response.rect;
+    let line = egui::Stroke::new(1.0, look.hairline);
+    ui.painter()
+        .hline(edge.x_range(), edge.bottom() - 0.5, line);
+}
+
+fn groups(app: &mut App, ui: &mut egui::Ui) {
+    let now = app.preview.scenario().clone();
+    let mut new = None;
+    group(ui, true, &PLACES.map(|(_, name)| name), |ui| {
+        for place in PLACES {
+            let pressed = now.target == place.0;
+            if toggle(ui, pressed, place.1, place.1, None).clicked() && !pressed {
+                new = Some(for_place(&now, place));
+            }
         }
     });
-    if let Some(e) = error {
-        app.status_error = Some(e);
+    group(ui, false, &["Several selected", "Shift held"], |ui| {
+        let (name, why) = ("Several selected", no_several(now.target));
+        let several = why.is_none() && now.paths.len() > 1;
+        if toggle(ui, several, name, name, why).clicked() {
+            new = Some(with_several(&now, !several));
+        }
+        let name = "Shift held";
+        if toggle(ui, now.keys.shift, name, name, None).clicked() {
+            let mut sc = now.clone();
+            sc.keys.shift = !sc.keys.shift;
+            new = Some(sc);
+        }
+    });
+    let backdrops = [Backdrop::Wallpaper, Backdrop::Dark, Backdrop::Light];
+    let names = backdrops.each_ref().map(Backdrop::title);
+    group(ui, false, &names.each_ref().map(String::as_str), |ui| {
+        for (backdrop, name) in backdrops.into_iter().zip(&names) {
+            let pressed = *app.backdrop.choice() == backdrop;
+            let label = format!("{name} backdrop");
+            // Wallpaper again looks up which one it is now.
+            if toggle(ui, pressed, name, &label, None).clicked() {
+                app.set_backdrop(backdrop);
+            }
+        }
+    });
+    if let Some(sc) = new {
+        // A path that is being typed was for what was right-clicked before.
+        app.preview.path_draft = None;
+        app.preview.edit_scenario(sc);
+        // The build happens at the start of the next frame.
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Buttons that stay on one row where there is room for all of them.
+fn group(ui: &mut egui::Ui, first: bool, names: &[&str], buttons: impl FnOnce(&mut egui::Ui)) {
+    if !first {
+        let gap = ui.spacing().item_spacing.x;
+        let width: f32 = names.iter().map(|n| button_width(ui, *n) + gap).sum();
+        if ui.layout().main_wrap() && ui.available_size_before_wrap().x < GROUP_GAP + width {
+            ui.end_row();
+        } else {
+            ui.add_space(GROUP_GAP);
+        }
+    }
+    buttons(ui);
+}
+
+/// A button that is `pressed` or not; off while there is a reason (`why_not`).
+fn toggle(
+    ui: &mut egui::Ui,
+    pressed: bool,
+    text: &str,
+    name: &str,
+    why_not: Option<&str>,
+) -> egui::Response {
+    let button = ui.add_enabled(why_not.is_none(), Button::selectable(pressed, text));
+    ui.ctx().accesskit_node_builder(button.id, |n| {
+        n.set_label(name);
+        if let Some(why) = why_not {
+            n.set_description(why);
+        }
+    });
+    if button.gained_focus() {
+        button.scroll_to_me(None);
+    }
+    button.on_disabled_hover_text(why_not.unwrap_or_default())
+}
+
+/// Opens or closes the settings the bar has no button for.
+pub(crate) fn unfold(app: &mut App, open: bool) {
+    let p = &mut app.preview;
+    p.scenario_open = open;
+    if !open && let Some((draft, _)) = p.path_draft.take() {
+        // Folded while a path was being typed: it counts as finished.
+        let mut sc = p.scenario().clone();
+        set_first_path(&mut sc, draft);
+        p.edit_scenario(sc);
+    }
+}
+
+/// The settings the bar has no button for, while they are unfolded.
+pub(crate) fn settings(app: &mut App, ui: &mut egui::Ui) {
+    if !app.preview.scenario_open {
+        return;
+    }
+    let root = app.ws.as_ref().map(|ws| ws.root().to_path_buf());
+    let backdrop = app.backdrop.choice().clone();
+    let mut new_backdrop = None;
+    let mut error = None;
+    let mut done = false;
+    let p = &mut app.preview;
+    let before = p.scenario().clone();
+    let label = UiBuilder::new().accessibility_label("Scenario settings");
+    ui.scope_builder(label, |ui| {
+        // It scrolls where it would leave the menu no room.
+        ScrollArea::vertical()
+            .id_salt("nss_scenario_details")
+            .max_height((ui.available_height() - MIN_MENU_HEIGHT).max(MIN_DETAILS_HEIGHT))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                let mut sc = before.clone();
+                details(p, ui, &mut sc);
+                if sc.target != before.target {
+                    sc.name = scenario_name(sc.target).into();
+                }
+                p.edit_scenario(sc);
+                row(ui, "Backdrop", |ui, name| {
+                    new_backdrop = backdrop_picker(ui, name, &backdrop);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    save_as(p, ui, root.as_deref(), &mut error);
+                    done = p.save_name.is_none() && ui.button("Done").clicked();
+                });
+            });
+    });
+    if error.is_some() {
+        app.status_error = error;
     }
     if let Some(b) = new_backdrop {
         app.set_backdrop(b);
     }
-}
-
-/// What the folded settings hold, for the toggle's tooltip.
-fn summary(sc: &Scenario) -> String {
-    let held: Vec<&str> = [
-        (sc.keys.ctrl, "Ctrl"),
-        (sc.keys.alt, "Alt"),
-        (sc.keys.win, "Win"),
-        (sc.keys.lbutton, "left button"),
-        (sc.keys.rbutton, "right button"),
-    ]
-    .into_iter()
-    .filter_map(|(on, name)| on.then_some(name))
-    .collect();
-    let mut lines = vec![format!("Target: {}", target_name(sc.target))];
-    match sc.paths.as_slice() {
-        [] => {}
-        [one] => lines.push(format!("Path: {one}")),
-        [first, rest @ ..] => lines.push(format!("Path: {first} and {} more", rest.len())),
+    if done {
+        unfold(app, false);
     }
-    if !held.is_empty() {
-        lines.push(format!("Held: {}", held.join(", ")));
-    }
-    let theme = if sc.dark { "dark" } else { "light" };
-    lines.push(format!("{}, {theme}", windows_name(sc.windows_build)));
-    lines.join("\n")
 }
 
 fn set_first_path(sc: &mut Scenario, path: String) {
@@ -211,7 +360,7 @@ fn row(ui: &mut egui::Ui, name: &str, controls: impl FnOnce(&mut egui::Ui, egui:
     });
 }
 
-/// Every setting of the scenario that isn't in the bar itself.
+/// Every setting of the scenario that has no button in the bar.
 fn details(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario) {
     row(ui, "Target", |ui, name| {
         egui::ComboBox::from_id_salt("nss_scenario_target")
@@ -231,7 +380,7 @@ fn details(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario) {
                 .suffix(" selected"),
         )
         .on_hover_text("How many files or folders are selected");
-        resize_paths(&mut sc.paths, count);
+        resize_paths(&mut sc.paths, count, sc.target);
     });
     row(ui, "Path", |ui, name| {
         // Typing fills a draft; the scenario (and so the preview) takes it once typing has
@@ -323,14 +472,8 @@ fn save_as(
     }
 }
 
-/// The backdrop's choice (named by `label`) and "Image…", with the note when the chosen image
-/// isn't drawn.
-fn backdrop_picker(
-    ui: &mut egui::Ui,
-    label: egui::Id,
-    current: &Backdrop,
-    note: Option<&str>,
-) -> Option<Backdrop> {
+/// The backdrop's choice (named by `label`) and "Image…".
+fn backdrop_picker(ui: &mut egui::Ui, label: egui::Id, current: &Backdrop) -> Option<Backdrop> {
     let mut picked = None;
     egui::ComboBox::from_id_salt("nss_backdrop")
         .selected_text(current.title())
@@ -357,15 +500,12 @@ fn backdrop_picker(
     {
         picked = Some(Backdrop::Image(file));
     }
-    if let Some(note) = note {
-        ui.colored_label(ui.visuals().warn_fg_color, note);
-    }
     picked
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{resize_paths, windows_name};
+    use super::{DriveKind, Target, resize_paths, windows_name};
 
     #[test]
     fn windows_control_names() {
@@ -377,7 +517,7 @@ mod tests {
     #[test]
     fn extra_paths_are_named_after_the_first() {
         let mut paths = vec![r"C:\docs\report.txt".to_string()];
-        resize_paths(&mut paths, 3);
+        resize_paths(&mut paths, 3, Target::File);
         assert_eq!(
             paths,
             [
@@ -386,7 +526,10 @@ mod tests {
                 r"C:\docs\report (3).txt"
             ]
         );
-        resize_paths(&mut paths, 1);
+        resize_paths(&mut paths, 1, Target::File);
         assert_eq!(paths, [r"C:\docs\report.txt"]);
+        let mut drives = vec![r"y:\".to_string()];
+        resize_paths(&mut drives, 3, Target::Drive(DriveKind::Usb));
+        assert_eq!(drives, [r"y:\", r"Z:\", r"A:\"]);
     }
 }

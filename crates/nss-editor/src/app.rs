@@ -16,6 +16,7 @@ mod tab;
 mod watch;
 mod windows;
 
+pub(crate) use columns::Chosen;
 pub(crate) use entries::placement_point;
 pub use tab::Tab;
 use tab::{Group, TabState};
@@ -177,7 +178,7 @@ pub struct App {
     pub(crate) search: ui::find::ProjectSearch,
     /// The completion list, while it is up.
     pub(crate) complete: ui::complete::Completer,
-    preview_rect: Option<egui::Rect>,
+    pub(crate) preview_rect: Option<egui::Rect>,
     /// The last error, shown in the status bar until something succeeds (see `succeeded`) or the
     /// user dismisses it.
     pub(crate) status_error: Option<String>,

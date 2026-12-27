@@ -133,6 +133,10 @@ impl App {
         if self.tab == Tab::Menu {
             self.forget_refused();
         }
+        if self.tab == Tab::Preview || tab == Tab::Preview {
+            // The tab is opened for what it shows, not for the details from the other one.
+            self.columns.details = false;
+        }
         self.here.inspector.leave();
         let (from, to) = (self.tab.group(), tab.group());
         self.tab = tab;

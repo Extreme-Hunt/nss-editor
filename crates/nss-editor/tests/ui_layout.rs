@@ -14,9 +14,14 @@ fn preview_rect(h: &H) -> Rect {
     h.state().preview_rect().expect("the preview is shown")
 }
 
-/// The width of the form with the gap before it: from the preview to the window's edge.
+/// The width of the form with the margin before its heading.
 fn form_width(h: &H) -> f32 {
-    h.ctx.content_rect().max.x - preview_rect(h).max.x
+    h.ctx.content_rect().max.x - form_edge(h)
+}
+
+/// Where the form starts, with its margin.
+fn form_edge(h: &H) -> f32 {
+    h.get_by_label("INSPECTOR").rect().min.x - 16.0
 }
 
 /// The user fixture with settings in `cfg`, in a window of `size`.
@@ -45,11 +50,10 @@ fn drag(h: &mut H, from: egui::Pos2, by: Vec2) {
     h.run();
 }
 
-/// The edge between the form and the preview, dragged `by` points.
+/// The edge between the form and what is beside it, dragged `by` points.
 fn drag_form(h: &mut H, by: f32) {
-    let r = preview_rect(h);
-    // The middle's margin is between the preview and the edge.
-    drag(h, egui::pos2(r.max.x + 8.0, r.center().y), vec2(by, 0.0));
+    let middle = h.ctx.content_rect().center().y;
+    drag(h, egui::pos2(form_edge(h), middle), vec2(by, 0.0));
 }
 
 /// Where the list of problems starts, by its heading.
@@ -87,7 +91,15 @@ fn both_sides_keep_a_minimum_in_a_narrow_window() {
         open_tab(&mut h, Tab::Preview);
         let r = preview_rect(&h);
         assert!(r.width() >= 239.0, "{r:?}");
-        assert!(form_width(&h) >= 239.0, "{r:?}");
+        if width < 900.0 {
+            // The form takes its place instead of being beside it.
+            assert!(h.query_by_label("INSPECTOR").is_none());
+            // The harness leaves 8 on each side.
+            assert!(r.width() >= width - 16.0, "{r:?}");
+        } else {
+            assert!((r.max.x - form_edge(&h)).abs() <= 1.0, "{r:?}");
+            assert!(form_width(&h) >= 239.0, "{r:?}");
+        }
         for tab in [Tab::Theme, Tab::Settings] {
             open_tab(&mut h, tab);
             let form = h.get_by_label("INSPECTOR").rect().min.x;
@@ -187,7 +199,8 @@ fn small_windows_keep_room_for_every_step() {
 fn sizes_come_back_after_a_small_window() {
     let (_td, mut h) = fixture();
     h.set_size(vec2(1280.0, 800.0));
-    open_tab(&mut h, Tab::Preview);
+    // The Preview tab has no form in a small window.
+    open_tab(&mut h, Tab::Theme);
     let before = form_width(&h);
     h.set_size(vec2(640.0, 400.0));
     h.run();
@@ -234,7 +247,7 @@ fn panel_sizes_survive_a_restart() {
     let preview = preview_rect(&h);
     drag(
         &mut h,
-        egui::pos2(preview.center().x, preview.max.y + 8.0),
+        egui::pos2(preview.center().x, preview.max.y),
         vec2(0.0, -60.0),
     );
     let height = preview_rect(&h).height();
@@ -260,7 +273,8 @@ fn panel_sizes_survive_a_restart() {
 fn a_drag_in_a_narrow_window_stays() {
     let (_td, mut h) = fixture();
     h.set_size(vec2(760.0, 560.0));
-    open_tab(&mut h, Tab::Preview);
+    // The Preview tab has no form in a narrow window.
+    open_tab(&mut h, Tab::Theme);
     let before = form_width(&h);
     drag_form(&mut h, 80.0);
     let after = form_width(&h);

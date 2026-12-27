@@ -137,16 +137,98 @@ fn a_full_bar() {
     }
 }
 
-/// The bar above the preview unfolded, which leaves the menu the least height.
+/// The settings above the preview unfolded, which leaves the menu the least height.
 #[test]
 #[ignore = "writes pictures to look at"]
 fn edit_scenario() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
         open_tab(&mut h, Tab::Preview);
-        h.get_by_label("Edit scenario").click();
+        h.get_by_label_contains("Right-click on").click();
         h.run();
-        shot(&mut h, &format!("scenario-{name}"));
+        h.get_by_label("Other settings…").click();
+        h.run();
+        for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
+            h.set_size(size);
+            h.run();
+            shot(&mut h, &format!("scenario-{}-{name}", size.x));
+        }
+    }
+}
+
+/// The Preview tab: a deep path on each backdrop, what is hidden, several selected, one of Windows'
+/// entries, and a situation the bar has no button for.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn preview() {
+    // Hills under a sky, in place of anybody's wallpaper.
+    let wall = image::RgbImage::from_fn(640, 400, |x, y| {
+        let hill = 250.0 + 40.0 * (x as f32 / 90.0).sin();
+        match y as f32 > hill {
+            true => image::Rgb([40, 110 + (x / 16) as u8, 90]),
+            false => image::Rgb([90 + (y / 3) as u8, 140 + (y / 4) as u8, 220]),
+        }
+    });
+    let settle = |h: &mut H| {
+        settle(h);
+        while h.state().backdrop_loading() {
+            settle(h);
+        }
+    };
+    // In a small window it can be out of sight.
+    let press = |h: &mut H, region: &str, name: &str| {
+        h.get_by_label(region).get_by_label(name).scroll_to_me();
+        h.run();
+        h.get_by_label(region).get_by_label(name).click();
+        settle(h);
+    };
+    for (look, name) in LOOKS {
+        let (td, mut h) = open_with(look, |app| {
+            let root = app.workspace().unwrap().root().to_path_buf();
+            std::fs::write(root.join("shell.nss"), DEEP).unwrap();
+            let saved = "[[scenario]]\nname = 'Recycle bin'\ntarget = 'recyclebin'\npaths = []\n";
+            std::fs::create_dir(root.join(".nss-editor")).unwrap();
+            std::fs::write(root.join(".nss-editor/scenarios.toml"), saved).unwrap();
+            App::new(Some(root), None)
+        });
+        let picture = td.path().join("wall.png");
+        wall.save(&picture).unwrap();
+        let system = nss_eval::FakeSystem::new().with_wallpaper(picture.to_str().unwrap());
+        h.state_mut().set_system(Box::new(system));
+        let shell = td.path().join("My menu").join("shell.nss");
+        for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
+            h.set_size(size);
+            open_tab(&mut h, Tab::Preview);
+            let bar = "Scenario bar";
+            let shot = |h: &mut H, what: &str| {
+                settle(h);
+                shot(h, &format!("preview-{what}-{}-{name}", size.x));
+            };
+            let select = |h: &mut H, title: &str| {
+                let at = DEEP.find(&format!("title='{title}'")).unwrap();
+                select_at(h, &shell, at);
+            };
+            select(&mut h, "Path");
+            for backdrop in ["Wallpaper", "Dark", "Light"] {
+                press(&mut h, bar, &format!("{backdrop} backdrop"));
+                shot(&mut h, &format!("deep-{}", backdrop.to_lowercase()));
+            }
+            select(&mut h, "Only on the taskbar");
+            shot(&mut h, "hidden");
+            select(&mut h, "Open in editor");
+            press(&mut h, bar, "Several selected");
+            press(&mut h, bar, "Shift held");
+            shot(&mut h, "several");
+            press(&mut h, bar, "Desktop");
+            shot(&mut h, "desktop");
+            h.state_mut().set_scenario("Recycle bin");
+            h.run();
+            shot(&mut h, "recycle-bin");
+            h.state_mut().set_scenario("File");
+            h.run();
+            press(&mut h, "Menu preview", "Cut");
+            shot(&mut h, "windows");
+        }
     }
 }
 

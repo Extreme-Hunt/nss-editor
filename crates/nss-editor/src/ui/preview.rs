@@ -1,9 +1,10 @@
-//! The live menu preview: the scenario bar, then the simulated context menu painted from a
-//! [`DrawList`] with egui shapes, then the preview's notes.
+//! The Preview tab, and the menu in it, which other tabs show too: the simulated context menu
+//! painted from a [`DrawList`] with egui shapes, then the notes about its build. It has its real
+//! size and scrolls when it is larger than its room.
 //!
 //! Each frame: the row under the pointer is found on last frame's draw list (so a hover acts in
 //! the same frame), the open submenu chain follows it after `settings.showdelay`, the chain is
-//! laid out again only when it (or the build, fonts or visible area) changed, and every row gets
+//! laid out again only when it (or the build, fonts or room) changed, and every row gets
 //! a labelled `Response` for clicks, tooltips and accessibility.
 //!
 //! User and system rows are drag sources; while one is dragged, the upper half of a row in any
@@ -15,17 +16,20 @@ use std::time::Instant;
 use eframe::egui::accesskit::Role;
 use eframe::egui::text::CCursor;
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Sense, Shape,
-    Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo,
+    self, Color32, Context, CornerRadius, FontFamily, FontId, Frame, Id, Margin, Painter, Pos2,
+    Rect, RichText, Sense, Shape, Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo,
 };
 use nss_eval::{Rgba, System};
+use nss_model::Entry;
+use nss_model::outline::entry_label;
+use nss_preview::columns::RowKey;
 use nss_preview::{
-    CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, NodeKind, NodePath, PRect, Row,
-    SUBMENU_OVERLAP, TextMeasure, VisState, layout_with_icons,
+    CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, MenuNode, NodeKind, NodePath,
+    PRect, Row, SUBMENU_OVERLAP, TextMeasure, VisState, layout_with_icons,
 };
 use nss_preview::{Gradient, GradientShape, PreviewEnv, ResolvedTheme};
 
-use crate::app::{App, Selection};
+use crate::app::{App, Selection, Tab};
 use crate::fonts::{
     FontIndex, ShellGlyphs, ensure_font, font_retry, glyph_family, shell_glyphs, take_gave_up,
 };
@@ -35,25 +39,89 @@ use crate::preview_cache::node_at;
 use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
+use crate::ui::columns::evaluated_title;
 use crate::ui::scenario_bar;
 use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
 use crate::ui::{
-    DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu, row_menu_entries,
+    DropMark, RowAction, drag_payload, drop_feedback, file_name, focus_ring, row_menu,
+    row_menu_entries,
 };
 
 /// Space around the root panel inside the preview area.
 const MARGIN: f32 = 16.0;
+/// What shows around the selected row when it is scrolled to.
+const REVEAL_MARGIN: f32 = 8.0;
 const CHEVRON: char = '\u{E76C}';
 const CHECKMARK: char = '\u{E73E}';
 const RADIO: char = '\u{E915}';
 /// How many notes unfold, so the menu keeps its room.
 const MAX_NOTES_SHOWN: usize = 6;
 
+/// The widget of the row at `path`.
+pub(crate) fn row_id(path: &NodePath) -> Id {
+    Id::unique(("nss-preview-row", &path.0))
+}
+
+/// The Preview tab without the details beside it.
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    scenario_bar::show(app, ui);
-    ui.separator();
+    app.preview_rect = Some(ui.max_rect());
+    ui.spacing_mut().item_spacing.y = 0.0;
+    scenario_bar::quick(app, ui);
+    let lines = lines_above(app, ui);
+    let padded = Frame::new().inner_margin(Margin::symmetric(12, 8));
+    if app.preview.scenario_open || !lines.is_empty() {
+        padded.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            scenario_bar::settings(app, ui);
+            for line in lines {
+                ui.add(egui::Label::new(line).wrap());
+            }
+        });
+    }
+    menu(app, ui);
+}
+
+/// What is said above the menu: that the selected entry isn't in it and why, and why the chosen
+/// backdrop isn't there.
+fn lines_above(app: &mut App, ui: &egui::Ui) -> Vec<RichText> {
+    let hidden = not_shown(app).map(RichText::new);
+    let note = app.backdrop.note().filter(|n| !n.is_empty());
+    let note = note.map(|n| RichText::new(n).color(ui.visuals().warn_fg_color));
+    hidden.into_iter().chain(note).collect()
+}
+
+fn not_shown(app: &mut App) -> Option<String> {
+    if let Some(key) = app.selected_row().cloned() {
+        let row = app
+            .preview
+            .row(&key)
+            .filter(|r| r.hidden.is_some())?
+            .clone();
+        let name = match row.kind {
+            NodeKind::Separator => "The separator".to_string(),
+            _ => {
+                let title = evaluated_title(app, &row).map(|t| t.text);
+                format!("'{}'", title.as_ref().unwrap_or(&row.title))
+            }
+        };
+        let why = row.hidden.unwrap_or_default();
+        return Some(format!("{name} isn't shown here: {why}"));
+    }
+    let file = app.here.selection.as_ref()?.file.clone();
+    if app.ws.as_ref()?.is_reachable(&file) {
+        return None;
+    }
+    let (_, entry) = app.current_entry()?;
+    let is_shown = matches!(entry, Entry::Item(_) | Entry::Menu(_) | Entry::Separator(_));
+    is_shown.then(|| {
+        let (label, file) = (entry_label(&entry), file_name(&file));
+        format!("'{label}' isn't shown here: {file} isn't imported by shell.nss")
+    })
+}
+
+/// The menu on its backdrop and the notes about it, in all of the room there is.
+pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui) {
     if app.preview.tree.is_none() {
-        ui.weak("No project open");
         return;
     }
     let ctx = ui.ctx().clone();
@@ -76,6 +144,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             notes(ui, p);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 let area = ui.available_rect_before_wrap();
+                ui.shrink_clip_rect(area);
                 backdrop.paint(&ctx, ui.painter(), area, app.system.as_ref());
                 let backdrop = &*backdrop;
                 ui.scope_builder(UiBuilder::new().accessibility_label("Menu preview"), |ui| {
@@ -86,7 +155,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                         .auto_shrink(false)
                         .show_viewport(ui, |ui, viewport| {
                             let input = FrameInput {
-                                viewport,
+                                room: viewport.size(),
                                 delay,
                                 now: Instant::now(),
                                 dragging,
@@ -137,6 +206,17 @@ struct MenuOut {
 /// build noted is folded into one line; anything else (a failed build, a broken file) always
 /// shows.
 fn notes(ui: &mut egui::Ui, p: &mut PreviewState) {
+    if p.notes.is_empty() {
+        return;
+    }
+    let padded = Frame::new().inner_margin(Margin::symmetric(12, 6));
+    padded.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        note_lines(ui, p);
+    });
+}
+
+fn note_lines(ui: &mut egui::Ui, p: &mut PreviewState) {
     let from_build = p.tree.as_ref().map_or(&[][..], |t| &t.notes);
     let (build, other): (Vec<&String>, Vec<&String>) =
         p.notes.iter().partition(|n| from_build.contains(n));
@@ -178,48 +258,27 @@ fn notes(ui: &mut egui::Ui, p: &mut PreviewState) {
 /// A right-click selects the entry the row stands for, when the row is current (see
 /// `row_refusal`); it never toggles anything.
 fn right_clicked(app: &mut App, path: &NodePath) {
-    let Some(src) = app
-        .preview
-        .tree
-        .as_ref()
-        .and_then(|t| node_at(t, path))
-        .and_then(|n| n.source.clone())
-    else {
-        return;
-    };
-    app.click_shown(&src);
+    let node = app.preview.tree.as_ref().and_then(|t| node_at(t, path));
+    if let Some(key @ RowKey::Own { .. }) = node.and_then(MenuNode::key) {
+        app.select_shown(key);
+    }
 }
 
-/// Click-to-select: an entry selects its source; a system item selects the last rule that
-/// modified it, or itself, with its name in the status bar.
+/// Click-to-select: an entry of the user's, or one of Windows', whose details have the rules that
+/// change it.
 fn clicked(app: &mut App, path: &NodePath) {
-    let Some(tree) = &app.preview.tree else {
-        return;
-    };
-    let Some(node) = node_at(tree, path) else {
-        return;
-    };
-    let target = node
-        .source
-        .clone()
-        .or_else(|| node.modified_by.last().cloned());
-    match target {
-        Some(src) => {
-            app.click_shown(&src);
-        }
-        None => {
-            let id = node.sys_id.clone().unwrap_or_else(|| node.title.clone());
-            if let Some(key) = node.key() {
-                app.select_windows(key);
-            }
-            app.status_note = Some(format!("system item: {id}"));
-        }
+    let node = app.preview.tree.as_ref().and_then(|t| node_at(t, path));
+    let key = node.and_then(MenuNode::key);
+    let selected = key.is_some_and(|key| app.select_shown(key));
+    if app.tab() == Tab::Preview {
+        // Only a narrow window looks at it.
+        app.columns.details = selected;
     }
 }
 
 struct FrameInput<'a> {
-    /// The visible part of the scroll content, in content coordinates.
-    viewport: Rect,
+    /// What can be seen of the scroll content at a time.
+    room: Vec2,
     delay: std::time::Duration,
     now: Instant,
     /// Something is being dragged.
@@ -412,36 +471,22 @@ fn update_hover(p: &mut PreviewState, pointer: Option<Pos2>, input: &FrameInput,
     p.hover_applied = true;
 }
 
-/// Keeps submenu panels inside `view`: a panel that would leave it opens on the other side of
-/// its parent, or is clamped; one that would run off the bottom moves up.
-fn place(list: &mut DrawList, view: Rect) {
-    let mut went_left = list.theme.rtl;
+/// Puts each submenu's panel to the right of its parent's. One that would run off the end of `room`
+/// moves up, as on a screen, but stays beside the right-click menu when that is higher. What is wider
+/// or higher than the room scrolls.
+fn place(list: &mut DrawList, room: f32) {
+    let Some(root) = list.panels.first().map(|p| p.rect) else {
+        return;
+    };
+    let bottom = room.max(root.y + root.h);
     let mut parent_dy = 0.0;
     for i in 1..list.panels.len() {
         let parent = list.panels[i - 1].rect;
-        let panel = &list.panels[i];
-        let (w, h) = (panel.rect.w, panel.rect.h);
-        let right = parent.x + parent.w - SUBMENU_OVERLAP;
-        let left = parent.x - w + SUBMENU_OVERLAP;
-        let fits = |x: f32| x >= view.min.x && x + w <= view.max.x;
-        let (first, second) = if went_left {
-            (left, right)
-        } else {
-            (right, left)
-        };
-        let x = if fits(first) {
-            first
-        } else if fits(second) {
-            second
-        } else {
-            first.clamp(view.min.x, (view.max.x - w).max(view.min.x))
-        };
-        let mut y = panel.rect.y + parent_dy;
-        if y + h > view.max.y {
-            y = (view.max.y - h).max(view.min.y);
-        }
-        let (dx, dy) = (x - panel.rect.x, y - panel.rect.y);
         let panel = &mut list.panels[i];
+        let wanted = panel.rect.y + parent_dy;
+        let y = wanted.min((bottom - panel.rect.h).max(root.y));
+        let dx = parent.x + parent.w - SUBMENU_OVERLAP - panel.rect.x;
+        let dy = y - panel.rect.y;
         panel.rect.x += dx;
         panel.rect.y += dy;
         for r in &mut panel.rows {
@@ -452,9 +497,13 @@ fn place(list: &mut DrawList, view: Rect) {
                 ir.y += dy;
             }
         }
-        went_left = x < parent.x;
         parent_dy = dy;
     }
+}
+
+/// What a panel needs after it: for its shadow, and to the edge.
+fn pad(theme: &ResolvedTheme) -> f32 {
+    theme.shadow.map_or(0.0, |s| s.size + s.offset) + MARGIN
 }
 
 /// Lays out (when needed), paints and wires up the menu; returns the clicked row's path.
@@ -474,12 +523,11 @@ fn paint_menu(
         .map(|pos| pos - origin);
     update_hover(p, pointer, input, &ctx);
 
-    let view = input.viewport;
     let key = LayoutKey {
         rebuilds: p.rebuild_count(),
         open: p.open.clone(),
         font: format!("{:?}", fonts.text),
-        view: [view.min.x, view.min.y, view.max.x, view.max.y].map(|v| v.round() as i32),
+        room: input.room.y.round() as i32,
     };
     if p.drawn.as_ref().is_none_or(|(k, _)| *k != key) {
         let (Some(tree), Some(theme)) = (&p.tree, &p.theme) else {
@@ -499,7 +547,8 @@ fn paint_menu(
             layout_with_icons(tree, theme, &p.open, (MARGIN, MARGIN), &measure, &mut |n| {
                 tree.image_decl(n, &env)
             });
-        place(&mut list, view);
+        let room = input.room.y - pad(theme);
+        place(&mut list, room);
         // A chain that no longer leads through the menus is cut where it breaks.
         let shown = list.panels.len().saturating_sub(1);
         let mut key = key;
@@ -517,11 +566,8 @@ fn paint_menu(
     // The scroll content: every panel plus its shadow and the margin.
     let mut extent = Vec2::ZERO;
     for panel in &list.panels {
-        let pad = theme.shadow.map_or(0.0, |s| s.size + s.offset) + MARGIN;
-        extent = extent.max(Vec2::new(
-            panel.rect.x + panel.rect.w + pad,
-            panel.rect.y + panel.rect.h + pad,
-        ));
+        let end = Vec2::new(panel.rect.x + panel.rect.w, panel.rect.y + panel.rect.h);
+        extent = extent.max(end + Vec2::splat(pad(theme)));
     }
     ui.expand_to_include_rect(Rect::from_min_size(origin.to_pos2(), extent));
 
@@ -552,6 +598,9 @@ fn paint_menu(
                 selected,
             };
             paint_row(&painter, r, row, &style, icons, origin);
+            if selected && p.reveal {
+                ui.scroll_to_rect(r.expand(REVEAL_MARGIN), None);
+            }
 
             let ok = actionable(row);
             let label = if row.text.is_empty() {
@@ -560,7 +609,7 @@ fn paint_menu(
                 row.text.clone()
             };
             // Stable across frames: the row's context menu is remembered under it.
-            let id = ui.scope_id().with(("nss-preview-row", &row.path.0));
+            let id = row_id(&row.path);
             let sense = if ok {
                 Sense::click_and_drag()
             } else {
@@ -650,6 +699,8 @@ fn paint_menu(
         };
         out.drop = Some((DropTarget::Preview { parent, index }, mark));
     }
+    // Once; one that isn't in this menu is still to come into view when it is.
+    p.reveal &= p.selected.is_none();
     out
 }
 
@@ -1414,7 +1465,7 @@ mod tests {
         assert_eq!(slot(50.0, 35.0), Some((2, 40.0, (0.0, 100.0))));
     }
 
-    fn placed(root: PRect, sub: PRect, view: Rect) -> Panel {
+    fn placed(root: PRect, sub: PRect, room: f32) -> Panel {
         let mut list = DrawList {
             panels: vec![
                 panel(root, vec![]),
@@ -1425,30 +1476,28 @@ mod tests {
             ],
             theme: theme(),
         };
-        place(&mut list, view);
+        place(&mut list, room);
         list.panels.remove(1)
     }
 
     #[test]
-    fn place_flips_and_clamps() {
-        let view = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(300.0, 200.0));
-        let sub = r(0.0, 0.0, 100.0, 50.0);
-        // Room on the right: opens there, overlapping the parent.
-        let p = placed(r(10.0, 0.0, 100.0, 50.0), sub, view);
+    fn place_goes_right_and_stays_above_the_end() {
+        let root = r(10.0, 5.0, 100.0, 50.0);
+        // To the right, overlapping the parent, however narrow the room is.
+        let p = placed(root, r(0.0, 0.0, 100.0, 50.0), 200.0);
         assert_eq!(p.rect.x, 10.0 + 100.0 - SUBMENU_OVERLAP);
-        // No room on the right: flips to the left of the parent.
-        let p = placed(r(150.0, 0.0, 100.0, 50.0), sub, view);
-        assert_eq!(p.rect.x, 150.0 - 100.0 + SUBMENU_OVERLAP);
-        // Room on neither side: clamped inside the view.
-        let narrow = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(120.0, 200.0));
-        let p = placed(r(10.0, 0.0, 100.0, 50.0), sub, narrow);
-        assert_eq!(p.rect.x, 20.0);
-        // Running off the bottom: moves up, and its rows and icons move with it.
+        // Running off the end: moves up, and its rows and icons move with it.
         let low = r(0.0, 180.0, 100.0, 50.0);
-        let p = placed(r(10.0, 0.0, 100.0, 50.0), low, view);
+        let p = placed(root, low, 200.0);
         assert_eq!(p.rect.y, 150.0);
         assert_eq!(p.rows[0].rect.y, 150.0);
         assert_eq!(p.rows[0].icon_rect.unwrap().y, 150.0);
         assert_eq!(p.rows[0].rect.x, p.rect.x);
+        // The right-click menu is higher than the room: beside its last row there is room.
+        let p = placed(r(10.0, 5.0, 100.0, 400.0), low, 200.0);
+        assert_eq!(p.rect.y, 180.0);
+        // Never above the right-click menu.
+        let p = placed(root, r(0.0, 30.0, 100.0, 300.0), 200.0);
+        assert_eq!(p.rect.y, 5.0);
     }
 }

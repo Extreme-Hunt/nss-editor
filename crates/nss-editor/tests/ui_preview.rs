@@ -6,9 +6,12 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use eframe::egui;
-use egui_kittest::kittest::Queryable;
-use nss_editor::app::{Selection, Tab};
+use eframe::egui::accesskit::{Role, Toggled};
+use eframe::egui::{self, Color32, Key, Rect, Stroke, vec2};
+use egui_kittest::Node;
+use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::{App, Selection, Tab};
+use nss_eval::{BackOf, DriveKind, Scenario, Target};
 use nss_model::locate::entry_at;
 use nss_model::outline::OutlineNode;
 use rowan::TextSize;
@@ -425,17 +428,17 @@ fn save_scenario_never_overwrites_a_broken_file() {
 
     edit_scenario(&mut harness);
     harness
-        .get_by_label("Scenario bar")
+        .get_by_label("Scenario settings")
         .get_by_label("Save scenario as…")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Scenario bar")
+        .get_by_label("Scenario settings")
         .get_by_label("Save scenario as…")
         .click();
     harness.run();
     harness
-        .get_by_label("Scenario bar")
+        .get_by_label("Scenario settings")
         .get_by_label("Save")
         .click();
     harness.run();
@@ -503,10 +506,11 @@ fn rebuild_keeps_hover_opened_chain() {
     assert_eq!(harness.state().preview().open, open);
 }
 
-/// Unfolds the scenario bar's settings.
+/// Unfolds the settings that the bar has no button for, or folds them again.
 fn edit_scenario(harness: &mut H) {
-    open_tab(harness, Tab::Preview);
-    harness.get_by_label("Edit scenario").click();
+    harness.get_by_label_contains("Right-click on").click();
+    harness.run();
+    harness.get_by_label("Other settings…").click();
     harness.run();
 }
 
@@ -602,7 +606,7 @@ fn shift_shows_shift_only_entries() {
     harness.state_mut().set_scenario("Taskbar");
     harness.run();
     assert!(!in_preview(&mut harness, "Exit Explorer"));
-    harness.get_by_label("Shift").click();
+    press(&mut harness, "Shift held");
     harness.run();
     assert!(in_preview(&mut harness, "Exit Explorer"));
 }
@@ -633,7 +637,525 @@ fn windows_selector_decides_copy_as_path() {
     harness.run();
     assert!(!copy_as_path_shown(&mut harness), "Windows 10, no Shift");
 
-    harness.get_by_label("Shift").click();
+    press(&mut harness, "Shift held");
     harness.run();
     assert!(copy_as_path_shown(&mut harness), "Windows 10, Shift");
+}
+
+const PLACES: [&str; 5] = ["File", "Folder", "Drive", "Desktop", "Taskbar"];
+
+/// `text` as the project's `shell.nss`, in the Preview tab at the size the window opens in.
+fn preview_of(text: &str) -> (tempfile::TempDir, H) {
+    preview_with(&[("shell.nss", text)])
+}
+
+fn preview_with(files: &[(&str, &str)]) -> (tempfile::TempDir, H) {
+    let td = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let path = td.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let app = App::new(Some(td.path().to_path_buf()), None);
+    let mut h = harness_on(app, Tab::Preview);
+    h.set_size(vec2(1280.0, 800.0));
+    h.run();
+    (td, h)
+}
+
+/// A button of the bar above the menu.
+fn bar<'h>(h: &'h H, name: &'h str) -> Node<'h> {
+    h.get_by_label("Scenario bar")
+        .get_by_role_and_label(Role::Button, name)
+}
+
+fn press(h: &mut H, name: &str) {
+    region(h, "Menu preview");
+    bar(h, name).click();
+    h.run();
+}
+
+fn is_pressed(h: &H, name: &str) -> bool {
+    bar(h, name).accesskit_node().toggled() == Some(Toggled::True)
+}
+
+fn pressed_places(h: &H) -> Vec<&'static str> {
+    let places = PLACES.into_iter();
+    places.filter(|p| is_pressed(h, p)).collect()
+}
+
+fn scenario(h: &H) -> Scenario {
+    h.state().preview().scenario().clone()
+}
+
+/// What the top bar's button says.
+fn situation(h: &H) -> String {
+    let button = h
+        .get_by_label("Top bar")
+        .get_by_label_contains("Right-click on: ");
+    let label = button.accesskit_node().label().unwrap();
+    label.strip_prefix("Right-click on: ").unwrap().to_string()
+}
+
+fn choose_situation(h: &mut H, name: &str) {
+    h.get_by_label_contains("Right-click on: ").click();
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, name).click();
+    h.run();
+}
+
+fn select_title(h: &mut H, file: &std::path::Path, title: &str) {
+    let ws = h.state_mut().workspace_mut().unwrap();
+    let doc = ws.doc_mut(file).unwrap();
+    let at = doc.text().find(&format!("title='{title}'")).unwrap();
+    let entry = entry_at(&doc.parsed().root, TextSize::new(at as u32)).unwrap();
+    let range = entry.syntax().text_range();
+    let file = file.to_path_buf();
+    h.state_mut().select(Selection { file, range });
+    h.run();
+}
+
+#[test]
+fn the_bar_changes_the_situation_of_the_top_bar() {
+    let (_td, mut h) = preview_of("item(title='a')\n");
+    assert_eq!(
+        (pressed_places(&h), situation(&h).as_str()),
+        (vec!["File"], "File")
+    );
+    for (place, target) in [
+        ("Folder", Target::Dir),
+        ("Desktop", Target::Back(BackOf::Desktop)),
+        ("Taskbar", Target::Taskbar),
+        ("File", Target::File),
+    ] {
+        press(&mut h, place);
+        assert_eq!(pressed_places(&h), [place]);
+        // Exactly one of the app's own, so that is selected.
+        assert_eq!(situation(&h), place);
+        let builtin = nss_eval::builtin_scenarios().into_iter();
+        let builtin = builtin.clone().find(|s| s.target == target).unwrap();
+        assert_eq!(scenario(&h), builtin);
+    }
+    press(&mut h, "Shift held");
+    assert!(is_pressed(&h, "Shift held") && scenario(&h).keys.shift);
+    assert_eq!(situation(&h), "File, not saved");
+    press(&mut h, "Drive");
+    assert_eq!(scenario(&h).target, Target::Drive(DriveKind::Fixed));
+    assert_eq!(scenario(&h).sel_count(), 1);
+    assert!(is_pressed(&h, "Shift held"), "it stays held");
+    assert_eq!(situation(&h), "Drive, not saved");
+    // The list has it as the current one; choosing another drops it.
+    h.get_by_label_contains("Right-click on: ").click();
+    h.run();
+    let copy = h.get_by_role_and_label(Role::RadioButton, "Drive, not saved");
+    assert_eq!(copy.accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::RadioButton, "File").click();
+    h.run();
+    assert_eq!(
+        (pressed_places(&h), situation(&h).as_str()),
+        (vec!["File"], "File")
+    );
+    assert!(!is_pressed(&h, "Shift held"));
+}
+
+#[test]
+fn the_bar_is_for_the_menu_shown() {
+    let (_td, mut h) = preview_of(
+        "item(title='f' type='file')\nitem(title='d' type='dir')\nitem(title='s' where=key.shift())\n",
+    );
+    assert!(in_preview(&mut h, "f") && !in_preview(&mut h, "d"));
+    press(&mut h, "Folder");
+    assert!(!in_preview(&mut h, "f") && in_preview(&mut h, "d"));
+    assert!(!in_preview(&mut h, "s"));
+    press(&mut h, "Shift held");
+    assert!(in_preview(&mut h, "s"));
+}
+
+#[test]
+fn another_place_keeps_what_fits() {
+    let (_td, mut h) = preview_of("item(title='a')\n");
+    edit_scenario(&mut h);
+    for name in ["Dark theme", "Ctrl"] {
+        h.get_by_label(name).click();
+        h.run();
+    }
+    edit_scenario(&mut h);
+    press(&mut h, "Shift held");
+    let before = scenario(&h);
+    assert!(before.dark && before.keys.ctrl && before.keys.shift);
+    press(&mut h, "Several selected");
+    press(&mut h, "Folder");
+    let now = scenario(&h);
+    assert_eq!((now.dark, now.keys), (true, before.keys));
+    assert!(is_pressed(&h, "Several selected"));
+    assert_eq!(now.sel_count(), 2);
+    assert!(now.paths.iter().all(|p| !p.contains("report")), "{now:?}");
+    press(&mut h, "Shift held");
+    let keys = scenario(&h).keys;
+    assert!(keys.ctrl && !keys.shift);
+}
+
+/// A project with a situation of its own.
+fn with_saved(target: &str) -> (tempfile::TempDir, H) {
+    let saved = format!(
+        "# by hand\n[[scenario]]\nname = 'Mine'\ntarget = '{target}'\npaths = ['C:\\x\\y.txt']\n"
+    );
+    let (td, mut h) = preview_with(&[
+        ("shell.nss", "item(title='a')\n"),
+        (".nss-editor/scenarios.toml", &saved),
+    ]);
+    choose_situation(&mut h, "Mine");
+    (td, h)
+}
+
+#[test]
+fn the_bar_never_changes_a_saved_situation() {
+    let (td, mut h) = with_saved("file");
+    let file = td.path().join(".nss-editor/scenarios.toml");
+    let on_disk = std::fs::read_to_string(&file).unwrap();
+    let list = h.state().preview().scenarios.clone();
+    let mine = scenario(&h);
+    // Taken back, it is the saved one again.
+    for name in ["Shift held", "Several selected"] {
+        press(&mut h, name);
+        assert_eq!(situation(&h), "Mine, not saved");
+        press(&mut h, name);
+        assert_eq!(
+            (situation(&h).as_str(), scenario(&h)),
+            ("Mine", mine.clone())
+        );
+    }
+    for name in [
+        "Several selected",
+        "Shift held",
+        "Drive",
+        "Taskbar",
+        "Folder",
+    ] {
+        press(&mut h, name);
+    }
+    assert_eq!(h.state().preview().scenarios, list);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), on_disk);
+    choose_situation(&mut h, "Mine");
+    assert_eq!(scenario(&h), mine);
+}
+
+#[test]
+fn a_custom_situation_marks_no_place() {
+    let (_td, mut h) = with_saved("recyclebin");
+    assert_eq!(pressed_places(&h), [""; 0]);
+    assert_eq!(situation(&h), "Mine");
+    // A changed target gives the copy its name.
+    press(&mut h, "File");
+    edit_scenario(&mut h);
+    h.get_by_label("Target").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Drive (USB)").click();
+    h.run();
+    assert_eq!(pressed_places(&h), [""; 0]);
+    assert_eq!(situation(&h), "Drive (USB), not saved");
+}
+
+#[test]
+fn several_is_off_for_desktop_and_taskbar() {
+    let (_td, mut h) = preview_of("item(title='a')\n");
+    for place in ["Desktop", "Taskbar"] {
+        press(&mut h, "File");
+        press(&mut h, "Several selected");
+        press(&mut h, place);
+        let several = bar(&h, "Several selected");
+        assert!(several.accesskit_node().is_disabled(), "{place}");
+        assert!(!is_pressed(&h, "Several selected"));
+        assert!(scenario(&h).sel_count() < 2);
+        assert_eq!(situation(&h), place, "it goes off");
+        let why = several.accesskit_node().description();
+        assert!(why.unwrap().starts_with("Nothing is selected"), "{place}");
+        several.hover();
+        h.run();
+        h.get_by_label_contains("Nothing is selected");
+        press(&mut h, "File");
+        assert!(!is_pressed(&h, "Several selected"));
+        assert!(!bar(&h, "Several selected").accesskit_node().is_disabled());
+    }
+}
+
+#[test]
+fn several_selects_two_of_the_same_kind() {
+    let (_td, mut h) = preview_of(
+        "item(title='one' mode='single')\nitem(title='same' mode='multi_unique')\nitem(title='two' mode='multiple')\n",
+    );
+    for place in ["File", "Folder", "Drive"] {
+        press(&mut h, place);
+        let before = scenario(&h);
+        assert!(in_preview(&mut h, "one"));
+        press(&mut h, "Several selected");
+        let now = scenario(&h);
+        assert!(is_pressed(&h, "Several selected"));
+        assert_eq!((now.target, now.sel_count()), (before.target, 2));
+        assert_eq!(now.paths[0], before.paths[0]);
+        assert_ne!(now.paths[0], now.paths[1]);
+        assert!(!now.use_real_paths);
+        assert!(
+            !in_preview(&mut h, "one") && in_preview(&mut h, "two"),
+            "{place}"
+        );
+        assert_eq!(in_preview(&mut h, "same"), place != "Drive", "{now:?}");
+        press(&mut h, "Several selected");
+        assert_eq!(scenario(&h), before);
+    }
+    press(&mut h, "Drive");
+    press(&mut h, "Several selected");
+    let is_drive = |p: &String| p.len() == 3 && p.ends_with(":\\");
+    let paths = scenario(&h).paths;
+    assert!(paths.iter().all(is_drive), "{paths:?}");
+}
+
+const HIDDEN: &str = "menu(title='m') {\n\titem(title='x')\n\titem(title='only there' type='taskbar')\n}\nitem(title='a')\n";
+
+fn notice(h: &H) -> Option<String> {
+    let node = h.query_by_label_contains("isn't shown here");
+    let node = node.map(|n| n.accesskit_node());
+    node.and_then(|n| n.value().or_else(|| n.label()))
+}
+
+#[test]
+fn a_hidden_selection_says_why() {
+    let (td, mut h) = preview_with(&[
+        ("shell.nss", HIDDEN),
+        ("other.nss", "item(title='elsewhere')\n"),
+    ]);
+    let shell = td.path().join("shell.nss");
+    assert_eq!(notice(&h), None);
+    select_title(&mut h, &shell, "only there");
+    let sel = h.state().selection().unwrap().clone();
+    let why = h.state().preview().hidden_reason(&sel.file, sel.range);
+    let line = format!("'only there' isn't shown here: {}", why.unwrap());
+    assert_eq!(notice(&h), Some(line));
+    // The menu it would be in is open, and nothing else is marked in its place.
+    assert!(in_preview(&mut h, "x"));
+    for row in ["m", "x", "a"] {
+        assert!(!has_ring(&h, row), "{row}");
+    }
+    select_title(&mut h, &shell, "a");
+    assert_eq!(notice(&h), None);
+    // Of a file that Shell doesn't read.
+    select_title(&mut h, &td.path().join("other.nss"), "elsewhere");
+    let line = "'elsewhere' isn't shown here: other.nss isn't imported by shell.nss";
+    assert_eq!(notice(&h).as_deref(), Some(line));
+}
+
+#[test]
+fn a_selection_that_shows_again_has_no_line() {
+    let (td, mut h) = preview_of("item(title='t' type='taskbar')\n");
+    select_title(&mut h, &td.path().join("shell.nss"), "t");
+    assert!(notice(&h).is_some());
+    press(&mut h, "Taskbar");
+    assert_eq!(notice(&h), None);
+    assert!(has_ring(&h, "t"));
+}
+
+/// The menus that are open are those of the selected entry, not what was opened for another one or
+/// is at the same place in another right-click's menu.
+#[test]
+fn only_the_menus_of_the_selected_entry_are_open() {
+    let (td, mut h) = preview_of(
+        "menu(title='f' type='file' pos=top) {\n\titem(title='x')\n}\nmenu(title='d' type='dir' pos=top) {\n\titem(title='y')\n}\n\
+         item(title='a')\nitem(title='t' type='taskbar')\n",
+    );
+    let shell = td.path().join("shell.nss");
+    for other in ["a", "t"] {
+        select_title(&mut h, &shell, "x");
+        assert!(in_preview(&mut h, "x"));
+        select_title(&mut h, &shell, other);
+        assert!(!in_preview(&mut h, "x"), "{other}");
+    }
+    select_title(&mut h, &shell, "x");
+    press(&mut h, "Folder");
+    assert!(in_preview(&mut h, "d") && !in_preview(&mut h, "y"));
+    press(&mut h, "File");
+    assert!(in_preview(&mut h, "x"));
+}
+
+/// Whether the row has the ring with its two dark edges.
+fn has_ring(h: &H, row: &str) -> bool {
+    let rect = h.get_by_label("Menu preview").get_by_label(row).rect();
+    let found = outlines(h, rect);
+    let line = |width, rgb: [u8; 3]| Stroke::new(width, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+    found.contains(&line(2.0, [0xf2, 0xc1, 0x4e])) && found.contains(&line(4.0, [0x16, 0x19, 0x1d]))
+}
+
+#[test]
+fn the_ring_marks_the_selected_entry() {
+    let (td, mut h) = preview_of(NESTED);
+    let shell = td.path().join("shell.nss");
+    select_title(&mut h, &shell, "deep");
+    // It is two submenus down.
+    assert!(has_ring(&h, "deep"));
+    for row in ["m", "n", "a", "Cut"] {
+        assert!(!has_ring(&h, row), "{row}");
+    }
+    // One of Windows' own, also one a rule changes.
+    for row in ["Cut", "Duplicate"] {
+        let menu = h.get_by_label("Menu preview");
+        menu.get_by_label(row).click();
+        h.run();
+        assert!(has_ring(&h, row), "{row}");
+        assert!(!has_ring(&h, "a"));
+    }
+}
+
+const NESTED: &str = "menu(title='m') {\n\tmenu(title='n') {\n\t\titem(title='deep')\n\t}\n}\nitem(title='a')\nmodify(where=this.id==id.copy title='Duplicate')\n";
+
+#[test]
+fn a_click_edits_in_the_same_details() {
+    let (td, mut h) = preview_of(NESTED);
+    let shell = td.path().join("shell.nss");
+    h.get_by_label("Menu preview").get_by_label("a").click();
+    h.run();
+    let details = h.get_by_label("Inspector");
+    for part in ["title value", "Only when value", "Move up", "Delete"] {
+        details.get_by_label(part);
+    }
+    details.get_by_label("title value").focus();
+    h.run();
+    h.get_by_label("title value").type_text("b");
+    h.run();
+    settle(&mut h);
+    let text = |h: &H| {
+        let ws = h.state().workspace().unwrap();
+        ws.doc(&shell).unwrap().text().to_string()
+    };
+    assert!(text(&h).contains("item(title='ab')") || text(&h).contains("item(title='ba')"));
+    // Windows' entries have theirs, a changed one too: its rules are listed there.
+    for row in ["Cut", "Duplicate"] {
+        h.get_by_label("Menu preview").get_by_label(row).click();
+        h.run();
+        settle(&mut h);
+        let details = h.get_by_label("Inspector");
+        for button in ["Hide it", "Rename it", "Move it"] {
+            details.get_by_role_and_label(Role::Button, button);
+        }
+        assert!(h.state().selection().is_none(), "{row}");
+    }
+    h.get_by_label("Hide it").click();
+    h.run();
+    settle(&mut h);
+    assert!(text(&h).contains("vis=hidden"), "{}", text(&h));
+    assert!(notice(&h).is_some_and(|n| n.contains("hidden by")));
+}
+
+/// As in Menu: the details take the menu's place, and Back and Escape return to it.
+#[test]
+fn in_a_narrow_window_the_details_take_the_menus_place() {
+    let (_td, mut h) = preview_of(NESTED);
+    h.set_size(vec2(640.0, 400.0));
+    h.run();
+    assert!(h.query_by_label("Inspector").is_none());
+    for escape in [false, true] {
+        h.get_by_label("Menu preview").get_by_label("m").click();
+        h.run();
+        assert!(h.query_by_label("Menu preview").is_none());
+        h.get_by_label("Inspector").get_by_label("title value");
+        if escape {
+            h.key_press(Key::Escape);
+        } else {
+            h.get_by_label("Back to Preview").click();
+        }
+        h.run();
+        let row = h.get_by_label("Menu preview").get_by_label("m");
+        assert!(row.accesskit_node().is_focused(), "{escape}");
+        // Its submenu is open.
+        h.get_by_label("Menu preview").get_by_label("n");
+    }
+    // Another tab starts with its list, not with the details from here.
+    h.get_by_label("Menu preview").get_by_label("m").click();
+    h.run();
+    open_tab(&mut h, Tab::Menu);
+    h.get_by_label("Columns");
+    open_tab(&mut h, Tab::Preview);
+    h.get_by_label("Menu preview");
+}
+
+/// The rows of the menu that can be seen.
+fn sees(h: &H, row: &str) -> bool {
+    let area = h.state().preview_rect().unwrap();
+    let below = bar(h, "File").rect().max.y;
+    let area = Rect::from_min_max(egui::pos2(area.min.x, below), area.max);
+    let row = h.get_by_label("Menu preview").get_by_label(row).rect();
+    area.expand(0.5).contains_rect(row)
+}
+
+#[test]
+fn a_new_selection_comes_into_view_once() {
+    let many: String = (0..40).map(|i| format!("item(title='i{i}')\n")).collect();
+    let deep = "menu(title='p') { menu(title='q') { menu(title='r') { item(title='z') } } }\n";
+    let (td, mut h) = preview_of(&format!("{many}{deep}"));
+    let shell = td.path().join("shell.nss");
+    h.set_size(vec2(900.0, 560.0));
+    // Chosen in another tab, it is in view here as well.
+    open_tab(&mut h, Tab::Menu);
+    select_title(&mut h, &shell, "z");
+    open_tab(&mut h, Tab::Preview);
+    h.run();
+    assert!(sees(&h, "z"), "down and to the right");
+    // At real size, every submenu is beside the one before it.
+    let left = |h: &H, row: &str| {
+        let menu = h.get_by_label("Menu preview");
+        menu.get_by_label(row).rect().min.x
+    };
+    for pair in ["p", "q", "r", "z"].windows(2) {
+        assert!(left(&h, pair[0]) + 60.0 < left(&h, pair[1]), "{pair:?}");
+    }
+    // Scrolled away, it stays so.
+    let at = h.state().preview_rect().unwrap().center();
+    h.hover_at(at);
+    h.run();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        source: egui::MouseWheelSource::Wheel,
+        delta: vec2(0.0, 3000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..30 {
+        h.step();
+    }
+    assert!(!sees(&h, "z"));
+    let top = |h: &H| {
+        let menu = h.get_by_label("Menu preview");
+        menu.get_by_label("i0").rect().min.y
+    };
+    let before = top(&h);
+    press(&mut h, "Shift held");
+    assert_eq!(top(&h), before);
+}
+
+/// The menu keeps room in the lowest window, and every button can be reached.
+#[test]
+fn the_bar_leaves_the_menu_room() {
+    for size in [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)] {
+        let (_td, mut h) = preview_of("item(title='first' pos=top)\n");
+        h.set_size(size);
+        h.run();
+        let area = h.state().preview_rect().unwrap();
+        let bottom = bar(&h, "File").rect().max.y;
+        if size.y < 500.0 {
+            assert!(area.max.y - bottom >= 220.0, "{size:?}: {area:?} {bottom}");
+        }
+        assert!(sees(&h, "first"), "{size:?}");
+        for name in PLACES.into_iter().chain([
+            "Several selected",
+            "Shift held",
+            "Wallpaper backdrop",
+            "Dark backdrop",
+            "Light backdrop",
+        ]) {
+            bar(&h, name).focus();
+            h.run();
+            let button = bar(&h, name);
+            assert!(button.accesskit_node().is_focused(), "{size:?} {name}");
+            assert!(area.contains_rect(button.rect()), "{size:?} {name}");
+            assert!(button.accesskit_node().toggled().is_some(), "{name}");
+        }
+    }
 }

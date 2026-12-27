@@ -11,7 +11,7 @@ use crate::app::{App, Tab};
 use crate::config::Look;
 use crate::install::Live;
 use crate::ui::style::{self, subheading};
-use crate::ui::{apply, file_name, more_menu, problems, shown_path};
+use crate::ui::{apply, file_name, more_menu, problems, scenario_bar, shown_path};
 
 const GAP: f32 = 4.0;
 /// The most and the least the project's name and the situation take: they are cut off there, and
@@ -142,7 +142,7 @@ pub(crate) fn flat(text: impl Into<WidgetText>) -> Button<'static> {
 }
 
 /// The width of a button with `text`.
-fn button_width(ui: &egui::Ui, text: impl Into<WidgetText>) -> f32 {
+pub(crate) fn button_width(ui: &egui::Ui, text: impl Into<WidgetText>) -> f32 {
     let galley = text.into().into_galley(
         ui,
         Some(TextWrapMode::Extend),
@@ -208,7 +208,7 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
         Some(ws) => file_name(ws.root()),
         None => "No project".into(),
     };
-    let situation = format!("Right-click on: {}", app.preview.scenario().name);
+    let situation = format!("Right-click on: {}", app.preview.scenario_title());
     let live = live_text(app.live());
     let unsaved = app.dirty_count();
     let save = format!("Save ({unsaved})");
@@ -303,21 +303,39 @@ fn project_button(app: &mut App, ui: &mut egui::Ui, name: &str) {
     }
 }
 
-/// The scenarios to choose from; the Preview tab has their settings.
+/// The scenarios to choose from; the Preview tab has the settings of the current one.
 fn situation_button(app: &mut App, ui: &mut egui::Ui, text: &str) {
     ui.add_enabled_ui(app.ws.is_some(), |ui| {
         let button = Button::new(text).truncate();
         let menu = MenuButton::from_button(button).config(style::menu_config());
         let (response, _) = menu.ui(ui, |ui| {
             more_menu::entries(ui, |ui| {
-                style::outline_marks(ui.style_mut());
-                let mut current = app.preview.current;
-                for (i, s) in app.preview.scenarios.iter().enumerate() {
-                    if ui.radio_value(&mut current, i, &s.name).clicked() {
+                let p = &mut app.preview;
+                let copy = p.is_unsaved();
+                let mut chosen = None;
+                ui.scope(|ui| {
+                    style::outline_marks(ui.style_mut());
+                    if copy && ui.radio(true, p.scenario_title()).clicked() {
                         ui.close();
                     }
+                    for (i, s) in p.scenarios.iter().enumerate() {
+                        if ui.radio(!copy && i == p.current, &s.name).clicked() {
+                            chosen = Some(i);
+                            ui.close();
+                        }
+                    }
+                });
+                if let Some(i) = chosen {
+                    p.select_scenario(i);
                 }
-                app.preview.select_scenario(current);
+                ui.separator();
+                if ui.button("Other settings…").clicked() {
+                    ui.close();
+                    let shown = app.tab() == Tab::Preview && !app.columns.details;
+                    app.set_tab(Tab::Preview);
+                    app.columns.details = false;
+                    scenario_bar::unfold(app, !(shown && app.preview.scenario_open));
+                }
             });
         });
         response.on_hover_text(format!("{text}\nWhat the menu is shown for"));

@@ -6,8 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::*;
+use eframe::egui::accesskit::Toggled;
 use eframe::egui::{Color32, Rect, Shape, vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
 use nss_editor::config::{Backdrop, load_settings, save_settings};
 
@@ -176,15 +177,14 @@ fn switching_backdrop_changes_the_colour_under_the_menu() {
     assert!(painted_under(&mut harness, "Alpha", DARK));
     assert!(!painted_under(&mut harness, "Alpha", LIGHT));
 
-    harness.get_by_label("Backdrop").click();
+    let pressed = |h: &H, name: &str| {
+        let button = h.get_by_label(name).accesskit_node().toggled();
+        button == Some(Toggled::True)
+    };
+    assert!(pressed(&harness, "Dark backdrop"));
+    harness.get_by_label("Light backdrop").click();
     harness.run();
-    // The scenario bar's theme toggle may read "Light" too; the popup's choice comes last.
-    harness
-        .get_all_by_label("Light")
-        .last()
-        .expect("the Light choice")
-        .click();
-    harness.run();
+    assert!(pressed(&harness, "Light backdrop") && !pressed(&harness, "Dark backdrop"));
     assert_eq!(harness.state().backdrop(), &Backdrop::Light);
     assert!(painted_under(&mut harness, "Alpha", LIGHT));
     assert!(!painted_under(&mut harness, "Alpha", DARK));
@@ -299,4 +299,17 @@ fn switching_away_during_a_load_drops_the_image() {
             .any(|(r, _, tex)| *tex && r.contains_rect(row)),
         "no image texture after switching to Light"
     );
+}
+
+/// Nothing of the window's own colour is left around the menu.
+#[test]
+fn the_backdrop_fills_the_room() {
+    let (_td, mut harness) = project(&[("shell.nss", MENU.as_bytes())]);
+    settle(&mut harness);
+    let room = harness.state().preview_rect().unwrap();
+    let bar = harness.get_by_label("Light backdrop").rect();
+    let drawn = rects(&harness);
+    let area = drawn.iter().find(|(_, c, _)| *c == DARK).unwrap().0;
+    assert_eq!((area.min.x, area.max), (room.min.x, room.max));
+    assert!(area.min.y - bar.max.y < 10.0, "{area:?} {bar:?}");
 }

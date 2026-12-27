@@ -19,7 +19,7 @@ use nss_preview::{
 };
 use nss_syntax::SyntaxNode;
 
-use crate::app::Selection;
+use crate::app::Chosen;
 use crate::preview_cache::{
     BuildKeys, BuildMarks, BuildView, ExplainCache, FontsPending, PreviewCache, SectionKeys,
     chain_to, find_source, mark_key, node_at,
@@ -32,8 +32,11 @@ pub const DEFAULT_SHOW_DELAY: Duration = Duration::from_millis(200);
 const MAX_SHOW_DELAY_MS: f64 = 4000.0;
 
 pub struct PreviewState {
+    /// The app's own scenarios and the saved ones, as they are in the file.
     pub scenarios: Vec<Scenario>,
     pub current: usize,
+    /// The current scenario when it was changed: a copy that only Save as keeps.
+    unsaved: Option<Scenario>,
     pub tree: Option<MenuTree>,
     pub theme: Option<ResolvedTheme>,
     /// The open submenus, outermost first; each is the path of a `Menu` node.
@@ -67,15 +70,16 @@ pub struct PreviewState {
     pub(crate) hover_applied: bool,
     /// What was last painted, in content coordinates, and what it was laid out for.
     pub(crate) drawn: Option<(LayoutKey, DrawList)>,
-    /// The selection (and build) the pinned chain was derived from. A new selection re-opens
-    /// its chain; a new build only re-derives it.
-    pinned_for: Option<(Option<Selection>, u64)>,
+    /// The selection, its row and the build that the pinned chain was derived from.
+    pinned_for: Option<(Chosen, Option<RowKey>, u64)>,
     /// The scenario's first path as typed, and when it last changed, until it is applied.
     pub(crate) path_draft: Option<(String, Instant)>,
     /// The open chain of the selected entry: it stays open while the user hovers elsewhere.
     pub(crate) pinned: Vec<NodePath>,
     /// The row of the selected entry.
     pub(crate) selected: Option<NodePath>,
+    /// The selection changed since the menu was last drawn: its row is to be scrolled to.
+    pub(crate) reveal: bool,
     /// Notes the painter adds (fonts); kept across rebuilds.
     extra_notes: Vec<String>,
     /// What is wrong with the current theme's fonts, and the fonts that would not load.
@@ -83,7 +87,7 @@ pub struct PreviewState {
     unloadable_fonts: Vec<String>,
     /// The "Save scenario as…" name prompt, while shown.
     pub(crate) save_name: Option<String>,
-    /// The scenario bar shows every setting of the scenario, not only the common ones.
+    /// The settings that the bar has no button for are unfolded.
     pub(crate) scenario_open: bool,
     /// The notes about the menu's build are unfolded.
     pub(crate) notes_open: bool,
@@ -117,8 +121,8 @@ pub(crate) struct LayoutKey {
     pub rebuilds: u64,
     pub open: Vec<NodePath>,
     pub font: String,
-    /// The visible area in content coordinates, rounded to whole points.
-    pub view: [i32; 4],
+    /// The height of the room it is in, in whole points.
+    pub room: i32,
 }
 
 impl PreviewState {
@@ -139,6 +143,7 @@ impl PreviewState {
             built_scenario: Scenario::default(),
             scenarios,
             current: 0,
+            unsaved: None,
             tree: None,
             theme: None,
             open: Vec::new(),
@@ -160,6 +165,7 @@ impl PreviewState {
             path_draft: None,
             pinned: Vec::new(),
             selected: None,
+            reveal: false,
             extra_notes: Vec::new(),
             font_notes: Vec::new(),
             unloadable_fonts: Vec::new(),
@@ -399,16 +405,38 @@ impl PreviewState {
     /// The current scenario.
     pub fn scenario(&self) -> &Scenario {
         let i = self.current.min(self.scenarios.len().saturating_sub(1));
-        &self.scenarios[i]
+        self.unsaved.as_ref().unwrap_or(&self.scenarios[i])
     }
 
-    /// Makes scenario `i` current; out of range is ignored.
-    pub fn select_scenario(&mut self, i: usize) {
-        if i < self.scenarios.len() && i != self.current {
-            self.current = i;
-            self.path_draft = None;
-            self.dirty = true;
+    /// Whether the current scenario is a changed copy that is not in the list.
+    pub(crate) fn is_unsaved(&self) -> bool {
+        self.unsaved.is_some()
+    }
+
+    /// What the current scenario is called in the window.
+    pub(crate) fn scenario_title(&self) -> String {
+        let name = &self.scenario().name;
+        match self.is_unsaved() {
+            true => format!("{name}, not saved"),
+            false => name.clone(),
         }
+    }
+
+    /// Makes scenario `i` current; out of range is ignored. A changed copy is dropped.
+    pub fn select_scenario(&mut self, i: usize) {
+        if i < self.scenarios.len() && (i != self.current || self.is_unsaved()) {
+            self.current = i;
+            self.unsaved = None;
+            self.path_draft = None;
+            self.scenario_changed();
+        }
+    }
+
+    /// Another menu is to be built. What is open is a place in this one, where the other can have
+    /// something else: only the menus around the selected entry open in it.
+    fn scenario_changed(&mut self) {
+        self.open.clear();
+        self.dirty = true;
     }
 
     /// Makes the scenario named `name` (case-insensitive) current. False when there is none.
@@ -426,15 +454,30 @@ impl PreviewState {
         }
     }
 
-    /// Replaces the current scenario's settings (an unsaved edit).
+    /// Makes a copy with these settings the current scenario. One of the list that is the same but
+    /// for its name is selected instead, the one the copy was made from before others.
     pub fn edit_scenario(&mut self, scenario: Scenario) {
-        let i = self.current.min(self.scenarios.len().saturating_sub(1));
-        if let Some(slot) = self.scenarios.get_mut(i)
-            && *slot != scenario
-        {
-            *slot = scenario;
-            self.dirty = true;
+        if *self.scenario() == scenario {
+            return;
         }
+        let is_same = |s: &Scenario| {
+            let named = Scenario {
+                name: scenario.name.clone(),
+                ..s.clone()
+            };
+            named == scenario
+        };
+        let same = std::iter::once(self.current)
+            .chain(0..self.scenarios.len())
+            .find(|i| self.scenarios.get(*i).is_some_and(is_same));
+        match same {
+            Some(i) => {
+                self.current = i;
+                self.unsaved = None;
+            }
+            None => self.unsaved = Some(scenario),
+        }
+        self.scenario_changed();
     }
 
     /// The detected install's folder, `app.dir` for scenarios that set none of their own.
@@ -540,8 +583,10 @@ impl PreviewState {
         self.hover = None;
         self.hover_since = None;
         self.drawn = None;
-        // `pinned_for` keeps its selection half; its build half no longer matches, so the next
-        // sync re-derives the chain but only extends `open`, never replaces a hovered chain.
+        // Places in the last tree. The next sync derives them again but only extends `open`, never
+        // replaces a hovered chain.
+        self.selected = None;
+        self.pinned.clear();
         self.marks = BuildMarks::of(&tree);
         self.tree = Some(tree);
         self.theme = Some(theme);
@@ -605,29 +650,59 @@ impl PreviewState {
         }
     }
 
-    /// App selection → preview: the row whose source contains the selection's start becomes
-    /// the selected row, and its chain opens (and stays pinned open).
-    pub(crate) fn sync_selection(&mut self, sel: Option<&Selection>) {
+    /// App selection → preview: the row of `chosen` becomes the selected row, and its chain opens
+    /// (and stays pinned open). `key` is its row in the columns, when it has one. A new selection
+    /// (`reveal`) re-opens its chain; a new build only re-derives it.
+    pub(crate) fn sync_selection(&mut self, chosen: Chosen, key: Option<&RowKey>) {
         let Some(tree) = &self.tree else { return };
-        let key = (sel.cloned(), self.rebuilds);
-        if self.pinned_for.as_ref() == Some(&key) {
+        let now = (chosen, key.cloned(), self.rebuilds);
+        if self.pinned_for.as_ref() == Some(&now) {
             return;
         }
-        let selection_changed = self.pinned_for.as_ref().map(|(s, _)| s) != Some(&key.0);
-        self.selected = sel.and_then(|s| find_source(tree, s));
-        self.pinned = self
-            .selected
-            .as_ref()
-            .map(|p| chain_to(tree, p))
-            .unwrap_or_default();
-        if selection_changed {
-            if !self.pinned.is_empty() {
-                self.open = self.pinned.clone();
+        let node_of = |key: &RowKey| self.row(key).and_then(|r| r.node.clone());
+        // The menus to open for it lead to `at`.
+        let (selected, at) = match (key, &now.0.0) {
+            (Some(key), _) => match node_of(key) {
+                Some(node) => (Some(node.clone()), Some(node)),
+                // It doesn't show: up to the last menu around it that does.
+                None => {
+                    let around = self.path_of(key).unwrap_or_default();
+                    (None, around.iter().rev().find_map(node_of))
+                }
+            },
+            (None, Some(sel)) => {
+                let node = find_source(tree, sel);
+                let source = |p: &NodePath| node_at(tree, p)?.source.as_ref().map(|s| s.range);
+                let is_it =
+                    |p: &NodePath| source(p).is_some_and(|r| r.start() == sel.range.start());
+                (node.clone().filter(is_it), node)
             }
-        } else if self.pinned.starts_with(&self.open) {
+            (None, None) => (None, None),
+        };
+        let pinned = at.map(|p| chain_to(tree, &p)).unwrap_or_default();
+        self.selected = selected;
+        self.pinned = pinned;
+        // `reveal` alone stays while what is selected is hidden.
+        let is_new = self.reveal
+            && now.0 != (None, None)
+            && self.pinned_for.as_ref().map(|p| &p.0) != Some(&now.0);
+        if is_new || self.pinned.starts_with(&self.open) {
             self.open = self.pinned.clone();
         }
-        self.pinned_for = Some(key);
+        self.pinned_for = Some(now);
+    }
+
+    /// Opens the menus around the selected row again, after others were looked at, and has it
+    /// scrolled to. Returns it or, when nothing that shows is selected, the first row.
+    pub(crate) fn return_to_selected(&mut self) -> Option<NodePath> {
+        if self.selected.is_some() {
+            self.open = self.pinned.clone();
+            self.reveal = true;
+            return self.selected.clone();
+        }
+        let nodes = &self.tree.as_ref()?.root;
+        let first = nodes.iter().position(|n| n.kind != NodeKind::Separator)?;
+        Some(NodePath(vec![first]))
     }
 
     /// Saves the current scenario under `name` (replacing a saved one of that name) into the file
@@ -647,6 +722,7 @@ impl PreviewState {
         }
         (self.scenarios, self.load_error) = load_scenarios(root);
         self.current = 0;
+        self.unsaved = None;
         self.select_scenario_named(name);
         self.dirty = true;
         Ok(())

@@ -184,7 +184,7 @@ fn actions(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
             }
             let add = MenuButton::from_button(flat("Add below")).config(style::menu_config());
             let (_, added) = add.ui(ui, |ui| match app.tab() {
-                Tab::Menu => KINDS.iter().find_map(|(kind, label)| {
+                Tab::Menu | Tab::Preview => KINDS.iter().find_map(|(kind, label)| {
                     ui.button(*label).clicked().then(|| {
                         ui.close();
                         *kind
@@ -204,7 +204,7 @@ fn actions(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 && may_act(app, cx)
             {
                 app.delete_selected();
-                if app.tab() == Tab::Menu {
+                if matches!(app.tab(), Tab::Menu | Tab::Preview) {
                     app.back_to_row(ui.ctx());
                 }
             }
@@ -223,7 +223,8 @@ fn may_act(app: &mut App, cx: &FormCx) -> bool {
 }
 
 fn add_below(app: &mut App, kind: NewEntry) {
-    let depth = app.selected_depth().filter(|_| app.tab() == Tab::Menu);
+    let in_menu = matches!(app.tab(), Tab::Menu | Tab::Preview);
+    let depth = app.selected_depth().filter(|_| in_menu);
     match depth {
         Some(depth) => app.add_to_column(depth, kind),
         None => app.add_entry_at(kind, Placement::After),

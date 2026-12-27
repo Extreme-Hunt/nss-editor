@@ -43,8 +43,8 @@ pub(crate) struct ColumnsState {
     pub(crate) reveal_column: bool,
     /// The selected row is about to get another place: scroll to it once the menu has it there.
     pub(crate) reveal_moved: bool,
-    /// The room beside the details, as of the last frame.
-    pub(crate) width: Option<f32>,
+    /// The width of the details beside the columns or the preview, as of the last frame.
+    pub(crate) details_width: Option<f32>,
     /// The window has room for one column only.
     pub(crate) narrow: bool,
     /// Then: the details are shown in its place.
@@ -60,7 +60,7 @@ pub(crate) struct ColumnsState {
 }
 
 /// The app's selection: an entry of the files, or one of Windows'.
-type Chosen = (Option<Selection>, Option<RowKey>);
+pub(crate) type Chosen = (Option<Selection>, Option<RowKey>);
 
 impl ColumnsState {
     /// `edits` changed `file`.
@@ -151,9 +151,28 @@ impl App {
         path.is_some_and(|p| p[..p.len() - 1] == self.column_path[..])
     }
 
-    /// Call after the preview was built: the path and the selected row follow the text of the new
-    /// build, and the app's selection when that changed.
-    pub(super) fn sync_columns(&mut self, ctx: &egui::Context) {
+    /// Call after the preview was built: the columns and the menu in the preview follow the selection
+    /// and the new build.
+    pub(super) fn sync_rows(&mut self, ctx: &egui::Context) {
+        if self.tab.group() != Group::Entry {
+            self.sync_columns(ctx);
+            self.preview.sync_selection((None, None), None);
+            return;
+        }
+        // An edit moves `synced` along, so this is about another entry.
+        self.preview.reveal |= self.columns.synced.as_ref() != Some(&self.chosen());
+        self.sync_columns(ctx);
+        // Else the build that has it is still to come: places in this one could be another's.
+        let chosen = self.chosen();
+        if self.columns.synced.as_ref() == Some(&chosen) {
+            let row = self.selected_row().cloned();
+            self.preview.sync_selection(chosen, row.as_ref());
+        }
+    }
+
+    /// The path and the selected row follow the text of the new build, and the app's selection when
+    /// that changed.
+    fn sync_columns(&mut self, ctx: &egui::Context) {
         let Some(ws) = &self.ws else { return };
         let build = self.preview.rebuild_count();
         let rebuilt = build != self.columns.build;
@@ -380,6 +399,27 @@ impl App {
         self.click_row(sel, true)
     }
 
+    /// Selects what the menu in the preview shows as `key`; the columns follow. False as in
+    /// [`Self::select_row`], but what was selected stays so.
+    pub(crate) fn select_shown(&mut self, key: RowKey) -> bool {
+        match &key {
+            RowKey::Own { source, .. } => {
+                if !self.click_shown(source) {
+                    return false;
+                }
+            }
+            RowKey::Windows { .. } => {
+                self.select_windows(key.clone());
+                self.status_note = None;
+            }
+        }
+        // Of an entry that is there twice, the one that was clicked.
+        self.columns.reveal_row = Some(key.clone());
+        self.columns.selected = Some(key);
+        self.columns.synced = None;
+        true
+    }
+
     /// Adds a new entry of `kind` to the menu whose column is number `depth`: below the row that is
     /// selected there (or whose column is open), else at the end. Where the text alone would put it
     /// somewhere else, it gets a `pos=` as from a drag.
@@ -450,8 +490,16 @@ impl App {
 
     /// The list again, with the keyboard focus where the details were opened from: the selected row
     /// or, for the menu's own, the button in its heading. Without a row in the build, where Tab gets
-    /// to in the last column.
+    /// to in the last column. In the Preview tab it is the row of the menu there.
     pub(crate) fn back_to_row(&mut self, ctx: &egui::Context) {
+        if self.tab == Tab::Preview {
+            self.columns.details = false;
+            if let Some(row) = self.preview.return_to_selected() {
+                ctx.memory_mut(|m| m.request_focus(crate::ui::preview::row_id(&row)));
+            }
+            ctx.request_repaint();
+            return;
+        }
         let row = self
             .held_row()
             .filter(|key| self.preview.row(key).is_some());

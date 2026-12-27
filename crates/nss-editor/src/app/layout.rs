@@ -119,8 +119,7 @@ impl App {
         self.sync_selection();
         set_shell_font(&ctx, self.shell_font.as_ref());
         self.update_preview(&ctx);
-        self.preview.sync_selection(self.here.selection.as_ref());
-        self.sync_columns(&ctx);
+        self.sync_rows(&ctx);
 
         let title = self.window_title();
         if title != self.sent_title {
@@ -209,7 +208,8 @@ impl App {
             self.follow_hidden_caret();
         }
         match self.tab {
-            Tab::Menu => self.show_menu(ui),
+            Tab::Menu => self.show_beside_details(ui, ui::columns::show),
+            Tab::Preview => self.show_beside_details(ui, ui::preview::show),
             Tab::Rules => {
                 self.show_details(ui);
                 egui::CentralPanel::default().show(ui, |ui| ui::outline::show(self, ui));
@@ -219,13 +219,6 @@ impl App {
                 self.show_form(ui, "section_form", SECTION_FORM_WIDTH, max);
                 egui::CentralPanel::default().show(ui, |ui| ui::outline::show(self, ui));
             }
-            Tab::Preview => {
-                self.show_details(ui);
-                egui::CentralPanel::default().show(ui, |ui| {
-                    self.preview_rect = Some(ui.max_rect());
-                    ui::preview::show(self, ui);
-                });
-            }
             Tab::Files => {
                 egui::CentralPanel::default().show(ui, |ui| ui::file_tree::show(self, ui));
             }
@@ -233,22 +226,25 @@ impl App {
         }
     }
 
-    /// The columns with the details beside them, or one of the two in a narrow window.
-    fn show_menu(&mut self, ui: &mut egui::Ui) {
+    /// The columns, or the menu in the preview (`body`), with the details beside it, or one of the
+    /// two in a narrow window.
+    fn show_beside_details(&mut self, ui: &mut egui::Ui, body: fn(&mut App, &mut egui::Ui)) {
         let ctx = ui.ctx().clone();
         let all = ui.available_rect_before_wrap();
         self.columns.narrow = ctx.content_rect().width() < MIN_WIDTH_WITH_COLUMNS;
         let mut details = egui::Rect::NOTHING;
         if !self.columns.narrow {
             self.columns.details = false;
-            self.open_selected_menu();
+            if self.tab == Tab::Menu {
+                self.open_selected_menu();
+            }
             // Drawn before the details, which come after them for the Tab key. Those say how much
             // room there is: when that changed, this pass is done again.
-            let width = self.columns.width.filter(|w| *w <= all.width());
-            let width = width.unwrap_or(all.width() - DETAILS_WIDTH);
+            let beside = self.columns.details_width.unwrap_or(DETAILS_WIDTH);
+            let width = (all.width() - beside).max(0.0);
             let place = egui::Rect::from_min_size(all.min, egui::vec2(width, all.height()));
             let place = egui::UiBuilder::new().id_salt("columns").max_rect(place);
-            ui::columns::show(self, &mut ui.new_child(place));
+            body(self, &mut ui.new_child(place));
             self.show_details(ui);
             details = all;
             details.min.x = ui.available_rect_before_wrap().max.x;
@@ -256,7 +252,7 @@ impl App {
             if width != now {
                 ctx.request_discard("the width of the details");
             }
-            self.columns.width = Some(now);
+            self.columns.details_width = Some(all.width() - now);
         } else if self.columns.details {
             details = all;
             egui::CentralPanel::default()
@@ -265,7 +261,7 @@ impl App {
         } else {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new())
-                .show(ui, |ui| ui::columns::show(self, ui));
+                .show(ui, |ui| body(self, ui));
         }
         self.escape_to_row(&ctx, details);
     }

@@ -19,7 +19,7 @@ use nss_model::templates::NewEntry;
 use nss_preview::columns::{Row, RowKey};
 use nss_preview::{Dragged, NodeKind, SourceRef};
 
-use crate::app::{App, Selection};
+use crate::app::{App, Selection, Tab};
 use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot};
 use crate::preview_cache::node_at;
 use crate::preview_state::ShownTitle;
@@ -124,9 +124,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// The details in place of the column, in a narrow window.
+/// The details in place of the column or of the preview, in a narrow window.
 pub(crate) fn show_details(app: &mut App, ui: &mut egui::Ui) {
-    let name = menu_name(app, app.column_path.len());
+    let name = match app.tab() {
+        Tab::Preview => Tab::Preview.name().to_string(),
+        _ => menu_name(app, app.column_path.len()),
+    };
     if back_button(ui, &name).clicked() {
         app.back_to_row(ui.ctx());
     }
@@ -736,7 +739,7 @@ fn selection(source: &SourceRef) -> Selection {
 }
 
 /// The title of the user's entry `r` as the menu evaluates it, and as written.
-fn evaluated_title(app: &mut App, r: &Row) -> Option<ShownTitle> {
+pub(crate) fn evaluated_title(app: &mut App, r: &Row) -> Option<ShownTitle> {
     let Some(RowKey::Own { source, .. }) = &r.key else {
         return None;
     };
