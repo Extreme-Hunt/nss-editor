@@ -16,7 +16,8 @@ use eframe::egui::Context;
 use nss_eval::{NoSystem, Value, builtin_scenarios};
 use nss_model::project::{Project, SourceFile};
 use nss_preview::{
-    MenuNode, MenuTree, NodeKind, PreviewEnv, ResolvedTheme, build_menu_with_budget, resolve_theme,
+    MenuNode, MenuTree, NodeKind, PreviewEnv, ResolvedTheme, THEME_BUDGET, build_menu_with_budget,
+    resolve_theme_with_budget,
 };
 
 use crate::projects::same_folder;
@@ -164,7 +165,8 @@ fn read(
         Err(e) => return Some(Err(why_not(root, &e))),
     };
     let scenario = builtin_scenarios().into_iter().next()?;
-    let theme = resolve_theme(&project, &scenario, &NoSystem);
+    let theme_budget = budget.map(|_| THEME_BUDGET);
+    let theme = resolve_theme_with_budget(&project, &scenario, &NoSystem, theme_budget);
     let env = PreviewEnv {
         scenario: &scenario,
         system: &NoSystem,

@@ -1,6 +1,8 @@
 use nss_eval::{FakeSystem, Rgba, Scenario, builtin_scenarios};
 use nss_model::project::Project;
-use nss_preview::{GradientShape, ResolvedTheme, Sides, View, resolve_theme};
+use nss_preview::{
+    GradientShape, ResolvedTheme, Sides, View, resolve_theme, resolve_theme_with_budget,
+};
 use std::path::Path;
 
 fn scenario(dark: bool, build: u32) -> Scenario {
@@ -402,4 +404,16 @@ fn heavy_theme_values_share_one_time_budget() {
     let t = resolve(&project, &Scenario::default());
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert!(!t.notes.is_empty());
+}
+
+#[test]
+fn only_a_time_budget_leaves_a_theme_value_out() {
+    let sc = Scenario::default();
+    let within =
+        |budget| resolve_theme_with_budget(&user_project(), &sc, &FakeSystem::new(), budget);
+    let none_left = within(Some(std::time::Duration::ZERO));
+    assert!(none_left.notes.iter().any(|n| n.contains("time budget")));
+    let unlimited = within(None);
+    assert!(unlimited.notes.is_empty(), "{:?}", unlimited.notes);
+    assert_ne!(unlimited.background, none_left.background);
 }

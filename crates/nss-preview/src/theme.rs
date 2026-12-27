@@ -523,7 +523,7 @@ fn collect(
     system: &dyn System,
     dark: bool,
     globals: &(Vec<GlobalDecl>, HashMap<String, String>),
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Collected {
     let (decls, loc) = globals;
     let env = PreviewEnv {
@@ -541,8 +541,8 @@ fn collect(
         image_colors: env.image_colors,
     };
     let mut ev = Evaluator::new(&ctx);
-    ev.set_overall_deadline(Some(deadline));
-    for (name, value) in eval_global_vars(decls, loc, &env, Some(deadline)) {
+    ev.set_overall_deadline(deadline);
+    for (name, value) in eval_global_vars(decls, loc, &env, deadline) {
         ev.set_var(&name, value);
     }
     let mut notes = Vec::new();
@@ -591,9 +591,21 @@ fn collect(
 }
 
 /// The time one [`resolve_theme`] may spend evaluating; later values are left out with a note.
-const THEME_BUDGET: Duration = Duration::from_millis(500);
+pub const THEME_BUDGET: Duration = Duration::from_millis(500);
 
+/// The theme of `project`, evaluated within [`THEME_BUDGET`].
 pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System) -> ResolvedTheme {
+    resolve_theme_with_budget(project, scenario, system, Some(THEME_BUDGET))
+}
+
+/// [`resolve_theme`] with an explicit time budget. `None` is no overall deadline (the
+/// per-expression caps still apply), so the result does not depend on the machine's speed.
+pub fn resolve_theme_with_budget(
+    project: &Project,
+    scenario: &Scenario,
+    system: &dyn System,
+    budget: Option<Duration>,
+) -> ResolvedTheme {
     let dark_of = |m: &Values| {
         let name = text(m, "name").map(|n| n.to_ascii_lowercase());
         match name.as_deref() {
@@ -602,7 +614,7 @@ pub fn resolve_theme(project: &Project, scenario: &Scenario, system: &dyn System
             _ => flag(m, "dark").unwrap_or(scenario.dark),
         }
     };
-    let deadline = Instant::now() + THEME_BUDGET;
+    let deadline = budget.map(|d| Instant::now() + d);
     let globals = project_globals(project);
     let mut found = collect(project, scenario, system, scenario.dark, &globals, deadline);
     let mut dark = dark_of(&found.values);

@@ -34,7 +34,8 @@ pub use rule_plan::{Wish, plan_rule, rule_files, why_it_stays_hidden};
 pub use system_items::{SysItem, system_items};
 pub use theme::{
     Border, Gradient, GradientShape, Metrics, ResolvedTheme, SeparatorStyle, Shadow, Sides,
-    StateColors, TipColors, TipStyle, View, metrics, resolve_theme,
+    StateColors, THEME_BUDGET, TipColors, TipStyle, View, metrics, resolve_theme,
+    resolve_theme_with_budget,
 };
 pub use tree::{
     Explain, FieldValue, Hidden, Idle, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, SysOrigin,

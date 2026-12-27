@@ -15,7 +15,8 @@ use nss_model::outline::as_label;
 use nss_preview::columns::{Columns, Nesting, Row, RowKey};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
-    PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme, shown_title,
+    PreviewEnv, ResolvedTheme, SourceRef, THEME_BUDGET, build_menu_with_budget,
+    resolve_theme_with_budget, shown_title,
 };
 use nss_syntax::SyntaxNode;
 
@@ -555,7 +556,9 @@ impl PreviewState {
         let memo = MemoSystem::new(system);
         let system: &dyn System = &memo;
         let built = catch_unwind(AssertUnwindSafe(|| {
-            let theme = resolve_theme(&project, &scenario, system);
+            // Without a limit for the build there is none for its theme.
+            let theme_budget = budget.map(|_| THEME_BUDGET);
+            let theme = resolve_theme_with_budget(&project, &scenario, system, theme_budget);
             let env = PreviewEnv {
                 scenario: &scenario,
                 system,
