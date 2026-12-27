@@ -4,13 +4,14 @@
 //! As the bar above the preview it changes a copy of the current situation (see
 //! [`scenario_bar`]); a saved one only changes by "Save as…" under its name.
 
+use std::path::Path;
 use std::time::Instant;
 
 use eframe::egui::{
     self, Align, Button, ComboBox, DragValue, Id, Label, Layout, RichText, TextEdit, UiBuilder,
     vec2,
 };
-use nss_eval::{Scenario, builtin_scenarios, same_scenario_name};
+use nss_eval::{Named, Scenario, builtin_scenarios, scenario_named};
 
 use crate::app::App;
 use crate::preview_state::{PreviewState, set_path};
@@ -18,8 +19,7 @@ use crate::ui::inspector::finish_title;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Next, Over, TALL_ROW};
 use crate::ui::preview;
 use crate::ui::scenario_bar::{
-    self, Press, TARGETS, WINDOWS_10, WINDOWS_11, no_several, resize_paths, target_name,
-    windows_name,
+    self, Press, TARGETS, WINDOWS_10, WINDOWS_11, no_several, resize, target_name, windows_name,
 };
 use crate::ui::style::{palette, subheading};
 use crate::ui::top_bar::flat;
@@ -59,14 +59,17 @@ struct Saving {
     name: String,
     /// The field gets the focus, with the name selected.
     fresh: bool,
-    /// Save was pressed for this name, which a saved one has.
-    replaces: Option<String>,
+    /// Save was pressed, and this has the name.
+    replaces: Option<Named>,
 }
 
 pub(crate) struct SituationPage {
     step: Step,
     focus: Option<Focus>,
     saving: Option<Saving>,
+    /// The number of selected things while it is being typed: on the way there it can be a smaller
+    /// one, which would cut off paths.
+    typed_count: Option<usize>,
 }
 
 impl App {
@@ -83,6 +86,7 @@ impl App {
             step: Step::Place,
             focus: Some(Focus::Chosen),
             saving: None,
+            typed_count: None,
         };
         self.open_over(Over::Situation(Box::new(page)), opener);
     }
@@ -147,8 +151,17 @@ impl SituationPage {
         true
     }
 
-    /// The page closes: a path that is being typed counts.
-    pub(crate) fn forget(&self, app: &mut App) {
+    fn finish_count(&mut self, app: &mut App) {
+        if let Some(count) = self.typed_count.take() {
+            let mut sc = app.preview.scenario().clone();
+            resize(&mut app.preview.cut, &mut sc, count);
+            app.preview.edit_scenario(sc);
+        }
+    }
+
+    /// The page closes: what is being typed counts.
+    pub(crate) fn forget(&mut self, app: &mut App) {
+        self.finish_count(app);
         app.preview.finish_path();
     }
 
@@ -177,6 +190,7 @@ impl SituationPage {
         let did = over::list(&mut top, PLACES, &items, place, focus && current.is_none());
         go_on |= did.click || did.enter;
         if let Some((target, _)) = did.chosen.and_then(|i| TARGETS.get(i)) {
+            self.finish_count(app);
             scenario_bar::change(app, Press::Place(*target));
             ui.ctx().request_repaint();
         }
@@ -194,6 +208,7 @@ impl SituationPage {
         go_on |= did.click || did.enter;
         if let Some(i) = did.chosen.and_then(|i| saved.get(i)) {
             finish_title(app);
+            self.typed_count = None;
             app.preview.select_scenario(*i);
             ui.ctx().request_repaint();
         }
@@ -210,6 +225,7 @@ impl SituationPage {
 
     fn settings(&mut self, app: &mut App, ui: &mut egui::Ui) {
         if self.saving.is_some() {
+            self.finish_count(app);
             over::column_heading(ui, "Save as");
             return self.save_as(app, &mut inside(ui));
         }
@@ -218,13 +234,13 @@ impl SituationPage {
         over::above_buttons(&mut ui, "situation_settings", |ui| {
             // The scroll bar has room of its own.
             ui.set_max_width(ui.available_width() - 8.0);
-            controls(app, ui);
+            controls(&mut self.typed_count, app, ui);
         });
         self.buttons(app, &mut ui);
     }
 
     /// What the situation is called, and the way to the menu in a narrow window.
-    fn settings_heading(&mut self, app: &App, ui: &mut egui::Ui) {
+    fn settings_heading(&mut self, app: &mut App, ui: &mut egui::Ui) {
         let title = app.preview.scenario_title();
         if !over::is_narrow(ui.ctx()) {
             return over::column_heading(ui, &title);
@@ -239,6 +255,7 @@ impl SituationPage {
             on.request_focus();
         }
         if on.clicked() {
+            self.finish_count(app);
             self.step = Step::Menu;
             ui.ctx().request_repaint();
         }
@@ -258,8 +275,10 @@ impl SituationPage {
                 save.request_focus();
             }
             if save.clicked() {
+                let name = &p.scenario().name;
+                let root = app.ws.as_ref().map(|ws| ws.root());
                 self.saving = Some(Saving {
-                    name: p.scenario().name.clone(),
+                    name: root.map_or_else(|| name.clone(), |root| own_name(root, name)),
                     fresh: true,
                     replaces: None,
                 });
@@ -269,6 +288,7 @@ impl SituationPage {
                 let name = &p.scenarios[p.current].name;
                 let back = Button::new(format!("Return to '{name}'")).truncate();
                 if ui.add(back).clicked() {
+                    self.typed_count = None;
                     app.preview.select_scenario(app.preview.current);
                     self.focus = Some(Focus::SaveAs);
                     ui.ctx().request_repaint();
@@ -299,9 +319,16 @@ impl SituationPage {
             saving.replaces = None;
         }
         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if let Some(name) = &saving.replaces {
+        if let Some(there) = &saving.replaces {
             ui.add_space(GAP);
-            let text = format!("'{name}' exists already. Replace it with these settings?");
+            let what = match there {
+                Named::Saved(name) => format!("'{name}' exists already."),
+                Named::Unreadable(name) => {
+                    format!("'{name}' is saved, but can't be read by this version.")
+                }
+                Named::Builtin(name) => format!("'{name}' is one of the app's own."),
+            };
+            let text = format!("{what} Replace it with these settings?");
             ui.add(Label::new(text).wrap());
         }
         ui.add_space(16.0);
@@ -316,23 +343,28 @@ impl SituationPage {
             self.stop_saving();
             ui.ctx().request_repaint();
         } else if (save || enter) && why_not.is_none() {
-            let p = &app.preview;
-            let mut taken = (0..p.scenarios.len()).filter(|i| is_saved(p, *i));
-            let taken = taken.find(|i| same_scenario_name(&p.scenarios[*i].name, &name));
-            if let (Some(i), None) = (taken, &saving.replaces) {
-                saving.replaces = Some(p.scenarios[i].name.clone());
-            } else {
-                self.save(app, &name);
-            }
+            self.save(app, &name);
             ui.ctx().request_repaint();
         }
     }
 
+    /// Saves under `name`, or asks first when that replaces something other than was asked about.
     fn save(&mut self, app: &mut App, name: &str) {
-        let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf()) else {
+        let (Some(root), Some(saving)) = (app.ws.as_ref().map(|ws| ws.root()), &mut self.saving)
+        else {
             return;
         };
-        match app.preview.save_as(&root, name) {
+        let root = root.to_path_buf();
+        // Another program can have changed the file since it was loaded.
+        let saved = match scenario_named(&root, name) {
+            Ok(Some(there)) if saving.replaces.as_ref() != Some(&there) => {
+                saving.replaces = Some(there);
+                return;
+            }
+            Ok(_) => app.preview.save_as(&root, name),
+            Err(e) => Err(format!("situation not saved: {e}")),
+        };
+        match saved {
             Ok(()) => {
                 app.succeeded();
                 self.stop_saving();
@@ -348,6 +380,16 @@ fn is_saved(p: &PreviewState, i: usize) -> bool {
         return false;
     };
     !builtin_scenarios().contains(s)
+}
+
+/// The name to offer for saving: `name`, but not that of one of the app's own.
+fn own_name(root: &Path, name: &str) -> String {
+    let there = |name: &str| scenario_named(root, name).ok().flatten();
+    let Some(Named::Builtin(name)) = there(name) else {
+        return name.to_string();
+    };
+    let mut names = (2..).map(|n| format!("{name} {n}"));
+    names.find(|n| there(n).is_none()).unwrap_or(name)
 }
 
 /// Its settings stay as a copy that isn't saved, so "Save as…" has it back.
@@ -394,10 +436,10 @@ fn inside(ui: &mut egui::Ui) -> egui::Ui {
 }
 
 /// Every setting of the situation; a change counts at once.
-fn controls(app: &mut App, ui: &mut egui::Ui) {
+fn controls(typed: &mut Option<usize>, app: &mut App, ui: &mut egui::Ui) {
     let before = app.preview.scenario().clone();
     let mut sc = before.clone();
-    count(ui, &mut sc);
+    count(typed, &mut app.preview, ui, &mut sc);
     paths(&mut app.preview, ui, &mut sc);
     windows(ui, &mut sc);
     over::field_label(ui, "Held down");
@@ -429,15 +471,25 @@ fn controls(app: &mut App, ui: &mut egui::Ui) {
     scenario_bar::backdrop_setting(app, ui, label);
 }
 
-fn count(ui: &mut egui::Ui, sc: &mut Scenario) {
+/// A number that is being typed goes to `typed`, and counts once the field loses the focus. Not
+/// before a click is over: other fields would push away what is being clicked. A step counts at
+/// once.
+fn count(typed: &mut Option<usize>, p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario) {
     let label = over::field_label(ui, "How many are selected");
     let why = no_several(sc.target);
     let has = sc.paths.len();
-    let mut count = has;
+    let mut count = typed.unwrap_or(has);
     let is_none = scenario_bar::selects_nothing(sc.target);
+    // The field takes its keys out of the events.
+    let (clicking, stepped) = ui.input(|i| {
+        let clicking = i.pointer.any_down() || i.pointer.any_released();
+        (clicking, i.events.iter().any(is_step))
+    });
     // What a saved one has stays when it is only looked at.
     let field = DragValue::new(&mut count)
         .range(has.min(1)..=has.max(MOST))
+        // The arrow keys go by as much.
+        .speed(1.0)
         .custom_formatter(move |n, _| match is_none {
             true => "None".into(),
             false => n.to_string(),
@@ -450,10 +502,26 @@ fn count(ui: &mut egui::Ui, sc: &mut Scenario) {
             .accesskit_node_builder(field.id, |n| n.set_description(why));
         let muted = palette(ui.visuals()).muted;
         ui.add(Label::new(RichText::new(why).small().color(muted)).wrap());
-    } else {
-        resize_paths(&mut sc.paths, count, sc.target);
+        return ui.add_space(GAP);
+    }
+    let waits = (field.has_focus() && !stepped) || (clicking && !field.dragged());
+    *typed = (waits && count != has).then_some(count);
+    if typed.is_some() && clicking {
+        ui.ctx().request_repaint();
+    } else if !waits {
+        resize(&mut p.cut, sc, count);
     }
     ui.add_space(GAP);
+}
+
+/// Whether `event` changes a number by a step.
+fn is_step(event: &egui::Event) -> bool {
+    use egui::{Event, Key};
+    match event {
+        Event::Key { key, pressed, .. } => *pressed && matches!(key, Key::ArrowUp | Key::ArrowDown),
+        Event::AccessKitActionRequest(_) => true,
+        _ => false,
+    }
 }
 
 /// A field for each path. Typing fills a draft; the situation (and so the menu) takes it once

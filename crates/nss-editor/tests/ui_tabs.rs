@@ -489,75 +489,94 @@ fn a_crowded_top_bar_fits() {
     bar_fits(&root, &install, &files, ["Live, except", "Save 11 "]);
 }
 
-/// The bar of the project at `root` with `edited` unsaved, in every tab and at every width: it has
+/// Opens or closes the page of the situation.
+fn click_bar(h: &mut H) {
+    let bar = h.get_by_label("Top bar");
+    bar.get_by_label_contains("Right-click on").click();
+    h.run();
+}
+
+/// The bar of the project at `root` with `edited` unsaved, in every tab and at every width, also for a
+/// changed situation: it has
 /// `texts` and its fixed parts, nothing is cut off or overlaps, and the rest is in More.
 fn bar_fits(root: &Path, install: &Install, edited: &[&str], texts: [&str; 2]) {
+    let mut each = Vec::new();
     for width in [1280.0, 900.0, 640.0] {
         for tab in Tab::ALL {
-            let app = App::new(Some(root.to_path_buf()), None).with_install(Some(install.clone()));
-            let mut h = harness_on(app, Tab::Text);
-            h.set_size(vec2(width, 800.0));
-            for file in edited {
-                insert_at_start(&mut h, &root.join(file), "//");
-            }
-            settle(&mut h);
-            assert!(h.state_mut().set_scenario("Folder background"));
-            open_tab(&mut h, tab);
-            let what = format!("{width} {tab:?}");
-            let mut parts = bar_parts(&h);
-            parts.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
-            for (name, r) in &parts {
-                assert!(r.min.x >= 0.0 && r.max.x <= width, "{what}: {name} {r:?}");
-            }
-            for pair in parts.windows(2) {
-                let [(a, ra), (b, rb)] = pair else { continue };
-                assert!(ra.max.x <= rb.min.x + 0.5, "{what}: {a} and {b} overlap");
-            }
-            let bar: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
-            let has = |start: &str| bar.iter().any(|n| n.starts_with(start));
-            for always in [
-                tab.name(),
-                "Right-click on",
-                texts[0],
-                texts[1],
-                "Apply",
-                "More",
-            ] {
-                assert!(has(always), "{what}: {always} in {bar:?}");
-            }
-            // The least used go first, and what is not in the bar is in More.
-            let look = if has("Dark mode") || has("Light mode") {
-                ""
-            } else {
-                "mode"
-            };
-            let mut moved: Vec<&str> = Tab::ALL
-                .iter()
-                .map(|t| t.name())
-                .chain(["Find"])
-                .filter(|n| !has(n))
-                .collect();
-            if width == 1280.0 {
-                assert!(moved.is_empty() && look.is_empty(), "{what}: {moved:?}");
-            }
-            if moved.iter().any(|n| *n != "Find") {
-                assert!(
-                    moved.contains(&"Find") && look == "mode",
-                    "{what}: {moved:?}"
-                );
-            }
-            if look == "mode" {
-                moved.push(look);
-            }
-            let window = h.ctx.content_rect();
-            open_more(&mut h, &[]);
-            for name in moved {
-                let item = h
-                    .query_all_by_label_contains(name)
-                    .find(|n| n.rect().min.y > 50.0)
-                    .unwrap_or_else(|| panic!("{what}: {name} in More"));
-                assert!(window.contains_rect(item.rect()), "{what}: {name}");
-            }
+            each.extend([(width, tab, false), (width, tab, true)]);
+        }
+    }
+    for (width, tab, is_changed) in each {
+        let app = App::new(Some(root.to_path_buf()), None).with_install(Some(install.clone()));
+        let mut h = harness_on(app, Tab::Text);
+        h.set_size(vec2(width, 800.0));
+        for file in edited {
+            insert_at_start(&mut h, &root.join(file), "//");
+        }
+        settle(&mut h);
+        assert!(h.state_mut().set_scenario("Folder background"));
+        if is_changed {
+            click_bar(&mut h);
+            click_in_list(&mut h, "Right-click on", "Folder background");
+            h.get_by_label("Shift").click();
+            h.run();
+            click_bar(&mut h);
+        }
+        open_tab(&mut h, tab);
+        let what = format!("{width} {tab:?} {is_changed}");
+        let mut parts = bar_parts(&h);
+        parts.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        for (name, r) in &parts {
+            assert!(r.min.x >= 0.0 && r.max.x <= width, "{what}: {name} {r:?}");
+        }
+        for pair in parts.windows(2) {
+            let [(a, ra), (b, rb)] = pair else { continue };
+            assert!(ra.max.x <= rb.min.x + 0.5, "{what}: {a} and {b} overlap");
+        }
+        let bar: Vec<&str> = parts.iter().map(|(n, _)| n.as_str()).collect();
+        let has = |start: &str| bar.iter().any(|n| n.starts_with(start));
+        for always in [
+            tab.name(),
+            "Right-click on",
+            texts[0],
+            texts[1],
+            "Apply",
+            "More",
+        ] {
+            assert!(has(always), "{what}: {always} in {bar:?}");
+        }
+        // The least used go first, and what is not in the bar is in More.
+        let look = if has("Dark mode") || has("Light mode") {
+            ""
+        } else {
+            "mode"
+        };
+        let mut moved: Vec<&str> = Tab::ALL
+            .iter()
+            .map(|t| t.name())
+            .chain(["Find"])
+            .filter(|n| !has(n))
+            .collect();
+        if width == 1280.0 {
+            assert!(moved.is_empty() && look.is_empty(), "{what}: {moved:?}");
+        }
+        if moved.iter().any(|n| *n != "Find") {
+            assert!(
+                moved.contains(&"Find") && look == "mode",
+                "{what}: {moved:?}"
+            );
+        }
+        if look == "mode" {
+            moved.push(look);
+        }
+        let window = h.ctx.content_rect();
+        open_more(&mut h, &[]);
+        for name in moved {
+            let item = h
+                .query_all_by_label_contains(name)
+                .find(|n| n.rect().min.y > 50.0)
+                .unwrap_or_else(|| panic!("{what}: {name} in More"));
+            assert!(window.contains_rect(item.rect()), "{what}: {name}");
         }
     }
 }

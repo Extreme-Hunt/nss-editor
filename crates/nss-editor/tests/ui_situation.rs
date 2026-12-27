@@ -239,12 +239,19 @@ fn the_menu_is_only_looked_at() {
     h.run();
     assert!(h.state_mut().current_entry().is_none());
     assert!(is_open(&h));
-    // What the build has to say is below it.
-    click_in_list(&mut h, PLACES, "Text box");
+}
+
+#[test]
+fn what_the_build_has_to_say_is_below_the_menu() {
+    let (_td, mut h) = wide();
+    assert!(h.state().preview().notes.is_empty());
+    click_in_list(&mut h, PLACES, "This PC");
     let notes = h.state().preview().notes.clone();
-    if let Some(note) = notes.first() {
-        assert!(h.query_by_label_contains(note).is_some() || notes.len() > 1);
-    }
+    let note = "no Windows items are known for target Computer";
+    assert_eq!(notes, [note]);
+    let below = h.get_by_label(note).rect().min.y;
+    let menu = h.get_by_label("Menu preview").get_by_label("always").rect();
+    assert!(below > menu.max.y);
 }
 
 #[test]
@@ -520,4 +527,251 @@ fn nothing_says_scenario() {
     std::fs::write(saved_file(&td), "[[scenario]]\ntarget = 'file'\n").unwrap();
     let error = nss_eval::load_scenarios(td.path()).1.unwrap();
     assert!(error.contains("situation 1 has no name"), "{error}");
+}
+
+/// Presses "Save as…" and saves under `name`; the question, if there is one.
+fn save_under(h: &mut H, name: &str) -> Option<String> {
+    click(h, "Save as…");
+    write(h, "Name", name);
+    h.run();
+    click(h, "Save");
+    question(h)
+}
+
+fn question(h: &H) -> Option<String> {
+    let node = h.query_by_label_contains("with these settings?")?;
+    let node = node.accesskit_node();
+    node.value().or_else(|| node.label())
+}
+
+fn saved_text(td: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(saved_file(td)).unwrap()
+}
+
+/// What is in the file counts, not what was loaded from it.
+#[test]
+fn save_as_asks_before_it_replaces_anything() {
+    let (td, mut h) = wide();
+    click(&mut h, "Ctrl");
+    // Neither was there, or could be read, when the project was opened.
+    let odd = "\n[[scenario]]\nname = 'Odd'\ntarget = 'future'\n";
+    let text = format!("{MINE}{odd}\n[[scenario]]\nname = 'Newcomer'\ntarget = 'dir'\n");
+    std::fs::write(saved_file(&td), &text).unwrap();
+    for (name, says) in [
+        ("odd", "'Odd' is saved, but can't be read"),
+        ("newcomer", "'Newcomer' exists already"),
+        ("mine", "'Mine' exists already"),
+        ("file", "'File' is one of the app's own"),
+    ] {
+        let asked = save_under(&mut h, name).expect(name);
+        assert!(asked.starts_with(says), "{asked}");
+        assert_eq!(saved_text(&td), text, "{name}");
+        click(&mut h, "Cancel");
+    }
+    // Something else is there now than what was asked about.
+    save_under(&mut h, "later");
+    assert_eq!(title(&h), "later");
+    click(&mut h, "Alt");
+    save_under(&mut h, "later").unwrap();
+    let text = saved_text(&td).replace("target = \"file\"", "target = \"future\"");
+    assert!(text.contains("future\""), "{text}");
+    std::fs::write(saved_file(&td), &text).unwrap();
+    click(&mut h, "Replace");
+    assert!(question(&h).unwrap().contains("can't be read"));
+    assert_eq!(saved_text(&td), text);
+    click(&mut h, "Replace");
+    assert_eq!((question(&h), title(&h).as_str()), (None, "later"));
+
+    save_under(&mut h, "odd").unwrap();
+    click(&mut h, "Replace");
+    assert_eq!(title(&h), "Odd");
+    assert!(!saved_text(&td).contains("name = 'Odd'"));
+    assert!(saved_text(&td).starts_with(MINE));
+}
+
+/// A changed "File" isn't meant to take the place of the app's own.
+#[test]
+fn the_name_to_save_under_is_free() {
+    let (td, mut h) = wide();
+    let offered = |h: &mut H| {
+        click(h, "Save as…");
+        let name = h.get_by_role_and_label(Role::TextInput, "Name");
+        name.accesskit_node().value().unwrap()
+    };
+    click(&mut h, "Ctrl");
+    assert_eq!(offered(&mut h), "File 2");
+    click(&mut h, "Save");
+    assert_eq!(question(&h), None);
+    assert_eq!(title(&h), "File 2");
+    // As the app's own again, and changed again.
+    click(&mut h, "Ctrl");
+    assert_eq!(title(&h), "File");
+    click(&mut h, "Win");
+    assert_eq!(offered(&mut h), "File 3");
+    // A saved one is offered its own name.
+    click(&mut h, "Cancel");
+    click_in_list(&mut h, SAVED, "Mine");
+    click(&mut h, "Win");
+    assert_eq!(offered(&mut h), "Mine");
+    assert!(saved_text(&td).starts_with(MINE));
+}
+
+const OWN: [&str; 3] = ["C:\\a", "C:\\b", "D:\\c"];
+
+fn type_count(h: &mut H, digits: &str) {
+    h.get_by_label(COUNT).focus();
+    h.run();
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, Key::A);
+    h.run();
+    for digit in digits.chars() {
+        h.get_by_label(COUNT).type_text(&digit.to_string());
+        h.run();
+    }
+}
+
+/// On the way to "12" there is a "1".
+#[test]
+fn typing_a_count_keeps_the_paths() {
+    let (_td, mut h) = wide();
+    click_in_list(&mut h, SAVED, "Old Windows");
+    type_count(&mut h, "12");
+    assert_eq!(now(&h).paths, OWN, "still being typed");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(now(&h).paths.len(), 12);
+    assert_eq!(now(&h).paths[..3], OWN);
+    // Fewer, and more again, also after something else was changed.
+    type_count(&mut h, "1");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(now(&h).paths, OWN[..1]);
+    click(&mut h, "Shift");
+    write(&mut h, "Path", "E:\\new");
+    settle(&mut h);
+    click(&mut h, "Check on disk");
+    // The end of the edit is also a click elsewhere, and going back.
+    type_count(&mut h, "3");
+    click(&mut h, "Alt");
+    assert_eq!(now(&h).paths, ["E:\\new", "C:\\b", "D:\\c"]);
+    assert!(now(&h).keys.alt);
+    type_count(&mut h, "2");
+    h.get_by_label("Back").click();
+    h.run();
+    assert_eq!(now(&h).paths, ["E:\\new", "C:\\b"]);
+}
+
+#[test]
+fn stepping_and_dragging_the_count_keep_the_paths() {
+    let (_td, mut h) = wide();
+    click_in_list(&mut h, SAVED, "Old Windows");
+    h.get_by_label(COUNT).focus();
+    h.run();
+    for (key, count) in [
+        (Key::ArrowDown, 2),
+        (Key::ArrowDown, 1),
+        (Key::ArrowUp, 2),
+        (Key::ArrowUp, 3),
+        (Key::ArrowUp, 4),
+    ] {
+        h.key_press(key);
+        h.run();
+        let paths = now(&h).paths;
+        assert_eq!(paths.len(), count);
+        assert_eq!(paths[..count.min(3)], OWN[..count.min(3)]);
+    }
+    h.key_press(Key::Tab);
+    h.run();
+    let at = h.get_by_label(COUNT).rect().center();
+    h.drag_at(at);
+    h.run();
+    for (x, count) in [(-40.0, 1), (0.0, 4), (8.0, 12)] {
+        h.hover_at(at + vec2(x, 0.0));
+        h.run();
+        let paths = now(&h).paths;
+        assert!(paths.len().abs_diff(count) <= 2, "{x}: {paths:?}");
+        assert_eq!(paths[..paths.len().min(3)], OWN[..paths.len().min(3)]);
+    }
+    h.drop_at(at);
+    h.run();
+    assert!(now(&h).paths.starts_with(&OWN.map(String::from)));
+}
+
+/// What the page cut off is back with the bar's button, too.
+#[test]
+fn the_bar_and_the_page_remember_the_same_paths() {
+    let (_td, mut h) = wide();
+    click_in_list(&mut h, SAVED, "Old Windows");
+    let old = now(&h);
+    type_count(&mut h, "1");
+    h.key_press(Key::Enter);
+    h.run();
+    open_tab(&mut h, Tab::Preview);
+    let press = |h: &mut H| {
+        let bar = h.get_by_label("Situation bar");
+        bar.get_by_role_and_label(Role::Button, "Several selected")
+            .click();
+        h.run();
+    };
+    press(&mut h);
+    assert_eq!(now(&h), old);
+    press(&mut h);
+    assert_eq!(now(&h).paths, OWN[..1]);
+    open(&mut h);
+    type_count(&mut h, "2");
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(now(&h).paths, OWN[..2]);
+}
+
+/// The top bar cuts the name off, not that it isn't saved.
+#[test]
+fn not_saved_is_in_sight_at_every_width() {
+    let long = "A situation with quite a long name for a bar";
+    for width in [1280.0, 900.0, 640.0] {
+        let (td, _) = start(vec2(width, 800.0));
+        std::fs::write(saved_file(&td), MINE.replace("Mine", long)).unwrap();
+        let app = App::new(Some(td.path().to_path_buf()), None);
+        let mut h = harness_on(app, Tab::Menu);
+        h.set_size(vec2(width, 800.0));
+        assert!(h.state_mut().set_scenario(long));
+        h.run();
+        for (key, end) in [(false, "…"), (true, "…, not saved")] {
+            if key {
+                open_tab(&mut h, Tab::Preview);
+                h.get_by_label("Situation bar")
+                    .get_by_label("Shift held")
+                    .click();
+                h.run();
+            }
+            let whole = format!("Right-click on: {}", h.state().preview().scenario().name);
+            let whole = whole + if key { ", not saved" } else { "" };
+            let at = {
+                let bar = h.get_by_label("Top bar");
+                bar.get_by_role_and_label(Role::Button, &whole).rect()
+            };
+            assert!(at.max.x < width);
+            let shapes = h.output().shapes.iter();
+            let drawn: Vec<String> = shapes
+                .filter_map(|s| match &s.shape {
+                    eframe::egui::Shape::Text(t) if at.contains(t.pos) => {
+                        assert!(t.pos.x + t.galley.size().x <= at.max.x, "{width}");
+                        let rows = t.galley.rows.iter();
+                        Some(rows.map(|r| r.text()).collect::<String>())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(drawn.len(), 1, "{drawn:?}");
+            assert!(drawn[0].ends_with(end), "{width}: {drawn:?}");
+            assert!(
+                drawn[0].starts_with("Right-click on: A"),
+                "{width}: {drawn:?}"
+            );
+            h.hover_at(at.center());
+            h.run();
+            assert!(h.query_all_by_label_contains(&whole).count() > 1, "tooltip");
+            h.remove_cursor();
+            h.run();
+        }
+    }
 }

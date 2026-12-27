@@ -197,11 +197,11 @@ fn a_missing_recent_project_says_so() {
     wait(&mut h);
     assert!(picture(&h).is_none());
     h.get_by_label("This folder can't be found.");
-    // Opening it anyway says why it can't be, and stays here.
-    h.get_by_role_and_label(Role::Button, "Open").click();
-    h.run();
-    let status = status_text(&h);
-    assert!(status.contains("Could not open"), "{status}");
+    let open = h.get_by_role_and_label(Role::Button, "Open");
+    let open = open.accesskit_node();
+    assert!(open.is_disabled());
+    let why = open.data().description().map(String::from);
+    assert_eq!(why.as_deref(), Some("This folder can't be found."));
     assert_eq!(load_recent(&t.cfg), [t.two.clone(), t.one.clone()]);
     h.get_by_label("Remove from the list").click();
     h.run();
@@ -228,7 +228,59 @@ fn a_project_that_cannot_be_read_says_why() {
     click_in_list(&mut h, RECENT, "one");
     wait(&mut h);
     h.get_by_label_contains("shell.nss can't be read: ");
+    let open = h.get_by_role_and_label(Role::Button, "Open");
+    assert!(open.accesskit_node().is_disabled());
     h.get_by_label("Remove from the list");
+}
+
+/// A double click and Enter say why, before they ask about unsaved changes.
+#[test]
+fn a_project_that_is_gone_is_not_opened_in_another_way() {
+    let t = two();
+    let mut h = harness_as_started(App::new(Some(t.two.clone()), Some(t.cfg.clone())));
+    insert_at_start(&mut h, &t.two.join("shell.nss"), "//");
+    std::fs::remove_dir_all(&t.one).unwrap();
+    h.get_by_label("Project two").click();
+    h.run();
+    let list = h.get_by_role_and_label(Role::ListBox, RECENT);
+    let row = list.get_by_role_and_label(Role::ListBoxOption, "one");
+    let at = row.rect().center();
+    for way in ["double click", "Enter"] {
+        match way {
+            "Enter" => {
+                wait(&mut h);
+                h.key_press(Key::Enter);
+                h.run();
+            }
+            _ => double_click(&mut h, at),
+        }
+        assert!(h.query_by_label("Unsaved changes").is_none(), "{way}");
+        assert_eq!(root(&h), Some(t.two.clone()));
+        let status = status_text(&h);
+        assert!(status.contains("This folder can't be found"), "{status}");
+        h.get_by_label("Remove from the list");
+        h.state_mut().set_look(nss_editor::config::Look::Dark);
+    }
+}
+
+/// The open project under another path is the same.
+#[test]
+fn the_open_project_is_known_by_its_folder() {
+    let t = two();
+    let link = t.td.path().join("link");
+    if !make_junction(&t.one, &link) {
+        return;
+    }
+    push_recent(&t.cfg, &link).unwrap();
+    let mut h = harness_as_started(App::new(Some(t.one.clone()), Some(t.cfg.clone())));
+    h.get_by_label("Project one").click();
+    h.run();
+    for (name, is_open) in [("link", true), ("two", false), ("one", true)] {
+        click_in_list(&mut h, RECENT, name);
+        wait(&mut h);
+        let says = h.query_by_label("This project is open").is_some();
+        assert_eq!(says, is_open, "{name}");
+    }
 }
 
 #[test]

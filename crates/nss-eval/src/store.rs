@@ -2,8 +2,10 @@
 
 use crate::scenario::{Scenario, builtin_scenarios};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::Path;
-use toml::{Table, Value};
+use toml::de::{DeTable, DeValue};
+use toml::{Spanned, Table, Value};
 
 const DIR: &str = ".nss-editor";
 const FILE: &str = "scenarios.toml";
@@ -84,10 +86,40 @@ pub fn load_scenarios(project_root: &Path) -> (Vec<Scenario>, Option<String>) {
     (list, message)
 }
 
-/// Writes one scenario into the file as it is now, replacing the one of that name (which keeps
-/// its spelling and any keys this version does not know). Everything else in the file stays; a
-/// new scenario is added after the text, comments included. An unchanged built-in the file does
-/// not have is not written.
+/// What a name stands for already, spelled as it is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// A saved scenario.
+    Saved(String),
+    /// One that is in the file, but that this version can't read.
+    Unreadable(String),
+    /// A built-in that nothing in the file replaces.
+    Builtin(String),
+}
+
+/// What [`save_scenario`] would replace under `name`, from the file as it is now. One that isn't
+/// valid TOML has nothing: it would be moved aside.
+pub fn scenario_named(project_root: &Path, name: &str) -> io::Result<Option<Named>> {
+    let table = read(&project_root.join(DIR).join(FILE))?.1;
+    let table = table.unwrap_or_default();
+    let entries = table.get(LIST).and_then(Value::as_array);
+    // The last one of a name is the one that is loaded.
+    let mut entries = entries.into_iter().flatten().rev();
+    if let Some(entry) = entries.find(|e| same_scenario_name(name_of(e), name)) {
+        let there = name_of(entry).to_string();
+        return Ok(Some(match entry.clone().try_into::<Scenario>() {
+            Ok(_) => Named::Saved(there),
+            Err(_) => Named::Unreadable(there),
+        }));
+    }
+    let mut builtins = builtin_scenarios().into_iter();
+    let builtin = builtins.find(|b| same_scenario_name(&b.name, name));
+    Ok(builtin.map(|b| Named::Builtin(b.name)))
+}
+
+/// Writes one scenario into the file as it is now, in the place of the one of that name (which
+/// keeps its spelling and any keys this version does not know), or after the text. The rest of the
+/// text stays as it is. An unchanged built-in the file does not have is not written.
 ///
 /// A file that is not valid TOML is first moved to `scenarios.toml.bad` (or `.bad.1`, …), never
 /// overwritten; that name is returned.
@@ -110,10 +142,10 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
         .ok_or_else(|| io::Error::other("not a list of situations"))?;
     // The last one of a name is the one that is loaded.
     let found = entries
-        .iter_mut()
-        .rev()
-        .find(|e| same_scenario_name(name_of(e), &scenario.name));
-    if let Some(entry) = found {
+        .iter()
+        .rposition(|e| same_scenario_name(name_of(e), &scenario.name));
+    if let Some(i) = found {
+        let entry = &mut entries[i];
         scenario.name = name_of(entry).to_string();
         let new = Table::try_from(&scenario).map_err(io::Error::other)?;
         if let Some(old) = entry.as_table_mut() {
@@ -128,7 +160,11 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
                 }
             }
         }
-        text = toml::to_string(&table).map_err(io::Error::other)?;
+        let new = entry.clone();
+        text = with_entry(&text, i, Some(&new)).ok_or_else(not_found)?;
+        if !is_same(&text, table) {
+            return Err(not_found());
+        }
     } else {
         let builtins = builtin_scenarios();
         if let Some(b) = builtins
@@ -163,22 +199,151 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
     Ok(moved)
 }
 
-/// Takes the scenario of that name out of the file as it is now; everything else in it stays, but
-/// for comments. A file that can't be read is an error and stays as it is.
+/// Takes the scenario of that name out of the file as it is now; the rest of the text stays as it
+/// is. A file that can't be read is an error and stays as it is.
 pub fn remove_scenario(project_root: &Path, name: &str) -> io::Result<()> {
     let dir = project_root.join(DIR);
     let path = dir.join(FILE);
-    let mut table = read(&path)?.1.map_err(io::Error::other)?;
+    let (mut text, table) = read(&path)?;
+    let mut table = table.map_err(io::Error::other)?;
     let Some(Value::Array(entries)) = table.get_mut(LIST) else {
         return Ok(());
     };
-    let before = entries.len();
-    entries.retain(|e| !same_scenario_name(name_of(e), name));
-    if entries.len() == before {
+    let is_it = |e: &Value| same_scenario_name(name_of(e), name);
+    let found: Vec<usize> = (0..entries.len()).filter(|i| is_it(&entries[*i])).collect();
+    if found.is_empty() {
         return Ok(());
     }
-    let text = toml::to_string(&table).map_err(io::Error::other)?;
+    entries.retain(|e| !is_it(e));
+    for i in found.into_iter().rev() {
+        text = with_entry(&text, i, None).ok_or_else(not_found)?;
+    }
+    if !is_same(&text, table) {
+        return Err(not_found());
+    }
     write(&dir, &path, &text)
+}
+
+fn not_found() -> io::Error {
+    io::Error::other(format!("its place in {FILE} was not found"))
+}
+
+/// Whether `text` reads as `table`.
+fn is_same(text: &str, table: Table) -> bool {
+    // As text: a number that is none doesn't equal itself. No entries are the same as no list.
+    let written = |mut table: Table| {
+        if table
+            .get(LIST)
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            table.remove(LIST);
+        }
+        toml::to_string(&table).ok()
+    };
+    parse(text).is_ok_and(|read| written(read) == written(table))
+}
+
+/// `text` with `new` in the place of entry number `i`, or without that.
+fn with_entry(text: &str, i: usize, new: Option<&Value>) -> Option<String> {
+    let doc = DeTable::parse(text).ok()?;
+    let entry = doc.get_ref().get(LIST)?.get_ref().get(i)?;
+    let is_inline = !is_header(text, entry);
+    let mut pieces = match is_inline {
+        true => vec![entry.span()],
+        false => pieces(text, entry),
+    };
+    let new = match new {
+        None => String::new(),
+        Some(new) if is_inline => new.to_string(),
+        Some(new) => {
+            let list = Value::Array(vec![new.clone()]);
+            let new = toml::to_string(&Table::from_iter([(LIST.to_string(), list)])).ok()?;
+            match text.contains("\r\n") {
+                true => new.replace('\n', "\r\n"),
+                false => new,
+            }
+        }
+    };
+    if is_inline && new.is_empty() {
+        pieces.extend(comma_after(text, entry.span().end));
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    for (n, piece) in pieces.into_iter().enumerate() {
+        out.push_str(&text[at..piece.start]);
+        if n == 0 {
+            out.push_str(&new);
+        }
+        at = piece.end;
+    }
+    out.push_str(&text[at..]);
+    Some(out)
+}
+
+/// Whether `value` is a table with a header of its own, which is its place then.
+fn is_header(text: &str, value: &Spanned<DeValue>) -> bool {
+    value.get_ref().is_table() && text[value.span()].starts_with('[')
+}
+
+/// The lines of an entry under headers: each header's, down to its last value. What is between
+/// them, or after a value of the last, is no part of it.
+fn pieces(text: &str, entry: &Spanned<DeValue>) -> Vec<Range<usize>> {
+    let (mut headers, mut values) = (Vec::new(), Vec::new());
+    add_places(text, entry, &mut headers, &mut values);
+    headers.sort_by_key(|h| h.start);
+    let next = headers.iter().skip(1).map(|h| h.start);
+    let next: Vec<usize> = next.chain([text.len()]).collect();
+    let lines = |(header, next): (&Range<usize>, usize)| {
+        let own = values
+            .iter()
+            .filter(|v| (header.end..next).contains(&v.start));
+        let end = own.map(|v| v.end).max().unwrap_or(header.end);
+        let start = text[..header.start].rfind('\n').map_or(0, |i| i + 1);
+        start..text[end..].find('\n').map_or(text.len(), |i| end + i + 1)
+    };
+    headers.iter().zip(next).map(lines).collect()
+}
+
+/// Where the headers and the values of `value` are.
+fn add_places(
+    text: &str,
+    value: &Spanned<DeValue>,
+    headers: &mut Vec<Range<usize>>,
+    values: &mut Vec<Range<usize>>,
+) {
+    match value.get_ref() {
+        DeValue::Table(table) if !text[value.span()].starts_with('{') => {
+            if is_header(text, value) {
+                headers.push(value.span());
+            }
+            for value in table.values() {
+                add_places(text, value, headers, values);
+            }
+        }
+        // Under headers.
+        DeValue::Array(list) if list.iter().any(|v| is_header(text, v)) => {
+            for value in list.iter() {
+                add_places(text, value, headers, values);
+            }
+        }
+        _ => values.push(value.span()),
+    }
+}
+
+/// The comma after an entry that ends at `end`.
+fn comma_after(text: &str, end: usize) -> Option<Range<usize>> {
+    let mut in_comment = false;
+    for (i, c) in text[end..].char_indices() {
+        match c {
+            '\n' => in_comment = false,
+            _ if in_comment || c.is_whitespace() => {}
+            '#' => in_comment = true,
+            ',' => return Some(end + i..end + i + 1),
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Moves the scenarios file to the first free `.bad` name (a rename would replace an earlier

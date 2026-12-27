@@ -122,7 +122,7 @@ impl Over {
     }
 
     /// Drops what it keeps in the app's own state.
-    fn forget(&self, app: &mut App) {
+    fn forget(&mut self, app: &mut App) {
         match self {
             Over::AddProperty(p) => p.forget(app),
             Over::Icon(p) => p.forget(app),
@@ -161,8 +161,8 @@ impl App {
 
     /// [`Self::close_over`] when the page's opener is out of sight; whether one was open.
     pub(crate) fn drop_over(&mut self) -> bool {
-        let page = self.over.take();
-        if let Some(page) = &page {
+        let mut page = self.over.take();
+        if let Some(page) = &mut page {
             page.forget(self);
         }
         page.is_some()

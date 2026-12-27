@@ -10,14 +10,20 @@ use eframe::egui::{
 use crate::app::{App, Tab};
 use crate::config::Look;
 use crate::install::Live;
+use crate::preview_state::NOT_SAVED;
 use crate::ui::style::{self, subheading};
 use crate::ui::{apply, file_name, more_menu, problems, shown_path};
 
 const GAP: f32 = 4.0;
-/// The most and the least the project's name and the situation take: they are cut off there, and
-/// their tooltips have the whole.
+/// The most and the least the project's name and the situation take: their names are cut off there,
+/// and their tooltips have the whole.
 const NAME: (f32, f32) = (180.0, 90.0);
 const SITUATION: (f32, f32) = (240.0, 120.0);
+
+/// What is left of the project's name when nothing else can give way.
+const LEAST_NAME: f32 = 40.0;
+
+const RIGHT_CLICK: &str = "Right-click on: ";
 
 /// A part of the bar that moves into More when there is no room for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,7 +175,14 @@ struct Plan {
 }
 
 /// Fits the bar into `room` points. `fixed` is the width of what always shows, its gaps included.
-fn plan(room: f32, name: f32, situation: f32, fixed: f32, movable: &[(Part, f32)]) -> Plan {
+/// `least`: of the situation.
+fn plan(
+    room: f32,
+    name: f32,
+    (situation, least): (f32, f32),
+    fixed: f32,
+    movable: &[(Part, f32)],
+) -> Plan {
     let mut out = Plan {
         name: name.min(NAME.0),
         situation: situation.min(SITUATION.0),
@@ -191,7 +204,8 @@ fn plan(room: f32, name: f32, situation: f32, fixed: f32, movable: &[(Part, f32)
         out.moved.push(*part);
         over -= width + GAP;
     }
-    shrink(&mut out.situation, SITUATION.1, &mut over);
+    shrink(&mut out.situation, least, &mut over);
+    shrink(&mut out.name, LEAST_NAME, &mut over);
     out.space = (-over).max(0.0);
     out
 }
@@ -211,7 +225,16 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
         Some(ws) => file_name(ws.root()),
         None => "No project".into(),
     };
-    let situation = format!("Right-click on: {}", app.preview.scenario_title());
+    let situation = app.preview.scenario().name.clone();
+    let suffix = match app.preview.is_unsaved() {
+        true => NOT_SAVED,
+        false => "",
+    };
+    // That it isn't saved is never cut off.
+    let least = match suffix {
+        "" => 0.0,
+        _ => button_width(ui, format!("{RIGHT_CLICK}W…{suffix}")),
+    };
     let live = live_text(app.live());
     let unsaved = app.dirty_count();
     let save = format!("Save ({unsaved})");
@@ -231,7 +254,10 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
     let plan = plan(
         ui.available_width(),
         button_width(ui, subheading(&name)),
-        button_width(ui, &situation),
+        (
+            button_width(ui, format!("{RIGHT_CLICK}{situation}{suffix}")),
+            least.max(SITUATION.1),
+        ),
         fixed,
         &movable,
     );
@@ -245,7 +271,7 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(plan.space);
     at_most(ui, plan.situation, |ui| {
-        situation_button(app, ui, &situation)
+        situation_button(app, ui, &situation, suffix)
     });
     for part in [Part::Find, Part::Look] {
         if !plan.moved.contains(&part) {
@@ -293,11 +319,28 @@ fn project_button(app: &mut App, ui: &mut egui::Ui, name: &str) {
     }
 }
 
+/// What the situation's button says, with as much of `name` as there is room for.
+fn shortened(ui: &egui::Ui, name: &str, suffix: &str) -> String {
+    let room = ui.available_width();
+    let fits = |text: &String| button_width(ui, text) <= room;
+    let whole = format!("{RIGHT_CLICK}{name}{suffix}");
+    if fits(&whole) {
+        return whole;
+    }
+    let ends: Vec<usize> = name.char_indices().map(|(i, _)| i).collect();
+    let cut = |end: &usize| format!("{RIGHT_CLICK}{}…{suffix}", name[..*end].trim_end());
+    let n = ends.partition_point(|end| fits(&cut(end)));
+    cut(&ends.get(n.saturating_sub(1)).copied().unwrap_or(0))
+}
+
 /// Opens the page with the settings of the simulated right-click, or closes it.
-fn situation_button(app: &mut App, ui: &mut egui::Ui, text: &str) {
-    let button = Button::new(text).truncate();
+fn situation_button(app: &mut App, ui: &mut egui::Ui, name: &str, suffix: &str) {
+    let text = format!("{RIGHT_CLICK}{name}{suffix}");
+    let button = Button::new(shortened(ui, name, suffix)).truncate();
     let button = button.selected(app.shows_situation());
     let button = ui.add_enabled(app.ws.is_some(), button);
+    ui.ctx()
+        .accesskit_node_builder(button.id, |n| n.set_label(text.as_str()));
     let button = button.on_hover_text(format!("{text}\nWhat the menu is shown for"));
     if button.clicked() {
         app.toggle_situation(button.id);
@@ -441,7 +484,7 @@ mod tests {
     #[test]
     fn the_least_used_parts_move_first() {
         let movable: Vec<_> = Part::movable(Tab::Files).map(|p| (p, 60.0)).collect();
-        let moved = |room: f32| plan(room, 90.0, 120.0, 200.0, &movable).moved;
+        let moved = |room: f32| plan(room, 90.0, (120.0, 120.0), 200.0, &movable).moved;
         let whole = 200.0 + 90.0 + 120.0 + 8.0 * 64.0;
         assert_eq!(moved(whole), []);
         assert_eq!(moved(whole - 1.0), [Part::Find]);

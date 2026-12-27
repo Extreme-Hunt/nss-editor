@@ -128,6 +128,30 @@ pub(crate) fn resize_paths(paths: &mut Vec<String>, count: usize, target: Target
     }
 }
 
+/// Selects `count` things in `sc`. The paths that go are kept in `cut`, to be back when there is
+/// room for them again. Whether some had to be made up.
+pub(crate) fn resize(cut: &mut Vec<Option<String>>, sc: &mut Scenario, count: usize) -> bool {
+    if count < sc.paths.len() {
+        let mut made_up = sc.paths[..count].to_vec();
+        resize_paths(&mut made_up, sc.paths.len(), sc.target);
+        let gone = sc.paths.drain(count..).zip(&made_up[count..]);
+        // A made-up one is named after the first, which can be another by then.
+        let gone: Vec<_> = gone.map(|(p, made)| (p != *made).then_some(p)).collect();
+        cut.splice(0..0, gone);
+        return false;
+    }
+    let mut made_up = false;
+    for n in sc.paths.len() + 1..=count {
+        let back = (!cut.is_empty()).then(|| cut.remove(0)).flatten();
+        made_up |= back.is_none();
+        match back {
+            Some(path) => sc.paths.push(path),
+            None => resize_paths(&mut sc.paths, n, sc.target),
+        }
+    }
+    made_up
+}
+
 /// The upper case letter of a path that is a whole drive.
 fn drive_letter(path: &str) -> Option<u8> {
     let (letter, rest) = path.as_bytes().split_first()?;
@@ -145,15 +169,6 @@ pub(crate) fn no_several(target: Target) -> Option<&'static str> {
         Target::Taskbar => Some("Nothing is selected when the taskbar is right-clicked"),
         _ => Some("Only for files, folders and drives"),
     }
-}
-
-/// `sc` with one thing selected, or with a made-up second one.
-fn with_several(sc: &Scenario, several: bool) -> Scenario {
-    let mut sc = sc.clone();
-    resize_paths(&mut sc.paths, if several { 2 } else { 1 }, sc.target);
-    // The second one is not on the disk.
-    sc.use_real_paths &= !several;
-    sc
 }
 
 /// `sc` for a right-click on the example of `target`; everything that isn't about what is
@@ -283,13 +298,18 @@ pub(crate) fn change(app: &mut App, press: Press) {
     let p = &mut app.preview;
     match press {
         Press::Place(target) => {
-            // A path that is being typed was for what was right-clicked before.
+            // What is being typed or was cut off was for what was right-clicked before.
             p.path_draft = None;
+            p.cut.clear();
             p.edit_scenario(for_place(p.scenario(), target));
         }
         Press::Several(several) => {
             p.finish_path();
-            p.switch_several(with_several(p.scenario(), several));
+            let mut sc = p.scenario().clone();
+            let count = if several { 2.max(1 + p.cut.len()) } else { 1 };
+            // A made-up one is not on the disk.
+            sc.use_real_paths &= !resize(&mut p.cut, &mut sc, count);
+            p.switch_several(sc);
         }
         Press::Shift => {
             p.finish_path();

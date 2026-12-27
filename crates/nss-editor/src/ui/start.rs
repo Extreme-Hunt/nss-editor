@@ -15,7 +15,7 @@ use crate::app::App;
 use crate::config::remove_recent;
 use crate::projects::same_folder;
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over, TALL_ROW};
-use crate::ui::project_picture::ProjectPicture;
+use crate::ui::project_picture::{ProjectMenu, ProjectPicture, why_unreadable};
 use crate::ui::status::shorten_path;
 use crate::ui::style::{self, palette};
 use crate::ui::top_bar::flat;
@@ -216,6 +216,11 @@ fn open_project(app: &mut App, path: &Path) -> Opened {
     if is_open(app) {
         return Opened::Was;
     }
+    // Before it asks about unsaved changes, which would be for nothing.
+    if let Some(why) = why_unreadable(path) {
+        app.status_error = Some(format!("Could not open '{}'. {why}", file_name(path)));
+        return Opened::No;
+    }
     // A failure is shown in the status bar.
     match app.open_project(path).is_ok() && is_open(app) {
         true => {
@@ -413,10 +418,12 @@ fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut 
     };
     let look = palette(ui.visuals());
     let budget = app.preview.build_budget();
-    let menu = state.picture.of(&path, budget, ui.ctx());
+    let root = app.ws.as_ref().map(|ws| ws.root().to_path_buf());
+    let menu = state.picture.of(&path, root.as_deref(), budget, ui.ctx());
     let all = ui.available_height();
     let height = (all * PICTURE_SHARE).min(PICTURE).min(all - BELOW_PICTURE);
     let mut note = None;
+    let is_open = matches!(menu, Some(Ok(ProjectMenu { is_open: true, .. })));
     match menu {
         Some(Ok(menu)) if height >= MIN_PICTURE => {
             let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
@@ -440,21 +447,31 @@ fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut 
         ui.add(Label::new(style::subheading(file_name(&path))).wrap());
         let muted = |text: &str| Label::new(RichText::new(text).color(look.muted)).wrap();
         ui.add(muted(&shown_path(&path)));
-        let mut is_open = app.ws.iter().map(|ws| ws.root());
-        if is_open.any(|root| root == path) {
+        if is_open {
             ui.add(muted("This project is open"));
         }
         if let Some(note) = note {
             ui.add(muted(note));
         }
     });
+    let why_not = state.picture.unreadable().map(String::from);
+    let why_not = why_not.as_deref();
     ui.horizontal(|ui| {
-        ui.scope(|ui| {
-            style::primary(ui.style_mut());
-            if ui.button("Open").clicked() {
-                *open = Some(path.clone());
+        let button = ui.scope(|ui| {
+            if why_not.is_none() {
+                style::primary(ui.style_mut());
             }
+            ui.add_enabled(why_not.is_none(), Button::new("Open"))
         });
+        let button = button.inner;
+        if let Some(why) = why_not {
+            ui.ctx()
+                .accesskit_node_builder(button.id, |n| n.set_description(why));
+        }
+        let button = button.on_disabled_hover_text(why_not.unwrap_or_default());
+        if button.clicked() {
+            *open = Some(path.clone());
+        }
         let is_recent = state.from(app) == From::Recent;
         if is_recent && ui.add(flat("Remove from the list")).clicked() {
             remove(state, app, &path);

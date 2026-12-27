@@ -31,15 +31,21 @@ pub const DEFAULT_SHOW_DELAY: Duration = Duration::from_millis(200);
 /// `settings.showdelay`'s schema range, in milliseconds.
 const MAX_SHOW_DELAY_MS: f64 = 4000.0;
 
+/// Goes after the name of a changed copy.
+pub(crate) const NOT_SAVED: &str = ", not saved";
+
 pub struct PreviewState {
     /// The app's own scenarios and the saved ones, as they are in the file.
     pub scenarios: Vec<Scenario>,
     pub current: usize,
     /// The current scenario when it was changed: a copy that only Save as keeps.
     unsaved: Option<Scenario>,
-    /// The paths before "Several selected" was pressed, and whether they were checked on disk:
-    /// pressed again, they are back.
-    before_several: Option<(Vec<String>, bool)>,
+    /// The paths that a smaller number of selected things cut off, `None` for a made-up one: a
+    /// larger number brings them back, until something else is right-clicked.
+    pub(crate) cut: Vec<Option<String>>,
+    /// Whether the disk was checked before "Several selected" was pressed: pressed again, it is
+    /// as it was.
+    before_several: Option<bool>,
     pub tree: Option<MenuTree>,
     pub theme: Option<ResolvedTheme>,
     /// The open submenus, outermost first; each is the path of a `Menu` node.
@@ -146,6 +152,7 @@ impl PreviewState {
             scenarios,
             current: 0,
             unsaved: None,
+            cut: Vec::new(),
             before_several: None,
             tree: None,
             theme: None,
@@ -419,7 +426,7 @@ impl PreviewState {
     pub(crate) fn scenario_title(&self) -> String {
         let name = &self.scenario().name;
         match self.is_unsaved() {
-            true => format!("{name}, not saved"),
+            true => format!("{name}{NOT_SAVED}"),
             false => name.clone(),
         }
     }
@@ -429,6 +436,7 @@ impl PreviewState {
         if i < self.scenarios.len() && (i != self.current || self.is_unsaved()) {
             self.current = i;
             self.unsaved = None;
+            self.cut.clear();
             self.before_several = None;
             self.path_draft = None;
             self.scenario_changed();
@@ -457,13 +465,12 @@ impl PreviewState {
         }
     }
 
-    /// Selects one thing or several instead: `sc`, or what was selected before the last time when
-    /// only that was changed since.
+    /// Selects one thing or several instead (`sc`). The disk is checked as before the last time when
+    /// nothing else of the selection was changed since.
     pub(crate) fn switch_several(&mut self, mut sc: Scenario) {
-        let now = self.scenario();
-        let before = (now.paths.clone(), now.use_real_paths);
-        if let Some((paths, real)) = self.before_several.take() {
-            (sc.paths, sc.use_real_paths) = (paths, real);
+        let before = self.scenario().use_real_paths;
+        if let Some(real) = self.before_several.take() {
+            sc.use_real_paths = real;
         }
         self.edit_scenario(sc);
         self.before_several = Some(before);
@@ -487,8 +494,12 @@ impl PreviewState {
             return;
         }
         let selected = |s: &Scenario| (s.target, s.paths.clone(), s.use_real_paths);
+        let is_there = now.target == scenario.target;
         if selected(now) != selected(&scenario) {
             self.before_several = None;
+        }
+        if !is_there {
+            self.cut.clear();
         }
         let is_same = |s: &Scenario| {
             let named = Scenario {
@@ -762,8 +773,10 @@ impl PreviewState {
         if let Some(backup) = moved {
             self.add_note(format!("moved the unreadable scenarios.toml to {backup}"));
         }
+        let cut = std::mem::take(&mut self.cut);
         self.load(root);
         self.select_scenario_named(name);
+        self.cut = cut;
         Ok(())
     }
 
@@ -781,6 +794,7 @@ impl PreviewState {
         (self.scenarios, self.load_error) = load_scenarios(root);
         self.current = 0;
         self.unsaved = None;
+        self.before_several = None;
         self.dirty = true;
     }
 }

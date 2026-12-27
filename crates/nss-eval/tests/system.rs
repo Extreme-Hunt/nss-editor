@@ -661,3 +661,107 @@ fn a_removed_scenario_is_gone_and_the_rest_stays() {
     assert!(remove_scenario(dir.path(), "A").is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "[[scenario");
 }
+
+/// The file as the user has it, with comments and keys of other programs.
+const KEPT: &str = "# mine\nversion = 3 # of other\n\n\
+[[scenario]] # first\nname = 'A' # keep\nnote = \"\"\"\n[[scenario]]\nname = 'B'\"\"\"\n\n\
+# about B\n[[scenario]]\nname = 'B'\npaths = [\n  'x', # one\n]\nnote = 'n'\n\n[scenario.keys]\nshift = true\nmeta = 1\n\n\
+# about C\n  [[scenario]]\n  name = 'C'\n\n[other]\nx = 1 # last";
+
+#[test]
+fn removing_one_leaves_the_rest_byte_for_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = "[[scenario]]\nname = 'B'\npaths = [\n  'x', # one\n]\nnote = 'n'\n";
+    let keys = "[scenario.keys]\nshift = true\nmeta = 1\n";
+    for crlf in [false, true] {
+        let ends = |s: &str| match crlf {
+            true => s.replace('\n', "\r\n"),
+            false => s.to_string(),
+        };
+        let file = scenarios_file(dir.path(), &ends(KEPT));
+        remove_scenario(dir.path(), "b").unwrap();
+        let (before, after) = KEPT.split_at(KEPT.find("# about B").unwrap());
+        let wanted = format!("{before}{}", after.replacen(b, "", 1).replacen(keys, "", 1));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ends(&wanted));
+    }
+}
+
+/// Parts of one entry can have something else between them.
+#[test]
+fn removing_one_in_pieces_or_in_a_list() {
+    let dir = tempfile::tempdir().unwrap();
+    for (text, wanted) in [
+        (
+            "[[scenario]]\nname = 'B'\n[other]\nx = 1\n[scenario.keys]\nalt = true\n[[scenario]]\nname = 'A'\n",
+            "[other]\nx = 1\n[[scenario]]\nname = 'A'\n",
+        ),
+        (
+            "# a\nscenario = [ {name = 'A'}, {name = 'B'} , # b, c\n {name = 'C'} ] # d\n",
+            "# a\nscenario = [ {name = 'A'},   # b, c\n {name = 'C'} ] # d\n",
+        ),
+        (
+            "scenario = [{name = 'A'}, {name = 'B'}]\n",
+            "scenario = [{name = 'A'}, ]\n",
+        ),
+        (
+            "[[scenario]]\nname = 'B'\nkeys = {shift = true,\n alt = true\n} # b\n# c\n",
+            "# c\n",
+        ),
+        ("# only\n[[scenario]]\nname = 'B'", "# only\n"),
+    ] {
+        let file = scenarios_file(dir.path(), text);
+        remove_scenario(dir.path(), "B").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), wanted);
+    }
+}
+
+#[test]
+fn replacing_one_leaves_the_rest_byte_for_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let new = Scenario {
+        name: "b".into(),
+        target: Target::Dir,
+        ..scenario(false)
+    };
+    let (before, rest) = KEPT.split_at(KEPT.find("[[scenario]]\nname = 'B'\npaths").unwrap());
+    let after = &rest[rest.find("# about C").unwrap()..];
+    for crlf in [false, true] {
+        let ends = |s: &str| match crlf {
+            true => s.replace('\n', "\r\n"),
+            false => s.to_string(),
+        };
+        let file = scenarios_file(dir.path(), &ends(KEPT));
+        save_scenario(dir.path(), &new).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.starts_with(&ends(before)), "{saved}");
+        assert!(saved.ends_with(&ends(after)), "{saved}");
+        assert_eq!(saved.matches('\n').count(), saved.lines().count() - 1);
+        assert_eq!(saved.contains("\r\n"), crlf);
+        // What it had that this version doesn't know stays.
+        let table: toml::Table = saved.parse().unwrap();
+        let b = &table["scenario"][1];
+        assert_eq!(b["name"].as_str(), Some("B"));
+        assert_eq!(b["note"].as_str(), Some("n"));
+        assert_eq!(b["keys"]["meta"].as_integer(), Some(1));
+        assert_eq!(b["keys"]["shift"].as_bool(), Some(false));
+        let wanted = Scenario {
+            name: "B".into(),
+            ..new.clone()
+        };
+        assert!(load_scenarios(dir.path()).0.contains(&wanted));
+    }
+    let file = scenarios_file(
+        dir.path(),
+        "scenario = [\n {name = 'A'}, # a\n {name = 'B', n = 1}, # b\n]\n",
+    );
+    save_scenario(dir.path(), &new).unwrap();
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.starts_with("scenario = [\n {name = 'A'}, # a\n {"),
+        "{saved}"
+    );
+    assert!(
+        saved.ends_with("}, # b\n]\n") && saved.contains("n = 1"),
+        "{saved}"
+    );
+}

@@ -112,9 +112,10 @@ impl App {
         self.refresh_active();
     }
 
-    /// Recomputes which project Shell loads and whether it is the open one. This reads the install's links, so it
-    /// runs when the install or the project's files change, after an Apply and when the window
-    /// gets the focus (something else may have changed the links), not every frame.
+    /// Recomputes which project Shell loads and whether it is the open one. This reads the
+    /// install's links, so it runs when the install or the project's files change, after an Apply
+    /// and when the window gets the focus (something else may have changed the links), not every
+    /// frame.
     pub fn refresh_active(&mut self) {
         self.live = live(self.install.as_ref(), self.ws.as_ref().map(Workspace::root));
         self.active_project = self.install.as_ref().and_then(active_project);

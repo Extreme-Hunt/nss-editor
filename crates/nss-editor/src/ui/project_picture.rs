@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::Context;
 use nss_eval::{NoSystem, Value, builtin_scenarios};
-use nss_model::project::Project;
+use nss_model::project::{Project, SourceFile};
 use nss_preview::{
     MenuNode, MenuTree, NodeKind, PreviewEnv, ResolvedTheme, build_menu_with_budget, resolve_theme,
 };
+
+use crate::projects::same_folder;
 
 /// How long a project has to be chosen before it is read: going through the list reads none.
 const REST: Duration = Duration::from_millis(120);
@@ -29,6 +31,7 @@ struct Read {
     images: HashMap<String, Value>,
     theme: ResolvedTheme,
     note: Option<String>,
+    is_open: bool,
 }
 
 /// The menu to draw.
@@ -38,6 +41,8 @@ pub(crate) struct ProjectMenu {
     pub theme: ResolvedTheme,
     /// What of the project could not be read.
     pub note: Option<String>,
+    /// It is the project that is open.
+    pub is_open: bool,
 }
 
 #[derive(Default)]
@@ -46,8 +51,9 @@ enum State {
     Waiting,
     Reading(Receiver<Result<Read, String>>),
     There(Box<ProjectMenu>),
-    /// Why there is none, as a sentence.
-    Failed(String),
+    /// Why the project can't be opened either, as a sentence.
+    Unreadable(String),
+    Failed,
 }
 
 /// The menu of one project at a time.
@@ -62,10 +68,11 @@ pub(crate) struct ProjectPicture {
 
 impl ProjectPicture {
     /// The menu of `project`, or why there is none; `None` while it is being read.
-    /// `budget`: the most time to spend on evaluating it.
+    /// `open`: the folder of the open project; `budget`: the most time to spend on evaluating it.
     pub(crate) fn of(
         &mut self,
         project: &Path,
+        open: Option<&Path>,
         budget: Option<Duration>,
         ctx: &Context,
     ) -> Option<Result<&ProjectMenu, &str>> {
@@ -76,7 +83,7 @@ impl ProjectPicture {
         }
         let rested = self.since.map_or(REST, |since| since.elapsed());
         match &self.state {
-            State::Waiting if rested >= REST => self.read(budget, ctx),
+            State::Waiting if rested >= REST => self.read(open, budget, ctx),
             State::Waiting => ctx.request_repaint_after(REST - rested),
             State::Reading(result) => match result.try_recv() {
                 Ok(Ok(read)) => {
@@ -85,18 +92,28 @@ impl ProjectPicture {
                         images: read.images,
                         theme: read.theme,
                         note: read.note,
+                        is_open: read.is_open,
                     }));
                 }
-                Ok(Err(why)) => self.state = State::Failed(why),
-                Err(TryRecvError::Disconnected) => self.state = State::Failed(FAILED.into()),
+                Ok(Err(why)) => self.state = State::Unreadable(why),
+                Err(TryRecvError::Disconnected) => self.state = State::Failed,
                 Err(TryRecvError::Empty) => {}
             },
-            State::There(_) | State::Failed(_) => {}
+            State::There(_) | State::Unreadable(_) | State::Failed => {}
         }
         match &self.state {
             State::There(menu) => Some(Ok(menu)),
-            State::Failed(why) => Some(Err(why)),
+            State::Unreadable(why) => Some(Err(why)),
+            State::Failed => Some(Err("The menu could not be built.")),
             State::Waiting | State::Reading(_) => None,
+        }
+    }
+
+    /// Why the project can't be opened, when that is known.
+    pub(crate) fn unreadable(&self) -> Option<&str> {
+        match &self.state {
+            State::Unreadable(why) => Some(why),
+            _ => None,
         }
     }
 
@@ -106,20 +123,23 @@ impl ProjectPicture {
         *self = ProjectPicture::default();
     }
 
-    fn read(&mut self, budget: Option<Duration>, ctx: &Context) {
+    fn read(&mut self, open: Option<&Path>, budget: Option<Duration>, ctx: &Context) {
         let (send, result) = channel();
         let (root, stop, ctx) = (self.of.clone(), self.stop.clone(), ctx.clone());
+        let open = open.map(Path::to_path_buf);
         let read = move || {
-            let read = catch_unwind(AssertUnwindSafe(|| read(&root, &stop, budget)));
-            if let Some(read) = read.unwrap_or_else(|_| Some(Err(FAILED.into()))) {
+            let read = AssertUnwindSafe(|| read(&root, open.as_deref(), &stop, budget));
+            if let Ok(Some(read)) = catch_unwind(read) {
                 let _ = send.send(read);
-                ctx.request_repaint();
             }
+            // Without a result it has failed, unless nobody waits for one.
+            drop(send);
+            ctx.request_repaint();
         };
         let thread = std::thread::Builder::new().name("project picture".into());
         self.state = match thread.spawn(read) {
             Ok(_) => State::Reading(result),
-            Err(_) => State::Failed(FAILED.into()),
+            Err(_) => State::Failed,
         };
     }
 }
@@ -130,11 +150,14 @@ impl Drop for ProjectPicture {
     }
 }
 
-const FAILED: &str = "The menu could not be built.";
-
 /// The menu of the project in `root` for a right-click on the app's example of a file; `None` when
 /// `stop` was set.
-fn read(root: &Path, stop: &AtomicBool, budget: Option<Duration>) -> Option<Result<Read, String>> {
+fn read(
+    root: &Path,
+    open: Option<&Path>,
+    stop: &AtomicBool,
+    budget: Option<Duration>,
+) -> Option<Result<Read, String>> {
     let stopped = || stop.load(Ordering::Relaxed);
     let project = match Project::open_reached(root, &stopped) {
         Ok(project) => project?,
@@ -163,7 +186,14 @@ fn read(root: &Path, stop: &AtomicBool, budget: Option<Duration>) -> Option<Resu
         menu: tree.root,
         theme,
         note,
+        is_open: open.is_some_and(|open| same_folder(open, root)),
     }))
+}
+
+/// Why the project in `root` can't be opened, as a sentence.
+pub(crate) fn why_unreadable(root: &Path) -> Option<String> {
+    let e = SourceFile::load(&root.join("shell.nss")).err()?;
+    Some(why_not(root, &e))
 }
 
 fn why_not(root: &Path, e: &io::Error) -> String {
