@@ -16,13 +16,15 @@ use nss_preview::{NodeKind, SourceRef};
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::row_id;
+use crate::workspace::Workspace;
 
 use super::tab::{Group, Tab};
 use super::{App, Placement, Selection};
 
 #[derive(Default)]
 pub(crate) struct ColumnsState {
-    /// The selected row, as the last build has it.
+    /// The row of the app's selection, as the last build has it. Only kept from one build to the
+    /// next: the app's selection says what is selected (see [`App::held_row`]).
     selected: Option<RowKey>,
     /// What was selected in the app when `selected` was found, moved along with the edits since.
     synced: Option<Chosen>,
@@ -33,7 +35,8 @@ pub(crate) struct ColumnsState {
     /// text, so these are kept until it has none.
     edits: Vec<(PathBuf, Vec<TextEdit>)>,
     /// The row that was gone to last, when it can't be selected: its file has errors, or was
-    /// edited since the build. Nothing else is selected meanwhile, and it is as soon as it can be.
+    /// edited since the build. Nothing else is selected meanwhile, and it is as soon as it can be,
+    /// while the Menu tab is open.
     refused: Option<RowKey>,
     /// Scroll to this row, and to the last column.
     pub(crate) reveal_row: Option<RowKey>,
@@ -105,20 +108,29 @@ impl App {
         self.columns.selected.as_ref().filter(|_| current)
     }
 
+    /// The selected row or, while the build with an edit made in the columns is still to come, the
+    /// one the edit was for: the selection may have moved on (to a copy, say), and the row and the
+    /// keyboard focus follow with that build.
+    fn held_row(&self) -> Option<&RowKey> {
+        let pending = |ws: &Workspace| ws.refresh_pending() || self.preview.needs_rebuild(ws);
+        let waits = || self.tab == Tab::Menu && self.ws.as_ref().is_some_and(pending);
+        self.selected_row()
+            .or_else(|| self.columns.selected.as_ref().filter(|_| waits()))
+    }
+
     /// The row the keyboard gets to in column `depth`: the selected one, or the one whose column
     /// is open.
     pub(crate) fn current_row(&self, depth: usize) -> Option<&RowKey> {
         let selected = || {
             let here = depth == self.column_path.len() && self.selected_is_in_last();
-            self.columns.selected.as_ref().filter(|_| here)
+            self.held_row().filter(|_| here)
         };
         self.column_path.get(depth).or_else(selected)
     }
 
     /// Whether the selected row is in the last column.
     fn selected_is_in_last(&self) -> bool {
-        let selected = self.columns.selected.as_ref();
-        let path = selected.and_then(|key| self.preview.path_of(key));
+        let path = self.held_row().and_then(|key| self.preview.path_of(key));
         path.is_some_and(|p| p[..p.len() - 1] == self.column_path[..])
     }
 
@@ -153,7 +165,7 @@ impl App {
         if is_open && (rebuilt || self.columns.synced.as_ref() != Some(&self.chosen())) {
             self.find_selected();
         }
-        if is_open {
+        if self.tab == Tab::Menu {
             self.select_refused();
         }
         // The row has another place now: the keyboard focus goes along.
@@ -190,10 +202,21 @@ impl App {
         }
     }
 
+    /// Call when the Menu tab is left: what is chosen elsewhere counts then.
+    pub(super) fn forget_refused(&mut self) {
+        if self
+            .refused_note()
+            .is_some_and(|why| self.status_note.as_ref() == Some(&why))
+        {
+            self.status_note = None;
+        }
+        self.columns.refused = None;
+    }
+
     /// Why nothing is selected, when a row was gone to that can't be.
     pub(crate) fn refused_note(&self) -> Option<String> {
         let key = self.columns.refused.as_ref()?;
-        let here = self.tab.group() == Group::Entry && self.chosen() == (None, None);
+        let here = self.tab == Tab::Menu && self.chosen() == (None, None);
         here.then(|| self.refusal(key).unwrap_or_else(|| FILE_CHANGED.into()))
     }
 
@@ -207,9 +230,7 @@ impl App {
         else {
             return;
         };
-        // An edit may have moved the selection on (to a copy, say): the focus follows it with the
-        // next build.
-        if self.columns.selected.as_ref().map(row_id) == Some(focused) {
+        if self.held_row().map(row_id) == Some(focused) {
             return;
         }
         for depth in 0..=self.column_path.len() {
@@ -224,7 +245,8 @@ impl App {
     }
 
     /// Finds the row of the app's selection, and opens the menus it is in. When the build doesn't
-    /// show the text the selection is of, that waits for the next one.
+    /// show the text the selection is of, that waits for the next one, and no row that isn't the
+    /// selection's stands for it meanwhile.
     fn find_selected(&mut self) {
         if let Some(key) = &self.here.windows {
             match self.preview.path_of(key) {
@@ -241,6 +263,7 @@ impl App {
             if let Some(source) = &source
                 && !self.files_current(std::slice::from_ref(&source.file), true)
             {
+                self.columns.selected = self.held_row().cloned();
                 return;
             }
             // Of an entry that is there twice, the one that was selected stays so.
@@ -404,12 +427,11 @@ impl App {
     /// The list again, with the keyboard focus where the details were opened from: the selected row
     /// or, for the menu's own, the button in its heading.
     pub(crate) fn back_to_row(&mut self, ctx: &egui::Context) {
-        let own = self.columns.narrow
-            && self.columns.selected.is_some()
-            && self.columns.selected.as_ref() == self.column_path.last();
+        let row = self.held_row().cloned();
+        let own = self.columns.narrow && row.is_some() && row.as_ref() == self.column_path.last();
         self.columns.details = false;
         self.columns.to_details_button = own;
-        self.columns.reveal_row = self.columns.selected.clone().filter(|_| !own);
+        self.columns.reveal_row = row.filter(|_| !own);
         if let Some(key) = &self.columns.reveal_row {
             ctx.memory_mut(|m| m.request_focus(row_id(key)));
         }

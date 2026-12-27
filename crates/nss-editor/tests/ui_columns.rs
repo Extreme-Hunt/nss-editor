@@ -1180,3 +1180,93 @@ fn the_edit_menu_has_nothing_for_a_row_that_cannot_be_selected() {
         assert!(entry.accesskit_node().is_disabled(), "{name}");
     }
 }
+
+fn caret_at(h: &mut H, file: &Path, byte: usize) {
+    open_tab(h, Tab::Text);
+    h.state_mut().open_file(file);
+    h.state_mut().set_cursor_byte(byte);
+    h.run();
+    assert_eq!(h.state().cursor_byte(), Some(byte));
+}
+
+/// The caret went to an entry the build can't show yet: the row from before is not it.
+#[test]
+fn a_row_from_before_the_caret_moved_is_not_the_selection() {
+    let good = "item(title='a')\nitem(title='b')\n";
+    for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
+        for (name, event) in entry_keys() {
+            let (td, mut h) = start(good);
+            h.set_size(size);
+            h.run();
+            let file = td.path().join("shell.nss");
+            column_row(&h, "b").focus();
+            h.run();
+            press(&mut h, Key::ArrowUp);
+            assert!(is_selected(&h, "a"));
+            let broken = format!("{good}item(title='q'\n");
+            change_on_disk(&mut h, &file, &broken);
+            settle(&mut h);
+            let stale = h.state().workspace().unwrap().stale_files();
+            assert_eq!(stale.len(), 1);
+            assert!(is_selected(&h, "a"));
+            caret_at(&mut h, &file, good.find("title='b'").unwrap());
+            let at_b = h.state().selection().unwrap().range.start();
+            assert_eq!(usize::from(at_b), good.find("item(title='b'").unwrap());
+
+            open_tab(&mut h, Tab::Menu);
+            assert!(!is_selected(&h, "a"), "{name}");
+            column_row(&h, "a").focus();
+            h.run();
+            send(&mut h, event);
+            assert_eq!(text(&h), broken, "{name} at {size:?}");
+            assert!(h.state().selection().is_none(), "{name}");
+            let status = status_text(&h);
+            assert!(status.contains("shell.nss has errors"), "{name}: {status}");
+        }
+    }
+}
+
+/// A row that could not be selected in the columns is not wanted any more in the text.
+#[test]
+fn the_caret_stays_where_it_is_when_a_file_has_no_errors_any_more() {
+    let good = "item(title='a')\n\n\nimport 'x.nss'\n";
+    let x = "menu(title='m') { item(title='i') }\n\n\n";
+    let line = "item(title='q'\n";
+    for in_other in [false, true] {
+        let (td, mut h) = start_with(&[("shell.nss", good), ("x.nss", x)]);
+        let file = td.path().join("x.nss");
+        change_on_disk(&mut h, &file, &format!("{x}{line}"));
+        settle(&mut h);
+        click(&mut h, "m");
+        assert!(h.state().selection().is_none());
+        let (shown, blank) = match in_other {
+            true => (td.path().join("shell.nss"), good.find("\n\n").unwrap() + 1),
+            false => (file.clone(), x.find("\n\n").unwrap() + 1),
+        };
+        caret_at(&mut h, &shown, blank);
+        if in_other {
+            change_on_disk(&mut h, &file, x);
+        } else {
+            let faulty = TextSize::of(x);
+            let edit = nss_model::edit::TextEdit {
+                range: rowan::TextRange::at(faulty, TextSize::of(line)),
+                insert: String::new(),
+            };
+            let kind = nss_editor::document::EditKind::Typing;
+            let app = h.state_mut();
+            app.edit_file(&file, kind, |_| vec![edit]).unwrap();
+        }
+        settle(&mut h);
+        settle(&mut h);
+        assert!(h.state().workspace().unwrap().stale_files().is_empty());
+        let app = h.state();
+        assert!(app.active().unwrap().ends_with(shown.file_name().unwrap()));
+        assert_eq!(app.cursor_byte(), Some(blank), "other file: {in_other}");
+        assert!(app.selection().is_none(), "other file: {in_other}");
+
+        open_tab(&mut h, Tab::Menu);
+        assert!(!is_selected(&h, "m"));
+        assert!(!status_text(&h).contains("has errors"));
+        assert!(h.query_by_label_contains("has errors").is_none());
+    }
+}

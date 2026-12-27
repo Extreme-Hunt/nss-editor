@@ -128,6 +128,9 @@ impl App {
         } else {
             self.before_text = self.tab;
         }
+        if self.tab == Tab::Menu {
+            self.forget_refused();
+        }
         self.here.inspector.leave();
         let (from, to) = (self.tab.group(), tab.group());
         self.tab = tab;
