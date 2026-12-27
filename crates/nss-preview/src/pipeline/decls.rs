@@ -48,7 +48,7 @@ pub(super) fn nest(
     out
 }
 
-pub(super) fn literal_text(expr: &SyntaxNode) -> Option<String> {
+pub(crate) fn literal_text(expr: &SyntaxNode) -> Option<String> {
     Some(match literal_value(expr)? {
         LiteralValue::Str(s) | LiteralValue::Color(s) => s,
         LiteralValue::Number(n) => Value::Number(n).to_text(),

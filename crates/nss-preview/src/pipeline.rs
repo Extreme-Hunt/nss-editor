@@ -13,7 +13,8 @@ mod rules;
 mod system;
 mod values;
 
-pub(crate) use props::{Prop, prop_of, raw};
+pub(crate) use decls::literal_text;
+pub(crate) use props::{Prop, parse_vis, prop_of, raw};
 pub(crate) use values::{eval_field, eval_global_vars, eval_image_decl, project_globals};
 
 use crate::columns::{Listing, RowKey};
@@ -152,7 +153,7 @@ pub(crate) fn this_item(n: &MenuNode, info: &Info) -> ThisItem {
     }
 }
 
-enum Vis {
+pub(crate) enum Vis {
     Normal,
     Disabled,
     Label,

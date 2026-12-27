@@ -2,6 +2,7 @@
 //! `modify`/`remove`/`item` blocks apply, and the pipeline that builds the menu tree.
 
 pub mod columns;
+mod conditions;
 mod drop;
 mod drop_check;
 mod drop_edits;
@@ -10,6 +11,7 @@ mod key_values;
 mod layout;
 mod matchers;
 mod pipeline;
+pub mod places;
 mod system_items;
 mod theme;
 mod tree;

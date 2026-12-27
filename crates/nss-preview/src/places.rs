@@ -1,0 +1,472 @@
+//! Where an entry shows: the five places of "Shows on", as the text says it, and the `type` that
+//! turns one of them on or off.
+
+use crate::columns::name_of;
+use crate::conditions::{always_hidden, conditions};
+use crate::matchers::{TypeFilter, TypeWord, type_words};
+use crate::pipeline::{Prop, literal_text, prop_of};
+use nss_eval::{BackOf, DriveKind, Target};
+use nss_model::Entry;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    File,
+    Folder,
+    /// Every kind of drive.
+    Drive,
+    /// Its icons' area and its background.
+    Desktop,
+    Taskbar,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shows {
+    Yes,
+    /// `why`: part of a sentence, such as "its `where` decides".
+    Sometimes {
+        why: String,
+    },
+    /// `menu`: the submenu whose property it is, when it isn't the entry's own.
+    No {
+        by: Cause,
+        menu: Option<String>,
+    },
+}
+
+/// The property that leaves a place out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    Type,
+    Vis,
+}
+
+/// An entry with the submenus it is written in and, when `menu=` moves it, those it lands in;
+/// outermost first.
+#[derive(Debug, Clone)]
+pub struct Chain {
+    pub entry: Entry,
+    pub written_in: Vec<Entry>,
+    pub lands_in: Option<Vec<Entry>>,
+}
+
+/// What to do with the entry's `type`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeEdit {
+    /// The new value, without quotes.
+    Set(String),
+    /// Remove the property: it would say what goes without it.
+    Clear,
+    /// Why this place can't be changed here, as a sentence.
+    Refused(String),
+}
+
+/// Everything a `type` can tell apart.
+pub const TARGETS: [Target; 20] = [
+    Target::File,
+    Target::Dir,
+    Target::Drive(DriveKind::Fixed),
+    Target::Drive(DriveKind::Usb),
+    Target::Drive(DriveKind::Dvd),
+    Target::Drive(DriveKind::Vhd),
+    Target::Drive(DriveKind::Removable),
+    Target::Drive(DriveKind::Remote),
+    Target::Desktop,
+    Target::Back(BackOf::Desktop),
+    Target::Back(BackOf::Dir),
+    Target::Back(BackOf::Drive),
+    Target::Back(BackOf::Namespace),
+    Target::Taskbar,
+    Target::RecycleBin,
+    Target::Namespace,
+    Target::Computer,
+    Target::TitleBar,
+    Target::Edit,
+    Target::Start,
+];
+
+impl Place {
+    pub const ALL: [Place; 5] = [
+        Place::File,
+        Place::Folder,
+        Place::Drive,
+        Place::Desktop,
+        Place::Taskbar,
+    ];
+
+    pub fn targets(self) -> &'static [Target] {
+        match self {
+            Place::File => &[Target::File],
+            Place::Folder => &[Target::Dir],
+            Place::Drive => &[
+                Target::Drive(DriveKind::Fixed),
+                Target::Drive(DriveKind::Usb),
+                Target::Drive(DriveKind::Dvd),
+                Target::Drive(DriveKind::Vhd),
+                Target::Drive(DriveKind::Removable),
+                Target::Drive(DriveKind::Remote),
+            ],
+            Place::Desktop => &[Target::Desktop, Target::Back(BackOf::Desktop)],
+            Place::Taskbar => &[Target::Taskbar],
+        }
+    }
+
+    /// As it follows "on".
+    fn phrase(self) -> &'static str {
+        match self {
+            Place::File => "files",
+            Place::Folder => "folders",
+            Place::Drive => "drives",
+            Place::Desktop => "the desktop",
+            Place::Taskbar => "the taskbar",
+        }
+    }
+}
+
+// ---- sets of targets ----
+
+/// Some of [`TARGETS`]: bit `i` is the target at `i`.
+type Set = u32;
+
+const EVERYTHING: Set = (1 << TARGETS.len()) - 1;
+
+/// The names that stand for several targets. No target has two of them.
+const GROUPS: [&str; 2] = ["drive", "back"];
+
+fn set_of(has: impl Fn(&Target) -> bool) -> Set {
+    let bits = TARGETS.iter().enumerate();
+    bits.fold(0, |set, (i, t)| set | (Set::from(has(t)) << i))
+}
+
+/// The targets with this name, in canonical form.
+fn named(name: &str) -> Set {
+    set_of(|t| t.type_names().contains(&name))
+}
+
+fn place_set(place: Place) -> Set {
+    set_of(|t| place.targets().contains(t))
+}
+
+fn targets_in(set: Set) -> impl Iterator<Item = (Set, &'static Target)> {
+    let bits = TARGETS.iter().enumerate().map(|(i, t)| (1 << i, t));
+    bits.filter(move |(bit, _)| set & bit != 0)
+}
+
+/// The name only this target has.
+fn own_name(target: &Target) -> &'static str {
+    let names = target.type_names();
+    let own = names.iter().find(|n| named(n).count_ones() == 1);
+    own.unwrap_or(&names[0])
+}
+
+// ---- where it shows ----
+
+enum Written {
+    Absent,
+    Text(String),
+    /// An expression, which Shell doesn't take here.
+    Computed,
+}
+
+fn written_type(entry: &Entry) -> Written {
+    match prop_of(entry, "type") {
+        Prop::Val(value) => literal_text(&value).map_or(Written::Computed, Written::Text),
+        _ => Written::Absent,
+    }
+}
+
+/// What the entry's own `type` lets through.
+fn own_set(entry: &Entry, in_submenu: bool) -> Set {
+    let filter = match written_type(entry) {
+        Written::Text(text) => TypeFilter::written(Some(&text), in_submenu),
+        Written::Absent | Written::Computed => TypeFilter::written(None, in_submenu),
+    };
+    set_of(|t| filter.matches(t))
+}
+
+impl Chain {
+    /// The submenus around the entry, each with whether it is in another one itself.
+    fn menus(&self) -> impl Iterator<Item = (bool, &Entry)> {
+        let lists = [Some(&self.written_in), self.lands_in.as_ref()];
+        let menus = lists.into_iter().flatten();
+        menus.flat_map(|list| list.iter().enumerate().map(|(i, m)| (i > 0, m)))
+    }
+
+    fn in_submenu(&self) -> bool {
+        !self.written_in.is_empty()
+    }
+
+    /// Whose `vis` always hides it: a submenu's name, or `None` for its own.
+    fn hidden_by(&self) -> Option<Option<String>> {
+        if always_hidden(&self.entry) {
+            return Some(None);
+        }
+        let mut menus = self.menus().map(|(_, m)| m);
+        menus.find(|m| always_hidden(m)).map(|m| Some(name_of(m)))
+    }
+
+    /// What the submenus leave of `set`; `Err` is the one that leaves nothing.
+    fn left_by_menus(&self, set: Set) -> Result<Set, String> {
+        self.menus().try_fold(set, |left, (nested, menu)| {
+            match left & own_set(menu, nested) {
+                0 => Err(name_of(menu)),
+                left => Ok(left),
+            }
+        })
+    }
+}
+
+/// Whether the entry shows when `place` is right-clicked, from what is written: a condition is
+/// never tried out.
+pub fn shows(chain: &Chain, place: Place) -> Shows {
+    if let Some(menu) = chain.hidden_by() {
+        return Shows::No {
+            by: Cause::Vis,
+            menu,
+        };
+    }
+    let whole = place_set(place);
+    let in_menus = match chain.left_by_menus(whole) {
+        Ok(left) => left,
+        Err(menu) => {
+            return Shows::No {
+                by: Cause::Type,
+                menu: Some(menu),
+            };
+        }
+    };
+    let left = in_menus & own_set(&chain.entry, chain.in_submenu());
+    if left == 0 {
+        return Shows::No {
+            by: Cause::Type,
+            menu: None,
+        };
+    }
+    let mut why = Vec::new();
+    if left != whole {
+        why.push(format!("only on {}", kinds(left)));
+        if left == in_menus {
+            let mut menus = chain.menus();
+            let narrows = menus.find(|(nested, m)| whole & !own_set(m, *nested) != 0);
+            why.extend(narrows.map(|(_, m)| format!("because of the submenu '{}'", name_of(m))));
+        }
+    }
+    if let Some(decides) = who_decides(chain) {
+        let and = if why.is_empty() { "" } else { "and " };
+        why.push(format!("{and}{decides}"));
+    }
+    if why.is_empty() {
+        Shows::Yes
+    } else {
+        Shows::Sometimes {
+            why: why.join(", "),
+        }
+    }
+}
+
+/// The part of a place that `set` is, in words.
+fn kinds(set: Set) -> String {
+    let words: Vec<&str> = targets_in(set)
+        .map(|(_, t)| match t {
+            Target::Drive(DriveKind::Fixed) => "fixed",
+            Target::Drive(DriveKind::Usb) => "USB",
+            Target::Drive(DriveKind::Dvd) => "DVD",
+            Target::Drive(DriveKind::Vhd) => "virtual",
+            Target::Drive(DriveKind::Removable) => "removable",
+            Target::Drive(DriveKind::Remote) => "network",
+            Target::Desktop => "the desktop's icon area",
+            _ => "the desktop's background",
+        })
+        .collect();
+    let drives = set & place_set(Place::Drive) != 0;
+    format!(
+        "{}{}",
+        and_list(&words),
+        if drives { " drives" } else { "" }
+    )
+}
+
+/// "its `where` decides", for all conditions of the entry and the submenus around it.
+fn who_decides(chain: &Chain) -> Option<String> {
+    let mut all = Vec::new();
+    for (_, menu) in chain.menus() {
+        for name in conditions(menu) {
+            all.push(format!("the `{name}` of the submenu '{}'", name_of(menu)));
+        }
+    }
+    let own = conditions(&chain.entry).into_iter();
+    all.extend(own.map(|name| format!("its `{name}`")));
+    let verb = if all.len() == 1 { "decides" } else { "decide" };
+    (!all.is_empty()).then(|| format!("{} {verb}", and_list(&all)))
+}
+
+fn and_list<S: AsRef<str>>(items: &[S]) -> String {
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        out += match i {
+            0 => "",
+            _ if i + 1 == items.len() => " and ",
+            _ => ", ",
+        };
+        out += item.as_ref();
+    }
+    out
+}
+
+// ---- changing one place ----
+
+/// The entry's `type` with `place` on or off. Everything else it matches stays, and so do the
+/// words the user wrote where they can.
+pub fn with_place(chain: &Chain, place: Place, on: bool) -> TypeEdit {
+    if let Some(menu) = chain.hidden_by() {
+        return TypeEdit::Refused(match menu {
+            None => "Its `vis` hides it everywhere.".into(),
+            Some(menu) => format!("The `vis` of the submenu '{menu}' hides it everywhere."),
+        });
+    }
+    let place_set = place_set(place);
+    if let Err(menu) = chain.left_by_menus(place_set) {
+        let place = place.phrase();
+        return TypeEdit::Refused(format!("The submenu '{menu}' doesn't show on {place}."));
+    }
+    let text = match written_type(&chain.entry) {
+        Written::Absent => String::new(),
+        Written::Text(text) => text,
+        Written::Computed => {
+            return TypeEdit::Refused(
+                "Its `type` is an expression, which Shell ignores. \
+                 Write plain text to choose places."
+                    .into(),
+            );
+        }
+    };
+    let nested = chain.in_submenu();
+    let now = own_set(&chain.entry, nested);
+    let wanted = if on {
+        now | place_set
+    } else {
+        now & !place_set
+    };
+    let without_type = TypeFilter::written(None, nested);
+    if wanted == set_of(|t| without_type.matches(t)) {
+        return TypeEdit::Clear;
+    }
+    if wanted == now {
+        return TypeEdit::Set(text);
+    }
+    if chain.left_by_menus(wanted).unwrap_or(0) == 0 {
+        return TypeEdit::Refused(
+            "This is the last place it shows. Use Only when to limit it, or Delete.".into(),
+        );
+    }
+    TypeEdit::Set(shortest_edit(&text, wanted, now & !wanted))
+}
+
+/// A word of the current `type`.
+struct Word<'a> {
+    text: &'a str,
+    kind: TypeWord,
+    /// What it names, to include or to exclude.
+    set: Set,
+}
+
+/// What a `type` starts from: everything with `*`, the default with only exclusions, else what
+/// its words name.
+#[derive(Clone, Copy, PartialEq)]
+enum Base {
+    All,
+    Default,
+    /// Bit `i`: whether the group at `i` in [`GROUPS`] is written as one word.
+    Named(u32),
+}
+
+/// The `type` that matches exactly `wanted`, which isn't empty, with the fewest words of `text`
+/// changed. `taken` is what it no longer matches.
+fn shortest_edit(text: &str, wanted: Set, taken: Set) -> String {
+    let words: Vec<Word> = type_words(text)
+        .map(|text| {
+            let kind = TypeWord::parse(text);
+            let set = match &kind {
+                TypeWord::All => EVERYTHING,
+                TypeWord::Include(name) | TypeWord::Exclude(name) => named(name),
+            };
+            Word { text, kind, set }
+        })
+        .collect();
+    let named_bases = (0..1 << GROUPS.len()).map(Base::Named);
+    let (_, best) = [Base::All, Base::Default]
+        .into_iter()
+        .chain(named_bases)
+        .filter_map(|base| rewrite(&words, base, wanted, taken))
+        .min_by_key(|(edits, words)| (*edits, words.len()))
+        .expect("naming all that is wanted always works");
+    best.join(if text.contains(" | ") { " | " } else { "|" })
+}
+
+/// `words` changed to match exactly `wanted` from `base`, with the number of words added and
+/// dropped; `None` when that base leaves out some of it.
+fn rewrite(words: &[Word], base: Base, wanted: Set, taken: Set) -> Option<(usize, Vec<String>)> {
+    // An exclusion always wins, so one that hits what is wanted has to go.
+    let mut excluded = 0;
+    for w in words {
+        if matches!(w.kind, TypeWord::Exclude(_)) && w.set & wanted == 0 {
+            excluded |= w.set;
+        }
+    }
+    let as_group = |i: usize| matches!(base, Base::Named(groups) if groups & (1 << i) != 0);
+    let keep = |w: &&Word| match w.kind {
+        TypeWord::All => base == Base::All,
+        TypeWord::Exclude(_) => w.set & wanted == 0,
+        TypeWord::Include(_) if base == Base::Default => false,
+        // It named only what is taken away.
+        TypeWord::Include(_) if w.set & taken != 0 && w.set & wanted == 0 => false,
+        TypeWord::Include(_) if base == Base::All || w.set & !excluded == 0 => true,
+        TypeWord::Include(_) => match GROUPS.iter().position(|g| named(g) == w.set) {
+            Some(group) => as_group(group),
+            None => w.set & wanted != 0,
+        },
+    };
+    let kept: Vec<&Word> = words.iter().filter(keep).collect();
+
+    let mut added = Vec::new();
+    let start = match base {
+        Base::All => EVERYTHING,
+        Base::Default => set_of(|t| TypeFilter::default().matches(t)),
+        Base::Named(_) => {
+            let includes = kept
+                .iter()
+                .filter(|w| matches!(w.kind, TypeWord::Include(_)));
+            let mut included = includes.fold(0, |set, w| set | w.set);
+            for (i, group) in GROUPS.iter().enumerate() {
+                if as_group(i) && named(group) & wanted & !included != 0 {
+                    added.push(group.to_string());
+                    included |= named(group);
+                }
+            }
+            let missing = targets_in(wanted & !included);
+            added.extend(missing.map(|(_, t)| own_name(t).to_string()));
+            included | wanted
+        }
+    };
+    if wanted & !start != 0 {
+        return None;
+    }
+    let mut extra = start & !wanted & !excluded;
+    for (name, set) in GROUPS.map(|g| (g, named(g))) {
+        if (set & extra).count_ones() > 1 && set & wanted == 0 {
+            added.push(format!("~{name}"));
+            extra &= !set;
+        }
+    }
+    added.extend(targets_in(extra).map(|(_, t)| format!("~{}", own_name(t))));
+
+    let lead = match base {
+        Base::All if !kept.iter().any(|w| w.kind == TypeWord::All) => Some("*"),
+        // An empty `type` is easily taken for none, so the default is spelled out.
+        Base::Default if kept.is_empty() && added.is_empty() => Some("~taskbar"),
+        _ => None,
+    };
+    let edits = words.len() - kept.len() + added.len() + usize::from(lead.is_some());
+    let lead_and_kept = lead.into_iter().chain(kept.iter().map(|w| w.text));
+    let all = lead_and_kept.map(str::to_string).chain(added).collect();
+    Some((edits, all))
+}

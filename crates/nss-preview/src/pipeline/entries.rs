@@ -130,7 +130,7 @@ impl<'a> Builder<'a> {
         };
         let target = self.scenario.target;
 
-        let type_filter = match prop_of(entry, "type") {
+        let types = match prop_of(entry, "type") {
             Prop::Val(n) => {
                 let t = literal_text(&n);
                 if t.is_none() {
@@ -139,17 +139,12 @@ impl<'a> Builder<'a> {
                         "`type` at {label} is not a literal and was ignored"
                     ));
                 }
-                t.map(|t| (TypeFilter::parse(&t), t))
+                t
             }
             _ => None,
         };
-        let type_ok = match &type_filter {
-            Some((f, _)) => f.matches(&target),
-            // Inside a menu, an entry without `type` follows its menu.
-            None => level > 0 || TypeFilter::default().matches(&target),
-        };
-        if !type_ok {
-            let shown = type_filter.map_or_else(|| "(default)".to_string(), |(_, t)| t);
+        if !TypeFilter::written(types.as_deref(), level > 0).matches(&target) {
+            let shown = types.unwrap_or_else(|| "(default)".to_string());
             let reason = format!("type '{shown}' doesn't match {}", target_label(target));
             self.leave_out(entry, reason, &b.n, &info);
             return;

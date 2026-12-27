@@ -127,7 +127,7 @@ pub(super) fn parse_sep(v: &Value) -> Option<(bool, bool)> {
     }
 }
 
-pub(super) fn parse_vis(v: &Value, source: &str) -> Vis {
+pub(crate) fn parse_vis(v: &Value, source: &str) -> Vis {
     match v {
         Value::Bool(false) => Vis::Hide(format!("vis: {source} is false")),
         Value::Number(n) if *n == 0.0 => Vis::Hide(format!("vis: {source} is false")),

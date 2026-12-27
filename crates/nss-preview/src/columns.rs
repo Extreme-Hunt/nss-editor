@@ -4,14 +4,13 @@
 //! The menu gives the order. What it leaves out goes after the nearest shown entry before it: in
 //! the user's text for their own, in Windows' order for Windows'.
 
+use crate::conditions::conditions;
 use crate::layout::{NodePath, shown_title};
-use crate::pipeline::{Decl, Prop, declarations, prop_of, raw};
+use crate::pipeline::{Decl, declarations, raw};
 use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry};
-use nss_model::form::{FieldState, Literal, Widget, field_state, fields_for, value_state};
 use nss_model::outline::as_label;
 use nss_model::project::Project;
 use nss_model::{Entry, LiteralValue, PropValue, Property, literal_value};
-use nss_syntax::SyntaxNode;
 use std::collections::{HashMap, HashSet};
 
 /// Which entry a row is, also after the menu was built again.
@@ -266,14 +265,10 @@ impl Columns {
                 nth: d.nth,
             };
             let untitled = untitled(&d.entry);
-            let title = written_title(&d.entry).unwrap_or_else(|| untitled.clone());
+            let title = name_of(&d.entry);
             let i = self.add(Some(key), kind, title, menu);
             self.list[i].untitled = Some(untitled);
-            self.list[i].row.conditional = has_narrow_mode(&d.entry)
-                || ["where", "find"]
-                    .iter()
-                    .any(|name| matches!(prop_of(&d.entry, name), Prop::Val(_)))
-                || has_computed_vis(&d.entry);
+            self.list[i].row.conditional = !conditions(&d.entry).is_empty();
             self.add_written(&d.kids, Some(i));
         }
     }
@@ -424,6 +419,12 @@ fn label(p: &Property, text: impl Fn(&str) -> String) -> Option<String> {
     Some(as_label(&label)).filter(|l| !l.is_empty())
 }
 
+/// What an entry goes by where its title can't be worked out: the written one, else its command,
+/// else its kind.
+pub(crate) fn name_of(entry: &Entry) -> String {
+    written_title(entry).unwrap_or_else(|| untitled(entry))
+}
+
 fn written_title(entry: &Entry) -> Option<String> {
     let title = entry.prop("title")?;
     let titled = !matches!(entry, Entry::Separator(_));
@@ -445,39 +446,4 @@ fn untitled(entry: &Entry) -> String {
         })
     };
     command().unwrap_or_else(|| entry.kind_name().to_string())
-}
-
-/// The value of `name` when it is one of the words the form offers for it, in lowercase.
-fn choice(entry: &Entry, name: &str) -> Option<String> {
-    let spec = fields_for("item").into_iter().find(|f| f.name == name)?;
-    match field_state(entry, spec) {
-        FieldState::Literal(Literal::Choice(word, _)) => Some(word.to_lowercase()),
-        _ => None,
-    }
-}
-
-/// Whether the entry's `mode` leaves out one selected thing, or may: nearly every submenu says
-/// "one or several", and that is no condition to a reader.
-fn has_narrow_mode(entry: &Entry) -> bool {
-    let Prop::Val(value) = prop_of(entry, "mode") else {
-        return false;
-    };
-    let word = choice(entry, "mode").or_else(|| match literal_value(&value)? {
-        LiteralValue::Str(s) => Some(s.to_lowercase()),
-        _ => None,
-    });
-    let narrow = |m: &str| matches!(m.trim(), "none" | "multi_unique" | "multi_single");
-    word.is_none_or(|w| w.split('|').all(narrow))
-}
-
-fn has_computed_vis(entry: &Entry) -> bool {
-    let fixed = |value: &SyntaxNode| {
-        choice(entry, "vis").is_some()
-            || literal_value(value).is_some()
-            || matches!(
-                value_state(Some(value), &Widget::Bool, false),
-                FieldState::Literal(_)
-            )
-    };
-    matches!(prop_of(entry, "vis"), Prop::Val(value) if !fixed(&value))
 }
