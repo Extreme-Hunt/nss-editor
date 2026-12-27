@@ -316,8 +316,10 @@ fn the_count_is_off_where_nothing_is_selected() {
 fn every_path_can_be_changed() {
     let (_td, mut h) = wide();
     click_in_list(&mut h, SAVED, "Old Windows");
+    hold_refresh(&mut h);
     write(&mut h, "Path 3", "E:\\new");
     assert_eq!(now(&h).paths[2], "D:\\c", "still being typed");
+    resume_refresh(&mut h);
     settle(&mut h);
     assert_eq!(now(&h).paths, ["C:\\a", "C:\\b", "E:\\new"]);
     // What is typed counts for the next change, and when the page closes.

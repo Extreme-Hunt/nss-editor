@@ -332,12 +332,14 @@ fn a_row_out_of_date_is_not_picked_up() {
     let c = column_rect(&mut harness, "c");
     // `item(title='a')` deleted, not refreshed yet: row `a` still shows, at offset 0, where
     // `item(title='b')` is after the refresh.
+    hold_refresh(&mut harness);
     type_at_start(&mut harness, &f, "", 16);
     let edited = text(&harness, &f);
     start_drag(&mut harness, a.center());
     assert!(harness.state().workspace().unwrap().refresh_pending());
     assert!(status_text(&harness).contains("The file changed; try again"));
     // The refresh lands mid-drag.
+    resume_refresh(&mut harness);
     settle(&mut harness);
     assert!(!harness.state().workspace().unwrap().refresh_pending());
     pointer_to(&mut harness, lower(c));

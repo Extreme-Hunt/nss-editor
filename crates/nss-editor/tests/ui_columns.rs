@@ -1133,6 +1133,7 @@ fn a_row_reached_right_after_an_edit_is_selected_with_the_next_build() {
         assert!(is_selected(&h, "a"));
         let keys = entry_keys();
         let key = |name| keys.iter().find(|k| k.0 == name).unwrap().1.clone();
+        hold_refresh(&mut h);
         send(&mut h, key("Ctrl+D"));
         h.key_press(Key::ArrowDown);
         h.step();
@@ -1143,6 +1144,7 @@ fn a_row_reached_right_after_an_edit_is_selected_with_the_next_build() {
         assert_eq!(text(&h), twice);
         assert!(status_text(&h).contains("The file changed"));
 
+        resume_refresh(&mut h);
         settle(&mut h);
         assert!(is_selected(&h, "b") && has_focus(&column_row(&h, "b")));
         assert_eq!(selected(&mut h).as_deref(), Some("item(title='b')"));

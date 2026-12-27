@@ -484,6 +484,12 @@ pub fn hold_refresh(harness: &mut H) {
     ws.set_refresh_delay(std::time::Duration::MAX);
 }
 
+/// After [`hold_refresh`]: refreshes run as they do for a user.
+pub fn resume_refresh(harness: &mut H) {
+    let ws = harness.state_mut().workspace_mut().unwrap();
+    ws.set_refresh_delay(nss_editor::workspace::REFRESH_DELAY);
+}
+
 /// Two clicks at `at` in one frame: the harness' frames are longer than a double click may take.
 pub fn double_click(h: &mut H, at: egui::Pos2) {
     h.hover_at(at);

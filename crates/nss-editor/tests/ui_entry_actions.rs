@@ -242,6 +242,7 @@ fn a_caret_moved_right_after_typing_says_which_entry() {
     let (_td, mut harness, f) = open("item(title='a')\nitem(title='b')\n");
     click_row(&mut harness, "a");
     focus_code(&mut harness);
+    hold_refresh(&mut harness);
     harness
         .get_by_role(Role::MultilineTextInput)
         .type_text("$x = 1\n");

@@ -148,6 +148,7 @@ fn variable_edit_after_an_edit_above_it() {
     let (td, mut harness) = project(&[("shell.nss", text.as_bytes())]);
     let path = td.path().join("shell.nss");
     open_kind(&mut harness, "Variables");
+    hold_refresh(&mut harness);
     type_quickly(&mut harness, "$a", "0");
     // `$b` moved, and the list has not seen it yet.
     assert!(harness.state().workspace().unwrap().refresh_pending());
@@ -157,6 +158,7 @@ fn variable_edit_after_an_edit_above_it() {
     harness.step();
     assert_eq!(text_of(&harness, &path), "$a = 10\n$b = 2\n");
     assert!(status_text(&harness).contains("The file changed"));
+    resume_refresh(&mut harness);
     settle(&mut harness);
     type_quickly(&mut harness, "$b", "9");
     assert_eq!(text_of(&harness, &path), "$a = 10\n$b = 29\n");

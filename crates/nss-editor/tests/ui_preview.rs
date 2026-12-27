@@ -283,6 +283,7 @@ fn inspector_explains_only_from_the_live_text() {
             .is_some()
     };
     assert!(explains(&harness, "Hidden"));
+    hold_refresh(&mut harness);
     harness
         .state_mut()
         .edit_file(&f, nss_editor::document::EditKind::Other, |_| {
@@ -298,8 +299,8 @@ fn inspector_explains_only_from_the_live_text() {
     assert!(harness.state().workspace().unwrap().refresh_pending());
     assert!(!explains(&harness, "Shown"));
     assert!(!explains(&harness, "Hidden"));
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
+    resume_refresh(&mut harness);
+    settle(&mut harness);
     assert!(explains(&harness, "Hidden"));
 }
 
@@ -1214,6 +1215,7 @@ fn a_typed_path_counts_for_the_next_press() {
     for name in ["Shift held", "Several selected"] {
         let (_td, mut h) = preview_of("item(title='a')\n");
         edit_scenario(&mut h);
+        hold_refresh(&mut h);
         h.get_by_label("Path").focus();
         h.run();
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);

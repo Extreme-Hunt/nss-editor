@@ -5,7 +5,7 @@
 //! [`scenario_bar`]); a saved one only changes by "Save as…" under its name.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Button, ComboBox, DragValue, Id, Label, Layout, RichText, TextEdit, UiBuilder,
@@ -441,7 +441,11 @@ fn controls(typed: &mut Option<usize>, app: &mut App, ui: &mut egui::Ui) {
     let before = app.preview.scenario().clone();
     let mut sc = before.clone();
     count(typed, &mut app.preview, ui, &mut sc);
-    paths(&mut app.preview, ui, &mut sc);
+    let delay = app
+        .ws
+        .as_ref()
+        .map_or(REFRESH_DELAY, |ws| ws.refresh_delay());
+    paths(&mut app.preview, ui, &mut sc, delay);
     windows(ui, &mut sc);
     over::field_label(ui, "Held down");
     ui.horizontal_wrapped(|ui| {
@@ -527,8 +531,8 @@ fn is_step(event: &egui::Event) -> bool {
 }
 
 /// A field for each path. Typing fills a draft; the situation (and so the menu) takes it once
-/// typing has paused for the refresh delay, or the field loses the focus.
-fn paths(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario) {
+/// typing has paused for `delay` (that of a refresh), or the field loses the focus.
+fn paths(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario, delay: Duration) {
     let has_path = !scenario_bar::has_no_path(sc.target);
     let label = over::field_label(ui, if sc.paths.len() > 1 { "Paths" } else { "Path" });
     let mut typing = false;
@@ -559,9 +563,9 @@ fn paths(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario) {
     }
     if let Some((i, draft, since)) = p.path_draft.take() {
         let quiet = since.elapsed();
-        if typing && quiet < REFRESH_DELAY {
+        if typing && quiet < delay {
             p.path_draft = Some((i, draft, since));
-            ui.ctx().request_repaint_after(REFRESH_DELAY - quiet);
+            ui.ctx().request_repaint_after(delay - quiet);
         } else {
             set_path(sc, i, draft);
         }
