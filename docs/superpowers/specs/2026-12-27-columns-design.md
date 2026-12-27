@@ -1,6 +1,6 @@
 # NSS Editor: columns (design)
 
-Waits for the user's approval, with its [plan](../../plans/2026-12-27-columns.md). Branch `columns`.
+Approved by the user on 2026-12-27, with its [plan](../../plans/2026-12-27-columns.md). Branch `columns`.
 
 ## Intent
 
