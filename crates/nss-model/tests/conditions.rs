@@ -76,6 +76,10 @@ fn anything_else_has_no_words() {
         "sel.count>2",
         "sel.count>1 and this.count==0",
         "key.shift(1)",
+        // The key's name, which is always true.
+        "key.shift",
+        "!key.shift",
+        "key.shift and sel.count>1",
         "$sel.count>1",
         "package.exists(a)",
         "package.exists('a', 'b')",
@@ -125,6 +129,8 @@ fn a_quick_pick_is_known_however_it_is_spelled() {
         "sel.count>0",
         "sel.count>1 and key.shift()",
         "!key.shift()",
+        "key.shift",
+        "!key.shift",
     ] {
         assert_eq!(QuickPick::of(other), None, "{other}");
     }

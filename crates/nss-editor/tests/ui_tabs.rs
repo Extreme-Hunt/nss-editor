@@ -731,10 +731,10 @@ fn the_situation_can_be_changed_from_every_tab() {
 fn half_typed_text_survives_a_tab_switch() {
     let (_td, mut h) = start(Tab::Menu);
     row(&mut h, "two, only sometimes");
-    let field = |h: &H| h.get_by_label("where value").accesskit_node().value();
-    h.get_by_label("where value").focus();
+    let field = |h: &H| h.get_by_label("Only when value").accesskit_node().value();
+    h.get_by_label("Only when value").focus();
     h.run();
-    h.get_by_label("where value").type_text(" + (");
+    h.get_by_label("Only when value").type_text(" + (");
     h.run();
     let typed = field(&h).unwrap();
     assert!(typed.contains('('), "{typed}");

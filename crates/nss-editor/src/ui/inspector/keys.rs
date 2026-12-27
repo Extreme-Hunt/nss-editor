@@ -581,7 +581,7 @@ fn key_editor(
                 .as_ref()
                 .map(KeySite::value_text)
                 .unwrap_or_default();
-            if let Some(new) = expr_field(app, ui, &key, field.widget, current, value, "") {
+            if let Some(new) = expr_field(app, ui, &key, field.widget, current, value, key.name) {
                 commit(app, ui, section, field, row, EditKind::Typing, |_| {
                     Some(new)
                 });

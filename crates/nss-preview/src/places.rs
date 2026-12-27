@@ -2,7 +2,7 @@
 //! turns one of them on or off.
 
 use crate::columns::name_of;
-use crate::conditions::{always_hidden, conditions, is_for_one};
+use crate::conditions::{always_hidden, conditions, is_for_one, mode_allows};
 use crate::matchers::{TypeFilter, TypeWord, type_words};
 use crate::pipeline::{Prop, literal_text, prop_of};
 use nss_eval::{BackOf, DriveKind, Target};
@@ -314,26 +314,62 @@ pub fn shows(chain: &Chain, place: Place) -> Shows {
     }
 }
 
+/// Where the entry shows when it is on none of the five places, as it follows "Shows only on".
+/// `None` when it is on one of them, or shows nowhere.
+pub fn only_elsewhere(chain: &Chain) -> Option<String> {
+    if chain.hidden_by().is_some() {
+        return None;
+    }
+    let left = chain.left_by_menus(own_set(&chain.entry, chain.in_submenu()));
+    if Place::ALL.iter().any(|p| left & place_set(*p) != 0) {
+        return None;
+    }
+    let allowed = |target| {
+        let mut menus = chain.menus();
+        mode_allows(&chain.entry, target) && menus.all(|(_, menu)| mode_allows(menu, target))
+    };
+    let names: Vec<&str> = targets_in(left)
+        .filter(|(_, target)| allowed(**target))
+        .map(|(_, target)| word(target))
+        .collect();
+    (!names.is_empty()).then(|| and_list(&names))
+}
+
 /// The part of a place that `set` is, in words.
 fn kinds(set: Set) -> String {
-    let words: Vec<&str> = targets_in(set)
-        .map(|(_, t)| match t {
-            Target::Drive(DriveKind::Fixed) => "fixed",
-            Target::Drive(DriveKind::Usb) => "USB",
-            Target::Drive(DriveKind::Dvd) => "DVD",
-            Target::Drive(DriveKind::Vhd) => "virtual",
-            Target::Drive(DriveKind::Removable) => "removable",
-            Target::Drive(DriveKind::Remote) => "network",
-            Target::Desktop => "the desktop's icon area",
-            _ => "the desktop's background",
-        })
-        .collect();
+    let words: Vec<&str> = targets_in(set).map(|(_, t)| word(t)).collect();
     let drives = set & place_set(Place::Drive) != 0;
     format!(
         "{}{}",
         and_list(&words),
         if drives { " drives" } else { "" }
     )
+}
+
+/// A target as it follows "on"; for a kind of drive, "drives" comes after it.
+fn word(target: &Target) -> &'static str {
+    match target {
+        Target::File => Place::File.phrase(),
+        Target::Dir => Place::Folder.phrase(),
+        Target::Drive(DriveKind::Fixed) => "fixed",
+        Target::Drive(DriveKind::Usb) => "USB",
+        Target::Drive(DriveKind::Dvd) => "DVD",
+        Target::Drive(DriveKind::Vhd) => "virtual",
+        Target::Drive(DriveKind::Removable) => "removable",
+        Target::Drive(DriveKind::Remote) => "network",
+        Target::Desktop => "the desktop's icon area",
+        Target::Back(BackOf::Desktop) => "the desktop's background",
+        Target::Back(BackOf::Dir) => "the background of folders",
+        Target::Back(BackOf::Drive) => "the background of drives",
+        Target::Back(BackOf::Namespace) => "the background of namespaces",
+        Target::Taskbar => Place::Taskbar.phrase(),
+        Target::RecycleBin => "the recycle bin",
+        Target::Namespace => "namespaces",
+        Target::Computer => "This PC",
+        Target::TitleBar => "title bars",
+        Target::Edit => "text boxes",
+        Target::Start => "Start",
+    }
 }
 
 /// "its `where` decides", for all conditions of the entry and the submenus around it.
@@ -357,7 +393,8 @@ fn submenus(names: &[String]) -> String {
     format!("submenu{s} {}", and_list(&quoted))
 }
 
-fn and_list<S: AsRef<str>>(items: &[S]) -> String {
+/// "a, b and c"
+pub fn and_list<S: AsRef<str>>(items: &[S]) -> String {
     let mut out = String::new();
     for (i, item) in items.iter().enumerate() {
         out += match i {

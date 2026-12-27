@@ -12,7 +12,7 @@ use nss_model::form::{
 };
 use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
-use nss_preview::places::{Cause, Chain, Place, Shows, TypeEdit, shows, with_place};
+use nss_preview::places::{Cause, Chain, Place, Shows, TypeEdit, and_list, shows, with_place};
 use nss_preview::{FieldValue, SourceRef};
 use rowan::TextSize;
 
@@ -69,7 +69,12 @@ fn its_own(chain: &Chain, written: Option<&str>) -> Vec<String> {
         let too = if has_where { ", too" } else { "" };
         let (names, verb) = names(&own);
         out.push(format!("Its {names} {verb}{too}."));
-    } else if !has_where {
+    }
+    if chain.one_only() {
+        out.push("Not shown when more than one is selected.".into());
+    }
+    // What the submenus decide is said below.
+    if out.is_empty() && the_submenus(chain).is_empty() {
         out.push("Always, where it shows.".into());
     }
     out
@@ -91,6 +96,11 @@ fn the_submenus(chain: &Chain) -> Vec<String> {
             let (names, verb) = names(&others);
             out.push(format!("The {names} of the {submenu} {verb}, too."));
         }
+        if menu.one_only {
+            out.push(format!(
+                "The {submenu} isn't shown when more than one is selected."
+            ));
+        }
     }
     out
 }
@@ -109,7 +119,7 @@ fn names(properties: &[&str]) -> (String, &'static str) {
     } else {
         "decide"
     };
-    (names.join(" and "), verb)
+    (and_list(&names), verb)
 }
 
 /// What the condition gives for what the preview right-clicks.
@@ -226,14 +236,19 @@ fn set_fields(
     Ok(diff_edit(&before, &text).into_iter().collect())
 }
 
+/// `mode` takes one word, so nothing says "with nothing selected or several".
+const LOST: &str = "Sets the submenu's `mode` to multiple. With nothing selected it then doesn't \
+                    show on a title bar, on Start or in a text box.";
+
 /// A button for each submenu around the entry that never shows for several.
 fn offer_several(app: &mut App, ui: &mut egui::Ui, menus: &InMenus) {
     for menu in menus.chain.around().iter().filter(|m| m.one_only) {
         ui.add_space(4.0);
-        let text = format!("The submenu '{}' only shows for one thing.", menu.name);
-        ui.add(Label::new(RichText::new(text).small()).wrap());
         let button = Button::new(format!("Show {} for several too", menu.name)).wrap();
-        if ui.add(button).clicked()
+        let r = ui.add(button).on_hover_text(LOST);
+        ui.ctx()
+            .accesskit_node_builder(r.id, |n| n.set_description(LOST));
+        if r.clicked()
             && let Some(source) = source_of(menus, menu.menu)
         {
             show_for_several(app, source);

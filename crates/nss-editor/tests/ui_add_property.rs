@@ -110,7 +110,7 @@ const RULE: &str = "modify(find='y' title='x')\n";
 #[test]
 fn only_set_fields_and_the_fixed_ones_show() {
     let f = entry("item(title='x' cmd='y' where=1)\n");
-    for shown in ["title value", "cmd value", "args value", "where value"] {
+    for shown in ["title value", "cmd value", "args value", "Only when value"] {
         assert!(f.has(shown), "{shown}");
     }
     for hidden in [

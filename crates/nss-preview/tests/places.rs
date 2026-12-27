@@ -5,7 +5,7 @@ use nss_model::project::Project;
 use nss_model::schema::TYPE_NAMES;
 use nss_model::{Entry, Root};
 use nss_preview::places::{
-    Cause, Chain, Place, Shows, TARGETS, TypeEdit, ignored_type, shows, with_place,
+    Cause, Chain, Place, Shows, TARGETS, TypeEdit, ignored_type, only_elsewhere, shows, with_place,
 };
 use nss_preview::{MenuNode, PreviewEnv, TypeFilter, build_menu_with_budget};
 use std::collections::BTreeSet;
@@ -678,6 +678,56 @@ fn one_only_goes_by_the_mode() {
     let inside = |props: &str| chain(&format!("menu(title='m') {{ item(title='a' {props}) }}"));
     assert!(!inside("").one_only());
     assert!(inside("mode=single").one_only());
+}
+
+#[test]
+fn where_else_it_shows_when_no_place_has_it() {
+    for (props, expected) in [
+        ("type='recyclebin'", Some("the recycle bin")),
+        (
+            "type='edit|titlebar|computer|recyclebin'",
+            Some("the recycle bin, This PC, title bars and text boxes"),
+        ),
+        (
+            "type='back|~desktop.back'",
+            Some(
+                "the background of folders, the background of drives and the background of namespaces",
+            ),
+        ),
+        ("type='start|namespace'", Some("namespaces and Start")),
+        // One of the five is on, if only partly.
+        ("type='recyclebin|usb'", None),
+        ("", None),
+        ("type='~file'", None),
+        // Nowhere.
+        ("type='nonsense'", None),
+        ("type='recyclebin' vis=hidden", None),
+        // Nothing is selected there, and this `mode` asks for something.
+        ("type='titlebar|edit|start' mode=multiple", None),
+        (
+            "type='titlebar|recyclebin' mode=multiple",
+            Some("the recycle bin"),
+        ),
+        ("type='titlebar' mode='none'", Some("title bars")),
+        ("type='dir.back|titlebar' mode='none'", Some("title bars")),
+    ] {
+        assert_eq!(only_elsewhere(&item(props)).as_deref(), expected, "{props}");
+    }
+    let inside = |menu: &str| {
+        let text =
+            format!("menu(title='m' {menu}) {{ item(title='a' type='titlebar|recyclebin') }}");
+        only_elsewhere(&chain(&text))
+    };
+    assert_eq!(
+        inside("type='recyclebin|file'").as_deref(),
+        Some("the recycle bin")
+    );
+    assert_eq!(
+        inside("mode='multiple'").as_deref(),
+        Some("the recycle bin")
+    );
+    assert_eq!(inside("type='file'"), None);
+    assert_eq!(inside("vis=hidden"), None);
 }
 
 #[test]

@@ -195,9 +195,9 @@ fn comparison(node: &SyntaxNode) -> Option<Fact> {
 }
 
 fn call(node: &SyntaxNode) -> Option<Fact> {
+    // Without the brackets `key.shift` is the key's name, which is always true.
     if node.kind() != SyntaxKind::CALL_EXPR {
-        // Shell takes it without the brackets, too.
-        return (name(node)? == "key.shift").then_some(Fact::Pick(QuickPick::Shift));
+        return None;
     }
     let mut parts = node.children();
     let function = name(&parts.next()?)?;

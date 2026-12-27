@@ -216,7 +216,9 @@ impl App {
             .or_else(|| (!self.row_is_current(file, preview)).then(|| FILE_CHANGED.into()))
     }
 
-    /// Why the entries of `file` can't be changed but in the text, when it has errors.
+    /// Why the entries of `file` can't be changed but in the text: it got errors, and what is shown
+    /// is its last good version. One that had errors when it was opened has no such version; its
+    /// rows and form come from the text as it is, so an edit hits the right entry and is let through.
     pub(crate) fn errors_note(&self, file: &std::path::Path) -> Option<String> {
         use nss_model::project::key_of;
         let ws = self.ws.as_ref()?;

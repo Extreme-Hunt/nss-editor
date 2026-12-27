@@ -24,6 +24,9 @@ use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::style::palette;
 
+/// What `where` is called on a menu entry.
+const ONLY_WHEN: &str = "Only when";
+
 /// How a field is shown and edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -72,7 +75,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         mode => mode,
     };
     let label = match spec.name {
-        "where" if stacked => "Only when",
+        "where" if stacked => ONLY_WHEN,
         _ => spec.label,
     };
     // Below "Only when" it is a sentence.
@@ -147,11 +150,11 @@ fn field_value(
                 _ => String::new(),
             };
             let node = cx.entry.prop(spec.name).map(|p| p.syntax().clone());
-            let hint = match spec.name {
-                "where" if is_menu_entry(&cx.entry) => "No condition",
-                _ => "",
+            let name = match spec.name {
+                "where" if is_menu_entry(&cx.entry) => ONLY_WHEN,
+                name => name,
             };
-            let new = expr_field(app, ui, key, spec.widget, current, node.as_ref(), hint);
+            let new = expr_field(app, ui, key, spec.widget, current, node.as_ref(), name);
             let always = is_menu_entry(&cx.entry) && is_always_shown(spec.name);
             if let Some(new) = new {
                 commit(app, ui, cx, spec, EditKind::Typing, |_| match new {
@@ -283,7 +286,7 @@ pub(super) fn commit(
 
 /// The ƒx field of `key` (a property or a theme or settings key), whose value is written as
 /// `current`; what was typed, to commit. A multi-line expression is edited in the text (`node`
-/// is what to select there).
+/// is what to select there). `name` is what a screen reader calls it.
 pub(super) fn expr_field(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -291,7 +294,7 @@ pub(super) fn expr_field(
     widget: Widget,
     current: String,
     node: Option<&SyntaxNode>,
-    hint: &'static str,
+    name: &str,
 ) -> Option<FieldState> {
     if current.contains('\n') {
         if let Some(n) = node {
@@ -299,7 +302,12 @@ pub(super) fn expr_field(
         }
         return None;
     }
-    let label = format!("{} value", key.name);
+    let label = format!("{name} value");
+    let hint = if name == ONLY_WHEN {
+        "No condition"
+    } else {
+        ""
+    };
     let after = if widget == Widget::Image {
         widgets::AFTER_IMAGE
     } else {

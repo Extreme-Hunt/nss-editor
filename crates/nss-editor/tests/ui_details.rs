@@ -136,6 +136,25 @@ impl Details {
         self.h.run();
     }
 
+    /// Picks the glyph with this code through "Change icon".
+    fn pick_glyph(&mut self, code: &str) {
+        self.click("Change icon");
+        for step in ["Glyphs", "glyph code", "OK"] {
+            let picker = self.h.get_by_label("Image picker");
+            let node = picker.get_by_label(step);
+            if step == "glyph code" {
+                node.focus();
+                self.h.run();
+                let picker = self.h.get_by_label("Image picker");
+                picker.get_by_label(step).type_text(code);
+            } else {
+                node.click();
+            }
+            self.h.run();
+        }
+        assert!(self.h.query_by_label("Image picker").is_none());
+    }
+
     fn is_on(&self, label: &str) -> bool {
         let node = self.node(label);
         node.accesskit_node().toggled() == Some(Toggled::True)
@@ -185,7 +204,7 @@ fn the_order_is_the_specs() {
         "cmd value",
         "args value",
         "Shows on",
-        "where value",
+        "Only when value",
         "Shift held",
         "image value",
         "tip value",
@@ -219,11 +238,11 @@ fn the_order_is_the_specs() {
 #[test]
 fn the_fields_are_there_when_nothing_is_set() {
     let mut d = details("item(title='a')\n", "item");
-    for label in ["title value", "cmd value", "args value", "where value"] {
+    for label in ["title value", "cmd value", "args value", "Only when value"] {
         assert!(d.has(label), "{label}");
     }
     // Going through them writes nothing.
-    for label in ["cmd value", "args value", "where value", "title value"] {
+    for label in ["cmd value", "args value", "Only when value", "title value"] {
         d.node(label).focus();
         d.h.run();
     }
@@ -237,7 +256,7 @@ fn the_fields_are_there_when_nothing_is_set() {
 #[test]
 fn a_condition_that_is_typed_and_deleted_again_is_gone() {
     let mut d = details("item(title='a')\n", "item");
-    d.type_into("where value", "1");
+    d.type_into("Only when value", "1");
     assert_eq!(d.text(), "item(title='a' where=1)\n");
     d.h.key_press(Key::Backspace);
     d.h.run();
@@ -256,7 +275,7 @@ fn clearing_a_field_keeps_it_and_the_focus() {
 #[test]
 fn a_submenu_has_no_command() {
     let d = details("menu(title='m') { item(title='a') }\n", "menu");
-    assert!(d.has("title value") && d.has("where value") && d.has("Change icon"));
+    assert!(d.has("title value") && d.has("Only when value") && d.has("Change icon"));
     for label in ["cmd value", "args value"] {
         assert!(!d.has(label), "{label}");
     }
@@ -269,7 +288,7 @@ fn a_separator_has_where_it_shows() {
     for label in ["title value", "cmd value", "args value", "Change icon"] {
         assert!(!d.has(label), "{label}");
     }
-    assert!(d.has("where value"));
+    assert!(d.has("Only when value"));
     assert_eq!(d.places().len(), 5);
 }
 
@@ -284,7 +303,7 @@ fn a_command_written_another_way_is_in_its_place() {
     // Several of them: the first is there, the others are among the rest.
     let d = details("item(title='a' cmd='x' cmd-line='y')\n", "item");
     let y = |l: &str| d.node(l).rect().min.y;
-    assert!(y("cmd value") < y("args value") && y("where value") < y("cmd-line value"));
+    assert!(y("cmd value") < y("args value") && y("Only when value") < y("cmd-line value"));
 
     let d = details("item(title='a') { cmd='x' args='y', cmd='z' }\n", "item");
     assert!(!d.has("cmd value"));
@@ -331,9 +350,13 @@ fn a_place_button_writes_type() {
     );
     assert!(d.places().contains(&"Taskbar, shows".to_string()));
     d.undo();
-    d.click_place("File");
+    d.place("File").focus();
+    d.h.run();
+    d.h.key_press(Key::Space);
+    d.h.run();
     assert!(d.text().starts_with("item(title='a' type='dir')"));
-    assert!(d.place("File").accesskit_node().is_focused() || !d.h.ctx.text_edit_focused());
+    settle(&mut d.h);
+    assert!(d.place("File").accesskit_node().is_focused());
     d.undo();
     assert!(d.text().starts_with("item(title='a' type='file|dir')"));
 
@@ -411,6 +434,21 @@ fn the_other_places_are_a_click_away() {
     assert_eq!(d.text(), "item(title='a' type='file|recyclebin')\n");
     d.click("Other places");
     assert!(!d.has("recyclebin"));
+}
+
+#[test]
+fn where_else_it_shows_is_said_when_no_place_is_on() {
+    let mut d = details("item(title='a' type='recyclebin|titlebar')\n", "item");
+    let line = "Shows only on the recycle bin and title bars.";
+    assert!(d.says(line), "{:?}", d.said());
+    let group = |d: &Details| {
+        let node = d.node("Places");
+        node.accesskit_node().description()
+    };
+    assert_eq!(group(&d).as_deref(), Some(line));
+    d.click_place("File");
+    assert!(!d.said().iter().any(|l| l.starts_with("Shows only on")));
+    assert_eq!(group(&d), None);
 }
 
 #[test]
@@ -519,6 +557,12 @@ fn a_submenu_for_one_thing_offers_to_show_for_several() {
     assert_eq!(d.text(), text, "nothing else is changed unasked");
     settle(&mut d.h);
     assert!(!d.shows_for("a", &[ONE, TWO]));
+    let lost = d.node("Show Tools for several too");
+    let lost = lost.accesskit_node().description().unwrap();
+    assert!(
+        lost.contains("nothing selected") && lost.contains("title bar"),
+        "{lost}"
+    );
     d.click("Show Tools for several too");
     assert!(d.shows_for("a", &[ONE, TWO]), "{}", d.text());
     settle(&mut d.h);
@@ -531,7 +575,7 @@ fn a_submenu_for_one_thing_offers_to_show_for_several() {
 fn the_sentence_says_what_the_situation_gives() {
     let mut d = details(
         "menu(title='&Tools' where=key.shift() find='.txt') {\n\titem(title='a' where=sel.count>1)\n}\n\
-         item(title='b' where=sel.count==1)\nitem(title='c')\nitem(title='d' vis=hidden)\n\
+         item(title='b' where=sel.count==1)\nitem(title='c' mode=multiple)\nitem(title='d' vis=hidden)\n\
          item(title='e' find='.x')\n",
         "item(title='a'",
     );
@@ -552,14 +596,65 @@ fn the_sentence_says_what_the_situation_gives() {
 }
 
 #[test]
+fn an_entry_for_one_thing_says_so() {
+    let mine = "Not shown when more than one is selected.";
+    let menus = "The submenu 'Tools' isn't shown when more than one is selected.";
+    let always = "Always, where it shows.";
+    let inside = |menu: &str, item: &str| {
+        format!("menu(title='&Tools' {menu}) {{ item(title='a' {item}) }}\n")
+    };
+    for (text, expected) in [
+        ("item(title='a')\n".to_string(), &[mine][..]),
+        ("item(title='a' mode=single)\n".into(), &[mine]),
+        ("item(title='a' mode=multiple)\n".into(), &[always]),
+        (
+            "item(title='a' where=key.shift())\n".into(),
+            &["Shows only when Shift is held.", mine],
+        ),
+        (inside("", ""), &[menus]),
+        (inside("mode=multiple", ""), &[always]),
+        (inside("mode=multiple", "mode=single"), &[mine]),
+        (inside("", "mode=single"), &[mine, menus]),
+        (
+            inside("mode=multiple where=key.shift()", ""),
+            &["The submenu 'Tools' shows only when Shift is held."],
+        ),
+    ] {
+        let d = details(&text, "item");
+        let said = d.said();
+        let about = |l: &&String| {
+            l.starts_with("Always")
+                || l.starts_with("Shows only")
+                || l.contains("hown when")
+                || l.starts_with("The submenu")
+        };
+        let said: Vec<&String> = said.iter().filter(about).collect();
+        assert_eq!(said, expected, "{text}");
+    }
+}
+
+#[test]
+fn many_conditions_are_joined_like_a_sentence() {
+    let d = details(
+        "item(title='a' find='.x' mode=none vis=key.shift())\n",
+        "item",
+    );
+    assert!(
+        d.says("Its `find`, `mode` and `vis` decide."),
+        "{:?}",
+        d.said()
+    );
+}
+
+#[test]
 fn a_change_of_the_sentence_keeps_the_focus() {
     let mut d = details("item(title='a')\n", "item");
-    d.type_into("where value", "key.shift()");
+    d.type_into("Only when value", "key.shift()");
     assert_eq!(d.text(), "item(title='a' where=key.shift())\n");
     assert!(d.says("Shows only when Shift is held."));
-    assert!(d.node("where value").accesskit_node().is_focused());
+    assert!(d.node("Only when value").accesskit_node().is_focused());
     settle(&mut d.h);
-    assert!(d.node("where value").accesskit_node().is_focused());
+    assert!(d.node("Only when value").accesskit_node().is_focused());
     d.undo();
     assert_eq!(d.text(), "item(title='a')\n", "typing is one step");
 
@@ -593,23 +688,59 @@ fn in_the_preview_says_what_it_says_now() {
 
 #[test]
 fn a_file_with_errors_is_not_written_to() {
-    let mut d = details("item(title='a')\nitem(title='b')\n", "item(title='b'");
     let broken = "item(title='a')\nitem(title='b')\nitem(title=\n";
-    let path = d.path.clone();
-    change_on_disk(&mut d.h, &path, broken);
-    settle(&mut d.h);
-    d.select("item(title='b'");
     let note = "shell.nss has errors";
-    for label in ["Shift held", "Several selected"] {
-        d.click(label);
-        assert_eq!(d.text(), broken, "{label}");
-        assert!(status_text(&d.h).contains(note), "{}", status_text(&d.h));
+    type Act = fn(&mut Details);
+    let actions: [(&str, Act); 8] = [
+        ("Shift held", |d| d.click("Shift held")),
+        ("Several selected", |d| d.click("Several selected")),
+        ("Taskbar", |d| d.click_place("Taskbar")),
+        ("args value", |d| d.type_into("args value", "x")),
+        ("Change icon", |d| d.pick_glyph("E115")),
+        ("Move up", |d| d.click("Move up")),
+        ("Delete", |d| d.click("Delete")),
+        ("Add below", |d| {
+            d.click("Add below");
+            d.h.get_by_role_and_label(Role::Button, "Separator").click();
+            d.h.run();
+        }),
+    ];
+    for (name, act) in actions {
+        let mut d = details("item(title='a')\nitem(title='b')\n", "item(title='b'");
+        let path = d.path.clone();
+        change_on_disk(&mut d.h, &path, broken);
+        settle(&mut d.h);
+        d.select("item(title='b'");
+        let told = |d: &Details| {
+            status_text(&d.h).contains(note) || d.said().iter().any(|l| l.contains(note))
+        };
+        assert!(!told(&d), "{name}");
+        act(&mut d);
+        assert_eq!(d.text(), broken, "{name}");
+        assert!(told(&d), "{name}: {} {:?}", status_text(&d.h), d.said());
     }
-    d.click_place("Taskbar");
-    assert_eq!(d.text(), broken);
+}
+
+/// There is no last good version of it: what is shown is its text as it is.
+#[test]
+fn a_file_that_had_errors_when_opened_can_be_changed() {
+    let broken = "item(title='a')\nitem(title='b')\nitem(title='c')\nitem(title=\n";
+    let mut d = details(broken, "item(title='b'");
     d.type_into("args value", "x");
-    assert_eq!(d.text(), broken);
-    assert!(d.said().iter().any(|l| l.contains(note)), "{:?}", d.said());
+    let edited = broken.replace("title='b'", "title='b' args='x'");
+    assert_eq!(d.text(), edited);
+    settle(&mut d.h);
+    d.click("Shift held");
+    let edited = edited.replace("args='x'", "args='x' where=key.shift()");
+    assert_eq!(d.text(), edited);
+    settle(&mut d.h);
+    d.click("Move up");
+    let b = "item(title='b' args='x' where=key.shift())\n";
+    let moved = format!("{b}item(title='a')\nitem(title='c')\nitem(title=\n");
+    assert_eq!(d.text(), moved);
+    settle(&mut d.h);
+    d.click("Delete");
+    assert_eq!(d.text(), broken.replace("item(title='b')\n", ""));
 }
 
 // ---- what can be done with it ----
@@ -618,8 +749,18 @@ fn a_file_with_errors_is_not_written_to() {
 fn the_icon_can_be_changed() {
     let mut d = details("item(title='a')\n", "item");
     d.click("Change icon");
-    assert!(d.h.query_by_role(Role::Dialog).is_some() || d.h.query_by_label("Cancel").is_some());
+    assert!(d.h.query_by_label("Image picker").is_some());
     assert!(!d.has("image value"), "no row before one is picked");
+    d.h.get_by_label("Image picker")
+        .get_by_label("Cancel")
+        .click();
+    d.h.run();
+    assert_eq!(d.text(), "item(title='a')\n");
+    d.pick_glyph("E115");
+    assert_eq!(d.text(), "item(title='a' image=\\uE115)\n");
+    assert!(d.has("image value"));
+    d.undo();
+    assert_eq!(d.text(), "item(title='a')\n", "one step");
 }
 
 #[test]

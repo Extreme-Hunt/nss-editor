@@ -10,7 +10,9 @@ use nss_model::edit::{QuoteStyle, preferred_quote, string_literal_styled};
 use nss_model::form::FieldState;
 use nss_preview::SourceRef;
 use nss_preview::columns::{Nesting, RowKey};
-use nss_preview::places::{Chain, Place, Shows, TypeEdit, ignored_type, shows, with_place};
+use nss_preview::places::{
+    Chain, Place, Shows, TypeEdit, ignored_type, only_elsewhere, shows, with_place,
+};
 
 use super::details::spec_of;
 use super::fields::{commit, field_row};
@@ -112,8 +114,15 @@ pub(super) fn shows_on(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, menus: &In
         (width - GAP * (columns - 1) as f32) / columns as f32,
         HEIGHT,
     );
-    let scope = UiBuilder::new().scope_id(Id::unique("details_places"));
+    let elsewhere = only_elsewhere(&menus.chain).map(|names| format!("Shows only on {names}."));
+    let scope = UiBuilder::new()
+        .scope_id(Id::unique("details_places"))
+        .accessibility_label("Places");
     ui.scope_builder(scope, |ui| {
+        if let Some(line) = &elsewhere {
+            ui.ctx()
+                .accesskit_node_builder(ui.unique_id(), |n| n.set_description(line.clone()));
+        }
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         for row in Place::ALL.chunks(columns) {
             ui.horizontal(|ui| {
@@ -123,6 +132,9 @@ pub(super) fn shows_on(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, menus: &In
             });
         }
     });
+    if let Some(line) = elsewhere {
+        ui.add(Label::new(RichText::new(line).small().weak()).wrap());
+    }
     if let Some(why) = ignored {
         ui.add(Label::new(RichText::new(why).small().color(ui.visuals().warn_fg_color)).wrap());
     }

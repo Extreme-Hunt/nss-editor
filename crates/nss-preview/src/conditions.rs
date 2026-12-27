@@ -59,6 +59,23 @@ pub(crate) fn is_for_one(entry: &Entry, in_submenu: bool) -> bool {
     }
 }
 
+/// Whether the entry's `mode` can let it show on `target`, whatever is selected there: on a title
+/// bar, say, nothing ever is.
+pub(crate) fn mode_allows(entry: &Entry, target: Target) -> bool {
+    let Mode::Word(word) = written_mode(entry) else {
+        return true;
+    };
+    let selections: [&[&str]; 4] = [&[], &["a.x"], &["a.x", "b.x"], &["a.x", "b.y"]];
+    selections.iter().any(|paths| {
+        let scenario = Scenario {
+            target,
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            ..Scenario::default()
+        };
+        mode_matches(Some(&word), &scenario)
+    })
+}
+
 enum Mode {
     Absent,
     /// In lowercase.

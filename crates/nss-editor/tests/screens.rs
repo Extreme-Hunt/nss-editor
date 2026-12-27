@@ -332,7 +332,7 @@ fn columns() {
 }
 
 /// Entries whose details differ, by the name of the picture.
-const DETAILS: [(&str, &str, &str); 7] = [
+const DETAILS: [(&str, &str, &str); 8] = [
     (
         "item",
         "Copy several paths",
@@ -352,6 +352,11 @@ const DETAILS: [(&str, &str, &str); 7] = [
         "more",
         "Much is set",
         "item(title='Much is set' image=\\uE17C tip='What it does' keys='Ctrl+K' pos=top sep=both admin=true window=hidden vis=if(key.shift(), 'disable') cmd-line='/k dir')",
+    ),
+    (
+        "elsewhere",
+        "On none of the five",
+        "item(title='On none of the five' type='recyclebin|computer|back.dir' cmd='a.exe')",
     ),
     ("submenu", "Tools", ""),
     (

@@ -180,8 +180,8 @@ const TWO: &str = "item(title='a' where=x cmd='c')\nitem(title='b' where=x cmd='
 fn unfinished_text_stays_in_the_field_until_it_is_complete() {
     let (td, mut harness) = opened(TWO, "item(title='a'");
     let path = shell(&td);
-    focus(&mut harness, "where value");
-    type_all(&mut harness, "where value", "f(y");
+    focus(&mut harness, "Only when value");
+    type_all(&mut harness, "Only when value", "f(y");
     let kept = TWO.replacen("where=x", "where=f", 1);
     assert_eq!(text_of(&harness, &path), kept);
     assert!(not_applied(&harness).unwrap().contains("expected `)`"));
@@ -190,18 +190,18 @@ fn unfinished_text_stays_in_the_field_until_it_is_complete() {
     focus(&mut harness, "title value");
     type_all(&mut harness, "title value", "q");
     settle(&mut harness);
-    assert_eq!(value_of(&harness, "where value"), "f(y");
+    assert_eq!(value_of(&harness, "Only when value"), "f(y");
     assert!(not_applied(&harness).is_some());
     let kept = kept.replacen("'a'", "'q'", 1);
     assert_eq!(text_of(&harness, &path), kept);
     // Completed later, it is written.
     let node = harness
         .get_by_label("Inspector")
-        .get_by_label("where value");
+        .get_by_label("Only when value");
     node.focus();
     harness.run();
     harness.key_press(Key::End);
-    type_char(&mut harness, "where value", ')');
+    type_char(&mut harness, "Only when value", ')');
     assert_eq!(not_applied(&harness), None);
     assert_eq!(
         text_of(&harness, &path),
@@ -213,21 +213,21 @@ fn unfinished_text_stays_in_the_field_until_it_is_complete() {
 fn unfinished_text_never_reaches_another_entry() {
     let (td, mut harness) = opened(TWO, "item(title='a'");
     let path = shell(&td);
-    focus(&mut harness, "where value");
-    type_all(&mut harness, "where value", "'zz");
+    focus(&mut harness, "Only when value");
+    type_all(&mut harness, "Only when value", "'zz");
     select_at(&mut harness, &path, "item(title='b'");
-    assert_eq!(value_of(&harness, "where value"), "x");
+    assert_eq!(value_of(&harness, "Only when value"), "x");
     assert_eq!(not_applied(&harness), None);
     assert!(status_text(&harness).contains("where: unfinished text dropped: 'zz"));
     assert_eq!(text_of(&harness, &path), TWO);
     // Deleting the entry puts the next one in its place, at the same offset.
     select_at(&mut harness, &path, "item(title='a'");
-    focus(&mut harness, "where value");
-    type_all(&mut harness, "where value", "'zz");
+    focus(&mut harness, "Only when value");
+    type_all(&mut harness, "Only when value", "'zz");
     harness.state_mut().delete_selected();
     harness.run();
     assert_eq!(value_of(&harness, "title value"), "b");
-    assert_eq!(value_of(&harness, "where value"), "x");
+    assert_eq!(value_of(&harness, "Only when value"), "x");
     assert_eq!(not_applied(&harness), None);
 }
 
@@ -235,18 +235,18 @@ fn unfinished_text_never_reaches_another_entry() {
 fn undo_drops_unfinished_text_before_any_edit() {
     let (td, mut harness) = opened(TWO, "item(title='a'");
     let path = shell(&td);
-    focus(&mut harness, "where value");
-    type_all(&mut harness, "where value", "y+");
+    focus(&mut harness, "Only when value");
+    type_all(&mut harness, "Only when value", "y+");
     let applied = TWO.replacen("where=x", "where=y", 1);
     let undo = |harness: &mut H| {
         harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         harness.run();
     };
     undo(&mut harness);
-    assert_eq!(value_of(&harness, "where value"), "y");
+    assert_eq!(value_of(&harness, "Only when value"), "y");
     assert_eq!(text_of(&harness, &path), applied);
     undo(&mut harness);
-    assert_eq!(value_of(&harness, "where value"), "x");
+    assert_eq!(value_of(&harness, "Only when value"), "x");
     assert_eq!(text_of(&harness, &path), TWO);
 }
 
@@ -254,19 +254,19 @@ fn undo_drops_unfinished_text_before_any_edit() {
 fn unfinished_text_and_focus_survive_a_change_above_the_entry() {
     let (td, mut harness) = opened(TWO, "item(title='b'");
     let path = shell(&td);
-    focus(&mut harness, "where value");
-    type_all(&mut harness, "where value", "f(");
+    focus(&mut harness, "Only when value");
+    type_all(&mut harness, "Only when value", "f(");
     // Save, so that the change on disk reloads.
     harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
     harness.run();
     let now = format!("// new\n{}", text_of(&harness, &path));
     change_on_disk(&mut harness, &path, &now);
     settle(&mut harness);
-    assert_eq!(value_of(&harness, "where value"), "f(");
+    assert_eq!(value_of(&harness, "Only when value"), "f(");
     // Still typing into the same field.
     harness.event(eframe::egui::Event::Text("1)".into()));
     harness.run();
-    assert_eq!(value_of(&harness, "where value"), "f(1)");
+    assert_eq!(value_of(&harness, "Only when value"), "f(1)");
     assert_eq!(
         text_of(&harness, &path),
         format!(
@@ -280,11 +280,11 @@ fn unfinished_text_and_focus_survive_a_change_above_the_entry() {
 fn a_change_of_the_value_itself_wins_over_unfinished_text() {
     let (td, mut harness) = opened(TWO, "item(title='a'");
     let path = shell(&td);
-    focus(&mut harness, "where value");
-    type_all(&mut harness, "where value", "'q");
+    focus(&mut harness, "Only when value");
+    type_all(&mut harness, "Only when value", "'q");
     let now = TWO.replacen("where=x", "where=theirs", 1);
     change_on_disk(&mut harness, &path, &now);
-    assert_eq!(value_of(&harness, "where value"), "theirs");
+    assert_eq!(value_of(&harness, "Only when value"), "theirs");
     assert!(status_text(&harness).contains("where: unfinished text dropped: 'q"));
     assert_eq!(text_of(&harness, &path), now);
 }
@@ -303,8 +303,8 @@ fn a_bad_glyph_code_is_marked() {
 fn a_broken_value_is_left_to_the_text() {
     let text = "item(title='a' where=b && cmd='c')\n";
     let (td, mut harness) = opened(text, "item(");
-    focus(&mut harness, "where value");
-    type_all(&mut harness, "where value", "b");
+    focus(&mut harness, "Only when value");
+    type_all(&mut harness, "Only when value", "b");
     assert!(not_applied(&harness).unwrap().contains("syntax error"));
     // Nor does "Clear" take the text that followed.
     let row = harness.get_by_label("Inspector").get_by_label("where");
