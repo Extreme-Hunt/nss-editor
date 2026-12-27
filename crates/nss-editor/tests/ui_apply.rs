@@ -1223,6 +1223,34 @@ fn the_result_leads_to_reload_shell() {
     }
 }
 
+/// Once the prompt was open, only the button named after it opens it again.
+#[test]
+fn reload_shell_opens_the_question_every_time() {
+    for (button, asks) in [("Reload Shell…", true), ("Close", false)] {
+        let mut s = setup(Options {
+            script: Script::NoReport,
+            ..Options::default()
+        });
+        open_apply(&mut s.h);
+        s.h.get_by_label("Apply (administrator)").click();
+        wait_for(&mut s.h, "applied, but the helper left no report");
+        // From More: its menus come before the page, which has a button of that name.
+        common::open_more(&mut s.h, &["Shell", "Reload Shell…"]);
+        let asked = |h: &H| {
+            h.query_by_role_and_label(Role::Dialog, "Reload Shell")
+                .is_some()
+        };
+        assert!(asked(&s.h));
+        s.h.key_press(Key::Escape);
+        s.h.run();
+        assert!(!asked(&s.h) && page_is_open(&s.h));
+        s.h.get_by_label(button).click();
+        s.h.run();
+        assert!(!page_is_open(&s.h), "{button}");
+        assert_eq!(asked(&s.h), asks, "{button}");
+    }
+}
+
 /// Restore takes the place of the result, which then can't ask any more.
 #[test]
 fn switch_back_after_apply_still_leads_to_reload_shell() {

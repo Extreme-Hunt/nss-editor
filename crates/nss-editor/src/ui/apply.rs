@@ -527,6 +527,8 @@ enum Act {
     Start,
     /// Out of the page.
     Leave,
+    /// Out of the result, to the prompt to reload Shell.
+    Reload,
     /// The way back, from what was applied before.
     SwitchBack,
     /// To this problem in the text.
@@ -555,6 +557,10 @@ impl ApplyPage {
             None => {}
             Some(Act::Start) => self.start(app, ui.ctx()),
             Some(Act::Leave) => return self.leave(app),
+            Some(Act::Reload) => {
+                reload::open(app);
+                return Next::Leave;
+            }
             Some(Act::SwitchBack) => switch_back::open(app),
             Some(Act::Text(d)) => {
                 swallow_press(ui);
@@ -1219,7 +1225,7 @@ impl ApplyPage {
         });
         let done = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = INSET;
-            // Closing asks the same: this says what comes next.
+            // Closing asks the same, but only when nobody was asked since the change.
             let reload = ok && over::main_button(ui, "Reload Shell…", None).clicked();
             let close = ui.button("Close");
             if self.takes_safe_focus(app, ui) {
@@ -1227,7 +1233,8 @@ impl ApplyPage {
             }
             let back = ui.add_enabled(switch_back::can_open(app), flat("Switch back…"));
             match () {
-                () if reload || close.clicked() => Some(Act::Leave),
+                () if reload => Some(Act::Reload),
+                () if close.clicked() => Some(Act::Leave),
                 () if back.clicked() => Some(Act::SwitchBack),
                 () => None,
             }
