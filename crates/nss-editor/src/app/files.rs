@@ -95,6 +95,7 @@ impl App {
         self.watch_retry = None;
         self.tabs.clear();
         self.active = None;
+        self.drop_over();
         self.here = TabState::default();
         self.away.clear();
         self.column_path.clear();

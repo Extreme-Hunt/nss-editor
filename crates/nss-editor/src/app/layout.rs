@@ -28,7 +28,7 @@ const MIN_WIDTH_WITH_FILES: f32 = 900.0;
 
 /// The least window width with room for columns and the details beside them. In a narrower one
 /// there is one column, or the details in its place.
-const MIN_WIDTH_WITH_COLUMNS: f32 = 900.0;
+pub(crate) const MIN_WIDTH_WITH_COLUMNS: f32 = 900.0;
 
 /// The least width a side panel can be dragged to.
 const MIN_SIDE: f32 = 200.0;
@@ -103,7 +103,7 @@ impl App {
         ctx.set_theme(ui::style::theme(self.look));
         // `ui` was made before that, with the style of the last frame.
         ui.set_style(ctx.global_style());
-        let dialog = self.modal_open() || self.here.inspector.picker_open();
+        let dialog = self.modal_open();
         if !dialog && !self.restore_focus {
             self.focus_before_dialog = ctx.memory(|m| m.focused());
         }
@@ -113,7 +113,7 @@ impl App {
         self.handle_shortcuts(&ctx, now);
         self.sync_external(&ctx, now);
         self.follow_reloads();
-        ui::inspector::close_stale_picker(self);
+        ui::over::close_stale(self);
         self.handle_close_request(&ctx);
         ui::reload::tick(self, &ctx);
         self.sync_selection();
@@ -139,9 +139,8 @@ impl App {
             }
             egui::CentralPanel::default().show(ui, |ui| ui::start::show(self, ui));
         } else {
-            self.show_tab(ui, now);
+            self.show_page_or_tab(ui, now);
         }
-        self.here.inspector.close_lost_picker();
         ui::inspector::write_left_title(self);
         // One modal at a time; a queued conflict waits for the unsaved prompt.
         if self.dialogs.unsaved.is_some() {
@@ -160,7 +159,7 @@ impl App {
             ui::conflict::show(self, &ctx);
         }
         self.restore_focus |= dialog;
-        if self.restore_focus && !self.modal_open() && !self.here.inspector.picker_open() {
+        if self.restore_focus && !self.modal_open() {
             self.give_focus_back(&ctx);
         }
 
@@ -197,6 +196,18 @@ impl App {
             frame: None,
         };
         self.show_sized(ui, panel, body);
+    }
+
+    /// The page over the tab when one is open, which then is not drawn.
+    fn show_page_or_tab(&mut self, ui: &mut egui::Ui, now: Instant) {
+        if !self.modal_open() {
+            ui::over::escape(self, ui.ctx());
+        }
+        if self.over.is_some() {
+            ui::over::show(self, ui);
+        } else {
+            self.show_tab(ui, now);
+        }
     }
 
     /// The open tab, over the project search while that is open.
@@ -306,6 +317,12 @@ impl App {
             frame: Some(ui::style::details_frame(ui.style())),
         };
         self.show_sized(ui, panel, ui::inspector::details);
+    }
+
+    /// At the end of the frame `to` gets the focus, when nothing else has it.
+    pub(crate) fn return_focus(&mut self, to: Option<egui::Id>) {
+        self.focus_before_dialog = to;
+        self.restore_focus = true;
     }
 
     /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog

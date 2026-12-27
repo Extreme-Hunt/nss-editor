@@ -15,6 +15,7 @@ pub(crate) mod inspector;
 pub(crate) mod install_folder;
 pub(crate) mod more_menu;
 pub(crate) mod outline;
+pub(crate) mod over;
 pub(crate) mod preview;
 pub(crate) mod problems;
 pub(crate) mod recover;

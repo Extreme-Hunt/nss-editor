@@ -591,7 +591,7 @@ impl App {
         };
         let alone = self.columns.narrow && self.columns.details;
         // Escape closes these first.
-        let popup = egui::Popup::is_any_open(ctx) || self.here.inspector.picker_open();
+        let popup = egui::Popup::is_any_open(ctx);
         self.columns.in_details = !popup && focused.map_or(alone, is_there);
     }
 

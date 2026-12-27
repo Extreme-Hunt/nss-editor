@@ -10,9 +10,10 @@ use nss_model::templates::NewEntry;
 use nss_preview::Explain;
 use rowan::TextRange;
 
-use super::fields::{commit, field_row};
+use super::fields::field_row;
+use super::icon::IconFor;
 use super::keys::relative;
-use super::{FormCx, add_property, places, preview_section, read_only_value, when, widgets};
+use super::{FormCx, add_property, places, preview_section, read_only_value, when};
 use crate::app::clipboard::EntryAction;
 use crate::app::{App, Placement, Selection, Tab};
 use crate::ui::columns::KINDS;
@@ -82,7 +83,7 @@ pub(super) fn form(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
         change_icon(app, ui, cx);
-        add_property(app, ui, cx, &unset);
+        add_property(app, ui, cx, unset);
     });
     ui.add_space(GAP);
     ui.separator();
@@ -136,18 +137,9 @@ fn change_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let Some(spec) = spec_of(cx, "image") else {
         return;
     };
-    let key = cx.key(spec.name);
-    let current = cx
-        .entry
-        .prop(spec.name)
-        .and_then(|p| p.value_text())
-        .unwrap_or_default();
-    if ui.button("Change icon").clicked() {
-        widgets::open_picker(app, &key, &current);
-    }
-    if let Some(choice) = widgets::show_picker(app, ui, &key) {
-        let change = widgets::picked(current, choice);
-        commit(app, ui, cx, spec, change.kind, change.new);
+    let button = ui.button("Change icon");
+    if button.clicked() {
+        IconFor::field(app, cx, spec).open(app, button.id);
     }
 }
 

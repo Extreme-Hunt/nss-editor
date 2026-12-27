@@ -1,5 +1,5 @@
-//! The image picker: opened from an image field's "…" button on the tab of the current value,
-//! it writes the chosen image as one edit on OK and nothing on Cancel.
+//! The icon picker: a page opened from an image field's "…" button, with the kind of the current
+//! value chosen. It writes the chosen image as one edit on "Use this icon" and nothing on Cancel.
 
 mod common;
 
@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
 use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_model::locate::entry_at;
 use nss_model::project::SourceFile;
 use rowan::TextSize;
 
-const TABS: [&str; 5] = ["Icons", "Glyphs", "File", "SVG", "Swatch"];
+const KINDS: [&str; 5] = ["Icons", "Glyphs", "File", "SVG", "Swatch"];
 const COMMIT: &str = "item(title='commit'";
 
 fn file(td: &tempfile::TempDir, name: &str) -> PathBuf {
@@ -91,13 +92,31 @@ fn type_in_picker(harness: &mut H, label: &str, text: &str) {
     harness.run();
 }
 
-/// The selected tab's name.
-fn selected_tab(harness: &H) -> &'static str {
-    let picker = harness.get_by_label("Image picker");
-    TABS.into_iter()
-        .find(|t| picker.get_by_label(t).accesskit_node().toggled() == Some(Toggled::True))
-        .expect("a selected tab")
+/// The chosen kind's name.
+fn selected_kind(harness: &H) -> &'static str {
+    let kinds = harness.get_by_label("Kinds of icons");
+    KINDS
+        .into_iter()
+        .find(|k| kinds.get_by_label(k).accesskit_node().is_selected() == Some(true))
+        .expect("a chosen kind")
 }
+
+fn click_kind(harness: &mut H, kind: &str) {
+    harness
+        .get_by_label("Kinds of icons")
+        .get_by_label(kind)
+        .click();
+    harness.run();
+}
+
+/// Whether the page says `line`.
+fn says(harness: &H, line: &str) -> bool {
+    let page = harness.get_by_label("Image picker");
+    let mut all = page.children_recursive();
+    all.any(|n| n.accesskit_node().value().as_deref() == Some(line))
+}
+
+const USE: &str = "Use this icon";
 
 fn assert_untouched(harness: &H) {
     let ws = harness.state().workspace().unwrap();
@@ -139,11 +158,11 @@ fn picker_cancel_never_edits() {
     file_scenario(&mut harness);
     select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
     open_picker(&mut harness, "image");
-    // `\uE115` opens on the Glyphs tab.
-    assert_eq!(selected_tab(&harness), "Glyphs");
-    for tab in TABS {
-        click_in_picker(&mut harness, tab);
-        assert_eq!(selected_tab(&harness), tab);
+    // `\uE115` is a glyph.
+    assert_eq!(selected_kind(&harness), "Glyphs");
+    for kind in KINDS {
+        click_kind(&mut harness, kind);
+        assert_eq!(selected_kind(&harness), kind);
     }
     click_in_picker(&mut harness, "Cancel");
     assert!(harness.query_by_label("Image picker").is_none());
@@ -151,35 +170,35 @@ fn picker_cancel_never_edits() {
 }
 
 #[test]
-fn picker_ok_without_a_change_never_edits() {
+fn use_without_a_change_never_edits() {
     let (td, mut harness) = fixture();
     file_scenario(&mut harness);
     select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
     open_picker(&mut harness, "image");
-    click_in_picker(&mut harness, "OK");
+    click_in_picker(&mut harness, USE);
     assert!(harness.query_by_label("Image picker").is_none());
     // An SVG declaration, as written over several lines.
     select_at(&mut harness, &file(&td, "images.nss"), "@cut=");
     open_picker(&mut harness, "value");
-    click_in_picker(&mut harness, "OK");
+    click_in_picker(&mut harness, USE);
     assert_untouched(&harness);
 }
 
 #[test]
-fn picker_ok_keeps_an_out_of_range_size() {
-    for (image, tab) in [
+fn use_keeps_an_out_of_range_size() {
+    for (image, kind) in [
         ("image.rect(#ff8800, 300)", "Swatch"),
         (r"[\uE115, #fff, 300]", "Glyphs"),
     ] {
         let (td, mut harness) = fixture_with_commit_image(image);
         select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
         open_picker(&mut harness, "image");
-        assert_eq!(selected_tab(&harness), tab, "{image}");
+        assert_eq!(selected_kind(&harness), kind, "{image}");
         // A few frames with the picker open: drawing alone changes nothing.
         for _ in 0..3 {
             harness.run();
         }
-        click_in_picker(&mut harness, "OK");
+        click_in_picker(&mut harness, USE);
         assert!(harness.query_by_label("Image picker").is_none());
         assert_untouched(&harness);
     }
@@ -192,8 +211,8 @@ fn picker_writes_glyph() {
     let before = text_of(&harness, &path);
     select_at(&mut harness, &path, COMMIT);
     open_picker(&mut harness, "image");
-    assert_eq!(selected_tab(&harness), "Icons");
-    click_in_picker(&mut harness, "Glyphs");
+    assert_eq!(selected_kind(&harness), "Icons");
+    click_kind(&mut harness, "Glyphs");
     click_in_picker(&mut harness, "glyph font");
     // The combo's entry (the last of that name: the button shows it too).
     harness
@@ -203,7 +222,7 @@ fn picker_writes_glyph() {
         .click_accesskit();
     harness.run();
     type_in_picker(&mut harness, "glyph code", "E115");
-    click_in_picker(&mut harness, "OK");
+    click_in_picker(&mut harness, USE);
     assert!(harness.query_by_label("Image picker").is_none());
     let text = text_of(&harness, &path);
     assert!(
@@ -224,14 +243,14 @@ fn picker_file_index() {
     let before = text_of(&harness, &path);
     select_at(&mut harness, &path, COMMIT);
     open_picker(&mut harness, "image");
-    click_in_picker(&mut harness, "File");
+    click_kind(&mut harness, "File");
     type_in_picker(&mut harness, "file path", r"C:\Windows\explorer.exe");
     harness
         .get_by_label("Image picker")
         .get_by_label("file index")
         .set_value_accesskit(2.0);
     harness.run();
-    click_in_picker(&mut harness, "OK");
+    click_in_picker(&mut harness, USE);
     let text = text_of(&harness, &path);
     assert!(
         text.contains(r"item(title='commit'     image='C:\Windows\explorer.exe,2'  cmd-line"),
@@ -250,17 +269,17 @@ fn picker_writes_an_svg_file() {
     let path = file(&td, "develop.nss");
     select_at(&mut harness, &path, COMMIT);
     open_picker(&mut harness, "image");
-    click_in_picker(&mut harness, "File");
+    click_kind(&mut harness, "File");
     type_in_picker(&mut harness, "file path", r"C:\icons\git.svg");
-    click_in_picker(&mut harness, "OK");
+    click_in_picker(&mut harness, USE);
     let text = text_of(&harness, &path);
     assert!(
         text.contains(r"item(title='commit'     image=image.svgf('C:\icons\git.svg')  cmd-line"),
         "{text}"
     );
-    // It reads back as that file: the picker opens on the File tab with the path.
+    // It reads back as that file: the picker opens on files, with the path.
     open_picker(&mut harness, "image");
-    assert_eq!(selected_tab(&harness), "File");
+    assert_eq!(selected_kind(&harness), "File");
     assert_eq!(
         harness
             .get_by_label("Image picker")
@@ -273,7 +292,7 @@ fn picker_writes_an_svg_file() {
 
 #[test]
 fn picker_opens_on_the_current_value() {
-    for (image, tab) in [
+    for (image, kind) in [
         ("icon.copy", "Icons"),
         (r"[\uE115, #fff]", "Glyphs"),
         (r"'C:\Windows\explorer.exe,2'", "File"),
@@ -283,9 +302,9 @@ fn picker_opens_on_the_current_value() {
         let (td, mut harness) = fixture_with_commit_image(image);
         select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
         open_picker(&mut harness, "image");
-        assert_eq!(selected_tab(&harness), tab, "{image}");
+        assert_eq!(selected_kind(&harness), kind, "{image}");
     }
-    // The file tab shows the path and the index.
+    // It shows the path and the index.
     let (td, mut harness) = fixture_with_commit_image(r"'C:\Windows\explorer.exe,2'");
     select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
     open_picker(&mut harness, "image");
@@ -310,15 +329,15 @@ fn picker_writes_an_image_declaration() {
     let path = file(&td, "images.nss");
     select_at(&mut harness, &path, "@cut=");
     open_picker(&mut harness, "value");
-    assert_eq!(selected_tab(&harness), "SVG");
-    click_in_picker(&mut harness, "Swatch");
+    assert_eq!(selected_kind(&harness), "SVG");
+    click_kind(&mut harness, "Swatch");
     click_in_picker(&mut harness, "swatch size");
     harness
         .get_by_label("Image picker")
         .get_by_label("swatch size value")
         .set_value_accesskit(16.0);
     harness.run();
-    click_in_picker(&mut harness, "OK");
+    click_in_picker(&mut harness, USE);
     let text = text_of(&harness, &path);
     assert!(text.contains("\n@cut=image.rect(#"), "{text}");
     assert!(text.contains(", 16)\n\n@paste="), "{text}");
@@ -332,7 +351,7 @@ fn picker_icons_are_bounded() {
     file_scenario(&mut harness);
     select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
     open_picker(&mut harness, "image");
-    click_in_picker(&mut harness, "Icons");
+    click_kind(&mut harness, "Icons");
     let mut last = harness.state().icon_raster_attempts();
     let mut quiet = 0;
     for _ in 0..200 {
@@ -365,14 +384,17 @@ fn edited_behind_the_picker() -> (tempfile::TempDir, H, PathBuf, String) {
 }
 
 #[test]
-fn shortcuts_do_nothing_behind_the_picker() {
+fn no_key_reaches_the_entry_or_text_behind_a_page() {
     let (_td, mut harness, path, text) = edited_behind_the_picker();
     let saved = std::fs::read(&path).unwrap();
     for (modifiers, key) in [
         (Modifiers::NONE, Key::Delete),
         (Modifiers::COMMAND, Key::Z),
-        (Modifiers::COMMAND, Key::S),
-        (Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S),
+        (Modifiers::COMMAND, Key::Y),
+        (Modifiers::COMMAND, Key::V),
+        (Modifiers::COMMAND, Key::D),
+        (Modifiers::COMMAND, Key::Num2),
+        (Modifiers::ALT, Key::ArrowDown),
         (Modifiers::SHIFT.plus(Modifiers::ALT), Key::F),
     ] {
         harness.key_press_modifiers(modifiers, key);
@@ -381,11 +403,16 @@ fn shortcuts_do_nothing_behind_the_picker() {
         assert_eq!(std::fs::read(&path).unwrap(), saved, "{key:?}");
         assert!(harness.query_by_label("Image picker").is_some(), "{key:?}");
     }
-    // Once it is closed they act again.
-    click_in_picker(&mut harness, "Cancel");
+    // Saving is not about what is behind it.
     harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
     harness.run();
     assert_ne!(std::fs::read(&path).unwrap(), saved);
+    assert!(harness.query_by_label("Image picker").is_some());
+    // Once it is closed they act again.
+    click_in_picker(&mut harness, "Cancel");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    assert_ne!(text_of(&harness, &path), text);
 }
 
 #[test]
@@ -455,17 +482,12 @@ fn picker_cells_tell_their_state() {
     }
     let selected = |c: &&_| NodeT::accesskit_node(*c).toggled() == Some(Toggled::True);
     assert_eq!(cells.iter().filter(selected).count(), 1);
-    // Its fill alone is too faint to see.
-    let line = harness
-        .ctx
-        .global_style()
-        .visuals
-        .widgets
-        .inactive
-        .bg_stroke;
+    // Its fill alone is too faint to see: the others have a fainter line.
+    let faint = harness.ctx.global_style().visuals.widgets.noninteractive;
     for cell in &cells {
         let lines = outlines(&harness, cell.rect());
-        assert_eq!(lines.contains(&line), selected(&cell));
+        assert!(!lines.is_empty());
+        assert_eq!(!lines.contains(&faint.bg_stroke), selected(&cell));
     }
 }
 
@@ -487,6 +509,12 @@ fn focus_returns_after_the_picker() {
     harness.run();
     assert!(harness.query_by_label("Image picker").is_none());
     assert_eq!(harness.ctx.memory(|m| m.focused()), button);
+    // Back is the same.
+    harness.key_press(Key::Enter);
+    harness.run();
+    click_in_picker(&mut harness, "Back");
+    assert!(harness.query_by_label("Image picker").is_none());
+    assert_eq!(harness.ctx.memory(|m| m.focused()), button);
 }
 
 /// Behind the picker, the keys that duplicate, move, cut and paste entries do nothing to them.
@@ -503,4 +531,187 @@ fn entry_keys_do_nothing_behind_the_picker() {
     harness.event(eframe::egui::Event::Paste("separator".into()));
     harness.run();
     assert_eq!(active_text(&harness), before);
+}
+
+// ---- what the page shows ----
+
+/// An item with a glyph, one without and a rule, in a menu for files.
+const SMALL: &str = "menu(title='Tools')\n{\n\titem(title='One' image=\\uE115 cmd='a')\n\titem(title='Two' cmd='b')\n\titem(title='Hidden' where=0 image=\\uE115)\n}\nmodify(find='One' image=\\uE115)\n@pic = #ff0000\n";
+
+fn small(needle: &str) -> (tempfile::TempDir, H, PathBuf) {
+    let (td, mut harness) = project(&[("shell.nss", SMALL.as_bytes())]);
+    file_scenario(&mut harness);
+    let path = td.path().join("shell.nss");
+    select_at(&mut harness, &path, needle);
+    (td, harness, path)
+}
+
+#[test]
+fn the_page_names_the_entry_and_the_choice() {
+    let (_td, mut harness, path) = small("item(title='One'");
+    open_picker(&mut harness, "image");
+    assert!(harness.query_by_label("Inspector").is_none());
+    for line in [
+        "Icon for 'One'",
+        "Glyph E115",
+        "Written as",
+        r"image=\uE115",
+    ] {
+        assert!(says(&harness, line), "{line}");
+    }
+    click_in_picker(&mut harness, "glyph size");
+    assert!(says(&harness, r"image=[\uE115, null, 16]"));
+    click_kind(&mut harness, "Swatch");
+    assert!(says(&harness, "image=#808080"));
+    click_kind(&mut harness, "File");
+    // Nothing is chosen yet.
+    let button = harness.get_by_label(USE);
+    assert!(button.accesskit_node().is_disabled());
+    type_in_picker(&mut harness, "file path", r"C:\icons\a.ico");
+    assert!(says(&harness, "a.ico"));
+    assert!(says(&harness, r"image='C:\icons\a.ico'"));
+    assert_eq!(text_of(&harness, &path), SMALL);
+    click_in_picker(&mut harness, USE);
+    let written = SMALL.replacen(r"\uE115", r"'C:\icons\a.ico'", 1);
+    assert_eq!(text_of(&harness, &path), written);
+
+    for (needle, row, line) in [
+        ("modify(", "image", "Icon for 'modify: One'"),
+        ("@pic", "value", "Icon for '@pic'"),
+    ] {
+        let (_td, mut harness, _) = small(needle);
+        open_picker(&mut harness, row);
+        assert!(says(&harness, line), "{line}");
+    }
+}
+
+#[test]
+fn the_picture_of_the_menu_is_made_once_per_choice() {
+    const PICTURE: &str = "Picture of the menu";
+    let (_td, mut harness, _) = small("item(title='One'");
+    open_picker(&mut harness, "image");
+    settle(&mut harness);
+    assert!(harness.query_by_label(PICTURE).is_some());
+    let made = harness.state().pictures_made();
+    assert!(made > 0);
+    for _ in 0..5 {
+        harness.step();
+    }
+    assert_eq!(harness.state().pictures_made(), made);
+    type_in_picker(&mut harness, "glyph code", "0");
+    harness.run();
+    assert!(harness.state().pictures_made() <= made + 1);
+    click_kind(&mut harness, "Swatch");
+    let now = harness.state().pictures_made();
+    assert!(now > made);
+    harness.run();
+    assert_eq!(harness.state().pictures_made(), now);
+    // Only of what is in the menu.
+    for (needle, row) in [("modify(", "image"), ("@pic", "value")] {
+        let (_td, mut harness, _) = small(needle);
+        open_picker(&mut harness, row);
+        assert!(harness.query_by_label(PICTURE).is_none(), "{needle}");
+    }
+    let (_td, mut harness, _) = small("item(title='Hidden'");
+    open_picker(&mut harness, "image");
+    assert!(harness.query_by_label(PICTURE).is_none());
+    assert!(says(
+        &harness,
+        "There is no picture of the menu: the entry isn't in it now."
+    ));
+}
+
+#[test]
+fn arrows_go_through_the_grid_and_enter_uses_the_icon() {
+    let (_td, mut harness, path) = small("item(title='Two'");
+    harness.get_by_label("Change icon").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Change icon").click();
+    harness.run();
+    let focused = |h: &H| {
+        let nodes = h.root().children_recursive();
+        let label = |n: Node| {
+            let n = n.accesskit_node();
+            n.is_focused().then(|| n.label().unwrap_or_default())
+        };
+        nodes.filter_map(label).last().unwrap_or_default()
+    };
+    let press = |h: &mut H, key: Key| {
+        h.key_press(key);
+        h.run();
+    };
+    assert_eq!(focused(&harness), "icon filter");
+    press(&mut harness, Key::Tab);
+    let first = focused(&harness);
+    let cells = |h: &H| -> Vec<String> {
+        let grid = h.get_by_label("Icons to choose from");
+        let cells = grid.query_all_by_role(Role::Button);
+        cells.filter_map(|n| n.accesskit_node().label()).collect()
+    };
+    assert_eq!(first, cells(&harness)[0]);
+    press(&mut harness, Key::ArrowRight);
+    assert_eq!(focused(&harness), cells(&harness)[1]);
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::ArrowUp);
+    assert_eq!(focused(&harness), cells(&harness)[1]);
+    // The end is out of sight at first.
+    press(&mut harness, Key::End);
+    settle(&mut harness);
+    let last = focused(&harness);
+    assert_eq!(cells(&harness).last(), Some(&last));
+    press(&mut harness, Key::Home);
+    settle(&mut harness);
+    assert_eq!(focused(&harness), first);
+    press(&mut harness, Key::ArrowRight);
+    let name = focused(&harness);
+    press(&mut harness, Key::Enter);
+    assert!(harness.query_by_label("Image picker").is_none());
+    let written = SMALL.replace("cmd='b'", &format!("cmd='b' image=icon.{name}"));
+    assert_eq!(text_of(&harness, &path), written);
+}
+
+#[test]
+fn a_large_grid_draws_only_what_is_in_sight() {
+    let (_td, mut harness, path) = small("item(title='Two'");
+    harness.get_by_label("Change icon").scroll_to_me();
+    harness.run();
+    harness.get_by_label("Change icon").click();
+    harness.run();
+    harness.set_size(egui::vec2(1000.0, 460.0));
+    harness.run();
+    let grid = harness.get_by_label("Icons to choose from");
+    let drawn = grid.query_all_by_role(Role::Button).count();
+    let all = nss_eval::all_ids().filter(|i| i.glyph.is_some()).count();
+    assert!(drawn > 5 && drawn < all / 2, "{drawn} of {all}");
+    // The mouse uses an icon too.
+    let (name, at) = {
+        let cell = grid.query_all_by_role(Role::Button).next().unwrap();
+        (cell.accesskit_node().label().unwrap(), cell.rect().center())
+    };
+    double_click(&mut harness, at);
+    assert!(text_of(&harness, &path).contains(&format!("image=icon.{name}")));
+}
+
+#[test]
+fn a_narrow_window_has_one_column_at_a_time() {
+    let (_td, mut harness, _) = small("item(title='One'");
+    open_picker(&mut harness, "image");
+    harness.set_size(egui::vec2(640.0, 400.0));
+    harness.run();
+    let shown =
+        |h: &H| ["Kinds of icons", "glyph code", USE].map(|l| h.query_by_label(l).is_some());
+    assert_eq!(shown(&harness), [true, false, false]);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Image picker").is_none());
+    open_picker(&mut harness, "image");
+    click_kind(&mut harness, "Glyphs");
+    assert_eq!(shown(&harness), [false, true, false]);
+    click_in_picker(&mut harness, "Next");
+    assert_eq!(shown(&harness), [false, false, true]);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(shown(&harness), [false, true, false]);
+    click_in_picker(&mut harness, "Back");
+    assert_eq!(shown(&harness), [true, false, false]);
 }

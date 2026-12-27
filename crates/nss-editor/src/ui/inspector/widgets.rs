@@ -10,7 +10,6 @@ use eframe::egui::{Response, TextBuffer};
 use nss_model::complete::Owner;
 use nss_model::edit::EditError;
 use nss_model::form::{FieldState, Literal, Widget, preferred_choice_style};
-use nss_model::image_raw::{ImageChoice, image_raw};
 use nss_model::keys::key_fields;
 use nss_model::literal::parse_color;
 use nss_model::locate::entry_starting_at;
@@ -20,12 +19,11 @@ use rowan::TextSize;
 
 use super::fields::{Mode, value_id};
 use super::rows::focus_editor;
-use super::{FieldKey, FormCx, OpenPicker, doc_version, set_draft, settle_draft, unapplied};
+use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
 use crate::ui::complete;
-use crate::ui::image_picker::{self, ImagePicker, Outcome};
 use crate::ui::preview;
 
 /// The width a type-grid column gets at least.
@@ -595,63 +593,12 @@ fn type_grid(
     Some(new)
 }
 
-/// The "…" button of an image field (`key`, whose value is written as `current`, empty when
-/// unset) and, while open from it, the image picker; the choice made with OK.
-pub(super) fn image_picker(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    key: &FieldKey,
-    current: &str,
-) -> Option<ImageChoice> {
+/// The "…" button of an image field, which opens the icon picker; its id when it was pressed.
+pub(super) fn pick_button(ui: &mut egui::Ui) -> Option<egui::Id> {
     let r = ui.button("…").on_hover_text("Pick an image");
     ui.ctx()
         .accesskit_node_builder(r.id, |n| n.set_label("pick image"));
-    if r.clicked() {
-        open_picker(app, key, current);
-    }
-    show_picker(app, ui, key)
-}
-
-pub(super) fn open_picker(app: &mut App, key: &FieldKey, current: &str) {
-    app.end_typing();
-    let picker = ImagePicker::new(app, current);
-    app.here.inspector.picker = Some(OpenPicker {
-        field: key.clone(),
-        version: doc_version(app, &key.file),
-        picker,
-        drawn: false,
-    });
-}
-
-/// The image picker while it is open for `key`; the choice made with OK. An entry's image has two
-/// buttons for it, and the first one to get here in a frame draws it.
-pub(super) fn show_picker(app: &mut App, ui: &egui::Ui, key: &FieldKey) -> Option<ImageChoice> {
-    let picker = &mut app.here.inspector.picker;
-    let mut open = picker.take_if(|p| &p.field == key && !p.drawn)?;
-    match image_picker::show(app, ui.ctx(), &mut open.picker) {
-        Outcome::Open => {
-            open.drawn = true;
-            app.here.inspector.picker = Some(open);
-            None
-        }
-        Outcome::Cancel => None,
-        Outcome::Ok(choice) => {
-            app.here.inspector.drafts.remove(key);
-            Some(choice)
-        }
-    }
-}
-
-/// What the picker's `choice` plans for a field whose value is written as `current`: the text
-/// [`image_raw`] gives, or nothing when that is what is written.
-pub(super) fn picked(current: String, choice: ImageChoice) -> Change {
-    Change {
-        kind: EditKind::Other,
-        new: Box::new(move |root| {
-            let raw = image_raw(root, &choice);
-            (raw != current.trim()).then_some(FieldState::Expr(raw))
-        }),
-    }
+    r.clicked().then_some(r.id)
 }
 
 /// In the menu's colours, as far as they show on the form.

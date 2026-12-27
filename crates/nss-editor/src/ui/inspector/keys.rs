@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, ComboBox, UiBuilder};
 use nss_model::ast::{Assign, AstNode, Section};
+use nss_model::edit::EditError;
 use nss_model::form::{ChoiceStyle, FieldState, Literal, Widget, key_edits, value_state};
 use nss_model::keys::{KeyField, canonical_key, key_fields};
 use nss_model::locate::entry_starting_at;
@@ -22,15 +23,17 @@ use nss_preview::{KeySource, KeyValue};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextSize;
 
-use super::add;
-use super::fields::{Mode, Shown, default_literal, expr_field, first_way, value_id};
+use super::add::{self, AddPage, AddTo, Trial, no_value};
+use super::fields::{Mode, Shown, default_literal, expr_field, value_id};
+use super::icon::IconFor;
 use super::rows::{self, Switch};
 use super::widgets::{self, Numbers};
-use super::{FieldKey, edit, keep_draft, settle_draft, unapplied};
+use super::{FieldKey, edit, keep_draft, settle_draft, trial as try_edits, unapplied};
 use crate::app::{App, Selection};
 use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
+use crate::ui::over::Over;
 use crate::workspace::Workspace;
 
 /// How deep partial imports are followed back to the section they sit in.
@@ -226,9 +229,10 @@ impl FrameFiles {
 
 /// What one key row edits: the winning assignment (re-found in the live text), or the target
 /// file a new key goes to.
-struct Row {
+#[derive(Clone)]
+pub(super) struct Row {
     /// The file an edit changes: the winner's, else the target.
-    file: PathBuf,
+    pub(super) file: PathBuf,
     /// Where the winning assignment starts, per the preview's build.
     winner: Option<TextSize>,
     /// The section path `file`'s top level sits under (`None`: in a menu body).
@@ -268,7 +272,13 @@ impl Row {
         }
     }
 
-    fn key(&self, field: &KeyField) -> FieldKey {
+    /// The value as written; empty when there is none.
+    pub(super) fn value_text(&self) -> String {
+        let site = self.site.as_ref();
+        site.map(KeySite::value_text).unwrap_or_default()
+    }
+
+    pub(super) fn key(&self, field: &KeyField) -> FieldKey {
         FieldKey {
             file: self.file.clone(),
             start: None,
@@ -341,20 +351,10 @@ pub(super) fn form(
         }
     }
     // In view however long the form is.
-    let choices: Vec<_> = unset
-        .iter()
-        .map(|(field, _)| add::Choice {
-            name: field.key,
-            label: field.label,
-            group: field.group,
-            about: field.about(section),
-            aliases: vec![field.write_as],
-        })
-        .collect();
-    if let Some(i) = add::show(app, ui, &choices) {
-        let (field, row) = &unset[i];
-        let to = first_way(field.widget);
-        switch(app, ui, section, field, row, to, &FieldState::Unset);
+    let offers = |name: &str| unset.iter().any(|(f, _)| f.key == name);
+    if let Some(opener) = add::button(app, ui, !unset.is_empty(), offers) {
+        let page = AddPage::new(app, AddTo::Section(section, unset), section.to_string());
+        app.open_over(Over::AddProperty(Box::new(page)), opener);
     }
     ui.separator();
     egui::ScrollArea::vertical()
@@ -536,6 +536,7 @@ fn key_value(
         label: field.label,
         stacked: false,
         always: false,
+        unwritten: false,
         alias: None,
         word: field.default_word.then_some((Mode::Default, "default")),
         widget: field.widget,
@@ -576,11 +577,7 @@ fn key_editor(
         }
         Mode::Expr => {
             let value = row.site.as_ref().and_then(|s| s.value.as_ref());
-            let current = row
-                .site
-                .as_ref()
-                .map(KeySite::value_text)
-                .unwrap_or_default();
+            let current = row.value_text();
             if let Some(new) = expr_field(app, ui, &key, field.widget, current, value, key.name) {
                 commit(app, ui, section, field, row, EditKind::Typing, |_| {
                     Some(new)
@@ -589,23 +586,75 @@ fn key_editor(
         }
         _ => {}
     }
-    if field.widget == Widget::Image {
-        let current = row
-            .site
-            .as_ref()
-            .map(KeySite::value_text)
-            .unwrap_or_default();
-        if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
-            let change = widgets::picked(current, choice);
-            commit(app, ui, section, field, row, change.kind, change.new);
-        }
+    if field.widget == Widget::Image
+        && let Some(opener) = widgets::pick_button(ui)
+    {
+        IconFor::key(app, section, field, row).open(app, opener);
     }
+}
+
+/// Why the key can't be written now.
+pub(super) fn refusal(row: &Row, field: &KeyField) -> Option<String> {
+    match &row.prefix {
+        None => Some(FILE_CHANGED.into()),
+        Some(prefix) if row.winner.is_none() && !prefix.is_empty() => Some(format!(
+            "Could not add {}: new keys can't go into a file imported inside a section; \
+             choose another file under \"New keys go to\"",
+            field.key
+        )),
+        Some(_) => None,
+    }
+}
+
+/// Where an edit writes the key in `root`, the text of the row's file: `Ok(None)` when it is to
+/// be added, an error when the assignment that sets it is not there any more.
+fn target(
+    root: &Root,
+    section: &str,
+    field: &KeyField,
+    row: &Row,
+) -> Result<Option<KeySite>, EditError> {
+    let prefix = row.prefix.as_deref().unwrap_or_default();
+    let site = live_site(root, section, prefix, row.winner, field.key, || {
+        added_site(root, section, field.key)
+    });
+    match site {
+        None if row.winner.is_some() => Err(EditError::InvalidValue(FILE_CHANGED.into())),
+        site => Ok(site),
+    }
+}
+
+/// What the text says with `new` in the key, written as [`commit`] does.
+pub(super) fn trial(
+    app: &mut App,
+    section: &str,
+    field: &KeyField,
+    row: &Row,
+    new: &FieldState,
+) -> Result<Trial, EditError> {
+    let mut added = false;
+    let (root, edits) = try_edits(app, &row.file, |root| {
+        let site = target(root, section, field, row)?;
+        added = site.is_none();
+        key_edits(root, section, field, site.as_ref(), new)
+    })?;
+    let site = target(&root, section, field, row)?.ok_or_else(no_value)?;
+    let written = match &edits[..] {
+        // With the section around it, when there was none.
+        [edit] if added => edit.insert.trim().to_string(),
+        _ => site.assign.syntax().text().to_string(),
+    };
+    Ok(Trial {
+        written,
+        raw: site.value_text(),
+        state: value_state(site.value.as_ref(), &field.widget, field.default_word),
+    })
 }
 
 /// Makes the key hold what `new` plans on the live parse of the row's file: the winning
 /// assignment, re-found there (see `live_site`), is rewritten in place; with none the key is
 /// added. A winner that can't be found is left alone (`FILE_CHANGED`).
-fn commit(
+pub(super) fn commit(
     app: &mut App,
     ui: &egui::Ui,
     section: &'static str,
@@ -614,32 +663,23 @@ fn commit(
     kind: EditKind,
     new: impl FnOnce(&Root) -> Option<FieldState>,
 ) {
-    let Some(prefix) = row.prefix.clone() else {
-        app.status_note = Some(FILE_CHANGED.into());
-        return;
-    };
-    if row.winner.is_none() && !prefix.is_empty() {
-        app.status_error = Some(format!(
-            "Could not add {}: new keys can't go into a file imported inside a section; \
-             choose another file under \"New keys go to\"",
-            field.key
-        ));
+    if let Some(why) = refusal(row, field) {
+        match row.prefix {
+            None => app.status_note = Some(why),
+            Some(_) => app.status_error = Some(why),
+        }
         return;
     }
     let key = row.key(field);
     if kind == EditKind::Typing {
         app.typing_into(&row.file, value_id(&key));
     }
-    let winner = row.winner;
     let mut moved = false;
     let result = edit(app, &row.file, kind, |root| {
-        let site = live_site(root, section, &prefix, winner, field.key, || {
-            added_site(root, section, field.key)
-        });
-        if winner.is_some() && site.is_none() {
+        let Ok(site) = target(root, section, field, row) else {
             moved = true;
             return Ok(Vec::new());
-        }
+        };
         match new(root) {
             Some(new) => key_edits(root, section, field, site.as_ref(), &new),
             None => Ok(Vec::new()),

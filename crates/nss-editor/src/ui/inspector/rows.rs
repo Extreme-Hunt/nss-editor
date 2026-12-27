@@ -46,6 +46,8 @@ pub(super) struct Row<'a> {
     pub stacked: bool,
     /// Its empty editor shows while it is not set.
     pub always: bool,
+    /// Its value is not in the file yet ("Add property"), so there is nothing to clear.
+    pub unwritten: bool,
     /// The name it is written with, when that is another one.
     pub alias: Option<&'a str>,
     /// The bare word it can be written as: `Flag` or `Default`, and the word.
@@ -295,7 +297,7 @@ impl Row<'_> {
             focus: Some(Part::Editor),
         });
         let mut switch = to.map(|to| Switch { to, focus: None }).or(other);
-        if self.always && *self.state == FieldState::Unset {
+        if self.unwritten || (self.always && *self.state == FieldState::Unset) {
             return switch;
         }
         let r = self.control(ui, clear, "clear", quiet("×"), None);
@@ -464,6 +466,9 @@ fn ways_menu(
 
 /// Gives `editor`, the first control of `key`'s editor, the focus if the row was just opened.
 pub(super) fn focus_editor(app: &mut App, ui: &egui::Ui, key: &FieldKey, editor: &Response) {
+    if editor.has_focus() {
+        app.here.inspector.editing = Some(editor.id);
+    }
     if app.here.inspector.take_focus(ui, key, Some(Part::Editor)) {
         editor.request_focus();
         editor.scroll_to_me(None);

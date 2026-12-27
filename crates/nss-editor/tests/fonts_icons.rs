@@ -467,12 +467,12 @@ fn icons_outlive_a_build_until_their_file_changes_or_they_are_unused() {
     // Neither text changes nor redraws read it again.
     for _ in 0..3 {
         cache.next_build();
-        assert!(cache.is_cached(&src, 16));
+        assert!(cache.is_cached_in(&src, 16, None));
         cache.get(&ctx, &src, 16);
     }
     assert_eq!(cache.raster_attempts(), tries);
     // Not drawn since the build before: gone.
-    assert!(!cache.is_cached(&inline, 16));
+    assert!(!cache.is_cached_in(&inline, 16, None));
 
     // Saved by another program, also when only the window got the focus back.
     for (w, recheck) in [
@@ -482,7 +482,7 @@ fn icons_outlive_a_build_until_their_file_changes_or_they_are_unused() {
     ] {
         save(w);
         recheck(&mut cache);
-        assert!(!cache.is_cached(&src, 16), "{w}");
+        assert!(!cache.is_cached_in(&src, 16, None), "{w}");
         assert!(cache.get(&ctx, &src, 16).is_some());
         tries += 1;
         assert_eq!(cache.raster_attempts(), tries);

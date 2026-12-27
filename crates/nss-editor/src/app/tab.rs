@@ -126,8 +126,10 @@ impl App {
 
     fn switch_tab(&mut self, tab: Tab) {
         if tab == self.tab {
+            self.close_over();
             return;
         }
+        self.drop_over();
         // Refused, it stays in its field with the reason.
         finish_title(self);
         if self.tab == Tab::Text {

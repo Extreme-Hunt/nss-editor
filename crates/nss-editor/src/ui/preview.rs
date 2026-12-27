@@ -25,7 +25,7 @@ use nss_model::outline::entry_label;
 use nss_preview::columns::RowKey;
 use nss_preview::{
     CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, MenuNode, NodeKind, NodePath,
-    PRect, Row, SUBMENU_OVERLAP, TextMeasure, VisState, layout_with_icons,
+    PRect, Panel, Row, SUBMENU_OVERLAP, SourceRef, TextMeasure, VisState, layout_with_icons,
 };
 use nss_preview::{Gradient, GradientShape, PreviewEnv, ResolvedTheme};
 
@@ -35,7 +35,7 @@ use crate::fonts::{
 };
 use crate::icons::{IconCache, builtin_glyph};
 use crate::preview_cache::FontsPending;
-use crate::preview_cache::node_at;
+use crate::preview_cache::{chain_to, find_source, node_at, node_at_mut};
 use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
@@ -721,6 +721,136 @@ fn paint_menu(
     out
 }
 
+/// The menu around one entry with another icon in it, to look at only. It is laid out once per
+/// icon, on a copy of what the Preview shows.
+pub(crate) struct Picture {
+    icon: Option<IconSource>,
+    rebuilds: u64,
+    font: FontFamily,
+    /// The panel, its look and which row the entry is; `None` when it isn't in the menu.
+    shown: Option<(Panel, ResolvedTheme, usize)>,
+}
+
+impl Picture {
+    /// Makes `picture` the one of `entry` with `icon`, when it isn't.
+    pub(crate) fn update(
+        picture: &mut Option<Picture>,
+        app: &mut App,
+        ctx: &Context,
+        entry: &SourceRef,
+        icon: Option<IconSource>,
+    ) {
+        let font = resolve_fonts(ctx, &mut app.preview).text;
+        let rebuilds = app.preview.rebuild_count();
+        let same = |p: &Picture| p.icon == icon && p.rebuilds == rebuilds && p.font == font;
+        if picture.as_ref().is_some_and(same) {
+            return;
+        }
+        let measure = EguiMeasure {
+            ctx: ctx.clone(),
+            family: font.clone(),
+        };
+        let shown = menu_around(&app.preview, app.system.as_ref(), entry, &icon, &measure);
+        app.preview.pictures_made += 1;
+        *picture = Some(Picture {
+            icon,
+            rebuilds,
+            font,
+            shown,
+        });
+    }
+
+    pub(crate) fn has_entry(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// In `area`, over the Preview's backdrop: the entry's row is in the middle when the menu is
+    /// larger.
+    pub(crate) fn paint(&self, app: &mut App, ui: &mut egui::Ui, area: Rect) {
+        let Some((panel, theme, entry)) = &self.shown else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let fonts = resolve_fonts(&ctx, &mut app.preview);
+        let painter = ui.painter_at(area);
+        app.backdrop
+            .paint(&ctx, &painter, area, app.system.as_ref());
+        let row = &panel.rows[*entry].rect;
+        let room = area.height() - 2.0 * MARGIN;
+        let y = if panel.rect.h <= room {
+            (area.height() - panel.rect.h) / 2.0
+        } else {
+            let middle = area.height() / 2.0 - (row.y + row.h / 2.0);
+            middle.clamp(area.height() - MARGIN - panel.rect.h, MARGIN)
+        };
+        // A wide one shows its start, where the icons are.
+        let x = ((area.width() - panel.rect.w) / 2.0).max(MARGIN);
+        let origin = area.min.to_vec2() + Vec2::new(x, y);
+        paint_panel(&painter, rect(panel.rect, origin), theme, &app.backdrop);
+        for (i, row) in panel.rows.iter().enumerate() {
+            let r = rect(row.rect, origin);
+            if row.kind == NodeKind::Separator {
+                painter.rect_filled(r, 0.0, color(theme.separator.color));
+                continue;
+            }
+            let style = RowStyle {
+                theme,
+                fonts: &fonts,
+                font_size: list_font_size(theme),
+                active: i == *entry,
+                selected: false,
+            };
+            paint_row(&painter, r, row, &style, &mut app.icons, origin);
+        }
+        let id = Id::unique("icon_menu_picture");
+        ui.interact(area, id, Sense::hover())
+            .widget_info(|| WidgetInfo::labeled(Role::Image, true, "Picture of the menu"));
+    }
+}
+
+/// The panel `entry` is in, at the origin, with `icon` on its row.
+fn menu_around(
+    p: &PreviewState,
+    system: &dyn System,
+    entry: &SourceRef,
+    icon: &Option<IconSource>,
+    measure: &EguiMeasure,
+) -> Option<(Panel, ResolvedTheme, usize)> {
+    let (mut tree, theme) = (p.tree.clone()?, p.theme.as_ref()?);
+    let selection = Selection {
+        file: entry.file.clone(),
+        range: entry.range,
+    };
+    let path = find_source(&tree, &selection)?;
+    let node = node_at_mut(&mut tree, &path)?;
+    // Not the menu around one that is left out.
+    if node.source.as_ref()?.range != entry.range {
+        return None;
+    }
+    // Any image makes room for one.
+    node.image = Some(nss_eval::Value::Null);
+    let mut open = chain_to(&tree, &path);
+    open.retain(|menu| *menu != path);
+    let mut list = p.with_env(system, |env| {
+        layout_with_icons(&tree, theme, &open, (0.0, 0.0), measure, &mut |n| {
+            tree.image_decl(n, env)
+        })
+    });
+    let mut panel = list.panels.pop()?;
+    let row = panel.rows.iter().position(|r| r.path == path)?;
+    panel.rows[row].icon.clone_from(icon);
+    let left = panel.rect.x;
+    let top = panel.rect.y;
+    for r in &mut panel.rows {
+        for at in std::iter::once(&mut r.rect).chain(&mut r.icon_rect) {
+            at.x -= left;
+            at.y -= top;
+        }
+    }
+    (panel.rect.x, panel.rect.y) = (0.0, 0.0);
+    Some((panel, list.theme, row))
+}
+
 /// The drop slot under `pos` (content coordinates) in the topmost panel there: before or after
 /// the nearest row by which half the pointer is in, as (parent, index, line y, line x range). The
 /// pointer's column comes first: rows of other columns are beside it, not below.
@@ -1044,10 +1174,21 @@ fn paint_row(
     }
 }
 
-/// Paints `icon` into `rect` as the preview's rows do (the inspector's image fields and the
-/// image picker). Nothing without a theme.
-pub(crate) fn paint_icon_at(app: &mut App, ui: &egui::Ui, rect: Rect, icon: &IconSource) {
+/// Paints `icon` into `rect` for a row on `back` with text in `text`, colours of the window's
+/// look: what the icon has in the menu's own colours is drawn in the row's where it would hardly
+/// show. Nothing without a theme.
+pub(crate) fn paint_icon_on(
+    app: &mut App,
+    ui: &egui::Ui,
+    rect: Rect,
+    icon: &IconSource,
+    back: Color32,
+    text: Color32,
+) {
     let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
+    let Some((icon, colors)) = recolored(app, icon, back, text) else {
+        return;
+    };
     let Some(theme) = app.preview.theme.as_ref() else {
         return;
     };
@@ -1058,32 +1199,18 @@ pub(crate) fn paint_icon_at(app: &mut App, ui: &egui::Ui, rect: Rect, icon: &Ico
         active: false,
         selected: false,
     };
-    let symbol = color(theme.symbol.normal);
-    paint_icon(
-        ui.painter(),
-        rect,
-        icon,
-        &style,
-        &mut app.icons,
-        symbol,
-        None,
-    );
+    let icons = &mut app.icons;
+    paint_icon(ui.painter(), rect, &icon, &style, icons, text, Some(colors));
 }
 
-/// [`paint_icon_at`] for a row on `back` with text in `text`, colours of the window's look: what
-/// the icon has in the menu's own colours is drawn in the row's where it would hardly show.
-pub(crate) fn paint_icon_on(
-    app: &mut App,
-    ui: &egui::Ui,
-    rect: Rect,
+/// `icon` as [`paint_icon_on`] draws it, and what an SVG file's `@image.color1`..`3` are then.
+pub(crate) fn recolored(
+    app: &App,
     icon: &IconSource,
     back: Color32,
     text: Color32,
-) {
-    let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
-    let Some(theme) = app.preview.theme.as_ref() else {
-        return;
-    };
+) -> Option<(IconSource, [Rgba; 3])> {
+    let theme = app.preview.theme.as_ref()?;
     let shown = |c: Rgba| {
         let [r, g, b, a] = legible_mark(color(c), back, text).to_array();
         Rgba { r, g, b, a }
@@ -1101,15 +1228,7 @@ pub(crate) fn paint_icon_on(
         }
         _ => {}
     }
-    let style = RowStyle {
-        theme,
-        fonts: &fonts,
-        font_size: rect.height(),
-        active: false,
-        selected: false,
-    };
-    let icons = &mut app.icons;
-    paint_icon(ui.painter(), rect, &icon, &style, icons, text, Some(colors));
+    Some((icon, colors))
 }
 
 /// `colors`: for an SVG file's `@image.color1`..`3`, when not the theme's.
@@ -1151,13 +1270,8 @@ fn paint_icon(
                 );
             }
             None => {
-                // No icon font: a muted box keeps the slot visible.
-                painter.rect_stroke(
-                    ir.shrink(2.0),
-                    2.0,
-                    Stroke::new(1.0, c.gamma_multiply(0.5)),
-                    StrokeKind::Inside,
-                );
+                // No icon font: a box keeps the slot visible.
+                painter.rect_stroke(ir.shrink(2.0), 2.0, Stroke::new(1.0, c), StrokeKind::Inside);
             }
         }
         return;

@@ -3,22 +3,24 @@
 
 use eframe::egui::{self, Align, Layout, RichText, UiBuilder};
 use nss_model::ast::{AstNode, PropValue};
-use nss_model::edit::{EditError, set_decl_value};
+use nss_model::edit::{EditError, TextEdit, set_decl_value};
 use nss_model::form::{
     BoolStyle, ChoiceStyle, FieldSpec, FieldState, Literal, Stop, Widget, field_edits, field_state,
     preferred_choice_style,
 };
-use nss_model::image_raw::image_raw;
 use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
 use nss_preview::FieldValue;
 use nss_syntax::SyntaxNode;
 
+use super::add::{Trial, no_value};
 use super::details::{is_always_shown, is_menu_entry};
+use super::icon::IconFor;
 use super::rows::{Part, Row, Switch};
 use super::widgets::Numbers;
 use super::{
-    FieldKey, FormCx, edit, keep_draft, read_only_value, settle_draft, unapplied, widgets,
+    FieldKey, FormCx, edit, keep_draft, read_only_value, settle_draft, trial as try_edits,
+    unapplied, widgets,
 };
 use crate::app::App;
 use crate::document::EditKind;
@@ -86,6 +88,7 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         label,
         stacked,
         always,
+        unwritten: false,
         alias: alias.as_deref(),
         word: spec.bare.then_some((Mode::Flag, spec.name)),
         widget: spec.widget,
@@ -166,16 +169,10 @@ fn field_value(
         }
         Mode::Unset | Mode::Flag | Mode::Block | Mode::Default => {}
     }
-    if spec.widget == Widget::Image {
-        let current = cx
-            .entry
-            .prop(spec.name)
-            .and_then(|p| p.value_text())
-            .unwrap_or_default();
-        if let Some(choice) = widgets::image_picker(app, ui, key, &current) {
-            let change = widgets::picked(current, choice);
-            commit(app, ui, cx, spec, change.kind, change.new);
-        }
+    if spec.widget == Widget::Image
+        && let Some(opener) = widgets::pick_button(ui)
+    {
+        IconFor::field(app, cx, spec).open(app, opener);
     }
     if spec.name == "image" && cx.entry.prop("image").is_some() {
         widgets::entry_icon(app, ui, cx);
@@ -221,12 +218,6 @@ pub(super) fn first_way(widget: Widget) -> Switch {
     }
 }
 
-/// Adds the unset field `spec`.
-pub(super) fn add_field(app: &mut App, ui: &egui::Ui, cx: &FormCx, spec: &'static FieldSpec) {
-    let (key, to) = (cx.key(spec.name), first_way(spec.widget));
-    switch(app, ui, cx, spec, &key, to, &FieldState::Unset);
-}
-
 /// What setting a field to a value writes; `style` is how a choice is written.
 pub(super) fn default_literal(
     widget: Widget,
@@ -268,20 +259,54 @@ pub(super) fn commit(
     if kind == EditKind::Typing {
         app.typing_into(&cx.file, value_id(&key));
     }
-    let at = cx.at;
-    let errors = app
-        .errors_note(&cx.file)
-        .filter(|_| is_menu_entry(&cx.entry));
-    let result = match errors {
+    let result = match refusal(app, cx) {
         Some(why) => Err(EditError::InvalidValue(why)),
-        None => edit(app, &cx.file, kind, |root| {
-            match (entry_at(root, at), new(root)) {
-                (Some(entry), Some(new)) => field_edits(root, &entry, spec, &new),
-                _ => Ok(Vec::new()),
-            }
+        None => edit(app, &cx.file, kind, |root| match new(root) {
+            Some(new) => plan(root, cx, spec, &new),
+            None => Ok(Vec::new()),
         }),
     };
     settle_draft(app, ui, &key, result);
+}
+
+/// Why the entry can't be changed now.
+pub(super) fn refusal(app: &App, cx: &FormCx) -> Option<String> {
+    app.errors_note(&cx.file)
+        .filter(|_| is_menu_entry(&cx.entry))
+}
+
+/// The edits that make the field hold `new`.
+fn plan(
+    root: &Root,
+    cx: &FormCx,
+    spec: &FieldSpec,
+    new: &FieldState,
+) -> Result<Vec<TextEdit>, EditError> {
+    match entry_at(root, cx.at) {
+        Some(entry) => field_edits(root, &entry, spec, new),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// What the text says with `new` in the field, written as [`commit`] does.
+pub(super) fn trial(
+    app: &mut App,
+    cx: &FormCx,
+    spec: &FieldSpec,
+    new: &FieldState,
+) -> Result<Trial, EditError> {
+    let (root, _) = try_edits(app, &cx.file, |root| plan(root, cx, spec, new))?;
+    let entry = entry_at(&root, cx.at);
+    let prop = entry.as_ref().and_then(|e| e.prop(spec.name));
+    let (Some(entry), Some(prop)) = (&entry, prop) else {
+        // An empty list of types is none.
+        return Err(no_value());
+    };
+    Ok(Trial {
+        written: prop.syntax().text().to_string(),
+        raw: prop.value_text().unwrap_or_default(),
+        state: field_state(entry, spec),
+    })
 }
 
 /// The ƒx field of `key` (a property or a theme or settings key), whose value is written as
@@ -374,17 +399,8 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 settle_draft(app, ui, &key, result);
             }
             if let Entry::ImageDecl(d) = &cx.entry {
-                let current = value.text().to_string();
-                if let Some(choice) = widgets::image_picker(app, ui, &key, &current) {
-                    let at = cx.at;
-                    let result = edit(app, &cx.file, EditKind::Other, |root| {
-                        let raw = image_raw(root, &choice);
-                        match entry_at(root, at) {
-                            Some(e) if raw != current.trim() => set_decl_value(&e, &raw),
-                            _ => Ok(Vec::new()),
-                        }
-                    });
-                    settle_draft(app, ui, &key, result);
+                if let Some(opener) = widgets::pick_button(ui) {
+                    IconFor::decl(app, cx).open(app, opener);
                 }
                 if let Some(name) = d.names().first() {
                     widgets::decl_icon(app, ui, cx, name);
@@ -394,7 +410,7 @@ pub(super) fn decl_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     });
 }
 
-fn decl_value(entry: &Entry) -> Option<SyntaxNode> {
+pub(super) fn decl_value(entry: &Entry) -> Option<SyntaxNode> {
     match entry {
         Entry::VarDecl(d) => d.value(),
         Entry::ImageDecl(d) => d.value(),

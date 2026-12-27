@@ -120,7 +120,7 @@ pub(crate) fn theme(look: Look) -> ThemePreference {
     }
 }
 
-fn subheading_style() -> TextStyle {
+pub(crate) fn subheading_style() -> TextStyle {
     TextStyle::Name("subheading".into())
 }
 

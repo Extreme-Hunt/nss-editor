@@ -124,12 +124,13 @@ fn inspecting_theme_never_edits() {
     assert!(harness.query_by_label("Properties to add").is_some());
     harness.key_press(Key::Escape);
     harness.run();
-    // The image picker, opened on an image key, every tab looked at, then cancelled.
-    add_property(&mut harness, "Image, Background");
-    click_in_row(&mut harness, "background.image", "pick image");
+    // The icon picker, for an image key that is not added, every kind looked at, then cancelled.
+    choose_property(&mut harness, "Image, Background");
+    harness.get_by_label("pick image").click();
+    harness.run();
     for tab in ["Icons", "Glyphs", "File", "SVG", "Swatch"] {
         harness
-            .get_by_label("Image picker")
+            .get_by_label("Kinds of icons")
             .get_by_label(tab)
             .click();
         harness.run();
@@ -140,6 +141,9 @@ fn inspecting_theme_never_edits() {
         .click();
     harness.run();
     assert!(harness.query_by_label("Image picker").is_none());
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Inspector").is_some());
     let outline = harness.state().workspace().unwrap().outline().clone();
     let mut nodes = Vec::new();
     all_nodes(&outline.theme, &mut nodes);
@@ -170,8 +174,9 @@ fn picker_writes_background_image() {
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
     let before = text_of(&harness, &theme_file(&td));
-    add_property(&mut harness, "Image, Background");
-    click_in_row(&mut harness, "background.image", "pick image");
+    choose_property(&mut harness, "Image, Background");
+    harness.get_by_label("pick image").click();
+    harness.run();
     harness
         .get_by_label("Image picker")
         .get_by_label("Swatch")
@@ -179,8 +184,11 @@ fn picker_writes_background_image() {
     harness.run();
     harness
         .get_by_label("Image picker")
-        .get_by_label("OK")
+        .get_by_label("Use this icon")
         .click();
+    harness.run();
+    assert_eq!(text_of(&harness, &theme_file(&td)), before);
+    harness.get_by_label("Add").click();
     harness.run();
     // A new key, in the target file, in one undo step.
     let after = text_of(&harness, &theme_file(&td));
@@ -327,7 +335,7 @@ fn add_key_goes_to_target() {
         .value();
     assert_eq!(target.as_deref(), Some("imports/theme.nss"));
     // `shadow.offset` is set nowhere.
-    add_property(&mut harness, "Offset, Shadow");
+    add_property(&mut harness, "Offset, Shadow", "");
     let after = text_of(&harness, &path);
     assert_eq!(
         after,
@@ -584,7 +592,7 @@ fn chosen_target_gets_new_keys() {
         .get_by_label("new keys target")
         .value();
     assert_eq!(target.as_deref(), Some("shell.nss"));
-    add_property(&mut harness, "Offset, Shadow");
+    add_property(&mut harness, "Offset, Shadow", "");
     // A new `theme{}` block, in shell.nss's own style (four spaces, `key=value`).
     assert!(
         text_of(&harness, &shell).ends_with("\ntheme{\n    shadow.offset=0\n}\n"),

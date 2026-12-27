@@ -81,14 +81,19 @@ impl IconCache {
         tex
     }
 
-    /// Whether [`Self::get`] for `src` at `size_px` would rasterise nothing: the result (or the
+    /// Whether [`Self::get_in`] for `src` at `size_px` would rasterise nothing: the result (or the
     /// failure) is cached, or the painter draws it as text.
-    pub fn is_cached(&mut self, src: &IconSource, size_px: u32) -> bool {
+    pub fn is_cached_in(
+        &mut self,
+        src: &IconSource,
+        size_px: u32,
+        colors: Option<[Rgba; 3]>,
+    ) -> bool {
         match src {
             IconSource::Glyph { .. } => true,
             IconSource::Builtin(name) if builtin_glyph(name).is_some() => true,
             _ => {
-                let key = self.key(src, size_px.clamp(1, MAX_SIZE), self.image_colors);
+                let key = self.key(src, size_px.clamp(1, MAX_SIZE), colors);
                 self.textures.contains_key(&key)
             }
         }

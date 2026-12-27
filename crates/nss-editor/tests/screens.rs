@@ -8,7 +8,7 @@ use std::path::Path;
 use common::raster::shot;
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Key, Modifiers, vec2};
+use eframe::egui::{self, Key, Modifiers, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Selection, Tab};
 use nss_editor::config::Look;
@@ -611,6 +611,133 @@ menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe
                 shot(&mut h, "row-menu");
                 h.key_press(Key::Escape);
                 h.run();
+            }
+        }
+    }
+}
+
+/// The sizes a page is looked at in; a narrow window has one of its columns.
+const SIZES: [egui::Vec2; 3] = [vec2(1280.0, 800.0), vec2(900.0, 700.0), vec2(640.0, 400.0)];
+
+/// [`DEEP`] with the entry at `needle` selected.
+fn deep(look: Look, needle: &str) -> (tempfile::TempDir, H) {
+    let (td, mut h) = open(look);
+    let shell = td.path().join("My menu/shell.nss");
+    change_on_disk(&mut h, &shell, DEEP);
+    h.state_mut().set_scenario("File");
+    settle(&mut h);
+    select_at(&mut h, &shell, DEEP.find(needle).unwrap());
+    (td, h)
+}
+
+/// "Add property": a group, a chosen one, a search, and a value that can't be written yet.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn adding_a_property() {
+    for (look, name) in LOOKS {
+        let choose = |h: &mut H, row: &str| {
+            // A narrow window hasn't room for all of them.
+            h.get_by_role_and_label(Role::ListBoxOption, row)
+                .scroll_to_me();
+            settle(h);
+            h.get_by_role_and_label(Role::ListBoxOption, row).click();
+            h.run();
+        };
+        for size in SIZES {
+            let (_td, mut h) = deep(look, "item(title='Copy several");
+            h.get_by_label("Add property").scroll_to_me();
+            h.run();
+            h.get_by_label("Add property").click();
+            h.run();
+            h.set_size(size);
+            h.run();
+            let take = |h: &mut H, what: &str| shot(h, &format!("add-{what}-{}-{name}", size.x));
+            take(&mut h, "open");
+            choose(&mut h, "Command");
+            take(&mut h, "group");
+            choose(&mut h, "Run as admin, Command");
+            take(&mut h, "boolean");
+            let narrow = size.x < 900.0;
+            if narrow {
+                h.key_press(Key::Escape);
+                h.run();
+                take(&mut h, "back");
+            }
+            choose(&mut h, "Directory, Command");
+            h.get_by_label("Value as expression").click();
+            h.run();
+            h.get_by_label("dir value").focus();
+            h.run();
+            h.get_by_label("dir value").type_text("(1 +");
+            h.run();
+            take(&mut h, "invalid");
+            if narrow {
+                for _ in 0..2 {
+                    h.key_press(Key::Escape);
+                    h.run();
+                }
+            }
+            h.get_by_label("Search properties").focus();
+            h.run();
+            h.get_by_label("Search properties").type_text("folder");
+            h.run();
+            take(&mut h, "search");
+        }
+    }
+}
+
+/// The icon picker, each kind with something chosen.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn the_icon_picker() {
+    const SVG: &str = "<svg viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='#d05a2b'/></svg>";
+    for (look, name) in LOOKS {
+        for size in SIZES {
+            for kind in ["Icons", "Glyphs", "File", "SVG", "Swatch"] {
+                let (_td, mut h) = deep(look, "item(title='Path'");
+                h.get_by_label("Change icon").scroll_to_me();
+                h.run();
+                h.get_by_label("Change icon").click();
+                h.run();
+                h.set_size(size);
+                h.run();
+                let narrow = size.x < 900.0;
+                let shot_of =
+                    |step: &str| format!("icon-{}{step}-{}-{name}", kind.to_lowercase(), size.x);
+                if narrow && kind == "Icons" {
+                    shot(&mut h, &shot_of("-kinds"));
+                }
+                h.get_by_label("Kinds of icons").get_by_label(kind).click();
+                settle(&mut h);
+                match kind {
+                    "Icons" => {
+                        let grid = h.get_by_label("Icons to choose from");
+                        grid.query_all_by_role(Role::Button).nth(4).unwrap().click();
+                    }
+                    "Glyphs" => {
+                        let grid = h.get_by_label("Icons to choose from");
+                        grid.query_all_by_role(Role::Button).nth(9).unwrap().click();
+                    }
+                    "File" => {
+                        h.get_by_label("file path").focus();
+                        h.run();
+                        h.get_by_label("file path")
+                            .type_text("C:\\Users\\example\\dot.png");
+                    }
+                    "SVG" => {
+                        h.get_by_label("svg text").focus();
+                        h.run();
+                        h.get_by_label("svg text").type_text(SVG);
+                    }
+                    _ => {}
+                }
+                settle(&mut h);
+                shot(&mut h, &shot_of(""));
+                if narrow {
+                    h.get_by_label("Next").click();
+                    settle(&mut h);
+                    shot(&mut h, &shot_of("-use"));
+                }
             }
         }
     }

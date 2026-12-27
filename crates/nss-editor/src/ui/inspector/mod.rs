@@ -1,13 +1,14 @@
 //! The inspector: the selected entry as a form (that of a menu entry is in `details`). It has the
 //! fields that are set, each a bare flag, a literal value in a fitting widget or a raw expression
 //! (ƒx), with what it evaluates to in the preview's scenario next to it. "Add property" lists the
-//! others. Every change is a minimal text edit through [`App::edit_file`], planned on the live text;
-//! looking never edits.
+//! others, on a page. Every change is a minimal text edit through [`App::edit_file`], planned on
+//! the live text; looking never edits.
 
 mod add;
 mod details;
 mod fields;
 mod gradient;
+mod icon;
 mod keys;
 mod lists;
 mod places;
@@ -22,24 +23,26 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use eframe::egui::text_edit::TextEditState;
-use nss_model::aliases::aliases_of;
 use nss_model::ast::AstNode;
-use nss_model::edit::{EditError, TextEdit, map_range};
+use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
 use nss_model::form::{FieldSpec, Section, fields_for};
 use nss_model::imports::import_lines;
 use nss_model::locate::entry_starting_at;
 use nss_model::outline::entry_label;
 use nss_model::{Entry, Root};
-use nss_preview::Explain;
 use nss_preview::columns::Nesting;
+use nss_preview::{Explain, SourceRef};
 use rowan::{TextRange, TextSize};
 
 use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
-use crate::ui::image_picker::ImagePicker;
+use crate::ui::over::Over;
 use crate::ui::style::subheading;
 use crate::workspace::norm;
-use fields::{Mode, Shown, add_field, decl_form, field_row, value_id};
+pub(crate) use add::AddPage;
+use add::AddTo;
+use fields::{Mode, Shown, decl_form, field_row, value_id};
+pub(crate) use icon::IconFor;
 pub(crate) use keys::section_of;
 pub(crate) use windows::{
     WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,
@@ -66,10 +69,8 @@ pub(crate) struct InspectorState {
     opened: HashSet<FieldKey>,
     /// What gets the focus once it is drawn, after "Set" or "×".
     focus_next: Option<(FieldKey, rows::Part)>,
-    /// The list of "Add property".
-    add: add::AddList,
-    /// The image picker, while open.
-    picker: Option<OpenPicker>,
+    /// The control of a field's editor that has the focus, as last drawn.
+    editing: Option<egui::Id>,
     /// The submenus around the entry, as of the last build that saw it.
     nesting: Option<Nesting>,
     /// "Shows on" has all of `type` below its five places.
@@ -80,48 +81,13 @@ pub(crate) struct InspectorState {
     windows: windows::WindowsState,
 }
 
-/// The open image picker, and what it was opened for.
-struct OpenPicker {
-    field: FieldKey,
-    /// The document's version then: any other means the text changed behind the picker, and the
-    /// field may be another entry's now.
-    version: Option<u64>,
-    picker: ImagePicker,
-    /// Its field was drawn (and so the picker) since `close_lost_picker` last looked.
-    drawn: bool,
-}
-
 impl InspectorState {
-    pub(crate) fn picker_open(&self) -> bool {
-        self.picker.is_some()
-    }
-
-    /// Its tab is left: no field has the focus then, so Undo is not for one out of sight, and the
-    /// image picker is closed. What is half typed stays.
+    /// Its tab is left: no field has the focus then, so Undo is not for one out of sight. What is
+    /// half typed stays.
     pub(crate) fn leave(&mut self) {
         self.drafts.values_mut().for_each(|d| d.focused = false);
         self.focus_next = None;
-        self.picker = None;
         self.windows.leave();
-    }
-
-    /// Closes a picker whose field was not drawn this frame (its entry is gone, or no longer
-    /// selected): it would stay open unseen and keep swallowing the shortcuts. Call once a frame,
-    /// after the panels.
-    pub(crate) fn close_lost_picker(&mut self) {
-        self.picker.take_if(|p| !std::mem::take(&mut p.drawn));
-    }
-}
-
-/// Closes the image picker when the document changed behind it (another program wrote the file):
-/// its field may be another entry's now, and OK would write there. Call before the panels.
-pub(crate) fn close_stale_picker(app: &mut App) {
-    if let Some(p) = &app.here.inspector.picker
-        && p.version != doc_version(app, &p.field.file)
-    {
-        app.here.inspector.picker = None;
-        app.status_note =
-            Some("The file changed, so the image picker closed; nothing was written".into());
     }
 }
 
@@ -207,12 +173,6 @@ impl InspectorState {
             .focus_next
             .take()
             .and_then(|(key, part)| Some((moved_key(key)?, part)));
-        self.picker = self.picker.take().and_then(|p| {
-            Some(OpenPicker {
-                field: moved_key(p.field)?,
-                ..p
-            })
-        });
         note
     }
 
@@ -236,7 +196,7 @@ impl InspectorState {
     }
 }
 
-fn doc_version(app: &App, file: &Path) -> Option<u64> {
+pub(crate) fn doc_version(app: &App, file: &Path) -> Option<u64> {
     app.ws.as_ref()?.doc(file).map(|d| d.version())
 }
 
@@ -315,8 +275,31 @@ fn settle_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, result: Result<(),
 
 /// What to show in place of the evaluated value while the field holds unapplied text.
 fn unapplied(app: &App, key: &FieldKey) -> Option<Shown> {
-    let draft = app.here.inspector.drafts.get(key)?;
-    draft.unapplied.clone().map(Shown::NotApplied)
+    unapplied_text(app, key).map(Shown::NotApplied)
+}
+
+/// Why the text typed into the field is not applied.
+fn unapplied_text(app: &App, key: &FieldKey) -> Option<String> {
+    app.here.inspector.drafts.get(key)?.unapplied.clone()
+}
+
+/// The file's text as it is now, parsed.
+fn live_root(app: &mut App, file: &Path) -> Option<Root> {
+    let doc = app.ws.as_mut()?.doc_mut(file)?;
+    Some(doc.parsed().root.clone())
+}
+
+/// What [`edit`] would do with this plan, on a copy: the text with it, parsed, and the edits.
+fn trial(
+    app: &mut App,
+    file: &Path,
+    plan: impl FnOnce(&Root) -> Result<Vec<TextEdit>, EditError>,
+) -> Result<(Root, Vec<TextEdit>), EditError> {
+    let doc = app.ws.as_mut().and_then(|ws| ws.doc_mut(file));
+    let doc = doc.ok_or(EditError::UnknownFile)?;
+    let edits = plan(&doc.parsed().root)?;
+    let text = apply_edits(doc.text(), &edits)?;
+    Ok((Root::parse(&text).0, edits))
 }
 
 /// [`App::edit_file`] for a plan that can be refused.
@@ -337,6 +320,7 @@ fn edit(
 }
 
 /// The entry the form shows, as the live text has it.
+#[derive(Clone)]
 struct FormCx {
     file: PathBuf,
     /// The selection's start: edits re-find the entry at it in the live parse.
@@ -359,6 +343,24 @@ impl FormCx {
             name,
         }
     }
+
+    /// The entry in the text the preview was built from, when it is one the menu can have.
+    fn menu_source(&self) -> Option<SourceRef> {
+        let entry = self
+            .refreshed
+            .as_ref()
+            .filter(|e| details::is_menu_entry(e))?;
+        Some(SourceRef {
+            file: self.file.clone(),
+            range: entry.syntax().text_range(),
+        })
+    }
+}
+
+/// The entry's name in the lists.
+fn entry_name(app: &mut App, cx: &FormCx) -> String {
+    crate::ui::outline::shown_name(app, &cx.file, cx.refreshed.as_ref())
+        .unwrap_or_else(|| entry_label(&cx.entry))
 }
 
 const NOTHING: &str = "Select an entry to see and change it";
@@ -459,11 +461,6 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 return;
             };
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());
-            if !menu_entry {
-                let name = crate::ui::outline::shown_name(app, &file, refreshed.as_ref())
-                    .unwrap_or_else(|| entry_label(&entry));
-                ui.heading(format!("{}  \"{name}\"", entry.kind_name()));
-            }
             // What the preview's current scenario does with the entry (cached; not recomputed
             // per frame). Only once the preview was built from the live text: before that the
             // range would name what used to be there.
@@ -476,6 +473,10 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                 entry,
                 refreshed,
             };
+            if !menu_entry {
+                let name = entry_name(app, &cx);
+                ui.heading(format!("{}  \"{name}\"", cx.entry.kind_name()));
+            }
             scrolled(ui, |ui| {
                 let explain = explain.as_ref().map(Option::as_ref);
                 if menu_entry {
@@ -587,23 +588,16 @@ fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
             }
         });
     }
-    add_property(app, ui, cx, &unset);
+    add_property(app, ui, cx, unset);
 }
 
-/// "Add property", with a list of the `unset` ones.
-fn add_property(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, unset: &[&'static FieldSpec]) {
-    let choices: Vec<_> = unset
-        .iter()
-        .map(|spec| add::Choice {
-            name: spec.name,
-            label: spec.label,
-            group: section_name(spec.section),
-            about: spec.about(),
-            aliases: aliases_of(spec.name).collect(),
-        })
-        .collect();
-    if let Some(i) = add::show(app, ui, &choices) {
-        add_field(app, ui, cx, unset[i]);
+/// "Add property", which opens the page with the `unset` ones.
+fn add_property(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, unset: Vec<&'static FieldSpec>) {
+    let offers = |name: &str| unset.iter().any(|s| s.name == name);
+    if let Some(opener) = add::button(app, ui, !unset.is_empty(), offers) {
+        let name = entry_name(app, cx);
+        let page = AddPage::new(app, AddTo::Entry(cx.clone(), unset), name);
+        app.open_over(Over::AddProperty(Box::new(page)), opener);
     }
 }
 

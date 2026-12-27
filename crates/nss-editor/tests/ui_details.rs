@@ -138,8 +138,13 @@ impl Details {
 
     /// Picks the glyph with this code through "Change icon".
     fn pick_glyph(&mut self, code: &str) {
+        self.choose_glyph(code);
+        assert!(!self.has("Image picker"));
+    }
+
+    fn choose_glyph(&mut self, code: &str) {
         self.click("Change icon");
-        for step in ["Glyphs", "glyph code", "OK"] {
+        for step in ["Glyphs", "glyph code", "Use this icon"] {
             let picker = self.h.get_by_label("Image picker");
             let node = picker.get_by_label(step);
             if step == "glyph code" {
@@ -152,7 +157,6 @@ impl Details {
             }
             self.h.run();
         }
-        assert!(self.h.query_by_label("Image picker").is_none());
     }
 
     fn is_on(&self, label: &str) -> bool {
@@ -319,11 +323,19 @@ fn other_set_properties_follow() {
     let mut d = details("item(title='a' tip='t' pos=top)\n", "item");
     assert!(d.has("tip value") && d.has("pos value"));
     assert!(!d.has("keys value"));
-    add_property(&mut d.h, "Keys, Basic");
+    add_property(&mut d.h, "Keys, Basic", "k");
     assert!(d.has("keys value"));
     // Those with a place of their own are not offered.
     d.click("Add property");
-    for name in ["Where, Conditions", "Type, Conditions", "Title, Basic"] {
+    for (group, name) in [
+        ("Conditions", "Where, Conditions"),
+        ("Conditions", "Type, Conditions"),
+        ("Basic", "Title, Basic"),
+    ] {
+        d.h.get_by_role_and_label(Role::ListBoxOption, group)
+            .click();
+        d.h.run();
+        assert!(d.h.query_by_label("Properties to add").is_some());
         assert!(d.h.query_by_label(name).is_none(), "{name}");
     }
 }
@@ -696,7 +708,7 @@ fn a_file_with_errors_is_not_written_to() {
         ("Several selected", |d| d.click("Several selected")),
         ("Taskbar", |d| d.click_place("Taskbar")),
         ("args value", |d| d.type_into("args value", "x")),
-        ("Change icon", |d| d.pick_glyph("E115")),
+        ("Change icon", |d| d.choose_glyph("E115")),
         ("Move up", |d| d.click("Move up")),
         ("Delete", |d| d.click("Delete")),
         ("Add below", |d| {
@@ -712,12 +724,14 @@ fn a_file_with_errors_is_not_written_to() {
         settle(&mut d.h);
         d.select("item(title='b'");
         let told = |d: &Details| {
-            status_text(&d.h).contains(note) || d.said().iter().any(|l| l.contains(note))
+            let root = d.h.root();
+            let says = |n: Node| n.accesskit_node().value().is_some_and(|l| l.contains(note));
+            status_text(&d.h).contains(note) || root.children_recursive().any(says)
         };
         assert!(!told(&d), "{name}");
         act(&mut d);
         assert_eq!(d.text(), broken, "{name}");
-        assert!(told(&d), "{name}: {} {:?}", status_text(&d.h), d.said());
+        assert!(told(&d), "{name}: {}", status_text(&d.h));
     }
 }
 
@@ -750,12 +764,12 @@ fn the_icon_can_be_changed() {
     let mut d = details("item(title='a')\n", "item");
     d.click("Change icon");
     assert!(d.h.query_by_label("Image picker").is_some());
-    assert!(!d.has("image value"), "no row before one is picked");
     d.h.get_by_label("Image picker")
         .get_by_label("Cancel")
         .click();
     d.h.run();
     assert_eq!(d.text(), "item(title='a')\n");
+    assert!(!d.has("image value"), "no row before one is picked");
     d.pick_glyph("E115");
     assert_eq!(d.text(), "item(title='a' image=\\uE115)\n");
     assert!(d.has("image value"));

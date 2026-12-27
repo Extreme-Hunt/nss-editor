@@ -95,9 +95,9 @@ impl Form {
         self.h.run();
     }
 
-    /// Adds a property ("Tip, Basic") from the list.
-    fn add(&mut self, name: &str) {
-        add_property(&mut self.h, name);
+    /// Adds a property ("Tip, Basic") with `value` typed, or as it starts.
+    fn add(&mut self, name: &str, value: &str) {
+        add_property(&mut self.h, name, value);
     }
 
     /// Focuses `label` and presses Enter.
@@ -130,6 +130,8 @@ impl Form {
 
 const ITEM: &str = "// ä\r\nitem(title='x' cmd='y')\r\n";
 const RULE: &str = "// ä\r\nmodify(title='x' find='y')\r\n";
+/// Without a title, which has "Set" then.
+const UNTITLED: &str = "// ä\r\nmodify(find='y')\r\n";
 
 #[test]
 fn an_unset_field_is_one_line() {
@@ -150,30 +152,30 @@ fn an_unset_field_is_one_line() {
 
 #[test]
 fn set_opens_a_text_and_writes_what_is_typed() {
-    let mut f = item(ITEM, "item");
-    f.add("Tip, Basic");
-    assert_eq!(f.focused(), "tip value");
-    assert_eq!(f.text(), ITEM);
+    let mut f = item(UNTITLED, "modify");
+    f.click("Set Title");
+    assert_eq!(f.focused(), "title value");
+    assert_eq!(f.text(), UNTITLED);
     assert!(!f.can_undo());
     f.type_text("Hé");
-    let typed = ITEM.replace("cmd='y'", "cmd='y' tip='Hé'");
+    let typed = UNTITLED.replace("find='y'", "find='y' title='Hé'");
     assert_eq!(f.text(), typed);
-    assert_eq!(f.focused(), "tip value");
+    assert_eq!(f.focused(), "title value");
     // One undo step.
     assert!(f.undo());
-    assert_eq!(f.text(), ITEM);
+    assert_eq!(f.text(), UNTITLED);
     assert!(!f.can_undo());
 }
 
 #[test]
 fn clearing_an_empty_editor_writes_nothing() {
-    let mut f = item(ITEM, "item");
-    f.add("Tip, Basic");
-    assert_eq!(f.focused(), "tip value");
-    f.press("Clear Tip");
-    assert!(!f.has("tip value"));
-    assert_eq!(f.focused(), "Add property");
-    assert_eq!(f.text(), ITEM);
+    let mut f = item(UNTITLED, "modify");
+    f.click("Set Title");
+    assert_eq!(f.focused(), "title value");
+    f.press("Clear Title");
+    assert!(!f.has("title value"));
+    assert_eq!(f.focused(), "Set Title");
+    assert_eq!(f.text(), UNTITLED);
     assert!(!f.can_undo());
 }
 
@@ -212,7 +214,7 @@ fn the_other_widgets_start_with_a_value_and_the_focus() {
             _ => item(text, "item("),
         };
         let before = f.text();
-        f.add(name);
+        f.add(name, "");
         assert_eq!(
             f.text(),
             before.replace(" id=1", &format!(" id=1{written}"))
@@ -226,7 +228,7 @@ fn the_other_widgets_start_with_a_value_and_the_focus() {
 #[test]
 fn a_number_is_typed_over_right_after_set() {
     let mut f = item("menu(title='x' pos=1)\n", "menu(");
-    f.add("Column, Placement");
+    f.add("Column, Placement", "");
     f.type_text("12");
     assert_eq!(f.text(), "menu(title='x' pos=1 col=12)\n");
 }
@@ -234,7 +236,7 @@ fn a_number_is_typed_over_right_after_set() {
 #[test]
 fn a_type_list_starts_with_the_focus_on_a_type() {
     let mut f = item("modify(title='x' mode=single)\n", "modify(");
-    f.add("Type, Conditions");
+    f.add("Type, Conditions", "");
     assert_eq!(f.text(), "modify(title='x' mode=single type='file')\n");
     let focused = f.h.ctx.memory(|m| m.focused());
     assert!(focused.is_some());
@@ -244,9 +246,8 @@ fn a_type_list_starts_with_the_focus_on_a_type() {
 #[test]
 fn expression_only_fields_open_as_an_expression() {
     let mut f = item("modify(title='x' mode=single)\n", "modify(");
-    f.add("Where, Conditions");
+    f.add("Where, Conditions", "sel.count>1");
     assert_eq!(f.focused(), "where value");
-    f.type_text("sel.count>1");
     assert_eq!(
         f.text(),
         "modify(title='x' mode=single where=sel.count>1)\n"
@@ -337,15 +338,15 @@ fn the_ways_menu_reaches_the_word_and_the_expression() {
 
 #[test]
 fn an_empty_editor_follows_its_entry_and_leaves_with_it() {
-    let text = "item(title='a' cmd='c')\nitem(title='b' cmd='c')\n";
-    let mut f = item(text, "item(title='b'");
-    f.add("Tip, Basic");
+    let text = "modify(find='a')\nmodify(find='b')\n";
+    let mut f = item(text, "modify(find='b'");
+    f.click("Set Title");
     let path = f.path.clone();
     change_on_disk(&mut f.h, &path, &format!("// new\n{text}"));
     settle(&mut f.h);
-    assert!(f.has("tip value"));
-    f.select("item(title='a'");
-    assert!(!f.has("tip value"));
+    assert!(f.has("title value"));
+    f.select("modify(find='a'");
+    assert!(!f.has("title value"));
 }
 
 #[test]
@@ -372,7 +373,7 @@ fn theme_keys_use_the_same_rows() {
     assert!(color.query_by_label("Clear Color").is_some());
     assert!(color.query_by_label("shell.nss:2").is_some());
     // `default`, from the menu.
-    f.add("Opacity, Background");
+    f.add("Opacity, Background", "");
     f.click_in("background.opacity", "Other ways to write Opacity");
     f.h.get_by_label("The word default").click();
     f.h.run();
@@ -411,30 +412,30 @@ fn settings_text_keys_wait_for_what_is_typed() {
     let path = f.path.clone();
     f.h.state_mut().open_file(&path);
     settle(&mut f.h);
-    f.add("Windows, Exclude");
+    f.add("Windows, Exclude", "ab");
     assert_eq!(f.focused(), "exclude.window value");
-    assert_eq!(f.text(), text);
-    f.type_text("ab");
+    let with = |value: &str| text.replace("}\n", &format!("\texclude.window = '{value}'\n}}\n"));
+    assert_eq!(f.text(), with("ab"));
     settle(&mut f.h);
     f.type_text("c");
-    assert_eq!(
-        f.text(),
-        text.replace("}\n", "\texclude.window = 'abc'\n}\n")
-    );
+    assert_eq!(f.text(), with("abc"));
+    // What was typed after it was added, and adding it.
+    assert!(f.undo());
+    assert_eq!(f.text(), with("ab"));
     assert!(f.undo());
     assert_eq!(f.text(), text);
 }
 
 #[test]
 fn undo_after_set_leaves_a_working_row() {
-    let mut f = item(ITEM, "item");
-    f.add("Tip, Basic");
+    let mut f = item(UNTITLED, "modify");
+    f.click("Set Title");
     f.type_text("a");
     f.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     f.h.run();
-    assert_eq!(f.text(), ITEM);
+    assert_eq!(f.text(), UNTITLED);
     f.type_text("b");
-    assert_eq!(f.text(), ITEM.replace("cmd='y'", "cmd='y' tip='b'"));
+    assert_eq!(f.text(), UNTITLED.replace("find='y'", "find='y' title='b'"));
 }
 
 /// Every control of every row lies inside the narrowest panel, clear of its neighbours.

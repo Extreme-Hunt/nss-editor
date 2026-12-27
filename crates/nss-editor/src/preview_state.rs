@@ -73,6 +73,8 @@ pub struct PreviewState {
     pub(crate) hover_applied: bool,
     /// What was last painted, in content coordinates, and what it was laid out for.
     pub(crate) drawn: Option<(LayoutKey, DrawList)>,
+    /// How many pictures of a menu were laid out (see `preview::Picture`).
+    pub(crate) pictures_made: u64,
     /// The selection, its row and the build that the pinned chain was derived from.
     pinned_for: Option<(Chosen, Option<RowKey>, u64)>,
     /// The scenario's first path as typed, and when it last changed, until it is applied.
@@ -165,6 +167,7 @@ impl PreviewState {
             hover_since: None,
             hover_applied: false,
             drawn: None,
+            pictures_made: 0,
             pinned_for: None,
             path_draft: None,
             pinned: Vec::new(),

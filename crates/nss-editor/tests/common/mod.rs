@@ -329,15 +329,62 @@ pub fn hold_refresh(harness: &mut H) {
     ws.set_refresh_delay(std::time::Duration::MAX);
 }
 
-/// Adds a property to the shown form through its list; `name` is "Tip, Basic".
-pub fn add_property(h: &mut H, name: &str) {
+/// Two clicks at `at` in one frame: the harness' frames are longer than a double click may take.
+pub fn double_click(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false, true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run();
+}
+
+/// Opens the page of "Add property" and chooses `name` ("Tip, Basic") there.
+pub fn choose_property(h: &mut H, name: &str) {
     h.get_by_label("Add property").scroll_to_me();
     h.run();
     h.get_by_label("Add property").click();
     h.run();
-    h.get_by_label(name).scroll_to_me();
-    h.run();
-    h.get_by_label(name).click();
+    let (_, group) = name.rsplit_once(", ").expect("a property and its group");
+    for row in [group, name] {
+        h.get_by_role_and_label(Role::ListBoxOption, row)
+            .scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(Role::ListBoxOption, row).click();
+        h.run();
+    }
+}
+
+/// Adds the property `name` ("Tip, Basic") to the shown form through its page, with `value` typed
+/// into its text field, or as it starts (an empty `value`).
+pub fn add_property(h: &mut H, name: &str, value: &str) {
+    choose_property(h, name);
+    if !value.is_empty() {
+        let field = [Role::TextInput, Role::MultilineTextInput];
+        let field = |h: &H| {
+            let page = h.get_by_label("Add property page");
+            let all = page.children_recursive();
+            all.filter(|n| field.contains(&n.accesskit_node().role()))
+                .last()
+                .map(|n| n.accesskit_node().id())
+        };
+        let id = field(h).expect("a text field");
+        let page = |h: &H, act: &dyn Fn(&Node)| {
+            let page = h.get_by_label("Add property page");
+            let mut all = page.children_recursive();
+            act(&all.find(|n| n.accesskit_node().id() == id).unwrap());
+        };
+        page(h, &|n| n.focus());
+        h.run();
+        page(h, &|n| n.type_text(value));
+        h.run();
+    }
+    h.get_by_label("Add").click();
     h.run();
 }
 

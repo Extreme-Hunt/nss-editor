@@ -1,0 +1,519 @@
+//! Pages over the open tab: each fills everything under the top bar until it is left. One more is
+//! a variant of [`Over`] with an arm in each of its methods; it is opened with [`App::open_over`].
+//!
+//! For all of them, here: no key reaches what is behind the page (see `App::handle_shortcuts`),
+//! Esc and "Back" go a step back and in the end close it, the focus then returns to the control
+//! that opened it, and a file that changes behind it closes it with a note. A page itself draws
+//! its columns ([`columns`]) and lists ([`list`]), and says how it goes on ([`Next`]).
+
+use std::path::Path;
+
+use eframe::egui::{
+    self, Align, EventFilter, FontSelection, Id, Key, Label, Layout, Modifiers, Rect, RichText,
+    ScrollArea, Sense, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo,
+    accesskit::Role,
+    pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
+};
+
+use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
+use crate::ui::focus_ring;
+use crate::ui::image_picker::IconPage;
+use crate::ui::inspector::{AddPage, doc_version};
+use crate::ui::style::{self, palette, subheading};
+use crate::ui::top_bar::flat;
+
+/// The heights of a page's own heading and of that of a column.
+const HEADING: f32 = 52.0;
+const COLUMN_HEADING: f32 = 44.0;
+/// The heights of a row with one line and with two.
+const ROW: f32 = 38.0;
+const TALL_ROW: f32 = 50.0;
+/// From the edge of a column to what is behind its rows, and from there to their text.
+pub(crate) const INSET: f32 = 8.0;
+const MARGIN: f32 = 10.0;
+
+/// The page that is open.
+pub(crate) enum Over {
+    AddProperty(Box<AddPage>),
+    Icon(Box<IconPage>),
+}
+
+/// How a page goes on after a frame.
+pub(crate) enum Next {
+    Stay(Over),
+    /// Closes it; the focus goes back to what opened it.
+    Leave,
+    /// It has done what it is for, and says itself where the focus goes.
+    Done,
+    /// Another page takes its place.
+    Open(Over),
+}
+
+impl Over {
+    /// The file it is about, its version when the page was opened, and what the page is called.
+    fn file(&self) -> (&Path, Option<u64>, &'static str) {
+        match self {
+            Over::AddProperty(p) => (p.file(), p.version(), "Add property"),
+            Over::Icon(p) => (p.file(), p.version(), "the image picker"),
+        }
+    }
+
+    fn heading(&self) -> String {
+        match self {
+            Over::AddProperty(p) => format!("Add to '{}'", p.name()),
+            Over::Icon(p) => format!("Icon for '{}'", p.name()),
+        }
+    }
+
+    /// What assistive technology calls it.
+    fn label(&self) -> &'static str {
+        match self {
+            Over::AddProperty(_) => "Add property page",
+            Over::Icon(_) => "Image picker",
+        }
+    }
+
+    /// Whether a text field of its own takes this Esc, which empties it.
+    fn empties_a_field(&mut self) -> bool {
+        match self {
+            Over::AddProperty(p) => p.empty_search(),
+            Over::Icon(p) => p.empty_filter(),
+        }
+    }
+
+    /// One step back: a narrow window's column before this one, else out of the page.
+    fn back(self, app: &mut App, narrow: bool) -> Next {
+        match self {
+            Over::AddProperty(p) => p.back(app, narrow),
+            Over::Icon(p) => p.back(narrow),
+        }
+    }
+
+    /// Drops what it keeps in the app's own state.
+    fn forget(&self, app: &mut App) {
+        match self {
+            Over::AddProperty(p) => p.forget(app),
+            Over::Icon(p) => p.forget(app),
+        }
+    }
+
+    fn show(self, app: &mut App, ui: &mut egui::Ui) -> Next {
+        match self {
+            Over::AddProperty(p) => p.show(app, ui),
+            Over::Icon(p) => p.show(app, ui),
+        }
+    }
+}
+
+impl App {
+    /// Opens `page`; `opener` gets the focus back when it is left.
+    pub(crate) fn open_over(&mut self, page: Over, opener: Id) {
+        self.end_typing();
+        self.over = Some(page);
+        self.over_opener = Some(opener);
+    }
+
+    /// Closes the page, if one is open, and has the focus go back to what opened it. What was
+    /// chosen on it and not written is dropped.
+    pub(crate) fn close_over(&mut self) {
+        if self.drop_over() {
+            self.return_focus(self.over_opener);
+        }
+    }
+
+    /// [`Self::close_over`] when the page's opener is out of sight; whether one was open.
+    pub(crate) fn drop_over(&mut self) -> bool {
+        let page = self.over.take();
+        if let Some(page) = &page {
+            page.forget(self);
+        }
+        page.is_some()
+    }
+}
+
+/// Whether the window has room for one column of a page only.
+pub(crate) fn is_narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < MIN_WIDTH_WITH_COLUMNS
+}
+
+/// Closes the page when its file changed behind it (another program wrote it): what it is about
+/// may be another entry now, and that would be written to. Call before anything is drawn.
+pub(crate) fn close_stale(app: &mut App) {
+    let Some(page) = &app.over else { return };
+    let (file, version, name) = page.file();
+    if version == doc_version(app, file) {
+        return;
+    }
+    app.status_note = Some(format!(
+        "The file changed, so {name} closed; nothing was written"
+    ));
+    app.close_over();
+}
+
+/// Esc, while a page is open. An open list or menu closes first, by itself.
+pub(crate) fn escape(app: &mut App, ctx: &egui::Context) {
+    if egui::Popup::is_any_open(ctx) || app.complete.is_open(ctx) {
+        return;
+    }
+    let Some(page) = &mut app.over else { return };
+    let escape = |i: &mut egui::InputState| i.consume_key(Modifiers::NONE, Key::Escape);
+    if !ctx.input_mut(escape) || page.empties_a_field() {
+        return;
+    }
+    if let Some(page) = app.over.take() {
+        let next = page.back(app, is_narrow(ctx));
+        go_on(app, ctx, next);
+    }
+}
+
+/// What `next` asks for; the page was taken out of the app.
+fn go_on(app: &mut App, ctx: &egui::Context, next: Next) {
+    match next {
+        Next::Stay(page) => {
+            app.over = Some(page);
+            return;
+        }
+        Next::Leave => {
+            surrender_focus(ctx);
+            app.return_focus(app.over_opener);
+        }
+        Next::Done => surrender_focus(ctx),
+        Next::Open(page) => app.over = Some(page),
+    }
+    ctx.request_repaint();
+}
+
+/// Takes the focus off what is about to go, so that something else can get it.
+pub(crate) fn surrender_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+}
+
+/// The open page, in all of `ui`.
+pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    let Some(page) = app.over.take() else { return };
+    let ctx = ui.ctx().clone();
+    let all = ui.available_rect_before_wrap();
+    let label = UiBuilder::new().max_rect(all).id_salt("over");
+    let label = label.accessibility_label(page.label());
+    let next = ui
+        .scope_builder(label, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let (top, rest) = all.split_top_bottom_at_y(all.top() + HEADING);
+            let back = heading(ui, top, &page.heading());
+            if back {
+                return page.back(app, is_narrow(&ctx));
+            }
+            let mut body = ui.new_child(UiBuilder::new().id_salt("body").max_rect(rest));
+            body.shrink_clip_rect(rest);
+            page.show(app, &mut body)
+        })
+        .inner;
+    go_on(app, &ctx, next);
+}
+
+/// "Back" and what the page is about; whether Back was pressed.
+fn heading(ui: &mut egui::Ui, rect: Rect, text: &str) -> bool {
+    let line = Stroke::new(1.0, palette(ui.visuals()).hairline);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, line);
+    let place = UiBuilder::new()
+        .max_rect(rect.shrink2(vec2(INSET, 0.0)))
+        .layout(Layout::left_to_right(Align::Center));
+    let mut ui = ui.new_child(place);
+    let back = ui.add(flat("← Back"));
+    back.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Back"));
+    ui.add_space(INSET);
+    ui.add(Label::new(subheading(text)).truncate());
+    back.clicked()
+}
+
+/// The columns of a page beside each other, the first two with the given widths and the last with
+/// the rest, on the panel's colour. A narrow window has only number `step`.
+pub(crate) fn columns(
+    ui: &mut egui::Ui,
+    widths: [f32; 2],
+    step: usize,
+    mut draw: impl FnMut(&mut egui::Ui, usize),
+) {
+    let look = palette(ui.visuals());
+    let mut left = ui.max_rect();
+    let narrow = is_narrow(ui.ctx());
+    for i in 0..3 {
+        if narrow && i != step {
+            continue;
+        }
+        let mut rect = left;
+        if !narrow && let Some(width) = widths.get(i) {
+            (rect, left) = left.split_left_right_at_x(left.left() + width.round());
+            let line = Stroke::new(1.0, look.hairline);
+            ui.painter().vline(rect.right() - 0.5, rect.y_range(), line);
+            rect.max.x -= 1.0;
+        } else if i == widths.len() {
+            ui.painter().rect_filled(rect, 0.0, look.panel);
+        }
+        let place = UiBuilder::new().id_salt(("column", i)).max_rect(rect);
+        let mut ui = ui.new_child(place);
+        ui.shrink_clip_rect(rect);
+        draw(&mut ui, i);
+    }
+}
+
+/// The heading of a column.
+pub(crate) fn column_heading(ui: &mut egui::Ui, text: &str) {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), COLUMN_HEADING));
+    let place = rect.shrink2(vec2(INSET + MARGIN, 0.0));
+    let place = UiBuilder::new()
+        .max_rect(place)
+        .layout(Layout::left_to_right(Align::Center));
+    ui.new_child(place)
+        .add(Label::new(subheading(text)).truncate());
+}
+
+/// A small label above the field it names.
+pub(crate) fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().weak());
+    ui.add_space(4.0 - ui.spacing().item_spacing.y);
+}
+
+/// Text of the file, whole, and scrolled when it is long.
+pub(crate) fn source_text(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.label(RichText::new("Written as").weak());
+        if !text.contains('\n') {
+            ui.add(Label::new(RichText::new(text).monospace()).wrap());
+        }
+    });
+    if text.contains('\n') {
+        ui.add_space(4.0);
+        ScrollArea::vertical()
+            .id_salt("written")
+            .max_height(140.0)
+            .show(ui, |ui| ui.monospace(text));
+    }
+}
+
+/// The button that does what the page is for, and "Cancel"; which was pressed. `why_not`: why the
+/// first can't be yet.
+pub(crate) fn end_buttons(ui: &mut egui::Ui, text: &str, why_not: Option<&str>) -> (bool, bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = INSET;
+        let done = ui
+            .scope(|ui| {
+                if why_not.is_none() {
+                    style::primary(ui.style_mut());
+                }
+                ui.add_enabled(why_not.is_none(), egui::Button::new(subheading(text)))
+            })
+            .inner;
+        if let Some(why) = why_not {
+            ui.ctx()
+                .accesskit_node_builder(done.id, |n| n.set_description(why));
+        }
+        let done = done.on_disabled_hover_text(why_not.unwrap_or_default());
+        (done.clicked(), ui.add(flat("Cancel")).clicked())
+    })
+    .inner
+}
+
+/// A row of a [`list`].
+pub(crate) struct Item<'a> {
+    pub title: &'a str,
+    /// What assistive technology calls it, and says of it.
+    pub name: String,
+    pub description: String,
+    /// The line below the title.
+    pub about: Option<&'a str>,
+    /// Small, at the right end.
+    pub aside: Option<String>,
+}
+
+/// What a frame of a [`list`] ended with.
+#[derive(Default)]
+pub(crate) struct Listed {
+    /// The row that is chosen now, when that is another one.
+    pub chosen: Option<usize>,
+    /// Tab came to this row, which isn't chosen.
+    pub entered: Option<usize>,
+    /// Enter or a double click on the chosen row.
+    pub enter: bool,
+    /// A click on it.
+    pub click: bool,
+}
+
+/// A list to choose one of `items` from, named `name`. Tab gets to the chosen row, or the first;
+/// the arrows, Home and End go through them and choose. `focus`: that row gets the focus now.
+pub(crate) fn list(
+    ui: &mut egui::Ui,
+    name: &str,
+    items: &[Item],
+    chosen: Option<usize>,
+    focus: bool,
+) -> Listed {
+    let mut out = Listed::default();
+    let builder = UiBuilder::new()
+        .accessibility_role(Role::ListBox)
+        .accessibility_label(name);
+    ui.scope_builder(builder, |ui| {
+        ScrollArea::vertical()
+            .id_salt(name)
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let stop = chosen.unwrap_or(0);
+                let id = |i: usize| Id::unique(("page-list", name, i));
+                for (i, item) in items.iter().enumerate() {
+                    let height = if item.about.is_some() { TALL_ROW } else { ROW };
+                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+                    let r = row(ui, rect, id(i), item, chosen == Some(i), i == stop);
+                    if focus && i == stop {
+                        r.request_focus();
+                        ui.scroll_to_rect(rect, None);
+                        out.chosen = Some(i);
+                    }
+                    if r.gained_focus() && chosen != Some(i) {
+                        out.entered = Some(i);
+                    }
+                    if r.has_focus() {
+                        match list_keys(ui, r.id, i, items.len()) {
+                            Some(Move::Enter) => (out.chosen, out.enter) = (Some(i), true),
+                            Some(Move::To(to)) => {
+                                out.chosen = Some(to);
+                                ui.memory_mut(|m| m.request_focus(id(to)));
+                                let by = (to as f32 - i as f32) * height;
+                                ui.scroll_to_rect(rect.translate(vec2(0.0, by)), None);
+                            }
+                            None => {}
+                        }
+                    }
+                    if r.clicked() {
+                        r.request_focus();
+                        out.chosen = Some(i);
+                        out.click = true;
+                    }
+                    out.enter |= r.double_clicked();
+                }
+                ui.add_space(INSET);
+            });
+    });
+    out.chosen = out.chosen.filter(|to| chosen != Some(*to));
+    out
+}
+
+enum Move {
+    To(usize),
+    Enter,
+}
+
+/// The keys of the focused row `i` of `count`.
+fn list_keys(ui: &egui::Ui, id: Id, i: usize, count: usize) -> Option<Move> {
+    let ours = EventFilter {
+        vertical_arrows: true,
+        ..EventFilter::default()
+    };
+    let last = count.saturating_sub(1);
+    let keys = [
+        Key::Enter,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::Home,
+        Key::End,
+    ];
+    Some(match take_key(ui, id, ours, &keys)? {
+        Key::Enter => Move::Enter,
+        Key::ArrowUp => Move::To(i.saturating_sub(1)),
+        Key::ArrowDown => Move::To((i + 1).min(last)),
+        Key::Home => Move::To(0),
+        _ => Move::To(last),
+    })
+}
+
+/// One of `keys` that was pressed while the widget `id` has the focus: it is for this widget, and
+/// egui doesn't go to its neighbour with it. `ours` are those egui is to leave to it.
+pub(crate) fn take_key(ui: &egui::Ui, id: Id, ours: EventFilter, keys: &[Key]) -> Option<Key> {
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, ours));
+    let pressed = |key: &Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, *key));
+    let key = keys.iter().copied().find(|key| pressed(key))?;
+    // It would in the frame in which the widget got the focus.
+    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    Some(key)
+}
+
+fn row(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: Id,
+    item: &Item,
+    chosen: bool,
+    stop: bool,
+) -> egui::Response {
+    let back = rect.shrink2(vec2(INSET, 0.0));
+    if ui.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::Focus)) {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let mut sense = Sense::CLICK;
+    if stop || ui.memory(|m| m.has_focus(id)) {
+        sense |= Sense::FOCUSABLE;
+    }
+    let r = ui.interact(back, id, sense);
+    r.widget_info(|| WidgetInfo::labeled(Role::ListBoxOption, true, &item.name));
+    ui.ctx().accesskit_node_builder(id, |n| {
+        n.set_selected(chosen);
+        n.set_description(item.description.as_str());
+    });
+    let look = palette(ui.visuals());
+    let fill = match () {
+        () if chosen => Some(look.soft_accent),
+        () if r.hovered() => Some(look.hover),
+        () => None,
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(back, 4.0, fill);
+    }
+    let inner = back.shrink2(vec2(MARGIN, 0.0));
+    let mut right = inner.right();
+    if let Some(aside) = &item.aside {
+        let font = TextStyle::Small.resolve(ui.style());
+        let text = ui.painter().layout_no_wrap(aside.clone(), font, look.muted);
+        right -= text.size().x;
+        let middle = if item.about.is_some() {
+            back.top() + TALL_ROW * 0.31
+        } else {
+            back.center().y
+        };
+        let at = pos2(right, middle - text.size().y / 2.0);
+        ui.painter().galley(at, text, look.muted);
+        right -= MARGIN;
+    }
+    let title = match chosen {
+        true => FontSelection::Style(style::subheading_style()),
+        false => FontSelection::Default,
+    };
+    let line = |text: &str, font: FontSelection, color, right: f32| {
+        let mut job = LayoutJob::simple_singleline(text.into(), font.resolve(ui.style()), color);
+        job.wrap = TextWrapping::truncate_at_width((right - inner.left()).max(0.0));
+        ui.painter().layout_job(job)
+    };
+    let title = line(item.title, title, look.text, right);
+    let about = item
+        .about
+        .map(|t| line(t, TextStyle::Small.into(), look.muted, inner.right()));
+    let height = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y);
+    let at = pos2(inner.left(), back.center().y - height / 2.0);
+    let below = at + vec2(0.0, title.size().y);
+    let cut = title.elided || about.as_ref().is_some_and(|a| a.elided);
+    ui.painter().galley(at, title, look.text);
+    if let Some(about) = about {
+        ui.painter().galley(below, about, look.muted);
+    }
+    focus_ring(ui, &r);
+    match item.about.filter(|_| cut) {
+        Some(about) => r.on_hover_text(format!("{}: {about}", item.title)),
+        None => r,
+    }
+}

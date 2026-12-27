@@ -358,6 +358,15 @@ pub(crate) fn node_at<'a>(tree: &'a MenuTree, path: &NodePath) -> Option<&'a Men
     nodes.get(*last)
 }
 
+pub(crate) fn node_at_mut<'a>(tree: &'a mut MenuTree, path: &NodePath) -> Option<&'a mut MenuNode> {
+    let (last, parents) = path.0.split_last()?;
+    let mut nodes = &mut tree.root;
+    for &i in parents {
+        nodes = &mut nodes.get_mut(i)?.children;
+    }
+    nodes.get_mut(*last)
+}
+
 /// The submenus to open to show the node at `path`: every enclosing menu that is not spliced
 /// inline (`expanded`), plus the node itself when it is a menu.
 pub(crate) fn chain_to(tree: &MenuTree, path: &NodePath) -> Vec<NodePath> {

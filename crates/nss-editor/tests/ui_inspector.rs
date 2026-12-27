@@ -292,7 +292,7 @@ fn clear_and_flag() {
         &path,
         "item(mode=\"single\" type='file|dir|back.dir|drive'",
     );
-    add_property(&mut harness, "Run as admin, Command");
+    add_property(&mut harness, "Run as admin, Command", "");
     click_in_row(&mut harness, "admin", "Other ways to write Run as admin");
     harness.get_by_label("The word admin").click();
     harness.run();
@@ -395,6 +395,10 @@ fn modify_shows_subset() {
             .is_some()
     );
     harness.get_by_label("Add property").click();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::ListBoxOption, "Command")
+        .click();
     harness.run();
     let has = |label: &str| harness.query_by_label(label).is_some();
     assert!(has("Invoke, Command"));

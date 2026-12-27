@@ -344,9 +344,10 @@ fn image_cell(app: &mut App, ui: &mut egui::Ui, node: &OutlineNode, budget: &mut
         rect.center_top() + Vec2::new(0.0, 3.0 + IMAGE / 2.0),
         Vec2::splat(IMAGE),
     );
+    let look = crate::ui::style::palette(ui.visuals());
     let failed = match source {
         Some(src) => matches!(
-            paint_budgeted(app, ui, image, &src, budget),
+            paint_budgeted(app, ui, image, &src, [look.background, look.text], budget),
             Painted::Failed
         ),
         None => false,

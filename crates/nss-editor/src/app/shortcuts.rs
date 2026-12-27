@@ -64,8 +64,7 @@ pub(super) fn consume_shortcut_and_text(i: &mut InputState, shortcut: &KeyboardS
 
 impl App {
     /// Whether a modal dialog (unsaved changes, Restore, Apply, Switch back, Reload, Install
-    /// folder or a conflict) is up. The image picker is modal too, but has text fields (see
-    /// `handle_shortcuts`).
+    /// folder or a conflict) is up. A page over the tab is none (see `handle_shortcuts`).
     pub(super) fn modal_open(&self) -> bool {
         self.dialogs.unsaved.is_some()
             || self.dialogs.recover.is_some()
@@ -80,9 +79,15 @@ impl App {
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, now: Instant) {
-        // Behind the image picker nothing may act on the document either, but undo and redo stay
-        // for the picker's own text fields.
-        if self.here.inspector.picker_open() && !self.modal_open() {
+        // No key acts on what is behind a page: undo, the clipboard and the rest are its own text
+        // fields'. Saving is not about what is in sight.
+        if self.over.is_some() && !self.modal_open() {
+            let pressed = |keys| ctx.input_mut(|i| i.consume_shortcut(keys));
+            if pressed(&SAVE_ALL) {
+                self.user_save(true);
+            } else if pressed(&SAVE) {
+                self.user_save(false);
+            }
             return;
         }
         // The find fields keep undo and redo for what is typed into them.

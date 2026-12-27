@@ -18,6 +18,7 @@ mod windows;
 
 pub(crate) use columns::Chosen;
 pub(crate) use entries::placement_point;
+pub(crate) use layout::MIN_WIDTH_WITH_COLUMNS;
 pub use tab::Tab;
 use tab::{Group, TabState};
 
@@ -152,6 +153,9 @@ pub struct App {
     /// A title typed for one of Windows' entries whose field was left, until the end of the frame.
     pub(crate) left_title: Option<(RowKey, String)>,
     pub(crate) dialogs: Dialogs,
+    /// The page over the open tab, and what gets the focus back when it is left.
+    pub(crate) over: Option<ui::over::Over>,
+    pub(crate) over_opener: Option<egui::Id>,
     pub(crate) recent: Vec<PathBuf>,
     pub(crate) config_dir: Option<PathBuf>,
     /// The Shell install, detected by the caller (`with_install`); `new` never reads the registry.
@@ -285,6 +289,8 @@ impl App {
             left_title: None,
             columns: columns::ColumnsState::default(),
             dialogs: Dialogs::default(),
+            over: None,
+            over_opener: None,
             recent,
             config_dir,
             install: None,
@@ -369,6 +375,11 @@ impl App {
     /// How many icons were rasterised (icon cache misses) so far.
     pub fn icon_raster_attempts(&self) -> usize {
         self.icons.raster_attempts()
+    }
+
+    /// How many pictures of the menu the icon picker laid out so far.
+    pub fn pictures_made(&self) -> u64 {
+        self.preview.pictures_made
     }
 
     /// Sets the overall time budget of preview builds; `None` is unlimited (tests, so a slow

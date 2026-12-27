@@ -183,6 +183,8 @@ impl App {
         if self.ws.is_none() {
             return;
         }
+        // It opens over the tab.
+        self.drop_over();
         self.search.open = true;
         self.search.query.take_focus = true;
         if ctx.memory(|m| m.has_focus(search_field())) {
