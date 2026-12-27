@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::time::Duration;
 
 use common::*;
@@ -212,6 +213,17 @@ fn select_entry(harness: &mut H, label: &str) -> OutlineNode {
     node
 }
 
+/// Why the menu as it was built leaves the entry out; `None` when it is there.
+fn hidden_reason(h: &H, file: &Path, range: rowan::TextRange) -> Option<String> {
+    let source = nss_preview::SourceRef {
+        file: file.to_path_buf(),
+        range,
+    };
+    let tree = h.state().preview().tree.as_ref().unwrap();
+    let said = nss_preview::explain(tree, &source).expect("it is in the project");
+    (!said.shown).then(|| said.reasons.join("; "))
+}
+
 #[test]
 fn hidden_items_are_marked_in_columns_with_reason() {
     let (_td, mut harness) = fixture();
@@ -221,12 +233,7 @@ fn hidden_items_are_marked_in_columns_with_reason() {
     open_in_tree(&mut harness, "file-manage.nss");
     let node = select_entry(&mut harness, "open file location");
 
-    let reason = harness
-        .state()
-        .preview()
-        .hidden_reason(&node.file, node.range)
-        .expect("the entry is hidden")
-        .to_string();
+    let reason = hidden_reason(&harness, &node.file, node.range).expect("the entry is hidden");
     assert_eq!(reason, "it only shows on files");
     // A shown entry is not greyed.
     let shown = find(
@@ -235,13 +242,7 @@ fn hidden_items_are_marked_in_columns_with_reason() {
     )
     .unwrap()
     .clone();
-    assert_eq!(
-        harness
-            .state()
-            .preview()
-            .hidden_reason(&shown.file, shown.range),
-        None
-    );
+    assert_eq!(hidden_reason(&harness, &shown.file, shown.range), None);
 
     // The row's tooltip shows the reason (the inspector shows it too, hence the count).
     let count = |h: &H| h.query_all_by_label_contains(&reason).count();
@@ -260,7 +261,7 @@ fn inspector_explains_where() {
     harness.run();
     open_in_tree(&mut harness, "file-manage.nss");
     select_entry(&mut harness, "File manage");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     assert!(inspector.query_by_label_contains("Shown").is_some());
     assert!(inspector.query_by_label_contains("where: ✓").is_some());
 }
@@ -278,7 +279,7 @@ fn inspector_explains_only_from_the_live_text() {
         .click();
     harness.run();
     let explains = |h: &H, what: &str| {
-        h.get_by_label("Inspector")
+        h.get_by_label("Details panel")
             .query_by_label_contains(what)
             .is_some()
     };
@@ -314,7 +315,7 @@ fn explain_unknown_fn() {
     harness.run();
     open_in_tree(&mut harness, "shell.nss");
     select_entry(&mut harness, "Odd");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     assert!(
         inspector
             .query_by_label_contains("where: can't evaluate")
@@ -344,7 +345,7 @@ fn select_node(harness: &mut H, node: &OutlineNode) {
 
 fn inspector_has(harness: &H, text: &str) -> bool {
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .query_by_label_contains(text)
         .is_some()
 }
@@ -352,7 +353,7 @@ fn inspector_has(harness: &H, text: &str) -> bool {
 /// What the line `text` says of how the rule found its entries.
 fn found_by(harness: &H, text: &str) -> String {
     let line = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label_contains(text);
     line.accesskit_node().description().unwrap_or_default()
 }
@@ -936,7 +937,7 @@ fn a_hidden_selection_says_why() {
     assert_eq!(notice(&h), None);
     select_title(&mut h, &shell, "only there");
     let sel = h.state().selection().unwrap().clone();
-    let why = h.state().preview().hidden_reason(&sel.file, sel.range);
+    let why = hidden_reason(&h, &sel.file, sel.range);
     let line = format!("'only there' isn't shown here: {}", why.unwrap());
     assert_eq!(notice(&h), Some(line));
     // The menu it would be in is open, and nothing else is marked in its place.
@@ -1020,7 +1021,7 @@ fn a_click_edits_in_the_same_details() {
     let shell = td.path().join("shell.nss");
     h.get_by_label("Menu preview").get_by_label("a").click();
     h.run();
-    let details = h.get_by_label("Inspector");
+    let details = h.get_by_label("Details panel");
     for part in ["title value", "Only when value", "Move up", "Delete"] {
         details.get_by_label(part);
     }
@@ -1039,7 +1040,7 @@ fn a_click_edits_in_the_same_details() {
         h.get_by_label("Menu preview").get_by_label(row).click();
         h.run();
         settle(&mut h);
-        let details = h.get_by_label("Inspector");
+        let details = h.get_by_label("Details panel");
         for button in ["Hide it", "Rename it", "Move it"] {
             details.get_by_role_and_label(Role::Button, button);
         }
@@ -1058,12 +1059,12 @@ fn in_a_narrow_window_the_details_take_the_menus_place() {
     let (_td, mut h) = preview_of(NESTED);
     h.set_size(vec2(640.0, 400.0));
     h.run();
-    assert!(h.query_by_label("Inspector").is_none());
+    assert!(h.query_by_label("Details panel").is_none());
     for escape in [false, true] {
         h.get_by_label("Menu preview").get_by_label("m").click();
         h.run();
         assert!(h.query_by_label("Menu preview").is_none());
-        h.get_by_label("Inspector").get_by_label("title value");
+        h.get_by_label("Details panel").get_by_label("title value");
         if escape {
             h.key_press(Key::Escape);
         } else {
@@ -1243,7 +1244,7 @@ fn a_windows_entry_that_is_not_in_the_menu_comes_back() {
         open_tab(&mut h, tab);
         for _ in 0..2 {
             choose_situation(&mut h, "Taskbar");
-            let details = h.get_by_label("Inspector");
+            let details = h.get_by_label("Details panel");
             details.get_by_label(line);
             for button in ["Hide it", "Rename it", "Move it"] {
                 assert!(details.query_by_label(button).is_none());
@@ -1258,7 +1259,7 @@ fn a_windows_entry_that_is_not_in_the_menu_comes_back() {
             h.get_by_label("Status bar").get_by_label_contains(line);
             choose_situation(&mut h, "File");
             assert_eq!(h.query_all_by_label(line).count(), 0);
-            h.get_by_label("Inspector").get_by_label("Hide it");
+            h.get_by_label("Details panel").get_by_label("Hide it");
         }
     }
     open_tab(&mut h, Tab::Preview);

@@ -374,7 +374,7 @@ fn a_panel_that_grows_over_the_caret_does_not_close_the_list() {
 }
 
 fn inspector_field(h: &H) -> egui_kittest::Node<'_> {
-    h.get_by_label("Inspector").get_by_label("vis value")
+    h.get_by_label("Details panel").get_by_label("vis value")
 }
 
 /// An item whose `vis` is an expression, in the inspector, with that field focused and the

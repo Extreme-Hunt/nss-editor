@@ -438,7 +438,7 @@ fn a_row_far_down_is_brought_into_view() {
 fn add_below_a_windows_entry_lands_there() {
     let (_td, mut h) = start("item(title='a')\n");
     click(&mut h, "Cut, Windows");
-    h.get_by_label("Inspector")
+    h.get_by_label("Details panel")
         .get_by_label_contains("Windows puts this here");
     add(&mut h, "Right-click menu", "Entry");
     settle(&mut h);
@@ -712,7 +712,7 @@ fn a_narrow_window_shows_one_column_with_back() {
     h.set_size(vec2(640.0, 400.0));
     h.run();
     assert_eq!(columns(&h), [ROOT]);
-    assert!(h.query_by_label("Inspector").is_none());
+    assert!(h.query_by_label("Details panel").is_none());
     click(&mut h, "m");
     assert_eq!(columns(&h), ["Entries of m"]);
     click(&mut h, "n");
@@ -1102,7 +1102,7 @@ fn keys_on_a_row_that_cannot_be_selected_do_nothing() {
             assert!(has_focus(&column_row(&h, "m")));
             assert!(h.state().selection().is_none(), "{name}");
             if size.x > 900.0 {
-                let details = h.get_by_label("Inspector");
+                let details = h.get_by_label("Details panel");
                 assert!(
                     details
                         .query_by_label_contains("x.nss has errors")

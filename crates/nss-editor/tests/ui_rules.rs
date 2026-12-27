@@ -317,7 +317,7 @@ fn the_form_of_a_rule() {
         "remove(find='a')\nmodify(mode='multiple' type='file' find='pin*' menu='T' pos=top tip='x' where=1)\n",
     );
     click_row(&mut h, "pin*, where 1");
-    let form = h.get_by_label("Inspector");
+    let form = h.get_by_label("Details panel");
     for part in [
         "Move pin*, where 1",
         "Finds entries named",
@@ -590,7 +590,7 @@ fn every_type_that_is_set_shows_and_can_go() {
     h.set_size(vec2(1280.0, 1000.0));
     click_row(&mut h, "a");
     let said = |h: &H, name: &str| {
-        let form = h.get_by_label("Inspector");
+        let form = h.get_by_label("Details panel");
         let n = form.query_by_label(name)?;
         let n = n.accesskit_node();
         Some((
@@ -745,7 +745,11 @@ fn a_file_with_errors_refuses() {
     let note = "shell.nss has errors; the menu shows its last good version";
     click_row(&mut h, "pin*");
     assert!(status_text(&h).contains(note), "{}", status_text(&h));
-    assert!(h.get_by_label("Inspector").query_by_label(note).is_some());
+    assert!(
+        h.get_by_label("Details panel")
+            .query_by_label(note)
+            .is_some()
+    );
     for key in [Key::Delete, Key::ArrowDown] {
         press(&mut h, Modifiers::NONE, key);
         assert_eq!(text(&h), broken);
@@ -802,7 +806,7 @@ fn a_narrow_window_shows_one_column() {
     h.run();
     let shown = |h: &H| {
         let lists = |n| h.query_by_role_and_label(Role::ListBox, n).is_some();
-        let form = h.query_by_label("Inspector").is_some();
+        let form = h.query_by_label("Details panel").is_some();
         (lists("Behind the menu"), lists("Rules"), form)
     };
     assert_eq!(shown(&h), (true, false, false));

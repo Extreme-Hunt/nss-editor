@@ -452,7 +452,7 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     ui.scope_builder(
-        egui::UiBuilder::new().accessibility_label("Inspector"),
+        egui::UiBuilder::new().accessibility_label("Details panel"),
         |ui| {
             // A panel gets as narrow as what is in it.
             ui.set_min_width(ui.available_width());

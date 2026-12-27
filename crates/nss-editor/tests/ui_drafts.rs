@@ -48,7 +48,7 @@ fn select_at(harness: &mut H, path: &Path, needle: &str) {
 /// Focuses `field` in the inspector, with all its text selected.
 fn focus(harness: &mut H, field: &str) {
     for _ in 0..2 {
-        let node = harness.get_by_label("Inspector").get_by_label(field);
+        let node = harness.get_by_label("Details panel").get_by_label(field);
         node.scroll_to_me();
         node.focus();
         harness.run();
@@ -59,7 +59,7 @@ fn focus(harness: &mut H, field: &str) {
 
 fn type_char(harness: &mut H, field: &str, c: char) {
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(field)
         .type_text(&c.to_string());
     harness.run();
@@ -73,7 +73,7 @@ fn type_all(harness: &mut H, field: &str, text: &str) {
 
 fn value_of(harness: &H, field: &str) -> String {
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(field)
         .value()
         .unwrap_or_default()
@@ -82,7 +82,7 @@ fn value_of(harness: &H, field: &str) -> String {
 /// The reason shown in the inspector for text that is not in the file.
 fn not_applied(harness: &H) -> Option<String> {
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .children_recursive()
         .filter_map(|n| {
             let n = n.accesskit_node();
@@ -192,7 +192,7 @@ fn unfinished_text_stays_in_the_field_until_it_is_complete() {
     assert_eq!(text_of(&harness, &path), kept);
     // Completed later, it is written.
     let node = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("Only when value");
     node.focus();
     harness.run();
@@ -303,7 +303,7 @@ fn a_broken_value_is_left_to_the_text() {
     type_all(&mut harness, "Only when value", "b");
     assert!(not_applied(&harness).unwrap().contains("syntax error"));
     // Nor does "Clear" take the text that followed.
-    let row = harness.get_by_label("Inspector").get_by_label("where");
+    let row = harness.get_by_label("Details panel").get_by_label("where");
     row.get_by_label("Clear Only when").click();
     harness.run();
     assert_eq!(text_of(&harness, &shell(&td)), text);

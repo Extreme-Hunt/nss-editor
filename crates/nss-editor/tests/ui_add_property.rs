@@ -251,7 +251,7 @@ fn the_page_names_what_it_adds_to() {
         f.add();
         assert!(f.says(heading), "{heading}: {:?}", f.said());
         // The tab is behind it, and the bar is not.
-        assert!(!f.has("Inspector") && f.has("Top bar"));
+        assert!(!f.has("Details panel") && f.has("Top bar"));
     }
     let mut f = keys(&[("shell.nss", b"theme.font.size = 12\n")], "theme");
     f.add();
@@ -264,14 +264,14 @@ fn esc_and_back_return_to_the_tab_and_focus() {
         let mut f = entry(ITEM);
         f.focus("Add property");
         f.press(Key::Enter);
-        assert!(f.on_page() && !f.has("Inspector"));
+        assert!(f.on_page() && !f.has("Details panel"));
         assert_eq!(f.focused(), SEARCH);
         if back {
             f.click("Back");
         } else {
             f.press(Key::Escape);
         }
-        assert!(!f.on_page() && f.has("Inspector"), "back: {back}");
+        assert!(!f.on_page() && f.has("Details panel"), "back: {back}");
         assert_eq!(f.focused(), "Add property", "back: {back}");
         assert_eq!(f.text(), ITEM);
     }

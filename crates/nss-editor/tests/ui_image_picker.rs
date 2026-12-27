@@ -58,13 +58,13 @@ fn select_at(harness: &mut H, path: &Path, needle: &str) {
 fn open_picker(harness: &mut H, row: &str) {
     show_form(harness);
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label("pick image")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label("pick image")
         .click();
@@ -513,7 +513,7 @@ fn focus_returns_after_the_picker() {
     let (td, mut harness) = fixture();
     select_at(&mut harness, &file(&td, "develop.nss"), COMMIT);
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("image")
         .get_by_label("pick image")
         .focus();
@@ -567,7 +567,7 @@ fn small(needle: &str) -> (tempfile::TempDir, H, PathBuf) {
 fn the_page_names_the_entry_and_the_choice() {
     let (_td, mut harness, path) = small("item(title='One'");
     open_picker(&mut harness, "image");
-    assert!(harness.query_by_label("Inspector").is_none());
+    assert!(harness.query_by_label("Details panel").is_none());
     for line in [
         "Icon for 'One'",
         "Glyph E115",

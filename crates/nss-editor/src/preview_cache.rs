@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use nss_eval::{Scenario, System, Value};
 use nss_model::project::Project;
-use nss_preview::places::inside_hidden;
 use nss_preview::{
     Explain, FieldValue, IconSource, KeyValue, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv,
     ResolvedTheme, SourceRef, field_value, icon_source, key_values, target_file,
@@ -248,14 +247,12 @@ impl System for FontsPending<'_> {
     }
 }
 
-/// What is known of an entry of the current tree.
+/// What is known of an entry that is in the menu.
 #[derive(Debug, Default)]
 struct Mark {
-    /// Why the entry is left out of the menu.
-    hidden: Option<String>,
-    /// Why the entry's expressions could not be decided (it is shown).
+    /// Why the entry's expressions could not be decided.
     undetermined: Vec<String>,
-    /// The title in the menu, of a shown entry whose title could be decided.
+    /// The title in the menu, when it could be decided.
     title: Option<String>,
 }
 
@@ -268,13 +265,11 @@ pub(crate) fn mark_key(file: &Path, start: rowan::TextSize) -> (String, u32) {
 #[derive(Debug, Default)]
 pub(crate) struct BuildMarks {
     marks: HashMap<(String, u32), Mark>,
-    /// The user's hidden menus (normalised file, range, reason for the entries inside them).
-    hidden_menus: Vec<(String, rowan::TextRange, String)>,
 }
 
 impl BuildMarks {
-    /// The same rule as [`nss_preview::explain`]: the first entry with a source, depth first,
-    /// and a shown node wins over a hidden one, so the columns and the inspector agree.
+    /// The same rule as [`nss_preview::explain`]: the first entry with a source, depth first, so
+    /// the columns and the details agree.
     pub fn of(tree: &MenuTree) -> BuildMarks {
         fn walk(nodes: &[MenuNode], marks: &mut HashMap<(String, u32), Mark>) {
             for n in nodes {
@@ -282,7 +277,6 @@ impl BuildMarks {
                     marks
                         .entry(mark_key(&s.file, s.range.start()))
                         .or_insert_with(|| Mark {
-                            hidden: None,
                             undetermined: n.undetermined.clone(),
                             title: (!n.undetermined.iter().any(|r| r.starts_with("title: ")))
                                 .then(|| n.title.clone()),
@@ -293,42 +287,7 @@ impl BuildMarks {
         }
         let mut marks = HashMap::new();
         walk(&tree.root, &mut marks);
-        // A system item hidden by a rule is counted under the rule; the rule itself is not hidden.
-        for h in tree.hidden.iter().filter(|h| !h.system) {
-            marks
-                .entry(mark_key(&h.source.file, h.source.range.start()))
-                .or_insert_with(|| Mark {
-                    hidden: Some(h.reason.clone()),
-                    undetermined: Vec::new(),
-                    title: None,
-                });
-        }
-        let hidden_menus = tree
-            .hidden
-            .iter()
-            .filter(|h| !h.system)
-            .map(|h| {
-                let why = inside_hidden(&h.title, &h.reason);
-                (norm(&h.source.file), h.source.range, why)
-            })
-            .collect();
-        BuildMarks {
-            marks,
-            hidden_menus,
-        }
-    }
-
-    /// Why the entry at `file`/`range` is left out of the menu. An entry the tree has no trace
-    /// of, inside a hidden menu, is left out with it (as the inspector says).
-    pub fn hidden_reason(&self, file: &Path, range: rowan::TextRange) -> Option<&str> {
-        let key = mark_key(file, range.start());
-        if let Some(mark) = self.marks.get(&key) {
-            return mark.hidden.as_deref();
-        }
-        self.hidden_menus
-            .iter()
-            .find(|(f, r, _)| *f == key.0 && r.contains_inclusive(range.start()))
-            .map(|(_, _, why)| why.as_str())
+        BuildMarks { marks }
     }
 
     /// Why the shown entry's expressions could not be decided (empty when they could).

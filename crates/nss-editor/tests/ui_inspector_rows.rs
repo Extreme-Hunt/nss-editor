@@ -80,11 +80,11 @@ impl Form {
     }
 
     fn node<'a>(&'a self, label: &'a str) -> Node<'a> {
-        self.h.get_by_label("Inspector").get_by_label(label)
+        self.h.get_by_label("Details panel").get_by_label(label)
     }
 
     fn has(&self, label: &str) -> bool {
-        let inspector = self.h.get_by_label("Inspector");
+        let inspector = self.h.get_by_label("Details panel");
         inspector.query_by_label(label).is_some()
     }
 
@@ -454,7 +454,7 @@ fn rows_fit_the_narrowest_panel() {
         let right = f.h.ctx.content_rect().max.x;
         assert!(right - left < 260.0, "{left}");
         let mut controls = Vec::new();
-        for n in f.h.get_by_label("Inspector").children_recursive() {
+        for n in f.h.get_by_label("Details panel").children_recursive() {
             let a = n.accesskit_node();
             let name = a.label().unwrap_or_default();
             let ours = name.ends_with(" value")
@@ -499,7 +499,7 @@ fn a_value_is_shown_only_when_the_editor_does_not_say_it() {
     let shown = |text: &str, value: &str| {
         let mut f = item(text, "item");
         settle(&mut f.h);
-        let row = f.h.get_by_label("Inspector").get_by_label("title");
+        let row = f.h.get_by_label("Details panel").get_by_label("title");
         row.query_all_by_role(Role::Label)
             .any(|n| n.accesskit_node().value().as_deref() == Some(value))
     };

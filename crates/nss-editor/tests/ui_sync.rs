@@ -90,7 +90,7 @@ fn cursor_selects_the_row() {
     assert!(is_selected_row(&mut harness, "git"));
     assert!(!is_selected_row(&mut harness, DEVELOP));
     let title = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value")
         .value();
@@ -102,7 +102,7 @@ fn inspector_lists_props_and_flags() {
     let (_td, mut harness) =
         project(&[("shell.nss", b"item(title='x' admin cmd='notepad.exe')\n")]);
     click_row(&mut harness, "Columns", "x");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let value = |row: &str| {
         inspector
             .get_by_label(row)

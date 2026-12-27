@@ -281,7 +281,7 @@ fn the_form_of_a_rule_adds_below_it() {
     open_tab(&mut harness, Tab::Text);
     select_at(&mut harness, &f, "modify(");
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("Add below")
         .click();
     harness.run();
@@ -388,7 +388,7 @@ fn delete_key_in_a_form_field_is_a_text_delete() {
     region(&mut harness, "Columns").get_by_label("a").click();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value")
         .focus();

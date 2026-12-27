@@ -315,7 +315,7 @@ fn recent_projects_open_with_a_double_click_or_the_keyboard() {
     let t = two();
     let mut h = started(&t.cfg);
     // Nothing that needs a project is in the way.
-    for panel in ["Columns", "Inspector"] {
+    for panel in ["Columns", "Details panel"] {
         assert!(h.query_by_label(panel).is_none(), "{panel}");
     }
     let row = |h: &H, name: &str| {

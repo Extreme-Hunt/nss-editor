@@ -493,7 +493,7 @@ fn keys(app: &mut App, ui: &mut egui::Ui, section: &'static str, list: &KeyList)
 
 fn value(app: &mut App, ui: &mut egui::Ui, section: &'static str, narrow: bool) {
     let place = ui.max_rect().shrink2(vec2(16.0, 0.0));
-    let label = UiBuilder::new().accessibility_label("Inspector");
+    let label = UiBuilder::new().accessibility_label("Details panel");
     ui.scope_builder(label.max_rect(place), |ui| {
         ui.spacing_mut().item_spacing.x = INSET;
         if narrow {

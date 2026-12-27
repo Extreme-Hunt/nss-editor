@@ -63,13 +63,13 @@ fn entry_in(text: &str, needle: &str) -> Entry {
 /// Scrolls the control `label` of the field row `row` into view, then clicks it.
 fn click_in_row(harness: &mut H, row: &str, label: &str) {
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(label)
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(label)
         .click();
@@ -77,18 +77,18 @@ fn click_in_row(harness: &mut H, row: &str, label: &str) {
 }
 
 fn type_in_row(harness: &mut H, row: &str, field: &str, text: &str) {
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let node = inspector.get_by_label(row).get_by_label(field);
     node.scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .focus();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .type_text(text);
@@ -229,7 +229,7 @@ fn undo_while_typing_shows_the_undone_value() {
     assert_eq!(text_of(&harness, &path), before);
     // The focused field drops its draft for the text as it now is.
     let value = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value")
         .value();
@@ -316,7 +316,7 @@ fn expr_mode_is_kept() {
         &path,
         "item(vis=key.shift() title=title.exit_explorer",
     );
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let row = inspector.get_by_label("vis");
     let fx = row.get_by_label("Visibility as expression");
     assert_eq!(fx.accesskit_node().toggled(), Some(Toggled::True));
@@ -358,7 +358,7 @@ fn where_shows_evaluated() {
     let (td, mut harness) = file_scenario();
     let path = file(&td, "file-manage.nss");
     select_at(&mut harness, &path, "menu(where=sel.count>0");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     assert!(
         inspector
             .query_by_label("True for the current right-click.")
@@ -377,7 +377,7 @@ fn alias_label_shown() {
     let (td, mut harness) = file_scenario();
     let path = file(&td, "file-manage.nss");
     select_at(&mut harness, &path, "menu(separator=\"after\"");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let row = inspector.get_by_label("sep");
     assert!(row.query_by_label("Separator").is_some());
     assert!(row.query_by_label("separator").is_some());
@@ -390,7 +390,7 @@ fn modify_shows_subset() {
     select_at(&mut harness, &path, "modify(find=\"unpin*\"");
     assert!(
         harness
-            .get_by_label("Inspector")
+            .get_by_label("Details panel")
             .query_by_label("find")
             .is_some()
     );
@@ -485,13 +485,13 @@ fn edit_in_text_selects_the_block() {
         TextSize::of("{ 'y' }"),
     );
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("args")
         .get_by_label("Edit in text")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("args")
         .get_by_label("Edit in text")
         .click();

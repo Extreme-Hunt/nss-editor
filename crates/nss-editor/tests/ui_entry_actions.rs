@@ -264,7 +264,7 @@ fn in_a_form_field_every_key_is_the_field_s() {
     let (_td, mut harness, f) = open(SRC);
     click_row(&mut harness, "a");
     let field = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value");
     field.focus();

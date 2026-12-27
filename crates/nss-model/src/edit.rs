@@ -607,12 +607,7 @@ pub enum QuoteStyle {
     Double,
 }
 
-/// Quote `s` as an `.nss` string literal, preferring `'`, then backtick, then `"`.
-pub fn string_literal(s: &str) -> String {
-    string_literal_styled(s, QuoteStyle::Single)
-}
-
-/// Quote `s` with `preferred` when it can represent the text, otherwise fall
+/// Quote `s` as an `.nss` string literal: with `preferred` when it can represent the text, otherwise fall
 /// back to the first style that can (`'`, backtick, `"`).
 pub fn string_literal_styled(s: &str, preferred: QuoteStyle) -> String {
     // `'` and backtick strings strip `/* */` and expand `%ENV%`: any `%` counts, as it does for

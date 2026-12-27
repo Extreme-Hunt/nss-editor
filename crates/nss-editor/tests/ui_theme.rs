@@ -53,13 +53,13 @@ fn open_form(harness: &mut H, entry: &str) {
 fn click_in_row(harness: &mut H, row: &str, label: &str) {
     show_key(harness, row);
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(label)
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(label)
         .click();
@@ -69,19 +69,19 @@ fn click_in_row(harness: &mut H, row: &str, label: &str) {
 fn type_in_row(harness: &mut H, row: &str, field: &str, text: &str) {
     show_key(harness, row);
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .focus();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .type_text(text);
@@ -136,7 +136,7 @@ fn inspecting_theme_never_edits() {
     assert!(icon_page(&harness).is_none());
     harness.key_press(Key::Escape);
     harness.run();
-    assert!(harness.query_by_label("Inspector").is_some());
+    assert!(harness.query_by_label("Details panel").is_some());
     let outline = harness.state().workspace().unwrap().outline().clone();
     let mut nodes = Vec::new();
     all_nodes(&outline.theme, &mut nodes);
@@ -151,7 +151,7 @@ fn inspecting_theme_never_edits() {
         // Its key, not the read-only grid.
         assert!(
             harness
-                .get_by_label("Inspector")
+                .get_by_label("Details panel")
                 .query_by_role_and_label(Role::ComboBox, "New keys go to")
                 .is_some(),
             "{}",
@@ -196,7 +196,7 @@ fn edits_the_winning_source() {
     file_scenario(&mut harness);
     open_form(&mut harness, "Theme");
     show_key(&mut harness, "background.opacity");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let row = inspector.get_by_label("background.opacity");
     assert_eq!(
         row.get_by_label("Opacity as expression")
@@ -219,7 +219,7 @@ fn edits_the_winning_source() {
 
     // `normal-disabled` and `normal.disabled` are one row, sourced from the theme file.
     show_key(&mut harness, "item.text.normal.disabled");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     assert_eq!(
         inspector
             .query_all_by_label("item.text.normal.disabled")
@@ -287,7 +287,7 @@ fn color_edit_changes_one_token() {
     open_form(&mut harness, "Theme");
     show_key(&mut harness, "background.color");
     let row = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("background.color");
     assert!(
         row.query_by_label("themes/catppuccin-macchiato-blue.nss:5")
@@ -324,7 +324,7 @@ fn add_key_goes_to_target() {
     let before = text_of(&harness, &path);
     // The target file defaults to the last file writing `theme`.
     let target = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_role_and_label(Role::ComboBox, "New keys go to")
         .value();
     assert_eq!(target.as_deref(), Some("imports/theme.nss"));
@@ -355,13 +355,13 @@ fn slider_drag_is_one_undo() {
     let path = theme_file(&td);
     let before = text_of(&harness, &path);
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("font.size")
         .get_by_label("font.size value")
         .scroll_to_me();
     harness.run();
     let rect = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("font.size")
         .get_by_label("font.size value")
         .rect();
@@ -415,7 +415,7 @@ fn source_link_selects() {
     // Still the theme form, the row of the selected assignment highlighted.
     assert!(
         harness
-            .get_by_label("Inspector")
+            .get_by_label("Details panel")
             .query_by_label("background.opacity")
             .is_some()
     );
@@ -428,7 +428,7 @@ fn settings_showdelay_drives_preview() {
     open_form(&mut harness, "Settings");
     show_key(&mut harness, "showdelay");
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("showdelay")
         .get_by_label("showdelay value")
         .set_value_accesskit(0.0);
@@ -474,13 +474,13 @@ fn looking_never_rounds_numbers() {
 fn type_quickly(harness: &mut H, row: &str, field: &str, text: &str) {
     show_key(harness, row);
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .focus();
     harness.step();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .type_text(text);
@@ -547,7 +547,7 @@ fn editing_above_a_key_keeps_how_it_is_shown() {
     click_in_row(&mut harness, "font.size", "Size as expression");
     // Still ƒx: the switch was not forgotten when `font.name` moved.
     let fx = |h: &H, name: &str| {
-        let button = h.get_by_label("Inspector").get_by_label(name);
+        let button = h.get_by_label("Details panel").get_by_label(name);
         button.accesskit_node().toggled()
     };
     for ch in ["3", "4", "5"] {
@@ -571,7 +571,7 @@ fn chosen_target_gets_new_keys() {
     let theme = text_of(&harness, &theme_file(&td));
     let shell = td.path().join("shell.nss");
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_role_and_label(Role::ComboBox, "New keys go to")
         .click();
     harness.run();
@@ -586,7 +586,7 @@ fn chosen_target_gets_new_keys() {
     harness.key_press(Key::Escape);
     harness.run();
     let target = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_role_and_label(Role::ComboBox, "New keys go to")
         .value();
     assert_eq!(target.as_deref(), Some("shell.nss"));
@@ -672,7 +672,7 @@ fn gradient_expr_stays() {
     let (td, harness) = gradient_project(text);
     let path = td.path().join("shell.nss");
     let row = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("background.gradient.stop");
     assert!(row.query_by_label("gradient stop 1").is_none());
     assert!(row.query_by_label("Add stop").is_none());
@@ -709,7 +709,7 @@ fn gradient_looking_never_edits() {
         // The stop editor is drawn, so the check below is not vacuous.
         assert!(
             harness
-                .get_by_label("Inspector")
+                .get_by_label("Details panel")
                 .get_by_label("background.gradient.stop")
                 .query_by_label("gradient stop 1")
                 .is_some(),
@@ -725,13 +725,13 @@ fn gradient_handle_drag_is_one_undo() {
     let path = td.path().join("shell.nss");
     let row = "background.gradient.stop";
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label("gradient stop 1")
         .scroll_to_me();
     harness.run();
     let start = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label("gradient stop 1")
         .rect()
@@ -775,14 +775,14 @@ fn gradient_last_handle_can_be_dragged() {
     let path = td.path().join("shell.nss");
     let row = "background.gradient.stop";
     let handle = |h: &H| {
-        h.get_by_label("Inspector")
+        h.get_by_label("Details panel")
             .get_by_label(row)
             .get_by_label("gradient stop 2")
             .rect()
             .center()
     };
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label("gradient stop 2")
         .scroll_to_me();
@@ -819,13 +819,13 @@ fn gradient_stop_moves_with_the_arrow_keys() {
     let (td, mut harness) = gradient_project(GRADIENT);
     let path = td.path().join("shell.nss");
     let stop = |h: &H| {
-        h.get_by_label("Inspector")
+        h.get_by_label("Details panel")
             .get_by_label("gradient stop 1")
             .accesskit_node()
             .numeric_value()
     };
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("gradient stop 1")
         .focus();
     harness.run();
@@ -853,7 +853,7 @@ fn the_selected_gradient_stop_stands_out() {
         harness.run();
         let v = harness.ctx.global_style().visuals.clone();
         let of = |h: &H, name: &str| {
-            let row = h.get_by_label("Inspector");
+            let row = h.get_by_label("Details panel");
             let row = row.get_by_label("background.gradient.stop");
             outlines(h, row.get_by_label(name).rect())
         };
@@ -888,7 +888,7 @@ fn chosen_row(h: &H, name: &str) -> Option<String> {
 
 /// All the text of the value's column, in its order.
 fn said(h: &H) -> String {
-    let parts = h.get_by_label("Inspector");
+    let parts = h.get_by_label("Details panel");
     let text = parts.children_recursive().filter_map(|n| {
         let n = n.accesskit_node();
         n.value()
@@ -947,7 +947,7 @@ fn groups_properties_and_value() {
     list_row(&h, "Opacity").click();
     h.run();
     assert_eq!(chosen_row(&h, "Properties").as_deref(), Some("Opacity"));
-    h.get_by_label("Inspector")
+    h.get_by_label("Details panel")
         .get_by_label("background.opacity value");
     assert!(said(&h).contains("0 is invisible, 100"), "{}", said(&h));
     let sel = h.state().selection().cloned().unwrap();
@@ -1231,7 +1231,7 @@ fn a_link_opens_the_group_and_the_key() {
         open_tab(&mut h, nss_editor::app::Tab::Rules);
         select_at(&mut h, &other, "theme.symbol");
         assert_eq!(h.state().tab(), nss_editor::app::Tab::Theme);
-        h.get_by_label("Inspector")
+        h.get_by_label("Details panel")
             .get_by_label("bullet.select.disabled value");
         if size.x < 900.0 {
             h.get_by_label("Back to Symbols").click();
@@ -1287,7 +1287,7 @@ fn a_narrow_window_has_one_column_at_a_time() {
         [
             list("Groups"),
             list("Properties"),
-            h.query_by_label("Inspector").is_some(),
+            h.query_by_label("Details panel").is_some(),
             h.query_by_label("Menu preview").is_some(),
         ]
     };
@@ -1332,12 +1332,12 @@ fn a_statement_in_the_text_shows_its_keys() {
     let look = td.path().join("look.nss");
     open_tab(&mut h, nss_editor::app::Tab::Text);
     select_at(&mut h, &look, "font.size");
-    let form = h.get_by_label("Inspector");
+    let form = h.get_by_label("Details panel");
     form.get_by_label("Clear Size");
     assert!(form.query_by_label("Clear Opacity").is_none());
     // The section itself has all it sets.
     select_at(&mut h, &look, "theme");
-    let form = h.get_by_label("Inspector");
+    let form = h.get_by_label("Details panel");
     form.get_by_label("Clear Size");
     form.get_by_label("Clear Opacity").click();
     h.run();
@@ -1499,7 +1499,7 @@ fn a_key_in_a_file_that_is_not_read_is_edited_where_it_is() {
         assert!(!text.contains("Not set"), "{tab:?}: {text}");
         assert!(h.query_by_label("Set Size").is_none(), "{tab:?}");
         let set = |h: &mut H, value: f64| {
-            h.get_by_label("Inspector")
+            h.get_by_label("Details panel")
                 .get_by_label("border.size value")
                 .set_value_accesskit(value);
             h.run();

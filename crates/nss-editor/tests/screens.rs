@@ -929,16 +929,16 @@ fn windows_entry() {
     let shell = "import 'imports/theme.nss'\nimport 'imports/modify.nss'\n\n\
 menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe') }\n";
     let button = |h: &mut H, name: &str| {
-        let details = h.get_by_label("Inspector");
+        let details = h.get_by_label("Details panel");
         details.get_by_role_and_label(Role::Button, name).click();
         h.run();
     };
     let list = |h: &mut H, name: &str, choice: &str| {
-        let details = h.get_by_label("Inspector");
+        let details = h.get_by_label("Details panel");
         let list = details.get_by_role_and_label(Role::ComboBox, name);
         list.scroll_to_me();
         h.run();
-        let details = h.get_by_label("Inspector");
+        let details = h.get_by_label("Details panel");
         details.get_by_role_and_label(Role::ComboBox, name).click();
         h.run();
         h.get_by_role_and_label(Role::Button, choice).click();

@@ -2,7 +2,7 @@
 //! import, and what is in a file, also in one that nothing imports.
 //!
 //! Accessibility contract: the lists are "Project", "Files in folder" and "In this file"; what is
-//! said of the chosen file is the group "File", its entry's form "Inspector".
+//! said of the chosen file is the group "File", its entry's form "Details panel".
 
 mod common;
 

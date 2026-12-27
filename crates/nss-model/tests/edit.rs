@@ -8,6 +8,10 @@ fn te(start: u32, end: u32, insert: &str) -> TextEdit {
     }
 }
 
+fn string_literal(s: &str) -> String {
+    string_literal_styled(s, QuoteStyle::Single)
+}
+
 fn r(start: u32, end: u32) -> rowan::TextRange {
     rowan::TextRange::new(start.into(), end.into())
 }

@@ -27,4 +27,4 @@ pub use ast::*;
 pub use edit::map_range;
 pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project, walk_entries};
 pub use literal::{LiteralValue, literal_value, string_value};
-pub use locate::{container_holding, container_of, entry_at, entry_starting_at};
+pub use locate::{container_holding, entry_at, entry_starting_at};

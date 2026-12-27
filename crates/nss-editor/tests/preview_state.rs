@@ -159,7 +159,7 @@ fn font_note_is_not_duplicated() {
 }
 
 #[test]
-fn entries_inside_a_hidden_menu_are_greyed_in_the_outline() {
+fn entries_inside_a_hidden_menu_are_explained_by_it() {
     let text = "menu(title='m' where=0)\n{\n\titem(title='c')\n}\nitem(title='d')";
     let (_td, ws) = open(text);
     let mut p = PreviewState::new(Some(ws.root()));
@@ -175,12 +175,14 @@ fn entries_inside_a_hidden_menu_are_greyed_in_the_outline() {
         let start = TextSize::from(text.find(needle).unwrap() as u32);
         TextRange::new(start, start + TextSize::from(needle.len() as u32))
     };
-    assert!(p.hidden_reason(&file, at("menu(")).is_some());
-    let child = p.hidden_reason(&file, at("item(title='c')"));
-    assert_eq!(child, Some("inside hidden menu 'm'"));
-    assert_eq!(p.hidden_reason(&file, at("item(title='d')")), None);
-    let inspector = p.explain(&file, at("item(title='c')")).expect("explained");
-    assert_eq!(inspector.reasons, ["inside hidden menu 'm'"]);
+    let mut explained = |needle: &str| p.explain(&file, at(needle)).expect("explained").clone();
+    assert!(!explained("menu(").shown);
+    let child = explained("item(title='c')");
+    assert!(!child.shown);
+    assert_eq!(child.reasons, ["inside hidden menu 'm'"]);
+    let other = explained("item(title='d')");
+    assert!(other.shown);
+    assert_eq!(other.reasons, [""; 0]);
 }
 
 fn broken_scenarios(root: &std::path::Path) -> std::path::PathBuf {

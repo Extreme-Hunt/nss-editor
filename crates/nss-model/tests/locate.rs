@@ -1,6 +1,6 @@
 use nss_model::edit::apply_edits;
 use nss_model::edit_entries::insert_entry;
-use nss_model::locate::{container_of, entry_at, entry_starting_at};
+use nss_model::locate::{container_holding, entry_at, entry_starting_at};
 use nss_model::*;
 use rowan::TextSize;
 
@@ -62,13 +62,14 @@ fn entry_at_innermost() {
 }
 
 #[test]
-fn container_of_matches_insert_entry() {
+fn container_holding_matches_insert_entry() {
     let mut checked = 0;
     for (name, text) in FIXTURES {
         let (root, _) = Root::parse(text);
         for entry in all_entries(&root) {
             let start = entry.syntax().text_range().start();
-            let Some((c, i)) = container_of(&root, start) else {
+            let found = entry_starting_at(&root, start).unwrap();
+            let Some((c, i)) = container_holding(&found) else {
                 continue;
             };
             let edits = insert_entry(&c, i, "item(title='zz_new')").unwrap();

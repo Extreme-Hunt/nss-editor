@@ -95,7 +95,7 @@ fn each_tab_has_its_parts() {
     ] {
         let (_td, h) = start(tab);
         assert!(h.query_all_by_label(list).count() > 0, "{tab:?}: {list}");
-        assert_eq!(h.query_by_label("Inspector").is_some(), form, "{tab:?}");
+        assert_eq!(h.query_by_label("Details panel").is_some(), form, "{tab:?}");
         assert_eq!(h.query_by_label("Problems").is_some(), tab == Tab::Text);
         assert_eq!(has_editor(&h), tab == Tab::Text, "{tab:?}");
         assert_eq!(h.state().preview_rect().is_some(), tab == Tab::Preview);
@@ -884,7 +884,7 @@ fn undo_and_save_act_on_the_file_a_form_edited() {
     open_tab(&mut h, Tab::Theme);
     let before = theme(&h);
     show_key(&mut h, "font.size");
-    h.get_by_label("Inspector")
+    h.get_by_label("Details panel")
         .get_by_label("Clear Size")
         .click();
     settle(&mut h);

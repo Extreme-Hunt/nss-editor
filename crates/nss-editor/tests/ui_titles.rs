@@ -53,7 +53,7 @@ fn a_row_and_the_details_show_the_evaluated_title() {
     hover(&mut h, "Hello");
     assert!(has_text(&h, "Title: greet"));
     select(&td, &mut h, "item(");
-    let title = h.get_by_label("Inspector").get_by_label("title");
+    let title = h.get_by_label("Details panel").get_by_label("title");
     assert!(title.query_by_label("Hello").is_some());
 }
 
@@ -83,7 +83,7 @@ fn a_title_that_says_nothing_keeps_the_written_name() {
     assert_eq!(rows, 2);
     for (entry, name) in [("item(title=''", "icon.copy"), ("item(image", "icon.cut")] {
         select(&td, &mut h, entry);
-        let image = h.get_by_label("Inspector").get_by_label("image value");
+        let image = h.get_by_label("Details panel").get_by_label("image value");
         assert_eq!(image.value().as_deref(), Some(name));
     }
 }

@@ -64,11 +64,11 @@ impl Details {
     }
 
     fn node<'a>(&'a self, label: &'a str) -> Node<'a> {
-        self.h.get_by_label("Inspector").get_by_label(label)
+        self.h.get_by_label("Details panel").get_by_label(label)
     }
 
     fn has(&self, label: &str) -> bool {
-        let form = self.h.get_by_label("Inspector");
+        let form = self.h.get_by_label("Details panel");
         form.query_by_label(label).is_some()
     }
 
@@ -88,7 +88,7 @@ impl Details {
         self.node(label).focus();
         self.h.run();
         for c in text.chars() {
-            let field = self.h.get_by_label("Inspector").get_by_label(label);
+            let field = self.h.get_by_label("Details panel").get_by_label(label);
             field.type_text(&c.to_string());
             self.h.run();
         }
@@ -96,7 +96,7 @@ impl Details {
 
     /// Everything the details say, a line each, from the top.
     fn said(&self) -> Vec<String> {
-        let form = self.h.get_by_label("Inspector");
+        let form = self.h.get_by_label("Details panel");
         let nodes = form.children_recursive().filter_map(|n| {
             let n = n.accesskit_node();
             let text = (n.role() == Role::Label).then(|| n.value()).flatten()?;
@@ -114,7 +114,7 @@ impl Details {
 
     /// The names of the place buttons.
     fn places(&self) -> Vec<String> {
-        let form = self.h.get_by_label("Inspector");
+        let form = self.h.get_by_label("Details panel");
         let all = form.query_all_by_role(Role::Button);
         let names = all.filter_map(|n| n.accesskit_node().label());
         let places = ["File", "Folder", "Drive", "Desktop", "Taskbar"];
@@ -126,7 +126,7 @@ impl Details {
     /// The place button of `place`.
     fn place(&self, place: &str) -> Node<'_> {
         let name = self.places().into_iter().find(|n| n.starts_with(place));
-        let form = self.h.get_by_label("Inspector");
+        let form = self.h.get_by_label("Details panel");
         let mut all = form.query_all_by_role(Role::Button);
         all.find(|n| n.accesskit_node().label() == name).unwrap()
     }
@@ -847,14 +847,14 @@ fn nothing_is_cut_off_in_a_narrow_panel() {
     for size in [vec2(640.0, 400.0), vec2(320.0, 800.0)] {
         d.h.set_size(size);
         d.h.run();
-        if d.h.query_by_label("Inspector").is_none() {
+        if d.h.query_by_label("Details panel").is_none() {
             d.h.get_by_role_and_label(Role::ListBoxOption, "a, only sometimes, not shown here")
                 .focus();
             d.h.run();
             d.h.key_press(Key::Enter);
             d.h.run();
         }
-        let form = d.h.get_by_label("Inspector");
+        let form = d.h.get_by_label("Details panel");
         for n in form.children_recursive() {
             let Some(r) = n.accesskit_node().raw_bounds() else {
                 continue;

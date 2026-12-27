@@ -181,7 +181,7 @@ fn list_link_selects() {
     let node = &vars[0];
     list_row(&harness, &node.label).click();
     harness.run();
-    let form = harness.get_by_label("Inspector");
+    let form = harness.get_by_label("Details panel");
     let link = form.get_by_role(Role::Link);
     link.click();
     harness.run();

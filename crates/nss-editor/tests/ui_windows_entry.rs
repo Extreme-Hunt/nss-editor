@@ -93,7 +93,7 @@ impl Entry {
     }
 
     fn details(&self) -> Node<'_> {
-        self.h.get_by_label("Inspector")
+        self.h.get_by_label("Details panel")
     }
 
     fn button<'a>(&'a self, name: &'a str) -> Node<'a> {

@@ -149,7 +149,7 @@ fn a_file_row_leads_to_its_import() {
     assert_eq!(file, shell);
     assert!(entry.syntax().text().to_string().contains(MACCHIATO));
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_role_and_label(Role::CheckBox, "Enabled");
 }
 
@@ -324,7 +324,7 @@ fn inspector_checkbox_toggles() {
     });
     harness.run();
     let cb = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_role_and_label(Role::CheckBox, "Enabled");
     assert_eq!(cb.accesskit_node().toggled(), Some(Toggled::True));
     cb.click();
@@ -382,13 +382,13 @@ fn crlf_bom_actions_keep_encoding() {
     // A form edit.
     select_at(&mut harness, &f, "item(title='q')");
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value")
         .focus();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value")
         .type_text("2");

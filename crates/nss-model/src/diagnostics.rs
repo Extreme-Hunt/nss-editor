@@ -333,7 +333,7 @@ pub fn check_project(project: &Project) -> Vec<Diagnostic> {
                 severity: Severity::Warning,
                 code: DiagCode::NotLoadedImport,
                 message: format!(
-                    "'{}' is left out of the preview and the outline, though Shell loads it: {}",
+                    "'{}' is left out of the columns and the preview, though Shell loads it: {}",
                     e.to.display(),
                     why_not_loaded(project, &e.to)
                 ),

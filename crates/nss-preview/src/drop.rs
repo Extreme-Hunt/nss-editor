@@ -1,4 +1,4 @@
-//! What a drag-and-drop in the outline or the live preview means: a source move, a `menu=`/`pos=`
+//! What a drag-and-drop in the columns or the preview means: a source move, a `menu=`/`pos=`
 //! edit, an edit to an existing `modify` rule, a new `modify` rule, or a refusal. Planning only;
 //! [`crate::drop_edits`] turns a plan into text edits. The other changes to Windows' own entries
 //! are planned in [`crate::rule_plan`], with the same rules.
@@ -42,7 +42,7 @@ pub enum Dragged {
 /// Where it is dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropTarget {
-    /// A slot in the outline: entry `index` of the file root (`menu_start` `None`) or of the menu
+    /// A slot in the text: entry `index` of the file root (`menu_start` `None`) or of the menu
     /// starting at `menu_start`, counted as `move_entry` counts it.
     Source {
         file: PathBuf,

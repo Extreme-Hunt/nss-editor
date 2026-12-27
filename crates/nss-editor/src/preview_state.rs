@@ -59,7 +59,6 @@ pub struct PreviewState {
     attempted_for: u64,
     /// How many times the tree was built.
     rebuilds: u64,
-    build_time: Duration,
     /// The folder of the detected Shell install, for scenarios that set none.
     install_dir: Option<String>,
     /// The scenario the tree was built for, with its install folder filled in.
@@ -162,7 +161,6 @@ impl PreviewState {
             built_for: 0,
             attempted_for: 0,
             rebuilds: 0,
-            build_time: Duration::ZERO,
             load_error,
             dirty: true,
             provisional: false,
@@ -189,12 +187,6 @@ impl PreviewState {
             columns: None,
             rows: HashMap::new(),
         }
-    }
-
-    /// Why the entry at `file`/`range` is left out of the current menu. An entry the tree has no
-    /// trace of, inside a hidden menu, is left out with it (as the inspector says).
-    pub fn hidden_reason(&self, file: &Path, range: rowan::TextRange) -> Option<&str> {
-        self.marks.hidden_reason(file, range)
     }
 
     /// Why the shown entry's expressions could not be decided (empty when they could).
@@ -406,11 +398,6 @@ impl PreviewState {
         self.rebuilds
     }
 
-    /// How long the last build took (theme and menu).
-    pub fn last_build_time(&self) -> Duration {
-        self.build_time
-    }
-
     /// The current scenario.
     pub fn scenario(&self) -> &Scenario {
         let i = self.current.min(self.scenarios.len().saturating_sub(1));
@@ -556,7 +543,6 @@ impl PreviewState {
     /// Builds the theme and menu tree for the current scenario from the workspace's preview
     /// project (files with parse errors shown from their last good text).
     pub fn rebuild(&mut self, ws: &Workspace, system: &dyn System) {
-        let started = Instant::now();
         let project = ws.preview_project();
         let mut scenario = self.scenario().clone();
         if let Some(dir) = &self.install_dir
@@ -581,7 +567,6 @@ impl PreviewState {
             let columns = Columns::of(&project, &tree);
             (theme, tree, keys, columns)
         }));
-        self.build_time = started.elapsed();
         self.attempted_for = ws.generation();
         self.dirty = false;
         let Ok((theme, tree, keys, columns)) = built else {
