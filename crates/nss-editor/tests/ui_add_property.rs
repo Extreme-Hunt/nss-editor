@@ -542,9 +542,9 @@ fn a_double_click_goes_to_the_value() {
 
 #[test]
 fn a_changed_file_closes_the_page_with_a_note() {
-    // The item is gone in the first, and with it what opened the page.
+    // The item is gone in the first, and with it what opened the page: the open tab has the focus.
     let changes = [
-        ("separator\nitem(title='x')\n", ""),
+        ("separator\nitem(title='x')\n", "Text"),
         ("item(title='x' cmd='y')\nseparator\n", "Add property"),
     ];
     for (changed, focused) in changes {

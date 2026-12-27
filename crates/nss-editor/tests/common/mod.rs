@@ -614,3 +614,44 @@ pub fn insert_at_start(h: &mut H, file: &Path, text: &str) {
         .edit_file(file, nss_editor::document::EditKind::Other, |_| vec![edit])
         .unwrap();
 }
+
+/// What a screen reader can go to without being told what it is: widgets that take the focus and
+/// have no name, or a role that says nothing. The fields of egui's own colour picker for the
+/// pointer are left out (the numbers above them have names).
+pub fn unnamed_widgets(h: &H) -> Vec<String> {
+    let fits = |role| {
+        matches!(
+            role,
+            Role::Button
+                | Role::CheckBox
+                | Role::ColorWell
+                | Role::ComboBox
+                | Role::Link
+                | Role::ListBoxOption
+                | Role::MenuItem
+                | Role::MultilineTextInput
+                | Role::RadioButton
+                | Role::Slider
+                | Role::SpinButton
+                | Role::Splitter
+                | Role::Tab
+                | Role::TextInput
+        )
+    };
+    let picker = h.query_by_role_and_label(Role::Unknown, "Hue").is_some();
+    let nodes = h.root().children_recursive();
+    let found = nodes.filter_map(|n| {
+        let at = n.accesskit_node();
+        let role = at.role();
+        let takes_focus = at.data().supports_action(egui::accesskit::Action::Focus);
+        if !takes_focus || (picker && role == Role::Unknown) {
+            return None;
+        }
+        let name = at.label().unwrap_or_default();
+        // A sign is no name, if a font has it or not.
+        let is_said = name.chars().any(char::is_alphanumeric) || name == "*";
+        let place = at.bounding_box();
+        (!fits(role) || !is_said).then(|| format!("{role:?} {name:?} at {place:?}"))
+    });
+    found.collect()
+}

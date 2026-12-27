@@ -611,7 +611,8 @@ impl App {
         let alone = self.columns.narrow && self.columns.details;
         // Escape closes these first.
         let popup = egui::Popup::is_any_open(ctx);
-        self.columns.in_details = !popup && focused.map_or(alone, |id| is_in(ctx, id, details));
+        self.columns.in_details =
+            !popup && (alone || focused.is_some_and(|id| is_in(ctx, id, details)));
     }
 
     /// The list again, with the keyboard focus where the details were opened from: the selected row

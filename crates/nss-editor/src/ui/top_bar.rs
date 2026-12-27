@@ -81,6 +81,9 @@ impl Part {
                 let open = tab == app.tab() && enabled;
                 let button = ui.add_enabled(enabled, Button::selectable(open, text));
                 tab_name(app, ui, tab, open, &button);
+                if open && std::mem::take(&mut app.focus_tab) {
+                    button.request_focus();
+                }
                 button
             }
             Part::Find if app.is_finding() => {

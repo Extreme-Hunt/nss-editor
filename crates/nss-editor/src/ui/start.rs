@@ -456,7 +456,9 @@ fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut 
     });
     let why_not = state.picture.unreadable().map(String::from);
     let why_not = why_not.as_deref();
-    ui.horizontal(|ui| {
+    // They keep their ids, and so the focus, when the note above them comes.
+    let place = UiBuilder::new().scope_id(egui::Id::unique("start_buttons"));
+    let buttons = |ui: &mut egui::Ui| {
         let button = ui.scope(|ui| {
             if why_not.is_none() {
                 style::primary(ui.style_mut());
@@ -477,7 +479,8 @@ fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut 
             remove(state, app, &path);
             ui.ctx().request_repaint();
         }
-    });
+    };
+    ui.scope_builder(place, |ui| ui.horizontal(buttons));
 }
 
 fn sentence(ui: &mut egui::Ui, height: f32, text: RichText) {

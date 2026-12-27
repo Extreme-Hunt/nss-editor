@@ -63,6 +63,8 @@ fn update(stored: &mut Stored, id: TextureId, delta: ImageDelta) {
 
 /// Draws what `h` shows now to `target/screens/<name>.png`.
 pub fn shot(h: &mut H, name: &str) -> image::RgbaImage {
+    let unnamed = super::unnamed_widgets(h);
+    assert!(unnamed.is_empty(), "{name}: {unnamed:#?}");
     let textures: Textures = h
         .ctx
         .data(|d| d.get_temp(Textures::id()))

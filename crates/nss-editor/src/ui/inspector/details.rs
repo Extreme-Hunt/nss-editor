@@ -18,7 +18,7 @@ use crate::app::clipboard::EntryAction;
 use crate::app::{App, Placement, Selection, Tab};
 use crate::ui::columns::KINDS;
 use crate::ui::top_bar::flat;
-use crate::ui::{add_kind_buttons, style};
+use crate::ui::{add_kind_buttons, link, style};
 
 /// Between two fields.
 pub(super) const GAP: f32 = 9.0;
@@ -258,8 +258,8 @@ pub(super) fn source_link(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         let line = before.map_or(1, |t| t.matches('\n').count() + 1);
         text = format!("{text}:{line}");
     }
-    let text = RichText::new(text).small().underline();
-    let link = ui.link(text).on_hover_text("Open its place in the text");
+    let text = RichText::new(text).small();
+    let link = link(ui, text).on_hover_text("Open its place in the text");
     if link.clicked() {
         app.select_text(Selection {
             file: cx.file.clone(),

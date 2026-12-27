@@ -392,6 +392,54 @@ pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
     }
 }
 
+/// A link, underlined, with the ring the other widgets have when it is focused.
+pub(crate) fn link(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
+    let link = ui.link(text.underline());
+    link_ring(ui, &link);
+    link
+}
+
+/// The ring is outside a link, whose place is no larger than its text.
+pub(crate) fn link_ring(ui: &egui::Ui, link: &egui::Response) {
+    let around = link.clone().with_new_rect(link.rect.expand(2.0));
+    focus_ring(ui, &around);
+}
+
+/// The button that shows `color` and opens egui's picker. egui's own button shows no focus, and
+/// neither does what is in the menu it opens.
+pub(crate) fn color_button(
+    ui: &mut egui::Ui,
+    color: &mut egui::Color32,
+    alpha: egui::color_picker::Alpha,
+) -> egui::Response {
+    let size = ui.spacing().interact_size;
+    let (rect, mut button) = ui.allocate_exact_size(size, egui::Sense::click());
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    button.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ColorWell, ui.is_enabled(), "Color");
+        info.current_text_value = Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
+        info
+    });
+    if ui.is_rect_visible(rect) {
+        let line = ui.style().interact(&button).bg_stroke;
+        egui::color_picker::show_color_at(ui.painter(), *color, rect);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(rect, 3.0, line, inside);
+        focus_ring(ui, &button);
+    }
+    egui::Popup::menu(&button)
+        .style(style::menu)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().slider_width = 275.0;
+            style::outline_marks(ui.style_mut());
+            if egui::color_picker::color_picker_color32(ui, color, alpha) {
+                button.mark_changed();
+            }
+        });
+    button
+}
+
 /// A field for a whole number. egui goes by the same step for the arrow keys as for each point it is
 /// dragged; a fraction of one, right for dragging, would be rounded away for the keys.
 pub(crate) struct WholeNumber<'a> {

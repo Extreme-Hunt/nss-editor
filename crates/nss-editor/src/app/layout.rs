@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Rangef, ViewportCommand};
+use eframe::egui::{self, Key, Rangef, ViewportCommand};
 
 use crate::fonts::{FontIndex, set_shell_font};
 use crate::preview_cache::FontsPending;
@@ -38,6 +38,17 @@ const MIN_WIDTH_WITH_FILES: f32 = MIN_SIDE + LEAST_TEXT + DETAILS_WIDTH;
 /// window all the same: their heading and two rows.
 const MIN_ABOVE: f32 = 300.0;
 const LEAST_PROBLEMS: f32 = ui::problems::HEIGHT_OF_TWO;
+
+/// Where the keyboard was, to go back to (`App::keep_focus`).
+#[derive(Default)]
+pub(super) struct KeptFocus {
+    /// The widget it was last at, not counting those of an open menu.
+    last: Option<egui::Id>,
+    /// Escape was pressed or a menu was open since.
+    by_key: bool,
+    /// Nothing had the focus in the last frame.
+    is_lost: bool,
+}
 
 impl App {
     /// Builds the preview when the text (a refresh) or the scenario changed since the last
@@ -168,6 +179,7 @@ impl App {
         if self.restore_focus && !self.modal_open() {
             self.give_focus_back(&ctx);
         }
+        self.keep_focus(&ctx);
 
         self.keep_unsaved(&ctx, now);
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
@@ -352,6 +364,66 @@ impl App {
     /// Whether something is about to get the focus back that it had before.
     pub(crate) fn focus_is_coming_back(&self) -> bool {
         self.restore_focus
+    }
+
+    /// Whether a refresh or a build of the menu is still to come.
+    fn is_out_of_date(&self) -> bool {
+        let ws = self.ws.as_ref();
+        ws.is_some_and(|ws| ws.refresh_pending() || self.preview.needs_rebuild(ws))
+    }
+
+    /// Who works by keyboard never has to look for the focus: Escape leaves it where it was, or was
+    /// before a menu opened, and when what had it is gone (a key opened another tab, say), the
+    /// button of the open tab gets it. A click takes it away for good.
+    fn keep_focus(&mut self, ctx: &egui::Context) {
+        let clicked = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        if clicked || self.modal_open() || self.restore_focus {
+            self.kept_focus = KeptFocus::default();
+            return;
+        }
+        // What comes with a build can ask for the focus.
+        let to_come = self.is_out_of_date();
+        let kept = &mut self.kept_focus;
+        if egui::Popup::is_any_open(ctx) {
+            kept.by_key = true;
+            return;
+        }
+        // Another widget can have its id by now.
+        let is_there = |id| {
+            ctx.viewport(|v| v.this_pass.widgets.get(id).copied())
+                .is_some_and(|w| w.enabled && w.sense.is_focusable())
+        };
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            if is_there(id) {
+                *kept = KeptFocus {
+                    last: Some(id),
+                    ..KeptFocus::default()
+                };
+            } else {
+                // It is about to lose it.
+                ctx.request_repaint();
+            }
+            return;
+        }
+        let Some(id) = kept.last else { return };
+        kept.by_key |= ctx.input(|i| i.key_pressed(Key::Escape));
+        // With Tab egui gives it to the next widget, which can take a frame.
+        if to_come || ctx.input(|i| i.key_pressed(Key::Tab)) {
+            kept.is_lost = false;
+            return;
+        }
+        ctx.request_repaint();
+        // What it was at can go with the same key, which the next frame shows.
+        if !std::mem::replace(&mut kept.is_lost, true) {
+            return;
+        }
+        let by_key = kept.by_key;
+        *kept = KeptFocus::default();
+        if !is_there(id) {
+            self.focus_tab = true;
+        } else if by_key {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
     }
 
     /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog

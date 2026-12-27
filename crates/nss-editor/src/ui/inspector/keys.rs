@@ -39,6 +39,7 @@ use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::named;
+use crate::ui::link;
 use crate::ui::over::field_label;
 use crate::ui::property_search::Choice;
 use crate::ui::style::{palette, subheading};
@@ -1245,7 +1246,7 @@ fn source_link(app: &mut App, ui: &mut egui::Ui, source: &KeySource) {
     let Some(text) = place(app, source) else {
         return;
     };
-    if ui.link(RichText::new(text).underline()).clicked() {
+    if link(ui, RichText::new(text)).clicked() {
         app.open_text();
         app.click_row(
             Selection {

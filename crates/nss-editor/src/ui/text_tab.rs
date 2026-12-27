@@ -51,6 +51,8 @@ pub(crate) struct TextState {
     /// The keyboard is at a file or a problem, not at an entry.
     pub in_lists: bool,
     pub beside: Option<Beside>,
+    /// Escape was pressed in the editor, where Tab indents: what is after it gets the focus.
+    pub leave_editor: bool,
     /// The button that led there gets the focus.
     back_to: Option<Beside>,
     /// The file whose entry at the caret the form was last asked for; `None` until that is known.

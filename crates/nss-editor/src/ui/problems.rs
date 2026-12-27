@@ -11,6 +11,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
 use crate::highlight::{byte_to_char, char_to_byte};
+use crate::ui::link_ring;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Place, Rows, TALL_ROW};
 use crate::ui::top_bar::{button_width, flat};
 
@@ -225,6 +226,7 @@ pub(crate) fn link(app: &mut App, ui: &mut egui::Ui, file: &Path) {
     let color = ui.visuals().warn_fg_color;
     let text = RichText::new(format!("{} in {rel}", number(count)));
     let link = ui.add_enabled(first.is_some(), Link::new(text.color(color).underline()));
+    link_ring(ui, &link);
     if let Some(range) = first.filter(|_| link.clicked()) {
         app.open_text();
         let file = file.to_path_buf();
@@ -422,6 +424,9 @@ fn format_button(app: &mut App, ui: &mut egui::Ui) {
     let right = Layout::right_to_left(Align::Center);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(heading).layout(right));
     let button = ui.add(flat("Format")).on_hover_text("Format document");
+    if std::mem::take(&mut app.text.leave_editor) {
+        button.request_focus();
+    }
     if button.clicked() {
         app.format_document();
     }

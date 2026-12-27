@@ -162,6 +162,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         })
         .inner;
 
+    if output.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.text.leave_editor = true;
+        ui.ctx().request_repaint();
+    }
+
     // Diagnostic hover: the messages of the diagnostics under the pointer.
     // Only over text: `cursor_from_pos` snaps blank space to the nearest row
     // end, which would report what's there.

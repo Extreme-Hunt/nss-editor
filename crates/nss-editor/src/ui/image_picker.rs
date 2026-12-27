@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
+use eframe::egui::color_picker::Alpha;
 use eframe::egui::{
     self, Color32, ComboBox, DragValue, EventFilter, FontId, Id, Key, Rect, RichText, ScrollArea,
     Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, UiBuilder, Vec2, WidgetInfo,
@@ -34,7 +34,7 @@ use crate::ui::preview::{
     Picture, PictureIcon, glyph_font_named, paint_icon_on, recolored, usable,
 };
 use crate::ui::style::palette;
-use crate::ui::{WholeNumber, focus_ring};
+use crate::ui::{WholeNumber, color_button, focus_ring};
 
 /// The most images a picker grid rasterises in one frame.
 pub(crate) const NEW_IMAGES_PER_FRAME: usize = 16;
@@ -554,7 +554,7 @@ impl IconPage {
             }
             if let Some(c) = &mut self.glyph_color {
                 let mut shown = c.shown;
-                let r = color_edit_button_srgba(ui, &mut shown, Alpha::OnlyBlend);
+                let r = color_button(ui, &mut shown, Alpha::OnlyBlend);
                 ui.ctx()
                     .accesskit_node_builder(r.id, |n| n.set_label("glyph color"));
                 if r.changed() {
@@ -1118,7 +1118,8 @@ fn svg(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Liste
         .show(ui, |ui| {
             ui.name_inputs("svg text", |ui| {
                 let text = egui::TextEdit::multiline(&mut p.svg)
-                    .code_editor()
+                    // `code_editor` would keep Tab in it.
+                    .font(egui::TextStyle::Monospace)
                     .desired_rows(10)
                     .desired_width(f32::INFINITY);
                 let text = ui.add(text);
@@ -1183,7 +1184,7 @@ fn swatch(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
     fields(ui, ["Color", "By name"], |ui, i| {
         if i == 0 {
             let mut shown = p.swatch.shown;
-            let r = color_edit_button_srgba(ui, &mut shown, Alpha::Opaque);
+            let r = color_button(ui, &mut shown, Alpha::Opaque);
             ui.ctx()
                 .accesskit_node_builder(r.id, |n| n.set_label("swatch color"));
             if focus {

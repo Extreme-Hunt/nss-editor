@@ -1,8 +1,11 @@
 //! The resizable panels: each has the size the user last dragged it to, saved in `settings.json`.
 
-use eframe::egui::{self, Rangef};
+use eframe::egui::accesskit::{Action, ActionRequest, TreeId};
+use eframe::egui::{self, EventFilter, Id, Key, Rangef};
 
 use super::App;
+use crate::ui::focus_ring;
+use crate::ui::over::take_key;
 
 /// Sizes below this are not from a drag (a damaged `settings.json`).
 const SMALLEST: f32 = 20.0;
@@ -26,8 +29,8 @@ pub(super) struct Sized {
 }
 
 impl App {
-    /// Shows `panel` at its saved size and saves it again after a drag. A size the window has no
-    /// room for is capped, not forgotten: it is back once there is room.
+    /// Shows `panel` at its saved size and saves it again after a change, by a drag or by keys. A
+    /// size the window has no room for is capped, not forgotten: it is back once there is room.
     pub(super) fn show_sized(
         &mut self,
         ui: &mut egui::Ui,
@@ -55,12 +58,17 @@ impl App {
         if let Some(frame) = panel.frame {
             shown = shown.frame(frame);
         }
+        let by_key = drag_by_key(ui, handle, panel.edge);
         let rect = shown
             .size_range(panel.range)
             .show(ui, |ui| body(self, ui))
             .response
             .rect;
-        if ui.read_response(handle).is_some_and(|r| r.drag_stopped()) {
+        let line = ui.read_response(handle);
+        if let Some(line) = &line {
+            focus_ring(ui, line);
+        }
+        if by_key || line.is_some_and(|r| r.drag_stopped()) {
             let size = match panel.edge {
                 Edge::Left | Edge::Right => rect.width(),
                 Edge::Bottom => rect.height(),
@@ -75,4 +83,37 @@ impl App {
             });
         }
     }
+}
+
+/// The arrow keys move the edge of a panel while it has the focus. egui knows this only from
+/// assistive technology, so the key becomes what that asks for. Whether one was pressed.
+fn drag_by_key(ui: &egui::Ui, handle: Id, edge: Edge) -> bool {
+    if !ui.memory(|m| m.has_focus(handle)) {
+        return false;
+    }
+    let ours = EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        ..EventFilter::default()
+    };
+    let (grow, shrink) = match edge {
+        Edge::Left => (Key::ArrowRight, Key::ArrowLeft),
+        Edge::Right => (Key::ArrowLeft, Key::ArrowRight),
+        Edge::Bottom => (Key::ArrowUp, Key::ArrowDown),
+    };
+    let Some(key) = take_key(ui, handle, ours, &[grow, shrink]) else {
+        return false;
+    };
+    let action = match key == grow {
+        true => Action::Increment,
+        false => Action::Decrement,
+    };
+    let request = ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: handle.accesskit_id(),
+        data: None,
+    };
+    ui.input_mut(|i| i.events.push(egui::Event::AccessKitActionRequest(request)));
+    true
 }

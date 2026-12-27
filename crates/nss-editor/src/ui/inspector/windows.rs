@@ -15,6 +15,7 @@ use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
 use crate::app::App;
 use crate::drop::FILE_CHANGED;
+use crate::ui::link;
 use crate::ui::style::{self, palette};
 use crate::ui::top_bar::flat;
 use crate::workspace::{REFRESH_DELAY, Workspace};
@@ -689,8 +690,8 @@ fn place_it(app: &mut App, key: &RowKey, asked: &Asked) -> bool {
 /// What a rule does; it opens the rule in the Rules tab.
 fn rule_link(app: &mut App, ui: &mut Ui, rule: &RuleLine) {
     ui.add_space(2.0);
-    let text = RichText::new(&rule.does).underline();
-    let link = ui.link(text).on_hover_text("Open the rule");
+    let text = RichText::new(&rule.does);
+    let link = link(ui, text).on_hover_text("Open the rule");
     ui.label(RichText::new(&rule.place).small().weak());
     if link.clicked() {
         app.click_shown(&rule.source);

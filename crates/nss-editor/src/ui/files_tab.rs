@@ -1171,7 +1171,7 @@ fn facts(app: &mut App, ui: &mut egui::Ui, row: &FileRow, title: bool) {
             };
             ui.label(RichText::new(before).color(muted));
             let Some(ws) = &app.ws else { continue };
-            let link = ui.link(RichText::new(place_of(ws, at)).underline());
+            let link = crate::ui::link(ui, RichText::new(place_of(ws, at)));
             if link.on_hover_text("Go to the import in the text").clicked() {
                 go_to = Some(at.clone());
             }

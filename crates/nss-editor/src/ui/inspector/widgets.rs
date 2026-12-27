@@ -4,7 +4,7 @@
 //! in the document when it is saved) and drags in the theme and settings forms (one undo step per
 //! drag); the others commit once per change.
 
-use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
+use eframe::egui::color_picker::Alpha;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
@@ -28,10 +28,10 @@ use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
-use crate::ui::WholeNumber;
 use crate::ui::complete;
 use crate::ui::preview;
 use crate::ui::style::add_slider;
+use crate::ui::{WholeNumber, color_button};
 
 /// The size of the mark of a type in the grid.
 const MARK: f32 = 12.0;
@@ -193,7 +193,7 @@ pub(super) fn color_field(
         return None;
     };
     let mut color = Color32::from_rgba_unmultiplied(r, g, b, a);
-    let response = color_edit_button_srgba(ui, &mut color, Alpha::OnlyBlend);
+    let response = color_button(ui, &mut color, Alpha::OnlyBlend);
     let name = label.to_string();
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(name));
@@ -398,7 +398,8 @@ pub(super) fn expr_edit(
     };
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
-        .code_editor()
+        // `code_editor` would keep Tab in it.
+        .font(egui::TextStyle::Monospace)
         .hint_text(hint)
         .align(egui::Align2::LEFT_CENTER)
         .desired_width(field_width(ui, after))

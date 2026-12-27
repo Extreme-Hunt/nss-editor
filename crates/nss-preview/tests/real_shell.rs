@@ -33,7 +33,9 @@ fn rows(nodes: &[MenuNode], depth: usize, out: &mut Vec<String>) {
 fn menu(name: &str) -> Vec<String> {
     let dir = cases_dir().join(name);
     let about = std::fs::read_to_string(dir.join("case.json")).unwrap();
-    let about = about.lines().find_map(|l| l.trim().strip_prefix("\"target\": \""));
+    let about = about
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("\"target\": \""));
     // The targets the kit knows.
     let (target, several) = match about.and_then(|t| t.strip_suffix("\",")) {
         Some("file") => (Target::File, false),
