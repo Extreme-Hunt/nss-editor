@@ -89,6 +89,11 @@ impl StartState {
         (self.step, self.focus) = (step, true);
     }
 
+    /// What had the focus here is gone: what is chosen gets it.
+    pub(crate) fn ask_for_focus(&mut self) {
+        self.focus = true;
+    }
+
     fn back(&mut self) -> bool {
         match self.step {
             Step::Ways => return false,
@@ -250,6 +255,10 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) -> Option<PathBuf> {
             style::primary(ui.style_mut());
             ui.button("Open folder…")
         });
+        let step = app.start.step;
+        if takes_focus(&mut app.start, ui, step, false) {
+            folder.inner.request_focus();
+        }
         if folder.inner.clicked() {
             open = more_menu::pick_folder();
         }
@@ -295,7 +304,10 @@ fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut Opt
     let all = ui.available_rect_before_wrap();
     let height = (rows.len() as f32 * TALL_ROW + INSET).min(all.height() * 0.5);
     let (top, bottom) = all.split_top_bottom_at_y(all.top() + height);
-    let focus = takes_focus(state, ui, Step::Ways, !over::is_narrow(ui.ctx()));
+    let has_projects = from == From::Active && app.active_project.is_some()
+        || from == From::Recent && !app.recent.is_empty();
+    let wide_skips = has_projects && !over::is_narrow(ui.ctx());
+    let focus = takes_focus(state, ui, Step::Ways, wide_skips);
     let mut list = ui.new_child(UiBuilder::new().id_salt("ways").max_rect(top));
     let did = over::list(&mut list, WAYS, &items, chosen, focus);
     if let Some((from, ..)) = did.chosen.and_then(|i| rows.get(i)) {
@@ -475,7 +487,13 @@ fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut 
             *open = Some(path.clone());
         }
         let is_recent = state.from(app) == From::Recent;
-        if is_recent && ui.add(flat("Remove from the list")).clicked() {
+        let off_list = is_recent.then(|| ui.add(flat("Remove from the list")));
+        // In a wide window the list of projects has it.
+        if takes_focus(state, ui, Step::Project, !over::is_narrow(ui.ctx())) {
+            let first = Some(&button).filter(|b| b.enabled()).or(off_list.as_ref());
+            first.inspect(|b| b.request_focus());
+        }
+        if off_list.is_some_and(|b| b.clicked()) {
             remove(state, app, &path);
             ui.ctx().request_repaint();
         }

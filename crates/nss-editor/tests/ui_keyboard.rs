@@ -1,4 +1,4 @@
-//! The main tasks by keyboard only: no test here moves or presses a pointer. After every key what
+//! The main tasks by keyboard only: their tests don't move or press a pointer. After every key what
 //! has the focus is in sight with its ring, and nothing traps or loses it. And what a screen reader
 //! gets: every widget that takes the focus has a name and a role that fits, on every screen.
 
@@ -175,6 +175,59 @@ fn a_project_is_opened_from_start() {
     // On into the menu.
     tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
     go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
+}
+
+/// What had the focus on Start can go without a tab to go to: it stays on Start, and nothing jumps
+/// when a project is opened later.
+#[test]
+fn start_keeps_the_focus() {
+    let td = tempfile::tempdir().unwrap();
+    let at = |name: &str| td.path().join(name);
+    write(&at("project"), &[("shell.nss", SHELL)]);
+    write(&at("active"), &[("shell.nss", SHELL)]);
+    let started = |active: bool, size: egui::Vec2| {
+        let cfg = tempfile::tempdir().unwrap();
+        nss_editor::config::push_recent(cfg.path(), &at("project")).unwrap();
+        let install = active.then(|| Install {
+            dir: at("shell"),
+            found_by: FoundBy::Registry,
+            config_override: Some(at("active").join("shell.nss")),
+        });
+        let app = App::new(None, Some(cfg.path().to_path_buf())).with_install(install);
+        let mut h = harness_as_started(app);
+        h.set_size(size);
+        h.run();
+        (cfg, h)
+    };
+    for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
+        // In a narrow window the first list is there alone.
+        let chosen = ["Active project", "active"][usize::from(size.x > 1000.0)];
+        for (active, then) in [(false, "Open folder…"), (true, chosen)] {
+            let (_cfg, mut h) = started(active, size);
+            if size.x < 1000.0 {
+                go_to(&mut h, Key::Tab, Role::ListBoxOption, "Recent");
+                press(&mut h, Key::Enter);
+                h.get_by_role_and_label(Role::ListBoxOption, "project")
+                    .click();
+                h.run();
+            }
+            go_to(&mut h, Key::Tab, Role::Button, "Remove from the list");
+            press(&mut h, Key::Enter);
+            assert_eq!(focused(&h).unwrap().1, then, "{size:?}");
+
+            // By pointer from here: the tab doesn't ask for the focus.
+            h.ctx
+                .memory_mut(|m| m.surrender_focus(m.focused().unwrap()));
+            let empty = egui::pos2(size.x - 4.0, size.y / 2.0);
+            h.drag_at(empty);
+            h.run();
+            h.drop_at(empty);
+            h.run();
+            h.state_mut().open_project(&at("project")).unwrap();
+            h.run();
+            assert_eq!(focused(&h).map(|f| f.1), None, "{size:?}");
+        }
+    }
 }
 
 #[test]

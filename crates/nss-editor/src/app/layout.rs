@@ -147,6 +147,8 @@ impl App {
         self.share_entry_blocks(&ctx);
         self.forget_settled_saves();
         ui::top_bar::show(self, ui);
+        // Without a button to give the focus to, not later either.
+        self.focus_tab = false;
         ui::status::show(self, ui);
         self.preview_rect = None;
         if self.ws.is_none() && self.over.is_none() {
@@ -374,11 +376,12 @@ impl App {
 
     /// Who works by keyboard never has to look for the focus: Escape leaves it where it was, or was
     /// before a menu opened, and when what had it is gone (a key opened another tab, say), the
-    /// button of the open tab gets it. A click takes it away for good.
+    /// button of the open tab gets it, on Start what is chosen there. A click takes it away for good.
     fn keep_focus(&mut self, ctx: &egui::Context) {
         let clicked = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
         if clicked || self.modal_open() || self.restore_focus {
             self.kept_focus = KeptFocus::default();
+            self.focus_tab = false;
             return;
         }
         // What comes with a build can ask for the focus.
@@ -420,7 +423,10 @@ impl App {
         let by_key = kept.by_key;
         *kept = KeptFocus::default();
         if !is_there(id) {
-            self.focus_tab = true;
+            match self.ws.is_none() || self.shows_start() {
+                true => self.start.ask_for_focus(),
+                false => self.focus_tab = true,
+            }
         } else if by_key {
             ctx.memory_mut(|m| m.request_focus(id));
         }
