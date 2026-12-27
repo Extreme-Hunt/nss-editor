@@ -483,6 +483,12 @@ fn apply_shots(h: &mut H, what: &str, list: &str, name: &str) {
             "Entries" => "Changes",
             _ => "After",
         };
+        // It opens on the list when something there warns.
+        if h.query_by_role_and_label(Role::ListBox, "Parts").is_none() {
+            h.get_by_label("Back").click();
+            h.run();
+            shot(h, &format!("apply-{what}-parts-{}-{name}", size.x));
+        }
         click_in_list(h, "Parts", part);
         shot(h, &format!("apply-{what}-list-{}-{name}", size.x));
         let first = list_rows(h, list).remove(0).0;

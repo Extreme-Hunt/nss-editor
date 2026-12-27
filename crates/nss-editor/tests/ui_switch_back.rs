@@ -29,6 +29,8 @@ use nss_editor::install::{
 struct Seen {
     relinks: usize,
     restarts: Vec<PathBuf>,
+    /// How the next one ends, without anything being run.
+    ends: Option<Elevation>,
 }
 
 /// Runs plans on the real tempdir install, making folder links as junctions (no privilege
@@ -38,7 +40,11 @@ struct FakeElevate(Arc<Mutex<Seen>>);
 
 impl Elevate for FakeElevate {
     fn relink(&self, plan_path: &Path, _: Option<isize>) -> Elevation {
-        self.0.lock().unwrap().relinks += 1;
+        let mut seen = self.0.lock().unwrap();
+        seen.relinks += 1;
+        if let Some(end) = seen.ends.take() {
+            return end;
+        }
         let plan: RelinkPlan =
             serde_json::from_str(&std::fs::read_to_string(plan_path).unwrap()).unwrap();
         Elevation::Done(execute(&plan, &JunctionLinks))
@@ -1073,4 +1079,103 @@ fn an_older_entry_can_be_chosen() {
     assert_eq!(themes.1, "Link, then nothing");
     let imports = all.iter().find(|e| e.0 == "imports").unwrap();
     assert_eq!(imports.1, "Link, then another link");
+}
+
+// Reload Shell after a restore ---------------------------------------------------------------
+
+/// The result of a restore that changed the install: nobody was asked to reload Shell yet.
+fn restored() -> Setup {
+    let mut s = setup();
+    apply(&s, &s.a);
+    apply(&s, &s.b);
+    menu_item(&mut s.h, "Switch back…");
+    restore_chosen(&mut s.h);
+    s.h.get_by_label("Restore (administrator)").click();
+    wait_for(&mut s.h, "applied:");
+    s
+}
+
+/// From the list to the page about its chosen entry.
+fn restore_chosen(h: &mut H) {
+    h.get_by_role_and_label(Role::Dialog, "Switch back")
+        .get_by_label("Restore")
+        .click();
+    h.run();
+    assert!(h.query_by_role(Role::Dialog).is_none());
+}
+
+fn press(h: &mut H, button: &str) {
+    h.get_by_label(button).click();
+    h.run();
+}
+
+/// The question to reload Shell is there, and doesn't come again.
+fn asks_once(h: &mut H) {
+    h.get_by_role_and_label(Role::Dialog, "Reload Shell");
+    press(h, "I'll Ctrl+right-click myself");
+    h.run();
+    assert!(h.query_by_role(Role::Dialog).is_none());
+    assert!(h.query_all_by_label("Restore links").next().is_none());
+    // Nor after a look at the list, when nothing has changed since.
+    menu_item(h, "Switch back…");
+    press(h, "Close");
+    h.run();
+    assert!(h.query_by_role(Role::Dialog).is_none());
+}
+
+#[test]
+fn a_cancelled_restore_still_asks_for_the_change_before_it() {
+    for way in ["Cancel", "Back"] {
+        let mut s = restored();
+        press(&mut s.h, "Switch back…");
+        restore_chosen(&mut s.h);
+        press(&mut s.h, way);
+        // The list first; the question when that ends, too.
+        s.h.get_by_role_and_label(Role::Dialog, "Switch back");
+        press(&mut s.h, "Close");
+        asks_once(&mut s.h);
+    }
+}
+
+#[test]
+fn a_restore_that_did_not_happen_still_asks_for_the_change_before_it() {
+    for (end, says) in [
+        (Elevation::Cancelled, "Restore cancelled"),
+        (Elevation::Failed("no helper".into()), "Restore failed"),
+    ] {
+        let mut s = restored();
+        press(&mut s.h, "Switch back…");
+        restore_chosen(&mut s.h);
+        s.seen.lock().unwrap().ends = Some(end);
+        s.h.get_by_label("Restore (administrator)").click();
+        wait_for(&mut s.h, says);
+        press(&mut s.h, "Close");
+        asks_once(&mut s.h);
+    }
+}
+
+#[test]
+fn a_look_at_the_list_does_not_ask_twice() {
+    let mut s = restored();
+    press(&mut s.h, "Switch back…");
+    s.h.get_by_role_and_label(Role::Dialog, "Switch back");
+    s.h.key_press(eframe::egui::Key::Escape);
+    s.h.run();
+    // The result is still open: it asks when it is left.
+    assert!(s.h.query_by_role(Role::Dialog).is_none());
+    s.h.get_by_label_contains("applied:");
+    press(&mut s.h, "Close");
+    asks_once(&mut s.h);
+}
+
+#[test]
+fn a_second_restore_asks_once_for_both() {
+    let mut s = restored();
+    press(&mut s.h, "Switch back…");
+    restore_chosen(&mut s.h);
+    s.h.get_by_label("Restore (administrator)").click();
+    wait_for(&mut s.h, "applied:");
+    press(&mut s.h, "Close");
+    asks_once(&mut s.h);
+    assert_eq!(s.seen.lock().unwrap().relinks, 4);
 }

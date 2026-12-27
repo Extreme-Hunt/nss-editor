@@ -366,6 +366,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 tall: count,
                 stop: chosen.unwrap_or(0),
                 reveal: None,
+                heading: None,
             };
             let did = over::rows(&mut ui, &rows, |ui, mut place| {
                 let d = row_of(app, place.index);

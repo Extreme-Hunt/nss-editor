@@ -170,7 +170,7 @@ pub(crate) struct ApplyPage {
     error: Option<String>,
     phase: Phase,
     part: Part,
-    /// What is chosen of each part; at first the first row.
+    /// What is chosen of each part, once anything was.
     check: Option<Check>,
     entry: Option<String>,
     after: Option<After>,
@@ -268,12 +268,12 @@ impl ApplyPage {
         }
     }
 
-    /// The steps in the order of the list: the changes first. Those with a tick keep their place
-    /// when it is clicked.
+    /// The steps in the order of the list: the changes first, and of the others those that could be
+    /// removed.
     fn steps(&self) -> Vec<&Step> {
         let mut steps: Vec<&Step> = self.plan.iter().flat_map(|plan| &plan.steps).collect();
         steps.sort_by_key(|step| match step.action {
-            _ if self.removable.contains(&step.name) => 1,
+            Action::Keep if self.removable.contains(&step.name) => 1,
             Action::Keep => 2,
             _ => 0,
         });
@@ -296,7 +296,8 @@ impl ApplyPage {
         }
     }
 
-    /// The rows of "Check": what stops or warns first.
+    /// The rows of "Check": what is about the install and the unsaved files, the problems, and what
+    /// else is to know.
     fn checks(&self, app: &App) -> Vec<Check> {
         let mut out = Vec::new();
         if self.plan.is_err() {
@@ -313,12 +314,28 @@ impl ApplyPage {
                 out.push(Check::Unconfirmed);
             }
         }
-        out.extend((0..self.notes.len()).map(Check::Note));
         if let Source::Project(_) = self.source {
             out.push(Check::Problems);
             out.extend((0..self.problems(app).len()).map(Check::Problem));
         }
+        out.extend((0..self.notes.len()).map(Check::Note));
         out
+    }
+
+    /// Whether `check` stops it or warns.
+    fn warns(&self, app: &App, check: Check) -> bool {
+        match check {
+            Check::Refused | Check::Unsaved | Check::OtherConfig | Check::Unconfirmed => true,
+            Check::Note(i) => self.notes[i].warns,
+            Check::Problems => counts(self.problems(app)) != (0, 0),
+            Check::Problem(i) => self.problems(app)[i].severity != Severity::Info,
+        }
+    }
+
+    /// The place of the chosen one of `rows`: at first that of the first that stops or warns.
+    fn chosen_check(&self, app: &App, rows: &[Check]) -> Option<usize> {
+        let first = || rows.iter().copied().find(|check| self.warns(app, *check));
+        position(rows, self.check.or_else(first))
     }
 
     /// What "Check" found in short, and whether any of it stops or warns.
@@ -327,12 +344,10 @@ impl ApplyPage {
             return (format!("{} can't start", self.source.noun()), true);
         }
         let (errors, warnings) = counts(self.problems(app));
-        let to_look_at = |check: &Check| match check {
-            Check::Unsaved | Check::OtherConfig | Check::Unconfirmed => true,
-            Check::Note(i) => self.notes[*i].warns,
-            _ => false,
-        };
-        let others = self.checks(app).into_iter().filter(to_look_at).count();
+        let of_problems = |check: &Check| matches!(check, Check::Problems | Check::Problem(_));
+        let checks = self.checks(app).into_iter();
+        let others = checks.filter(|check| !of_problems(check) && self.warns(app, *check));
+        let others = others.count();
         let mut found = Vec::new();
         if errors > 0 {
             found.push(plural(errors, "error", "errors"));
@@ -486,7 +501,7 @@ pub(crate) fn open_restore(app: &mut App, set: LinkSet) {
     };
     let page = ApplyPage::new(Source::Restore(set), install, app.data_dir.as_deref());
     let opener = app.take_focus_before_dialog();
-    // An Apply that has finished gives way without its own question: this one asks in the end.
+    // A result gives way without its question, which stays owed: the restore asks in the end.
     if app.over.take_if(|o| matches!(o, Over::Apply(_))).is_none() {
         app.drop_over();
     }
@@ -495,7 +510,8 @@ pub(crate) fn open_restore(app: &mut App, set: LinkSet) {
 
 fn open(app: &mut App, mut page: ApplyPage, opener: Option<egui::Id>) {
     if page.checked(app).1 {
-        page.part = Part::Check;
+        // In a narrow window the list itself: what warns is read before Apply is pressed.
+        (page.part, page.column) = (Part::Check, Column::Rows);
     }
     app.open_over(Over::Apply(Box::new(page)), opener);
 }
@@ -577,7 +593,6 @@ impl ApplyPage {
     }
 
     fn leave(self: Box<Self>, app: &mut App) -> Next {
-        self.forget(app);
         if matches!(
             (&self.phase, &self.source),
             (Phase::Confirm, Source::Restore(_))
@@ -585,14 +600,16 @@ impl ApplyPage {
             // Back to the list the entry was picked from.
             switch_back::open(app);
         }
+        if app.dialogs.switch_back.is_none() {
+            self.forget(app);
+        }
         Next::Leave
     }
 
-    /// The page goes: when it changed the install, the user is asked to reload Shell.
+    /// The page goes: when it, or one before it, changed the install, the user is asked to reload
+    /// Shell.
     pub(crate) fn forget(&self, app: &mut App) {
-        if matches!(&self.phase, Phase::Finished(o) if o.ok) {
-            reload::open(app);
-        }
+        reload::open_if_owed(app);
     }
 
     /// Takes the result of the running plan, once it is there.
@@ -619,6 +636,7 @@ impl ApplyPage {
             let text = format!("The damaged link history was kept as {}", at.display());
             outcome.lines.push((text, false));
         }
+        app.shell_log.owed |= outcome.ok;
         // The title follows.
         app.refresh_active();
         self.phase = Phase::Finished(outcome);
@@ -639,6 +657,23 @@ impl ApplyPage {
         }
         self.focus = None;
         true
+    }
+
+    /// Whether the button that changes nothing gets the focus now: when it is next to, and whenever
+    /// nothing else has it, as after a change of the layout.
+    fn takes_safe_focus(&mut self, app: &App, ui: &egui::Ui) -> bool {
+        let lost = self.focus.is_none()
+            && ui.memory(|m| m.focused().is_none())
+            && !app.focus_is_coming_back()
+            && !egui::Popup::is_any_open(ui.ctx());
+        let before = self.focus;
+        self.focus = before.or(lost.then_some(Focus::Safe));
+        let takes = self.takes_focus(ui, Focus::Safe);
+        if !takes {
+            // Not later: something else may have the focus then.
+            self.focus = before;
+        }
+        takes
     }
 
     fn confirm(&mut self, app: &App, ui: &mut egui::Ui) -> Option<Act> {
@@ -676,7 +711,8 @@ impl ApplyPage {
         over::column_heading(ui, self.source.noun());
         let changes = match &self.plan {
             Ok(plan) if plan.changes_anything() => will_change(plan),
-            _ => "Nothing to change".into(),
+            Ok(_) => "Nothing to change".into(),
+            Err(_) => "Not known".into(),
         };
         let abouts = [self.checked(app).0, changes, "Reload Shell".into()];
         let items: Vec<Item> = PARTS
@@ -709,7 +745,7 @@ impl ApplyPage {
             Part::Check => {
                 over::column_heading(ui, "What was checked");
                 let rows = self.checks(app);
-                let chosen = position(&rows, self.check);
+                let chosen = self.chosen_check(app, &rows);
                 let did = over::list_of(ui, "Checks", rows.len(), true, chosen, focus, |ui, at| {
                     let is_chosen = chosen == Some(at.index);
                     if let Check::Problem(i) = rows[at.index] {
@@ -731,11 +767,16 @@ impl ApplyPage {
                 );
                 let steps = self.steps();
                 let abouts: Vec<String> = steps.iter().map(|s| self.in_short(s)).collect();
-                let items: Vec<Item> = steps
+                let mut items: Vec<Item> = steps
                     .iter()
                     .zip(&abouts)
                     .map(|(step, about)| item(&step.name, about))
                     .collect();
+                // Below the changes, when there are any.
+                let stay = steps.iter().position(|s| s.action == Action::Keep);
+                if let Some(first) = stay.filter(|i| *i > 0) {
+                    items[first].heading = Some("Stay as they are");
+                }
                 let chosen = self.chosen_step(&steps);
                 let did = over::list(ui, "Entries", &items, chosen, focus);
                 if let Some(name) = did.chosen.map(|i| steps[i].name.clone()) {
@@ -820,7 +861,7 @@ impl ApplyPage {
         let step = self.chosen_step(&steps).map(|i| steps[i].clone());
         let check = {
             let rows = self.checks(app);
-            position(&rows, self.check).map(|i| rows[i])
+            self.chosen_check(app, &rows).map(|i| rows[i])
         };
         let heading = match (self.part, &step, check) {
             (Part::Check, _, Some(Check::Problem(i))) => match self.problems(app)[i].severity {
@@ -1089,7 +1130,14 @@ impl ApplyPage {
                 "The link is removed, and the real one moves back from its backup.".into()
             }
             (Action::PutBack { .. }, _) => "The real one moves back from its backup.".into(),
-            (Action::Keep, Expect::Missing) => "It stays that way.".into(),
+            (Action::Keep, Expect::Missing) => match self.source {
+                Source::Project(_) => {
+                    return "Not there now. Your project has nothing of this name either, so there \
+                            is nothing to link."
+                        .into();
+                }
+                Source::Restore(_) => "It stays that way.".into(),
+            },
             (Action::Keep, _) if removable => {
                 "It stays: your project has nothing of this name. You can have it removed.".into()
             }
@@ -1110,7 +1158,7 @@ impl ApplyPage {
             let text = format!("{} (administrator)", self.source.noun());
             let start = over::main_button(ui, &text, why_not).clicked();
             let cancel = ui.add(flat("Cancel"));
-            if self.takes_focus(ui, Focus::Safe) {
+            if self.takes_safe_focus(app, ui) {
                 cancel.request_focus();
             }
             let back = matches!(self.source, Source::Project(_)) && {
@@ -1174,7 +1222,7 @@ impl ApplyPage {
             // Closing asks the same: this says what comes next.
             let reload = ok && over::main_button(ui, "Reload Shell…", None).clicked();
             let close = ui.button("Close");
-            if self.takes_focus(ui, Focus::Safe) {
+            if self.takes_safe_focus(app, ui) {
                 close.request_focus();
             }
             let back = ui.add_enabled(switch_back::can_open(app), flat("Switch back…"));

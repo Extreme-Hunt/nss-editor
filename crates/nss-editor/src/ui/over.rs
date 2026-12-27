@@ -38,6 +38,8 @@ pub(crate) const COLUMN_HEADING: f32 = 44.0;
 /// The heights of a row with one line and with two.
 const ROW: f32 = 38.0;
 pub(crate) const TALL_ROW: f32 = 50.0;
+/// The height of a small heading between the rows of a list.
+const HEADING_ROW: f32 = 28.0;
 /// From the edge of a column to what is behind its rows, and from there to their text.
 pub(crate) const INSET: f32 = 8.0;
 pub(crate) const MARGIN: f32 = 10.0;
@@ -459,6 +461,8 @@ pub(crate) struct Item<'a> {
     pub hint: Option<&'a str>,
     /// The title with its own fonts and colours.
     pub job: Option<LayoutJob>,
+    /// A small heading above it, over it and those that follow. A list has at most one.
+    pub heading: Option<&'a str>,
 }
 
 /// What a frame of a [`list`] ended with.
@@ -486,7 +490,14 @@ pub(crate) fn list(
     focus: bool,
 ) -> Listed {
     let tall = items.iter().any(|item| item.about.is_some());
-    list_of(ui, name, items.len(), tall, chosen, focus, |ui, place| {
+    let list = Rows {
+        heading: items
+            .iter()
+            .enumerate()
+            .find_map(|(i, item)| Some((i, item.heading?))),
+        ..all_rows(name, items.len(), tall, chosen, focus)
+    };
+    choose(ui, &list, chosen, focus, |ui, place| {
         let i = place.index;
         row(ui, place, &items[i], chosen == Some(i), Sense::CLICK)
     })
@@ -500,23 +511,38 @@ pub(crate) fn list_of(
     tall: bool,
     chosen: Option<usize>,
     focus: bool,
-    mut draw: impl FnMut(&mut egui::Ui, &Place) -> egui::Response,
+    draw: impl FnMut(&mut egui::Ui, &Place) -> egui::Response,
 ) -> Listed {
+    let list = all_rows(name, count, tall, chosen, focus);
+    choose(ui, &list, chosen, focus, draw)
+}
+
+fn all_rows(name: &str, count: usize, tall: bool, chosen: Option<usize>, focus: bool) -> Rows<'_> {
     let stop = chosen.unwrap_or(0);
-    let list = Rows {
+    Rows {
         name,
         count,
         tall: if tall { count } else { 0 },
         stop,
         reveal: focus.then_some(stop),
-    };
-    let first = focus && count > 0;
-    if first {
-        ui.memory_mut(|m| m.request_focus(row_id(name, stop)));
+        heading: None,
     }
-    let mut out = rows(ui, &list, |ui, place| draw(ui, &place));
+}
+
+fn choose(
+    ui: &mut egui::Ui,
+    list: &Rows,
+    chosen: Option<usize>,
+    focus: bool,
+    mut draw: impl FnMut(&mut egui::Ui, &Place) -> egui::Response,
+) -> Listed {
+    let first = focus && list.count > 0;
     if first {
-        out.chosen = out.chosen.or(Some(stop));
+        ui.memory_mut(|m| m.request_focus(row_id(list.name, list.stop)));
+    }
+    let mut out = rows(ui, list, |ui, place| draw(ui, &place));
+    if first {
+        out.chosen = out.chosen.or(Some(list.stop));
     }
     out.chosen = out.chosen.filter(|to| chosen != Some(*to));
     out.entered = out.entered.filter(|i| chosen != Some(*i));
@@ -534,6 +560,8 @@ pub(crate) struct Rows<'a> {
     pub stop: usize,
     /// Scrolls to this one.
     pub reveal: Option<usize>,
+    /// A small heading, and the row it is above.
+    pub heading: Option<(usize, &'a str)>,
 }
 
 /// Where a row of a list is drawn.
@@ -560,7 +588,13 @@ pub(crate) fn rows(
     let builder = UiBuilder::new()
         .accessibility_role(Role::ListBox)
         .accessibility_label(list.name);
-    let top = |i: usize| i as f32 * ROW + i.min(list.tall) as f32 * (TALL_ROW - ROW);
+    let above = |i: usize| match list.heading {
+        Some((at, _)) if i >= at => HEADING_ROW,
+        _ => 0.0,
+    };
+    let top = |i: usize| i as f32 * ROW + i.min(list.tall) as f32 * (TALL_ROW - ROW) + above(i);
+    // Of row `i`, without a heading that comes after it.
+    let bottom = |i: usize| top(i + 1) - above(i + 1) + above(i);
     let id = |i: usize| row_id(list.name, i);
     let focused = ui.memory(|m| m.focused());
     let asked = |ui: &egui::Ui, i: usize| {
@@ -573,15 +607,24 @@ pub(crate) fn rows(
             .show_viewport(ui, |ui, view| {
                 let area = ui.max_rect();
                 let rect = |i: usize| {
-                    let y = Rangef::new(area.top() + top(i), area.top() + top(i + 1));
+                    let y = Rangef::new(area.top() + top(i), area.top() + bottom(i));
                     Rect::from_x_y_ranges(area.x_range(), y)
                 };
                 ui.set_height(top(list.count) + INSET);
                 if let Some(i) = list.reveal {
                     ui.scroll_to_rect(rect(i), None);
                 }
+                if let Some((at, text)) = list.heading {
+                    let place = Rect::from_x_y_ranges(
+                        area.x_range().shrink(INSET + MARGIN),
+                        Rangef::new(rect(at).top() - HEADING_ROW, rect(at).top()),
+                    );
+                    let layout = Layout::left_to_right(Align::Max);
+                    let mut ui = ui.new_child(UiBuilder::new().max_rect(place).layout(layout));
+                    ui.add(Label::new(RichText::new(text).small().weak()).truncate());
+                }
                 for i in 0..list.count {
-                    let seen = top(i + 1) >= view.top() && top(i) <= view.bottom();
+                    let seen = bottom(i) >= view.top() && top(i) <= view.bottom();
                     let keyboard = i == list.stop || (focused.is_some() && focused == Some(id(i)));
                     if !(seen || keyboard || asked(ui, i)) {
                         continue;

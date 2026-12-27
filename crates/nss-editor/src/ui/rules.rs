@@ -184,6 +184,7 @@ fn rows(app: &mut App, ui: &mut egui::Ui, of: RuleKind) {
         tall: count,
         stop: app.list.stop().min(count - 1),
         reveal: app.list.reveal.take(),
+        heading: None,
     };
     let payload = drag_payload(ui.ctx());
     let area = ui.available_rect_before_wrap();

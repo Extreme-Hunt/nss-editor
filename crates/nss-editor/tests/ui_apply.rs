@@ -1223,6 +1223,139 @@ fn the_result_leads_to_reload_shell() {
     }
 }
 
+/// Restore takes the place of the result, which then can't ask any more.
+#[test]
+fn switch_back_after_apply_still_leads_to_reload_shell() {
+    let mut s = setup(Options {
+        script: Script::NoReport,
+        ..Options::default()
+    });
+    open_apply(&mut s.h);
+    s.h.get_by_label("Apply (administrator)").click();
+    wait_for(&mut s.h, "applied, but the helper left no report");
+    // The fake changes nothing: something for the restore to put back.
+    std::fs::remove_dir(s.inst.join("imports")).unwrap();
+    for button in ["Switch back…", "Restore", "Cancel", "Close"] {
+        assert!(s.h.query_by_label("Reload Shell").is_none(), "{button}");
+        s.h.get_by_label(button).click();
+        s.h.run();
+    }
+    s.h.get_by_role_and_label(Role::Dialog, "Reload Shell");
+}
+
+/// What doesn't change is under a heading of its own, below what does.
+#[test]
+fn unchanged_entries_are_apart() {
+    const STAY: &str = "Stay as they are";
+    let names = |h: &H| -> Vec<String> {
+        let rows = list_rows(h, "Entries").into_iter();
+        rows.map(|(name, _)| name).collect()
+    };
+    let top = |h: &H, name: &str| {
+        let list = h.get_by_role_and_label(Role::ListBox, "Entries");
+        let row = list.get_by_role_and_label(Role::ListBoxOption, name);
+        row.rect().top()
+    };
+    let mut s = setup(Options::default());
+    open_apply(&mut s.h);
+    let h = &mut s.h;
+    part(h, "Changes");
+    assert_eq!(
+        names(h),
+        ["imports", "shell.nss", "themes", "extras", "scripts"]
+    );
+    let changes = "It is replaced by a link to your project.";
+    assert!(h.query_by_label_contains(changes).is_some());
+    let heading = h.get_by_label(STAY).rect();
+    assert!(top(h, "themes") < heading.top() && heading.bottom() <= top(h, "extras"));
+    entry(h, "scripts");
+    h.get_by_label(
+        "Not there now. Your project has nothing of this name either, so there is nothing to link.",
+    );
+    // An entry goes over to the changes with its tick, and stays the chosen one.
+    entry(h, "extras");
+    h.get_by_label("remove link (target kept)").click();
+    h.run();
+    h.get_by_label("link removed");
+    assert!(top(h, "extras") < h.get_by_label(STAY).rect().top());
+    assert!(h.query_all_by_label("4 entries will change").count() > 0);
+}
+
+#[test]
+fn a_plan_that_could_not_be_made_is_not_known() {
+    let mut s = setup(Options {
+        data_dir: false,
+        ..Options::default()
+    });
+    open_apply(&mut s.h);
+    assert_eq!(list_rows(&s.h, "Parts")[1].1, "Not known");
+}
+
+/// A note that is only to know neither comes before the problems nor is what the page opens on.
+#[test]
+fn the_first_check_shown_is_one_that_stops_or_warns() {
+    let warned: &str = "item(title='a' titel='b' cmd='a.exe')\n";
+    let mut s = setup_with(
+        Some(&[("shell.nss", warned), ("notes.txt", "x")]),
+        Options::default(),
+    );
+    open_apply(&mut s.h);
+    let rows = list_rows(&s.h, "Checks");
+    assert_eq!(rows[0].0, "Errors and warnings");
+    assert_eq!(rows.last().unwrap().0, "Files that are not linked");
+    s.h.get_by_label("This project has no errors and 1 warning");
+
+    // The history warns; that the project has no problems doesn't.
+    let mut s = setup_with(Some(CLEAN), Options::default());
+    std::fs::create_dir_all(&s.data).unwrap();
+    std::fs::write(history::path(&s.data), [0u8; 40]).unwrap();
+    open_apply(&mut s.h);
+    assert_eq!(list_rows(&s.h, "Checks")[0].0, "Errors and warnings");
+    s.h.get_by_label_contains("It will be kept under another name");
+}
+
+/// Apply is beside the list in a narrow window: what warns is in it, not a column further.
+#[test]
+fn a_narrow_window_opens_on_what_warns() {
+    for (found_by, list) in [(FoundBy::Default, "Checks"), (FoundBy::Registry, "Parts")] {
+        let mut s = setup_with(
+            Some(CLEAN),
+            Options {
+                found_by,
+                ..Options::default()
+            },
+        );
+        s.h.set_size(vec2(640.0, 400.0));
+        s.h.run();
+        open_apply(&mut s.h);
+        s.h.get_by_role_and_label(Role::ListBox, list);
+        assert!(s.h.get_by_label("Cancel").accesskit_node().is_focused());
+    }
+}
+
+/// The safe button has the focus whenever nothing else has it, also in another layout.
+#[test]
+fn cancel_keeps_the_focus_when_the_window_gets_narrow() {
+    let mut s = setup_with(Some(CLEAN), Options::default());
+    open_apply(&mut s.h);
+    let focused = |h: &H, name: &str| h.get_by_label(name).accesskit_node().is_focused();
+    for width in [899.0, 901.0, 640.0, 1280.0] {
+        s.h.set_size(vec2(width, 700.0));
+        s.h.run();
+        assert!(focused(&s.h, "Cancel"), "{width}");
+    }
+    // What has the focus keeps it, and gets it back after a dialog.
+    s.h.get_by_label("Switch back…").focus();
+    s.h.run();
+    assert!(focused(&s.h, "Switch back…"));
+    s.h.key_press(Key::Enter);
+    s.h.run();
+    assert!(focused(&s.h, "Close"));
+    s.h.key_press(Key::Escape);
+    s.h.run();
+    assert!(focused(&s.h, "Switch back…"));
+}
+
 /// The plan is for one install, and Apply only works with the one the helper finds.
 #[test]
 fn another_install_closes_the_page() {

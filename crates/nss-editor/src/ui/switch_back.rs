@@ -13,9 +13,9 @@ use crate::install::plan::is_timestamp;
 use crate::install::state::shown;
 use crate::install::{Action, build_restore_plan};
 use crate::projects::same_folder;
-use crate::ui::over::{self, INSET, Item, TALL_ROW, main_button};
+use crate::ui::over::{self, INSET, Item, Over, TALL_ROW, main_button};
 use crate::ui::top_bar::flat;
-use crate::ui::{apply, dialog, file_name};
+use crate::ui::{apply, dialog, file_name, reload};
 
 /// The history as the dialog lists it.
 pub(crate) struct SwitchBack {
@@ -172,12 +172,12 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         dialog::footer(ui, |ui| buttons(&d, entered, ui))
     });
     match choice {
-        Some(Choice::Restore(set)) => return apply::open_restore(app, *set),
-        Some(Choice::Close) => return,
-        None if dismissed => return,
-        None => {}
+        Some(Choice::Restore(set)) => apply::open_restore(app, *set),
+        None if !dismissed => app.dialogs.switch_back = Some(d),
+        // A page of Apply under it asks when it is left.
+        _ if matches!(app.over, Some(Over::Apply(_))) => {}
+        _ => reload::open_if_owed(app),
     }
-    app.dialogs.switch_back = Some(d);
 }
 
 /// A history time, `20261209-143005` in UTC, as local time: `2026-12-09 15:30:05`; anything

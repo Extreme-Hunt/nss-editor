@@ -349,6 +349,11 @@ impl App {
         self.focus_before_dialog.take()
     }
 
+    /// Whether something is about to get the focus back that it had before.
+    pub(crate) fn focus_is_coming_back(&self) -> bool {
+        self.restore_focus
+    }
+
     /// After a dialog: the focus goes back to what had it. egui keeps everything behind a dialog
     /// from having the focus until the frame after next.
     pub(super) fn give_focus_back(&mut self, ctx: &egui::Context) {

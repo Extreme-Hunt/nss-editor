@@ -804,6 +804,7 @@ fn list_of(
             .count(),
         stop,
         reveal: app.here.files.reveal.then_some(stop),
+        heading: None,
     };
     let focus = app.here.files.focus.take_if(|f| *f == step).is_some();
     if focus {
@@ -1299,6 +1300,7 @@ fn in_this_file(app: &mut App, ui: &mut egui::Ui) {
         tall: 0,
         stop,
         reveal: std::mem::take(&mut files.reveal).then_some(stop),
+        heading: None,
     };
     let mut first = None;
     if files.focus.take_if(|f| *f == Step::File).is_some() {

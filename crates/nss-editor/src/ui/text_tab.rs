@@ -104,6 +104,7 @@ fn file_list(app: &mut App, ui: &mut egui::Ui) {
         tall: 0,
         stop: chosen.unwrap_or(0),
         reveal: None,
+        heading: None,
     };
     let did = over::rows(ui, &rows, |ui, place| {
         let file = files[place.index].as_path();

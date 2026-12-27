@@ -448,6 +448,7 @@ fn keys(app: &mut App, ui: &mut egui::Ui, section: &'static str, list: &KeyList)
         tall: listed.len(),
         stop,
         reveal: std::mem::take(&mut state.reveal).then_some(stop),
+        heading: None,
     };
     let mut to = None;
     if state.take_focus(Focus::Keys) {

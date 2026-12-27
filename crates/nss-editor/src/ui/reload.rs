@@ -29,6 +29,8 @@ pub(crate) struct ShellLog {
     restarting: Option<Receiver<io::Result<()>>>,
     /// When to check the log after a restart.
     check_at: Option<Instant>,
+    /// The install's links were changed, and the prompt has not been open since.
+    pub owed: bool,
     /// "Don't ask again after saving", ticked this session.
     pub dont_ask_after_save: bool,
 }
@@ -50,6 +52,7 @@ impl ShellLog {
 /// Opens the prompt (when there is an install), recording the log's length now: a missing
 /// log has length 0.
 pub(crate) fn open(app: &mut App) {
+    app.shell_log.owed = false;
     let Some(install) = app.install.as_ref() else {
         return;
     };
@@ -57,6 +60,14 @@ pub(crate) fn open(app: &mut App) {
     let len = std::fs::metadata(&log).map_or(0, |m| m.len());
     app.shell_log.mark = Some((log, len));
     app.dialogs.reload = true;
+}
+
+/// Opens the prompt when the install changed and nobody was asked yet: where a page or dialog that
+/// changes it, or leads to one, ends.
+pub(crate) fn open_if_owed(app: &mut App) {
+    if app.shell_log.owed {
+        open(app);
+    }
 }
 
 /// Reads the lines written since the mark into the problems list (replacing the last

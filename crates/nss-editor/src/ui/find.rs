@@ -965,6 +965,7 @@ fn matches(app: &mut App, ui: &mut egui::Ui) -> bool {
         tall: if named { listed.len() } else { 0 },
         stop: chosen,
         reveal: app.search.reveal.then_some(chosen),
+        heading: None,
     };
     if app.search.focus == Some(Step::Matches) {
         ui.memory_mut(|m| m.request_focus(row_id(MATCHES, chosen)));
