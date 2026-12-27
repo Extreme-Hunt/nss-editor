@@ -57,6 +57,8 @@ pub trait Context {
     fn member(&self, ev: &mut Evaluator, name: &[String]) -> Result<Value, EvalError>;
 }
 
+/// A clone goes on by itself: what it evaluates changes nothing in the original.
+#[derive(Clone)]
 pub struct Evaluator<'c> {
     ctx: &'c dyn Context,
     vars: HashMap<String, Var>,
@@ -81,6 +83,7 @@ pub struct Evaluator<'c> {
     rng: u64,
 }
 
+#[derive(Clone)]
 struct Var {
     value: Value,
     bytes: u64,

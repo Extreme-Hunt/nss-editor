@@ -3,12 +3,11 @@
 use crate::matchers::{TypeFilter, menu_path, mode_matches, title_id};
 use crate::tree::{MenuNode, NodeKind};
 use nss_model::Entry;
-use nss_syntax::{SyntaxKind, SyntaxNode};
 
 use super::assemble::first_group_end;
 use super::decls::literal_text;
 use super::props::{prop_of, raw, target_label};
-use super::{B, Builder, Cond, Decl, Info, MovedNew, Prop, Saved, no_source, this_item};
+use super::{B, Builder, Cond, Decl, HiddenNew, Info, MovedNew, Prop, Saved, no_source, this_item};
 
 /// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
 pub(super) fn menu_ids(dest: &str) -> Vec<String> {
@@ -243,21 +242,32 @@ impl<'a> Builder<'a> {
         let Prop::Val(menu) = prop_of(entry, "menu") else {
             return;
         };
-        // Shell doesn't move separators, and doesn't get as far as this value: it may not change
-        // a variable the entries after this one read.
-        let assigns = |n: SyntaxNode| n.kind() == SyntaxKind::ASSIGN_EXPR;
-        if n.kind == NodeKind::Separator || menu.descendants().any(assigns) {
-            return;
-        }
-        let before = self.ctx.this.replace(Some(this_item(n, info)));
-        let out = self.ev.eval(&menu);
-        self.ctx.this.replace(before);
-        let dest = out.value.to_text();
-        if out.undetermined.is_none()
-            && !menu_path(&dest).is_empty()
+        // Shell doesn't move separators.
+        if n.kind != NodeKind::Separator
             && let Some(key) = n.key()
         {
-            self.hidden_new.push((menu_ids(&dest), key));
+            self.hidden_new.push(HiddenNew {
+                key,
+                menu,
+                this: this_item(n, info),
+                ev: self.ev.clone(),
+            });
+        }
+    }
+
+    /// Finds the menus the `menu=` of hidden entries name; one that isn't there leaves its entry
+    /// where it is written.
+    pub(super) fn place_hidden(&mut self) {
+        for mut h in std::mem::take(&mut self.hidden_new) {
+            self.ctx.this.replace(Some(h.this));
+            let out = h.ev.eval(&h.menu);
+            if out.undetermined.is_some() {
+                continue;
+            }
+            let ids = menu_ids(&out.value.to_text());
+            if let Some((_, menu)) = self.menus.iter().find(|(at, _)| *at == ids) {
+                self.listing.landed.insert(h.key, Some(menu.clone()));
+            }
         }
     }
 
@@ -293,7 +303,14 @@ impl<'a> Builder<'a> {
 
     /// An entry whose `menu=` names no menu on show: Shell leaves it out.
     pub(super) fn lost(&mut self, b: &B, dest: &str) {
-        let reason = format!("its menu= names '{dest}', which isn't in this menu");
+        let rule = b.n.modified_by.last().filter(|_| b.n.source.is_none());
+        let reason = match rule {
+            Some(rule) => {
+                let label = self.label(&rule.file, rule.range);
+                format!("moved by modify ({label}) to '{dest}', which isn't in this menu")
+            }
+            None => format!("its menu= names '{dest}', which isn't in this menu"),
+        };
         let title = b.n.title.replace('&', "");
         self.notes.push(format!("'{title}' is not shown: {reason}"));
         let source =

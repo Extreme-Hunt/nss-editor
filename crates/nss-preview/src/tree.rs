@@ -1,6 +1,6 @@
 //! The simulated menu: what [`crate::build_menu`] returns.
 
-use crate::columns::Listing;
+use crate::columns::{Listing, RowKey};
 use crate::pipeline::{
     GlobalDecl, Info, PreviewEnv, eval_field, eval_global_vars, eval_image_decl, this_item,
 };
@@ -73,6 +73,8 @@ pub struct MenuNode {
     pub nth: usize,
     /// A separator drawn for a neighbour's `sep=`; it goes where that entry goes.
     pub generated: bool,
+    /// The entries it was drawn for: two when one line does for both.
+    pub(crate) drawn_for: Vec<RowKey>,
     /// Why an expression could not be decided. Non-empty means the preview draws a dashed outline.
     pub undetermined: Vec<String>,
     /// A property called a function with side effects, which the preview skipped.
@@ -103,6 +105,7 @@ impl MenuNode {
             origin: None,
             nth: 0,
             generated: false,
+            drawn_for: Vec::new(),
             undetermined: Vec::new(),
             side_effect: false,
             evaluated: Vec::new(),

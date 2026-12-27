@@ -1,5 +1,6 @@
 //! Rows in the order Shell puts them in, with separators and icons settled.
 
+use crate::columns::RowKey;
 use crate::matchers::{FindPattern, title_id};
 use crate::tree::{MenuNode, NodeKind};
 use nss_eval::Value;
@@ -40,6 +41,7 @@ pub(super) fn collapse_nodes(list: &mut Vec<MenuNode>) -> Vec<(MenuNode, &'stati
             None => dropped.push((n, "nothing shows above this line")),
             // A written separator outlasts one drawn for `sep=`.
             Some(p) if p.generated && !n.generated => *p = n,
+            Some(p) if p.generated => p.drawn_for.extend(n.drawn_for),
             Some(p) if p.kind == NodeKind::Separator => {
                 dropped.push((n, "there already is a line above it"));
             }
@@ -236,10 +238,8 @@ impl<'a> Builder<'a> {
             }
             new.push(m.b);
         }
-        if !spot.ids.is_empty() {
-            for (_, key) in self.hidden_new.extract_if(.., |(ids, _)| *ids == spot.ids) {
-                self.listing.landed.insert(key, spot.menu.clone());
-            }
+        if let Some(menu) = &spot.menu {
+            self.menus.push((spot.ids.clone(), menu.clone()));
         }
         for b in &arrived {
             self.listing.land(&b.n, spot.menu.clone());
@@ -309,20 +309,23 @@ impl<'a> Builder<'a> {
         let mut out = Vec::with_capacity(list.len());
         for b in list {
             let (before, after) = b.place.sep.unwrap_or_default();
+            let of = b.n.key();
             if before {
-                out.push(self.drawn_separator());
+                out.push(self.drawn_separator(of.clone()));
             }
             out.push(b);
             if after {
-                out.push(self.drawn_separator());
+                out.push(self.drawn_separator(of));
             }
         }
         out
     }
 
-    pub(super) fn drawn_separator(&mut self) -> B {
+    /// The line drawn for the `sep=` of the entry `of`.
+    pub(super) fn drawn_separator(&mut self, of: Option<RowKey>) -> B {
         let mut n = MenuNode::new(NodeKind::Separator, "");
         n.generated = true;
+        n.drawn_for.extend(of);
         self.node(n)
     }
 

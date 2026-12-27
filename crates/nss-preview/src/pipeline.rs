@@ -190,8 +190,10 @@ struct Builder<'a> {
     moved: Vec<(String, B)>,
     /// New entries with a `menu=`.
     moved_new: Vec<MovedNew>,
-    /// Hidden entries with a `menu=`: the ids of the menu it names, from the root.
-    hidden_new: Vec<(Vec<String>, RowKey)>,
+    /// Hidden entries with a `menu=`, for the columns.
+    hidden_new: Vec<HiddenNew<'a>>,
+    /// The submenus that were filled, by the ids that lead to them.
+    menus: Vec<(Vec<String>, RowKey)>,
     listing: Listing,
     /// The new submenus being filled, outermost first.
     popups: Vec<String>,
@@ -235,6 +237,15 @@ struct MovedNew {
     /// The submenu it is written in: Shell learns of the move only once that one was opened.
     written_in: Option<String>,
     b: B,
+}
+
+/// A new entry that was left out before its `menu=` was read. The value is only evaluated once
+/// the menu is finished, with an evaluator of its own: it can set variables and take time.
+struct HiddenNew<'a> {
+    key: RowKey,
+    menu: SyntaxNode,
+    this: ThisItem,
+    ev: Evaluator<'a>,
 }
 
 /// The menu whose entries are being put in order.
@@ -441,6 +452,7 @@ pub fn build_menu_with_budget(
         moved: Vec::new(),
         moved_new: Vec::new(),
         hidden_new: Vec::new(),
+        menus: Vec::new(),
         listing: Listing::default(),
         popups: Vec::new(),
         top_at: 0,
@@ -498,6 +510,7 @@ pub fn build_menu_with_budget(
     // Before `finish`, so an entry whose inherited image is empty is dropped as blank.
     inherit_images(&mut roots, None);
     let root = b.finish(roots);
+    b.place_hidden();
 
     MenuTree {
         root,

@@ -44,49 +44,6 @@ pub struct Row {
     pub hidden: Option<String>,
 }
 
-/// The rows of the menu at `path` (empty: the right-click menu); `None` when it isn't there any
-/// more. `tree` is the menu built from `project`.
-pub fn rows(project: &Project, tree: &MenuTree, path: &[RowKey]) -> Option<Vec<Row>> {
-    let all = Entries::of(project, tree);
-    let mut menu = None;
-    for key in path {
-        let i = *all.by_key.get(key)?;
-        let e = &all.list[i];
-        if e.row.kind != NodeKind::Menu || e.home != menu {
-            return None;
-        }
-        menu = Some(i);
-    }
-    Some(all.column(menu))
-}
-
-/// The path to `source`, through hidden menus too: the menus it is in from the outside in, then
-/// the entry itself. Of an entry that is there twice, the one that shows. `None` for what isn't
-/// a row, such as a rule.
-pub fn path_to(project: &Project, tree: &MenuTree, source: &SourceRef) -> Option<Vec<RowKey>> {
-    let all = Entries::of(project, tree);
-    let is_source = |e: &&Listed| match &e.row.key {
-        Some(RowKey::Own { source: s, .. }) => is_entry(s, source),
-        _ => false,
-    };
-    let mut found = all.list.iter().filter(is_source);
-    let first = found.next()?;
-    let mut e = match first.row.node {
-        Some(_) => first,
-        None => found.find(|e| e.row.node.is_some()).unwrap_or(first),
-    };
-    let mut path = Vec::new();
-    loop {
-        path.extend(e.row.key.clone());
-        match e.home {
-            Some(menu) => e = &all.list[menu],
-            None => break,
-        }
-    }
-    path.reverse();
-    Some(path)
-}
-
 /// What the pipeline knows about where entries belong and the finished menu doesn't show.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Listing {
@@ -172,17 +129,23 @@ struct Listed {
     rank: usize,
     /// A Windows entry that a rule gave a position.
     placed: bool,
+    /// The name of one of the user's own when its title comes out empty.
+    untitled: Option<String>,
+    /// Of a line Shell draws: the entries it is for.
+    drawn_for: Vec<usize>,
 }
 
-struct Entries {
+/// The columns of one built menu.
+pub struct Columns {
     /// Windows' entries, then the user's in the order of the text, then the lines Shell draws.
     list: Vec<Listed>,
     by_key: HashMap<RowKey, usize>,
 }
 
-impl Entries {
-    fn of(project: &Project, tree: &MenuTree) -> Entries {
-        let mut all = Entries {
+impl Columns {
+    /// Of `tree`, the menu built from `project`.
+    pub fn of(project: &Project, tree: &MenuTree) -> Columns {
+        let mut all = Columns {
             list: Vec::new(),
             by_key: HashMap::new(),
         };
@@ -200,6 +163,46 @@ impl Entries {
         all.show(&tree.root, None, &mut Vec::new(), &mut 0);
         all.settle(tree);
         all
+    }
+
+    /// The rows of the menu at `path` (empty: the right-click menu); `None` when it isn't there.
+    pub fn rows(&self, path: &[RowKey]) -> Option<Vec<Row>> {
+        let mut menu = None;
+        for key in path {
+            let i = *self.by_key.get(key)?;
+            let e = &self.list[i];
+            if e.row.kind != NodeKind::Menu || e.home != menu {
+                return None;
+            }
+            menu = Some(i);
+        }
+        Some(self.column(menu))
+    }
+
+    /// The path to `source`, through hidden menus too: the menus it is in from the outside in,
+    /// then the entry itself. Of an entry that is there twice, the one that shows. `None` for
+    /// what isn't a row, such as a rule.
+    pub fn path_to(&self, source: &SourceRef) -> Option<Vec<RowKey>> {
+        let is_source = |e: &&Listed| match &e.row.key {
+            Some(RowKey::Own { source: s, .. }) => is_entry(s, source),
+            _ => false,
+        };
+        let mut found = self.list.iter().filter(is_source);
+        let first = found.next()?;
+        let mut e = match first.row.node {
+            Some(_) => first,
+            None => found.find(|e| e.row.node.is_some()).unwrap_or(first),
+        };
+        let mut path = Vec::new();
+        loop {
+            path.extend(e.row.key.clone());
+            match e.home {
+                Some(menu) => e = &self.list[menu],
+                None => break,
+            }
+        }
+        path.reverse();
+        Some(path)
     }
 
     fn add(
@@ -226,6 +229,8 @@ impl Entries {
             written: menu,
             rank: 0,
             placed: false,
+            untitled: None,
+            drawn_for: Vec::new(),
         });
         i
     }
@@ -247,7 +252,10 @@ impl Entries {
                 nth: d.nth,
             };
             let own_mode = written_mode(&d.entry);
-            let i = self.add(Some(key), kind, written_title(&d.entry), menu);
+            let untitled = untitled(&d.entry);
+            let title = written_title(&d.entry).unwrap_or_else(|| untitled.clone());
+            let i = self.add(Some(key), kind, title, menu);
+            self.list[i].untitled = Some(untitled);
             self.list[i].row.conditional = own_mode.as_ref().is_some_and(|m| m != mode)
                 || ["where", "find"]
                     .iter()
@@ -273,9 +281,13 @@ impl Entries {
             listed.rank = *rank;
             listed.row.node = Some(NodePath(at.clone()));
             let title = shown_title(&n.title);
-            if !title.is_empty() {
+            if !title.trim().is_empty() {
                 listed.row.title = title;
+            } else if let Some(name) = listed.untitled.take() {
+                listed.row.title = name;
             }
+            let owners = n.drawn_for.iter().filter_map(|k| self.by_key.get(k));
+            listed.drawn_for = owners.copied().collect();
             *rank += 1;
             self.show(&n.children, Some(e), at, rank);
             at.pop();
@@ -332,9 +344,10 @@ impl Entries {
     fn column(&self, menu: Option<usize>) -> Vec<Row> {
         let mut shown: Vec<usize> = (0..self.list.len())
             .filter(|&i| self.list[i].home == menu && self.list[i].row.node.is_some())
+            .filter(|&i| !self.is_stray(i, menu))
             .collect();
         shown.sort_by_key(|&i| self.list[i].rank);
-        self.drop_strays(&mut shown);
+        self.drop_doubled(&mut shown);
 
         // What is hidden, by the shown entry it goes after; `None` is before all.
         let mut after: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
@@ -359,9 +372,16 @@ impl Entries {
         order.iter().map(|&i| self.list[i].row.clone()).collect()
     }
 
-    /// An entry of an `expanded` menu that has a position of its own is drawn away from it, among
-    /// the rows of the menu around it. Without it, the lines of its `sep=` are left over there.
-    fn drop_strays(&self, shown: &mut Vec<usize>) {
+    /// Whether `i` is a line drawn for entries that are not in `menu`: one of an `expanded` menu
+    /// with a position of its own is drawn away from it, among the rows of the menu around it.
+    fn is_stray(&self, i: usize, menu: Option<usize>) -> bool {
+        let e = &self.list[i];
+        e.row.key.is_none() && !e.drawn_for.iter().any(|&of| self.list[of].home == menu)
+    }
+
+    /// Lines Shell draws can end up at an edge or beside another line when the entry between is
+    /// in another column.
+    fn drop_doubled(&self, shown: &mut Vec<usize>) {
         let sep = |i: &usize| self.list[*i].row.kind == NodeKind::Separator;
         let drawn = |i: &usize| self.list[*i].row.key.is_none();
         let mut kept: Vec<usize> = Vec::new();
@@ -391,9 +411,14 @@ fn label(p: &Property, text: impl Fn(&str) -> String) -> Option<String> {
     Some(as_label(&label)).filter(|l| !l.is_empty())
 }
 
-/// The written title, else the first command, else the kind.
-fn written_title(entry: &Entry) -> String {
-    let title = || label(&entry.prop("title")?, shown_title);
+fn written_title(entry: &Entry) -> Option<String> {
+    let title = entry.prop("title")?;
+    let titled = !matches!(entry, Entry::Separator(_));
+    titled.then(|| label(&title, shown_title)).flatten()
+}
+
+/// What an entry without a title goes by: its first command, else its kind.
+fn untitled(entry: &Entry) -> String {
     let command = || {
         let Entry::Item(item) = entry else {
             return None;
@@ -406,11 +431,7 @@ fn written_title(entry: &Entry) -> String {
             is_command.then(|| label(&p, str::to_string)).flatten()
         })
     };
-    let named = match entry {
-        Entry::Separator(_) => None,
-        _ => title().or_else(command),
-    };
-    named.unwrap_or_else(|| entry.kind_name().to_string())
+    command().unwrap_or_else(|| entry.kind_name().to_string())
 }
 
 /// The value of `name` when it is one of the words the form offers for it, in lowercase.

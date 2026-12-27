@@ -114,6 +114,15 @@ fn a_column_is_worked_out_once_per_build_from_the_text_of_the_build() {
     let first = inside(&mut p);
     assert_eq!(first.1, ["a"]);
     assert_eq!(inside(&mut p), first, "kept until the next build");
+    let of_menu = p
+        .tree
+        .as_ref()
+        .unwrap()
+        .root
+        .iter()
+        .find(|n| n.title == "m");
+    let source = of_menu.unwrap().source.clone().unwrap();
+    assert_eq!(p.path_to(&source).as_deref(), Some(&path[..]));
 
     let text = "item(title='b' where=sys.name != '')".to_string();
     let file = td.path().join("shell.nss");
@@ -123,8 +132,11 @@ fn a_column_is_worked_out_once_per_build_from_the_text_of_the_build() {
     ws.refresh();
     p.rebuild(&ws, &Panicky);
     assert_eq!(inside(&mut p).1, ["a"], "a failed build keeps the menu");
+    assert_eq!(p.path_to(&source).as_deref(), Some(&path[..]));
     p.rebuild(&ws, &system);
     assert_eq!(p.column(&path), None, "m is gone");
+    let now = p.path_to(&source).unwrap();
+    assert_ne!(now, path, "b starts where m did");
 }
 
 #[test]

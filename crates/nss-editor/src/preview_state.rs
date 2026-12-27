@@ -11,8 +11,7 @@ use nss_eval::{MemoSystem, Scenario, System, load_scenarios, save_scenario};
 use nss_model::Entry;
 use nss_model::ast::PropValue;
 use nss_model::outline::as_label;
-use nss_model::project::Project;
-use nss_preview::columns::{self, Row, RowKey};
+use nss_preview::columns::{Columns, Row, RowKey};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
     PreviewEnv, ResolvedTheme, SourceRef, build_menu_with_budget, resolve_theme, shown_title,
@@ -97,10 +96,10 @@ pub struct PreviewState {
     titles: HashMap<(String, u32), Option<ShownTitle>>,
     /// The theme and settings keys of the last build; `None` before the first.
     keys: Option<BuildKeys>,
-    /// The project the tree was built from: the text can be newer after a failed build.
-    built_project: Option<Project>,
-    /// The columns looked at since the last build, by the path of their menu.
-    columns: HashMap<Vec<RowKey>, Option<Vec<Row>>>,
+    /// The columns of the last build, and the rows of those looked at since, by the path of
+    /// their menu.
+    columns: Option<Columns>,
+    rows: HashMap<Vec<RowKey>, Option<Vec<Row>>>,
 }
 
 /// An entry's title as the menu shows it in the current scenario.
@@ -171,8 +170,8 @@ impl PreviewState {
             cache: PreviewCache::default(),
             titles: HashMap::new(),
             keys: None,
-            built_project: None,
-            columns: HashMap::new(),
+            columns: None,
+            rows: HashMap::new(),
         }
     }
 
@@ -341,12 +340,16 @@ impl PreviewState {
     /// The rows of the menu at `path` in the current build (empty: the right-click menu), worked
     /// out once per build. `None` when the menu isn't there any more, or before the first build.
     pub fn column(&mut self, path: &[RowKey]) -> Option<&[Row]> {
-        let (project, tree) = (self.built_project.as_ref()?, self.tree.as_ref()?);
-        if !self.columns.contains_key(path) {
-            let rows = columns::rows(project, tree, path);
-            self.columns.insert(path.to_vec(), rows);
+        let columns = self.columns.as_ref()?;
+        if !self.rows.contains_key(path) {
+            self.rows.insert(path.to_vec(), columns.rows(path));
         }
-        self.columns.get(path)?.as_deref()
+        self.rows.get(path)?.as_deref()
+    }
+
+    /// The path to the entry at `source` in the current build, as [`Columns::path_to`] gives it.
+    pub fn path_to(&self, source: &SourceRef) -> Option<Vec<RowKey>> {
+        self.columns.as_ref()?.path_to(source)
     }
 
     /// The submenu hover delay: the effective `settings.showdelay` of the last build.
@@ -462,12 +465,13 @@ impl PreviewState {
             };
             let tree = build_menu_with_budget(&project, &env, budget);
             let keys = BuildKeys::of(&project, &tree, &env);
-            (theme, tree, keys)
+            let columns = Columns::of(&project, &tree);
+            (theme, tree, keys, columns)
         }));
         self.build_time = started.elapsed();
         self.attempted_for = ws.generation();
         self.dirty = false;
-        let Ok((theme, tree, keys)) = built else {
+        let Ok((theme, tree, keys, columns)) = built else {
             // Keep the last good tree (`built_for` still says of which text), and do not retry
             // until the text or scenario changes.
             let note = "preview build failed; showing the last good menu".to_string();
@@ -518,8 +522,8 @@ impl PreviewState {
         // Evaluated fields belong to one build.
         self.cache.clear();
         self.titles.clear();
-        self.columns.clear();
-        self.built_project = Some(project.into_owned());
+        self.columns = Some(columns);
+        self.rows.clear();
         self.provisional = false;
     }
 

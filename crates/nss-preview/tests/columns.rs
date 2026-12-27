@@ -4,7 +4,7 @@ use nss_eval::{DriveKind, FakeSystem, Rgba, Scenario, Target, builtin_scenarios}
 use nss_model::edit::{TextEdit, apply_edits, map_range};
 use nss_model::project::Project;
 use nss_model::{Entry, walk_entries};
-use nss_preview::columns::{Row, RowKey, path_to, rows};
+use nss_preview::columns::{Columns, Row, RowKey};
 use nss_preview::{
     MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, SourceRef, build_menu_with_budget,
 };
@@ -76,6 +76,14 @@ fn menu_in(sc: &Scenario, shell: &str, files: &[(&str, &str)]) -> Menu {
         project,
         tree,
     }
+}
+
+fn rows(project: &Project, tree: &MenuTree, path: &[RowKey]) -> Option<Vec<Row>> {
+    Columns::of(project, tree).rows(path)
+}
+
+fn path_to(project: &Project, tree: &MenuTree, source: &SourceRef) -> Option<Vec<RowKey>> {
+    Columns::of(project, tree).path_to(source)
 }
 
 impl Menu {
@@ -235,6 +243,14 @@ fn an_entry_moved_by_menu_is_listed_where_it_lands() {
     let why = m.row(&["lost"]).hidden.unwrap();
     assert_eq!(why, "its menu= names 'Nowhere', which isn't in this menu");
 
+    // For Windows' entries the rule is named, as when one hides them.
+    let m = drive("modify(find='eject' menu='Nowhere')");
+    let why = m.row(&["Eject"]).hidden.unwrap();
+    assert_eq!(
+        why,
+        "moved by modify (shell.nss:1) to 'nowhere', which isn't in this menu"
+    );
+
     // A rule moves Windows' entries, into and out of a submenu.
     let m = drive(
         "menu(title='M') { item(title='a') }\nmodify(find='format' menu='M')\n\
@@ -262,10 +278,28 @@ fn a_hidden_menu_can_be_sent_elsewhere() {
 
 #[test]
 fn working_out_where_a_hidden_entry_goes_changes_no_variable() {
+    let titles = |menu: &str| {
+        let m = taskbar(&format!(
+            "$v = 'before'\nitem(title='x' type='file' menu={menu})\n\
+             item(title=v type='*')\nitem(title=random(1, 1000000) type='*')"
+        ));
+        m.column(&[])
+    };
+    let plain = titles("'M'");
+    assert_eq!(plain[..2], ["(x)", "before"]);
+    for menu in [
+        "($v = 'after')",
+        "random(1, 9)",
+        "foreach(v, ['p', 'q'], 'M')",
+    ] {
+        assert_eq!(titles(menu), plain, "{menu}");
+    }
+    // It is still worked out, with the variables of its place.
     let m = taskbar(
-        "$v = 'before'\nitem(title='x' type='file' menu=($v = 'after'))\nitem(title=v type='*')",
+        "$v = 'M'\nitem(title='x' type='file' menu=v)\n\
+         menu(title='M' type='*') { $v = 'N' item(title='a') }\nmenu(title='N' type='*') { item(title='b') }",
     );
-    assert_eq!(m.column(&[]), ["(x)", "before"]);
+    assert_eq!(m.column(&["M"]), ["(x)", "a"]);
 }
 
 #[test]
@@ -282,6 +316,29 @@ fn an_expanded_menu_is_listed_as_a_submenu() {
     for r in rows.iter().chain(&m.rows(&m.path(&["E"]))) {
         assert_eq!(node(&m.tree, r.node.as_ref().unwrap()).title, r.title);
     }
+}
+
+#[test]
+fn a_drawn_line_is_only_in_the_column_of_its_entry() {
+    // The menu is: x — mid a y.
+    let m = taskbar(
+        "item(title='x' type='*')\n\
+         menu(title='E' type='*' expanded=true) { item(title='a') item(title='mid' pos=1 sep=before) }\n\
+         item(title='y' type='*')",
+    );
+    assert_eq!(m.column(&[]), ["x", "E >", "y"]);
+    // One line for both `sep=`s stays for the entry that is here.
+    let m = taskbar(
+        "item(title='x' type='*' sep=after)\n\
+         menu(title='E' type='*' expanded=true) { item(title='a') item(title='mid' pos=1 sep=before) }\n\
+         item(title='y' type='*')",
+    );
+    assert_eq!(m.column(&[]), ["x", "—", "E >", "y"]);
+    let m = taskbar(
+        "menu(title='E' type='*' expanded=true) { item(title='a') item(title='mid' pos=0 sep=after) }\n\
+         item(title='x' type='*' pos=1 sep=before)\nitem(title='w' type='*' pos=0)",
+    );
+    assert_eq!(m.column(&[]), ["w", "—", "x", "E >"]);
 }
 
 #[test]
@@ -481,6 +538,8 @@ fn a_row_is_named_by_title_command_or_kind() {
             "item(title='&Tom && Jerry' type='*')\nitem(title=\"&Key\\tCtrl+K\" type='file')\n\
              item(title=1+1 type='*')\nitem(title=1+1 type='file')\n\
              item(image=\\uE1F4 cmd='a.exe && b' type='*')\nitem(cmd-line=sel.path where=false type='*')\n\
+             item(title=if(0, 'y') image=\\uE1F4 cmd='d.exe' type='*')\n\
+             menu(title=if(0, 'y') image=\\uE1F4 type='*') { item(title='i') }\n\
              item(type='file') { cmd='c.exe' }\nitem(type='file')\nmenu(type='file') {}\nseparator(type='file')"
         ),
         [
@@ -490,6 +549,8 @@ fn a_row_is_named_by_title_command_or_kind() {
             "1+1",
             "a.exe && b",
             "sel.path",
+            "d.exe",
+            "menu",
             "c.exe",
             "item",
             "menu",
@@ -580,6 +641,12 @@ fn time_of_a_column() {
     let start = Instant::now();
     for _ in 0..RUNS {
         assert!(rows(&project, &tree, &[]).is_some());
+    }
+    println!("columns: {:?}", start.elapsed() / RUNS);
+    let columns = Columns::of(&project, &tree);
+    let start = Instant::now();
+    for _ in 0..RUNS {
+        assert!(columns.rows(&[]).is_some());
     }
     println!("rows: {:?}", start.elapsed() / RUNS);
     let start = Instant::now();
