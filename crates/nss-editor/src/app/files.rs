@@ -1,7 +1,7 @@
 //! Opening projects and files, saving, and the copy kept for after a crash.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::{self};
@@ -149,13 +149,11 @@ impl App {
         }
     }
 
-    pub(super) fn write_active(&mut self) {
-        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.clone()) else {
-            return;
-        };
-        let dirty = ws.doc(&path).is_some_and(|d| d.is_dirty());
-        let order = ws.save_order(&path);
-        match ws.save(&path) {
+    fn write_file(&mut self, path: &Path) {
+        let Some(ws) = self.ws.as_mut() else { return };
+        let dirty = ws.doc(path).is_some_and(|d| d.is_dirty());
+        let order = ws.save_order(path);
+        match ws.save(path) {
             Ok(()) => {
                 self.save_errors
                     .retain(|e| e.file != path && !order.contains(&e.file));
@@ -176,7 +174,7 @@ impl App {
                     ));
                 }
             }
-            Err(e) => self.save_failed(&path, &e),
+            Err(e) => self.save_failed(path, &e),
         }
     }
 
@@ -204,36 +202,43 @@ impl App {
     /// Save (or Save all) as the user asked for it: when that saved changes of the project
     /// Shell loads, the Reload Shell prompt opens (unless ticked off for the session).
     pub(crate) fn user_save(&mut self, all: bool) {
+        // What is meant: a title that is written makes the file with its rule the active one.
+        let mut meant: Vec<PathBuf> = self.active.iter().cloned().collect();
         // Refused, it stays in its field with the reason, and the rest is saved.
         let refused = !ui::inspector::finish_title(self);
         let refused = self.status_note.clone().filter(|_| refused);
+        let other = self.active.iter().filter(|f| !meant.contains(f));
+        meant.extend(other.cloned().collect::<Vec<_>>());
         // Formatted first, so a file only formatting changed counts as saved changes.
         let files = match &self.ws {
             Some(ws) if all => ws.dirty_files(),
-            Some(ws) => self
-                .active
-                .as_ref()
-                .map(|f| ws.save_order(f))
-                .unwrap_or_default(),
+            Some(ws) => meant.iter().flat_map(|f| ws.save_order(f)).collect(),
             None => Vec::new(),
         };
         self.format_for_save(&files);
-        let dirty = match (&self.ws, &self.active) {
-            _ if all => self.dirty_count() > 0,
-            (Some(ws), Some(path)) => ws.doc(path).is_some_and(|d| d.is_dirty()),
-            _ => false,
+        let is_dirty = |f: &PathBuf| {
+            let doc = self.ws.as_ref().and_then(|ws| ws.doc(f));
+            doc.is_some_and(|d| d.is_dirty())
         };
-        let saved = if all {
-            self.write_all()
-        } else {
-            self.write_active();
-            !self
-                .save_errors
-                .iter()
-                .any(|e| self.active.as_ref() == Some(&e.file))
+        let dirty = match all {
+            true => self.dirty_count() > 0,
+            false => meant.iter().any(is_dirty),
         };
         // Saving clears the notes about what went before.
-        self.status_note = refused.or(self.status_note.take());
+        let mut notes: Vec<String> = refused.into_iter().collect();
+        let saved = if all {
+            let saved = self.write_all();
+            notes.extend(self.status_note.take());
+            saved
+        } else {
+            for file in &meant {
+                self.write_file(file);
+                notes.extend(self.status_note.take());
+            }
+            !self.save_errors.iter().any(|e| meant.contains(&e.file))
+        };
+        notes.dedup();
+        self.status_note = (!notes.is_empty()).then(|| notes.join("; "));
         if dirty && saved {
             self.offer_reload();
         }

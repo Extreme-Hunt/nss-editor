@@ -55,6 +55,8 @@ struct Rename {
     is_new: bool,
     /// It was drawn since [`WindowsState::is_left`] last looked.
     drawn: bool,
+    /// It was in sight in the last frame.
+    shown: bool,
     /// The focus was lost to a mouse button that is still down.
     leaving: bool,
 }
@@ -104,13 +106,17 @@ impl WindowsState {
         self.focus = Some(Focus::First);
     }
 
-    /// Whether a title was being typed, which then is dropped.
+    /// Whether a title was being typed in a field in sight, which then is dropped.
     pub(super) fn discard_title(&mut self) -> bool {
-        let typing = matches!(self.open, Some(Open::Rename(_)));
-        if typing {
+        let shown = self.shows_title();
+        if shown {
             self.open = None;
         }
-        typing
+        shown
+    }
+
+    fn shows_title(&self) -> bool {
+        matches!(&self.open, Some(Open::Rename(r)) if r.shown)
     }
 
     /// Whether the field with the title being typed is no longer there. Leaving it writes it.
@@ -118,12 +124,16 @@ impl WindowsState {
         let Some(Open::Rename(r)) = &mut self.open else {
             return false;
         };
-        !std::mem::take(&mut r.drawn) && !r.is_new && self.refused.is_none()
+        r.shown = std::mem::take(&mut r.drawn);
+        !r.shown && !r.is_new && self.refused.is_none()
     }
 
     /// Another tab was opened.
     pub(super) fn leave(&mut self) {
         self.focus = None;
+        if let Some(Open::Rename(r)) = &mut self.open {
+            r.shown = false;
+        }
     }
 
     fn take_title(&mut self) -> Option<(RowKey, String)> {
@@ -172,13 +182,13 @@ pub(crate) fn write_left_title(app: &mut App) {
     // The field may be out of sight.
     state.leave();
     if is_left && done {
-        state.discard_title();
+        state.open = None;
     }
 }
 
 /// Writes the title that is being typed, before something that needs all of the text. `false` when
 /// it is refused: then the field stays, with the reason. That is said once; what was asked for
-/// after that goes on without the title.
+/// after that goes on without the title. A refused one is only tried again while it is in sight.
 pub(crate) fn finish_title(app: &mut App) -> bool {
     if let Some((key, title)) = app.left_title.take() {
         // A refusal is in the status bar: there are other details now.
@@ -190,7 +200,8 @@ pub(crate) fn finish_title(app: &mut App) -> bool {
     };
     let title = r.text.clone();
     let now = state.facts.as_ref().map(|f| f.title.as_str());
-    if now == Some(title.trim()) || is_refused(app) {
+    let out_of_sight = state.refused.is_some() && !r.shown;
+    if now == Some(title.trim()) || out_of_sight || is_refused(app) {
         return true;
     }
     let done = change(app, &key, &Wish::Title(title));
@@ -263,6 +274,7 @@ pub(crate) fn start(app: &mut App, key: &RowKey, action: WindowsAction) {
                     text: facts.title.clone(),
                     is_new: true,
                     drawn: false,
+                    shown: false,
                     leaving: false,
                 })
             } else {

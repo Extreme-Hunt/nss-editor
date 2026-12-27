@@ -3,6 +3,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::Role;
@@ -1149,10 +1150,18 @@ fn keys_act_on_the_row_with_the_focus() {
 fn a_key_pressed_twice_moves_twice() {
     let (_td, mut h) = start("item(title='a')\nitem(title='b')\nitem(title='c')\n");
     click(&mut h, "a");
+    // On a busy machine the two keys take longer than the build waits.
+    let wait = |h: &mut H, delay: Duration| {
+        let ws = h.state_mut().workspace_mut().unwrap();
+        ws.set_refresh_delay(delay);
+    };
+    let usual = h.state().workspace().unwrap().refresh_delay();
+    wait(&mut h, Duration::MAX);
     for _ in 0..2 {
         send(&mut h, entry_keys().pop().unwrap().1);
     }
     assert!(h.state().workspace().unwrap().refresh_pending());
+    wait(&mut h, usual);
     let moved = "item(title='b')\nitem(title='c')\nitem(title='a')\n";
     assert_eq!(text(&h), moved);
     settle(&mut h);

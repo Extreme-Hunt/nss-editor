@@ -13,8 +13,11 @@ use eframe::egui::{Event, Key, Modifiers, ViewportCommand, vec2};
 use egui_kittest::Node;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
+use nss_editor::document::EditKind;
 use nss_editor::install::{FoundBy, Install};
 use nss_eval::{System, Value};
+use nss_model::edit::TextEdit;
+use rowan::TextRange;
 
 struct Entry {
     td: tempfile::TempDir,
@@ -1006,5 +1009,110 @@ fn an_unchanged_title_field_closes_with_its_tab() {
     open_tab(&mut e.h, Tab::Files);
     open_tab(&mut e.h, Tab::Menu);
     assert!(!e.has_title_field());
+    assert_eq!(e.text(), PLAIN);
+}
+
+/// `e` with a rule written and then a title refused, in a tab without the details.
+fn refused_out_of_sight() -> Entry {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.press("Hide it");
+    e.choose("Copy, Windows");
+    e.press("Rename it");
+    e.key(Key::Backspace);
+    open_tab(&mut e.h, Tab::Files);
+    settle(&mut e.h);
+    e
+}
+
+#[test]
+fn undo_is_not_for_a_title_out_of_sight() {
+    let mut e = refused_out_of_sight();
+    assert!(e.text().contains("vis=hidden"));
+    e.undo();
+    assert_eq!(e.text(), PLAIN);
+    // In sight it is, focused or not.
+    open_tab(&mut e.h, Tab::Menu);
+    assert!(e.has_title_field());
+    e.undo();
+    assert!(!e.has_title_field());
+    assert_eq!(e.text(), PLAIN);
+}
+
+#[test]
+fn a_refused_title_is_not_tried_again_out_of_sight() {
+    let rule = "modify(find='cut' pos=indexof('Copy as path'))\n";
+    let mut e = entry(&format!("{PLAIN}{rule}"), "Copy as path, Windows");
+    e.half_rename("Path");
+    open_tab(&mut e.h, Tab::Files);
+    settle(&mut e.h);
+    // What it was refused for is gone.
+    let file = e.path("shell.nss");
+    change_on_disk(&mut e.h, &file, PLAIN);
+    settle(&mut e.h);
+    let save = |e: &mut Entry| {
+        e.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        e.h.run();
+    };
+    save(&mut e);
+    assert_eq!(e.text(), PLAIN);
+    open_tab(&mut e.h, Tab::Menu);
+    assert!(e.has_title_field());
+    assert_eq!(e.text(), PLAIN);
+    save(&mut e);
+    assert!(on_disk(&e).contains("title='Path'"), "{}", on_disk(&e));
+}
+
+/// The title goes to the file with the rules, which is then the active one.
+#[test]
+fn saving_with_a_title_saves_the_file_that_was_active() {
+    let files = [
+        (
+            "shell.nss",
+            "import 'imports/modify.nss'\nitem(title='a')\n",
+        ),
+        ("imports/modify.nss", "modify(find='print' tip='p')\n"),
+    ];
+    let mut e = entry_of(&files, "Cut, Windows");
+    let shell = e.path("shell.nss");
+    let app = e.h.state_mut();
+    app.open_file(&shell);
+    app.edit_file(&shell, EditKind::Other, |_| {
+        vec![TextEdit {
+            range: TextRange::empty(0.into()),
+            insert: "// Mine\n".into(),
+        }]
+    })
+    .unwrap();
+    settle(&mut e.h);
+    e.half_rename("Snip");
+    assert_eq!(e.h.state().active(), Some(shell.as_path()));
+    e.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    e.h.run();
+    let rules = std::fs::read_to_string(e.path("imports/modify.nss")).unwrap();
+    assert!(rules.contains("title='Snip'"), "{rules}");
+    assert!(on_disk(&e).starts_with("// Mine\n"), "{}", on_disk(&e));
+}
+
+#[test]
+fn a_refused_title_stops_apply_once() {
+    let inst = tempfile::tempdir().unwrap();
+    let install = install(inst.path());
+    let mut e = entry_in(&[("shell.nss", PLAIN)], "Cut, Windows", |app| {
+        let found = install.clone();
+        app.with_helper_detector(move || Some(found.clone()))
+            .with_install(Some(install))
+    });
+    e.press("Rename it");
+    e.key(Key::Backspace);
+    let mut apply = || {
+        e.h.get_by_label("Apply…").click();
+        e.h.run();
+        let opened = e.h.query_by_label("Apply (administrator)").is_some();
+        (opened, status_text(&e.h))
+    };
+    let (opened, status) = apply();
+    assert!(!opened);
+    assert!(status.contains("a title can't be empty"), "{status}");
+    assert!(apply().0);
     assert_eq!(e.text(), PLAIN);
 }
