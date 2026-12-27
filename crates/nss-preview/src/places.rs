@@ -41,7 +41,7 @@ pub enum Cause {
 }
 
 /// An entry with the submenus it is written in and, when `menu=` moves it, those it lands in;
-/// outermost first.
+/// outermost first. A submenu in both lists has to come from the same parse to count once.
 #[derive(Debug, Clone)]
 pub struct Chain {
     pub entry: Entry,
@@ -184,11 +184,13 @@ fn own_set(entry: &Entry, in_submenu: bool) -> Set {
 }
 
 impl Chain {
-    /// The submenus around the entry, each with whether it is in another one itself.
+    /// The submenus around the entry, each once and with whether it is in another one itself.
     fn menus(&self) -> impl Iterator<Item = (bool, &Entry)> {
-        let lists = [Some(&self.written_in), self.lands_in.as_ref()];
-        let menus = lists.into_iter().flatten();
-        menus.flat_map(|list| list.iter().enumerate().map(|(i, m)| (i > 0, m)))
+        let numbered = |list| <[Entry]>::iter(list).enumerate().map(|(i, m)| (i > 0, m));
+        // A submenu that is moved itself is in both lists; where it is written counts.
+        let lands_in = numbered(self.lands_in.as_deref().unwrap_or_default());
+        let others = lands_in.filter(|(_, m)| !self.written_in.contains(m));
+        numbered(&self.written_in).chain(others)
     }
 
     fn in_submenu(&self) -> bool {
@@ -204,14 +206,24 @@ impl Chain {
         menus.find(|m| always_hidden(m)).map(|m| Some(name_of(m)))
     }
 
-    /// What the submenus leave of `set`; `Err` is the one that leaves nothing.
-    fn left_by_menus(&self, set: Set) -> Result<Set, String> {
-        self.menus().try_fold(set, |left, (nested, menu)| {
-            match left & own_set(menu, nested) {
-                0 => Err(name_of(menu)),
-                left => Ok(left),
+    /// What the submenus leave of `set`.
+    fn left_by_menus(&self, set: Set) -> Set {
+        self.menus()
+            .fold(set, |left, (nested, menu)| left & own_set(menu, nested))
+    }
+
+    /// The names of the submenus that leave out some of `set`; when one leaves out all of it,
+    /// only that one.
+    fn limiting(&self, set: Set) -> Vec<String> {
+        let mut names = Vec::new();
+        for (nested, menu) in self.menus() {
+            match set & own_set(menu, nested) {
+                0 => return vec![name_of(menu)],
+                left if left != set => names.push(name_of(menu)),
+                _ => {}
             }
-        })
+        }
+        names
     }
 }
 
@@ -225,15 +237,13 @@ pub fn shows(chain: &Chain, place: Place) -> Shows {
         };
     }
     let whole = place_set(place);
-    let in_menus = match chain.left_by_menus(whole) {
-        Ok(left) => left,
-        Err(menu) => {
-            return Shows::No {
-                by: Cause::Type,
-                menu: Some(menu),
-            };
-        }
-    };
+    let in_menus = chain.left_by_menus(whole);
+    if in_menus == 0 {
+        return Shows::No {
+            by: Cause::Type,
+            menu: chain.limiting(whole).pop(),
+        };
+    }
     let left = in_menus & own_set(&chain.entry, chain.in_submenu());
     if left == 0 {
         return Shows::No {
@@ -245,9 +255,10 @@ pub fn shows(chain: &Chain, place: Place) -> Shows {
     if left != whole {
         why.push(format!("only on {}", kinds(left)));
         if left == in_menus {
-            let mut menus = chain.menus();
-            let narrows = menus.find(|(nested, m)| whole & !own_set(m, *nested) != 0);
-            why.extend(narrows.map(|(_, m)| format!("because of the submenu '{}'", name_of(m))));
+            why.push(format!(
+                "because of the {}",
+                submenus(&chain.limiting(whole))
+            ));
         }
     }
     if let Some(decides) = who_decides(chain) {
@@ -299,6 +310,13 @@ fn who_decides(chain: &Chain) -> Option<String> {
     (!all.is_empty()).then(|| format!("{} {verb}", and_list(&all)))
 }
 
+/// "submenu 'T'" or "submenus 'T' and 'U'".
+fn submenus(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+    let s = if names.len() == 1 { "" } else { "s" };
+    format!("submenu{s} {}", and_list(&quoted))
+}
+
 fn and_list<S: AsRef<str>>(items: &[S]) -> String {
     let mut out = String::new();
     for (i, item) in items.iter().enumerate() {
@@ -324,9 +342,14 @@ pub fn with_place(chain: &Chain, place: Place, on: bool) -> TypeEdit {
         });
     }
     let place_set = place_set(place);
-    if let Err(menu) = chain.left_by_menus(place_set) {
-        let place = place.phrase();
-        return TypeEdit::Refused(format!("The submenu '{menu}' doesn't show on {place}."));
+    if chain.left_by_menus(place_set) == 0 {
+        let menus = chain.limiting(place_set);
+        let who = submenus(&menus);
+        return TypeEdit::Refused(match place {
+            _ if menus.len() == 1 => format!("The {who} doesn't show on {}.", place.phrase()),
+            Place::Desktop => format!("The {who} have no part of the desktop in common."),
+            _ => format!("The {who} have no {} in common.", place.phrase()),
+        });
     }
     let text = match written_type(&chain.entry) {
         Written::Absent => String::new(),
@@ -346,17 +369,17 @@ pub fn with_place(chain: &Chain, place: Place, on: bool) -> TypeEdit {
     } else {
         now & !place_set
     };
+    if wanted != now && chain.left_by_menus(wanted) == 0 {
+        return TypeEdit::Refused(
+            "This is the last place it shows. Use Only when to limit it, or Delete.".into(),
+        );
+    }
     let without_type = TypeFilter::written(None, nested);
     if wanted == set_of(|t| without_type.matches(t)) {
         return TypeEdit::Clear;
     }
     if wanted == now {
         return TypeEdit::Set(text);
-    }
-    if chain.left_by_menus(wanted).unwrap_or(0) == 0 {
-        return TypeEdit::Refused(
-            "This is the last place it shows. Use Only when to limit it, or Delete.".into(),
-        );
     }
     TypeEdit::Set(shortest_edit(&text, wanted, now & !wanted))
 }

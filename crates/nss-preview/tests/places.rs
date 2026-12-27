@@ -5,7 +5,7 @@ use nss_model::project::Project;
 use nss_model::schema::TYPE_NAMES;
 use nss_model::{Entry, Root};
 use nss_preview::places::{Cause, Chain, Place, Shows, TARGETS, TypeEdit, shows, with_place};
-use nss_preview::{PreviewEnv, TypeFilter, build_menu_with_budget};
+use nss_preview::{MenuNode, PreviewEnv, TypeFilter, build_menu_with_budget};
 use std::collections::BTreeSet;
 
 fn entries(text: &str) -> Vec<Entry> {
@@ -338,6 +338,78 @@ fn a_moved_entry_is_limited_by_both_places() {
     assert_eq!(with_place(&it, Place::Taskbar, true), set("*"));
 }
 
+#[test]
+fn a_moved_entry_keeps_its_last_place() {
+    let last = "This is the last place it shows. Use Only when to limit it, or Delete.";
+    // Without the taskbar its `type` would say what none says, and it would show nowhere.
+    let it = moved(
+        "item(title='a' type='*' menu='To')",
+        "menu(title='To' type='taskbar') {}",
+    );
+    assert_eq!(marks(&it), "––––✓");
+    assert_eq!(refused(&it, Place::Taskbar, false), last);
+    // A click that changes nothing is not refused.
+    let it = moved(
+        "item(title='a' menu='To')",
+        "menu(title='To' type='file') {}",
+    );
+    assert_eq!(with_place(&it, Place::File, true), TypeEdit::Clear);
+    assert_eq!(refused(&it, Place::File, false), last);
+    // With another place left, it can go.
+    let dest = "menu(title='To' type='file|dir') {}";
+    let it = moved("item(title='a' menu='To')", dest);
+    assert_eq!(with_place(&it, Place::File, false), set("~file"));
+    let why = refused(&it, Place::Drive, false);
+    assert_eq!(why, "The submenu 'To' doesn't show on drives.");
+}
+
+#[test]
+fn a_submenu_it_is_written_in_and_lands_in_counts_once() {
+    let it = chain("menu(title='M' type='*' where=1) { item(title='a') }");
+    let to = entries("menu(title='To' type='*') {}").remove(0);
+    let lands_in = Some(vec![to, it.written_in[0].clone()]);
+    let it = Chain { lands_in, ..it };
+    let why = "the `where` of the submenu 'M' decides";
+    assert_eq!(shows(&it, Place::File), sometimes(why));
+}
+
+#[test]
+fn submenus_that_only_together_leave_a_place_out_are_all_named() {
+    let nested = |t: &str, u: &str| {
+        chain(&format!(
+            "menu(title='T' type='{t}') {{ menu(title='U' type='{u}') {{ item(title='a') }} }}"
+        ))
+    };
+    for (t, u, place, why) in [
+        (
+            "usb",
+            "dvd",
+            Place::Drive,
+            "The submenus 'T' and 'U' have no drives in common.",
+        ),
+        (
+            "desktop",
+            "back",
+            Place::Desktop,
+            "The submenus 'T' and 'U' have no part of the desktop in common.",
+        ),
+        (
+            "usb",
+            "file",
+            Place::Drive,
+            "The submenu 'U' doesn't show on drives.",
+        ),
+    ] {
+        let it = nested(t, u);
+        assert_eq!(shows(&it, place), no(Cause::Type, Some("U")), "{t} {u}");
+        assert_eq!(refused(&it, place, true), why);
+    }
+    assert_eq!(
+        shows(&nested("usb|dvd", "usb|vhd"), Place::Drive),
+        sometimes("only on USB drives, because of the submenus 'T' and 'U'")
+    );
+}
+
 /// Without a condition a place is `No` exactly when the simulated menu leaves the entry out.
 #[test]
 fn the_marks_agree_with_the_preview() {
@@ -363,20 +435,45 @@ fn the_marks_agree_with_the_preview() {
         "menu(title='T') { item(title='a' type='*') }",
         "menu(title='T' type='file|usb') { menu(title='U') { item(title='a' type='file|dvd') } }",
     ] {
-        let it = chain(text);
-        for place in Place::ALL {
-            let seen: Vec<bool> = place
-                .targets()
-                .iter()
-                .map(|&t| in_preview(text, t))
-                .collect();
-            let want = match shows(&it, place) {
-                Shows::Yes => seen.iter().all(|s| *s),
-                Shows::Sometimes { .. } => seen.contains(&true) && seen.contains(&false),
-                Shows::No { .. } => !seen.contains(&true),
-            };
-            assert!(want, "{text} {place:?}: {:?}, {seen:?}", shows(&it, place));
-        }
+        agrees_with_preview(text, &chain(text));
+    }
+    for (text, dest) in [
+        ("item(title='a' menu='To')", "menu(title='To') {}"),
+        ("item(title='a' menu='To')", "menu(title='To' type='*') {}"),
+        (
+            "item(title='a' type='*' menu='To')",
+            "menu(title='To' type='taskbar') {}",
+        ),
+        (
+            "item(title='a' type='file|drive|taskbar' menu='To')",
+            "menu(title='To' type='dir|usb|taskbar') {}",
+        ),
+        (
+            "item(title='a' type='*' menu='To')",
+            "menu(title='To' vis=hidden) {}",
+        ),
+        (
+            "item(title='a' type='*' menu='To/In')",
+            "menu(title='To' type='*') { menu(title='In') {} }",
+        ),
+    ] {
+        agrees_with_preview(&format!("{text}\n{dest}"), &moved(text, dest));
+    }
+}
+
+fn agrees_with_preview(text: &str, it: &Chain) {
+    for place in Place::ALL {
+        let seen: Vec<bool> = place
+            .targets()
+            .iter()
+            .map(|&t| in_preview(text, t))
+            .collect();
+        let want = match shows(it, place) {
+            Shows::Yes => seen.iter().all(|s| *s),
+            Shows::Sometimes { .. } => seen.contains(&true) && seen.contains(&false),
+            Shows::No { .. } => !seen.contains(&true),
+        };
+        assert!(want, "{text} {place:?}: {:?}, {seen:?}", shows(it, place));
     }
 }
 
@@ -403,7 +500,11 @@ fn in_preview(text: &str, target: Target) -> bool {
         image_colors: [grey; 3],
     };
     let tree = build_menu_with_budget(&project, &env, None);
-    !tree.hidden.iter().any(|h| !h.system)
+    has_a(&tree.root)
+}
+
+fn has_a(nodes: &[MenuNode]) -> bool {
+    nodes.iter().any(|n| n.title == "a" || has_a(&n.children))
 }
 
 #[test]
@@ -428,7 +529,8 @@ fn every_type_name_has_a_target() {
     assert_eq!(Place::Desktop.targets(), desktop);
 }
 
-/// Every `type` of up to three words, at both levels: a click changes its place and nothing else.
+/// Every `type` of up to three words, at both levels, and of up to two when it is moved: a click
+/// changes its place and nothing else.
 #[test]
 fn one_click_changes_one_place() {
     let names: BTreeSet<&str> = TARGETS
@@ -440,21 +542,36 @@ fn one_click_changes_one_place() {
     for name in names {
         words.extend([name.to_string(), format!("~{name}")]);
     }
-    let mut types: Vec<Option<String>> = vec![None];
+    let mut short: Vec<Option<String>> = vec![None];
+    let mut long = Vec::new();
     for (i, a) in words.iter().enumerate() {
-        types.push(Some(a.clone()));
+        short.push(Some(a.clone()));
         for (j, b) in words.iter().enumerate().skip(i + 1) {
-            types.push(Some(format!("{a}|{b}")));
-            types.extend(words[j + 1..].iter().map(|c| Some(format!("{a}|{b}|{c}"))));
+            short.push(Some(format!("{a}|{b}")));
+            long.extend(words[j + 1..].iter().map(|c| Some(format!("{a}|{b}|{c}"))));
         }
     }
+    let to = |types: &str| Some(types.to_string());
+    click_all(
+        &short,
+        &[None, to("*"), to("taskbar"), to("file|usb|desktop")],
+    );
+    click_all(&long, &[None]);
+}
+
+/// Clicks each place of an entry with each of `types`, at the top level and in a submenu, and
+/// moved into a menu with each `type` of `dests` (`None`: not moved).
+fn click_all(types: &[Option<String>], dests: &[Option<String>]) {
     let threads = std::thread::available_parallelism().map_or(4, usize::from);
     std::thread::scope(|s| {
         for part in types.chunks(types.len().div_ceil(threads)) {
             s.spawn(move || {
                 for text in part {
-                    click_each_place(text.as_deref(), "");
-                    click_each_place(text.as_deref(), "menu(title='T' type='*') {}");
+                    for dest in dests {
+                        click_each_place(text.as_deref(), "", dest.as_deref());
+                        let menu = "menu(title='T' type='*') {}";
+                        click_each_place(text.as_deref(), menu, dest.as_deref());
+                    }
                 }
             });
         }
@@ -471,53 +588,40 @@ fn matched(text: Option<&str>, in_submenu: bool) -> Vec<bool> {
     TARGETS.iter().map(|t| f.matches(t)).collect()
 }
 
-fn click_each_place(text: Option<&str>, menu: &str) {
+fn click_each_place(text: Option<&str>, menu: &str, dest: Option<&str>) {
     let props = text.map(|t| format!("type='{t}'")).unwrap_or_default();
     let it = Chain {
         written_in: entries(menu),
+        lands_in: dest.map(|t| entries(&format!("menu(title='To' type='{t}') {{}}"))),
         ..item(&props)
     };
     let inside = !it.written_in.is_empty();
     let before = matched(text, inside);
+    let reach = matched(Some(dest.unwrap_or("*")), false);
+    // Whether any of `set` shows where the entry lands.
+    let any = |set: &[bool]| set.iter().zip(&reach).any(|(a, b)| *a && *b);
     for place in Place::ALL {
+        let its: Vec<bool> = TARGETS
+            .iter()
+            .map(|t| place.targets().contains(t))
+            .collect();
         for on in [true, false] {
-            let want: Vec<bool> = TARGETS
-                .iter()
-                .zip(&before)
-                .map(|(t, was)| {
-                    if place.targets().contains(t) {
-                        on
-                    } else {
-                        *was
-                    }
-                })
+            let bits = its.iter().zip(&before);
+            let want: Vec<bool> = bits
+                .map(|(its, was)| if *its { on } else { *was })
                 .collect();
             let edit = with_place(&it, place, on);
+            let what = format!("{text:?} {place:?} {on} in {menu:?} to {dest:?}: {edit:?}");
+            let refuse = !any(&its) || (want != before && !any(&want));
+            assert_eq!(matches!(edit, TypeEdit::Refused(_)), refuse, "{what}");
             let after = match &edit {
                 TypeEdit::Set(new) => matched(Some(new), inside),
                 TypeEdit::Clear => matched(None, inside),
-                TypeEdit::Refused(_) => {
-                    assert!(
-                        !on && !want.contains(&true),
-                        "{text:?} {place:?} {on}: {edit:?}"
-                    );
-                    continue;
-                }
+                TypeEdit::Refused(_) => continue,
             };
-            assert_eq!(
-                after, want,
-                "{text:?} {place:?} {on} in a menu {inside}: {edit:?}"
-            );
-            assert!(
-                want.contains(&true) || want == before,
-                "{text:?} {place:?} {on}: {edit:?}"
-            );
+            assert_eq!(after, want, "{what}");
             let default = want == matched(None, inside);
-            assert_eq!(
-                edit == TypeEdit::Clear,
-                default,
-                "{text:?} {place:?} {on}: {edit:?}"
-            );
+            assert_eq!(edit == TypeEdit::Clear, default, "{what}");
         }
     }
 }
