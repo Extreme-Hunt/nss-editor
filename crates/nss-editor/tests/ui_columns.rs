@@ -702,7 +702,7 @@ fn a_windows_entry_that_is_gone_is_not_selected() {
     click(&mut h, "Cut, Windows");
     h.state_mut().set_scenario("Taskbar");
     h.run();
-    h.get_by_label("Select an entry to see and change it");
+    h.get_by_label("'Cut' isn't in this menu");
     assert!(!is_selected(&h, "a"));
 }
 

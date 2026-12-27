@@ -69,6 +69,12 @@ struct Found {
     /// The text of that menu. Another situation's menu of the same text may not have the entry; it
     /// stays selected, for when one has it again.
     generation: u64,
+    /// The app changed the text for this entry since: the next text counts as that one.
+    edited: bool,
+}
+
+fn quoted(title: &str) -> String {
+    format!("'{}'", title.trim())
 }
 
 fn not_in_menu(name: &str) -> String {
@@ -335,6 +341,41 @@ impl App {
         self.here.key_form = None;
     }
 
+    /// Call when Windows' entry `key` is selected, and after each build while it is: keeps what
+    /// there is to say of it when a menu doesn't have it.
+    fn note_found(&mut self, key: &RowKey) {
+        let generation = self.preview.built_for;
+        let Some(row) = self.preview.row(key) else {
+            let found = self.columns.windows.as_mut().filter(|f| f.key == *key);
+            if let Some(found) = found.filter(|f| f.edited && f.generation != generation) {
+                (found.generation, found.edited) = (generation, false);
+            }
+            return;
+        };
+        let name = match row.kind {
+            NodeKind::Separator => "The separator".to_string(),
+            _ => quoted(&row.title),
+        };
+        let absent = not_in_menu(&name);
+        self.status_note.take_if(|note| *note == absent);
+        self.columns.windows = Some(Found {
+            key: key.clone(),
+            name,
+            generation,
+            edited: false,
+        });
+    }
+
+    /// Call when the text was changed for Windows' entry `key`, which got this `title` if any.
+    pub(super) fn follow_windows(&mut self, key: &RowKey, title: Option<&str>) {
+        if let Some(found) = self.columns.windows.as_mut().filter(|f| f.key == *key) {
+            found.edited = true;
+            if let Some(title) = title {
+                found.name = quoted(title);
+            }
+        }
+    }
+
     /// What is said of the selected entry of Windows when this right-click's menu doesn't have it.
     pub(crate) fn absent_windows(&self) -> Option<String> {
         let key = self.here.windows.as_ref()?;
@@ -349,24 +390,11 @@ impl App {
     /// selection's stands for it meanwhile.
     fn find_selected(&mut self) {
         if let Some(key) = self.here.windows.clone() {
-            let row = self.preview.row(&key);
-            let name = row.map(|r| match r.kind {
-                NodeKind::Separator => "The separator".to_string(),
-                _ => format!("'{}'", r.title.trim()),
-            });
-            if let (Some(name), Some(path)) = (name, self.preview.path_of(&key)) {
-                let absent = not_in_menu(&name);
-                self.status_note.take_if(|note| *note == absent);
-                self.columns.windows = Some(Found {
-                    key,
-                    name,
-                    generation: self.preview.built_for,
-                });
-                self.open_to(path);
-            } else if self.absent_windows().is_some() {
-                self.columns.selected = None;
-            } else {
-                self.here.windows = None;
+            self.note_found(&key);
+            match self.preview.path_of(&key) {
+                Some(path) => self.open_to(path),
+                None if self.absent_windows().is_some() => self.columns.selected = None,
+                None => self.here.windows = None,
             }
         }
         if self.here.windows.is_none() {
@@ -438,6 +466,7 @@ impl App {
             RowKey::Own { source, .. } => self.click_shown(source),
             RowKey::Windows { .. } => {
                 self.select_windows(key.clone());
+                self.note_found(key);
                 self.status_note = None;
                 true
             }

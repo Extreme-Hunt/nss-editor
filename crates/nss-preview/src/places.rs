@@ -415,7 +415,9 @@ pub(crate) fn mode_reason(mode: &str, scenario: &Scenario, does: Does) -> String
         (true, false, false, false) => Some("nothing is selected"),
         (false, true, true, true) => Some("something is selected"),
         (false, false, true, true) => Some("several are selected"),
-        (false, false, true, false) => Some("several of one type are selected"),
+        (false, false, true, false) => {
+            Some("several files of one type, or several folders, are selected")
+        }
         _ => None,
     };
     if let Some(when) = only {
@@ -424,7 +426,8 @@ pub(crate) fn mode_reason(mode: &str, scenario: &Scenario, does: Does) -> String
     let when = match scenario.sel_count() {
         0 => "nothing is selected",
         1 => "only one is selected",
-        _ if same => "several of different types are selected",
+        // Other things have no type.
+        _ if same && scenario.target == Target::File => "several of different types are selected",
         _ => "more than one is selected",
     };
     format!("isn't {shown} when {when}")

@@ -1134,12 +1134,12 @@ fn type_and_mode_say_in_words_why_not() {
         (
             "mode='multi_unique'",
             &file,
-            "it only shows when several of one type are selected",
+            "it only shows when several files of one type, or several folders, are selected",
         ),
         (
             "mode='multi_unique'",
             &mixed,
-            "it only shows when several of one type are selected",
+            "it only shows when several files of one type, or several folders, are selected",
         ),
         (
             "mode='multiple'",
@@ -1171,6 +1171,24 @@ fn type_and_mode_say_in_words_why_not() {
             "{props}, {}",
             sc.name
         );
+    }
+    // Drives are never of one type.
+    let drives = Scenario {
+        paths: two(r"D:\", r"E:\"),
+        ..on(Target::Drive(DriveKind::Fixed))
+    };
+    for (mode, why) in [
+        (
+            "multi_unique",
+            "it only shows when several files of one type, or several folders, are selected",
+        ),
+        (
+            "single|multi_unique",
+            "it isn't shown when more than one is selected",
+        ),
+    ] {
+        let t = build_with(&format!("item(title='x' mode='{mode}')"), &drives);
+        assert_eq!(t.hidden[0].reason, why, "{mode}");
     }
     // A submenu around it is named.
     for (text, why) in [

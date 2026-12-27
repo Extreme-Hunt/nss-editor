@@ -22,7 +22,14 @@ impl App {
         self.build_now();
         let done = self.write_rule(key, wish);
         match &done {
-            Ok(()) => self.columns.reveal_moved = self.here.windows.as_ref() == Some(key),
+            Ok(()) => {
+                self.columns.reveal_moved = self.here.windows.as_ref() == Some(key);
+                let title = match wish {
+                    Wish::Title(title) => Some(title.as_str()),
+                    _ => None,
+                };
+                self.follow_windows(key, title);
+            }
             Err(why) => self.status_note = Some(why.clone()),
         }
         done

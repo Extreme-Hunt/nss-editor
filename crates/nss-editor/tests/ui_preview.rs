@@ -1290,8 +1290,41 @@ fn the_bar_writes_an_open_title_first() {
     let ws = h.state().workspace().unwrap();
     let text = ws.doc(&td.path().join("shell.nss")).unwrap().text();
     assert!(text.contains("Snip"), "{text}");
+    // That edit was for the entry, which is selected still.
+    let line = "'Snip' isn't in this menu";
+    assert_eq!(h.get_all_by_label(line).count(), 2);
     press(&mut h, "File");
-    assert!(in_preview(&mut h, "Snip"));
+    assert!(has_ring(&h, "Snip"));
+    assert_eq!(h.query_all_by_label(line).count(), 0);
+}
+
+/// However it was selected in the columns.
+#[test]
+fn a_windows_entry_selected_in_the_columns_comes_back() {
+    let line = "'Cut' isn't in this menu";
+    for by_key in [false, true] {
+        for tab in [Tab::Menu, Tab::Preview] {
+            let (_td, mut h) = preview_of("item(title='a')\n");
+            open_tab(&mut h, Tab::Menu);
+            if by_key {
+                column_row(&h, "Copy, Windows").click();
+                h.run();
+                h.key_press(Key::ArrowUp);
+            } else {
+                column_row(&h, "Cut, Windows").click();
+            }
+            h.run();
+            open_tab(&mut h, tab);
+            choose_situation(&mut h, "Taskbar");
+            let said = if tab == Tab::Preview { 2 } else { 1 };
+            let found = h.query_all_by_label(line).count();
+            assert_eq!(found, said, "{by_key} {tab:?}");
+            choose_situation(&mut h, "File");
+            assert_eq!(h.query_all_by_label(line).count(), 0);
+            open_tab(&mut h, Tab::Preview);
+            assert!(has_ring(&h, "Cut"), "{by_key} {tab:?}");
+        }
+    }
 }
 
 /// As in the columns: a key is for the row that has the focus.
@@ -1333,9 +1366,9 @@ fn a_key_acts_on_the_row_with_the_focus() {
         .get_by_label_contains("Cut is an item of Windows");
 }
 
-/// A row that takes the place of the one with the focus doesn't get the key that was for that.
+/// The row with the focus is gone: the one that is in its place now doesn't get the focus.
 #[test]
-fn a_key_is_never_for_a_row_that_came_in_its_place() {
+fn the_focus_does_not_pass_to_the_row_that_came_in_its_place() {
     let (td, mut h) = preview_of(
         "item(title='a' pos=top)\nitem(title='b' pos=top)\nitem(title='another' pos=top)\n",
     );
