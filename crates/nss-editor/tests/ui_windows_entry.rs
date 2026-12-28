@@ -919,7 +919,7 @@ fn opening_another_project_asks_about_the_title() {
     std::fs::write(other.path().join("shell.nss"), "").unwrap();
     let mut e = entry(PLAIN, "Cut, Windows");
     e.half_rename("Snip");
-    e.h.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut e.h, other.path());
     e.h.run();
     assert!(e.text().contains("title='Snip'"));
     e.h.get_by_label_contains("Save before opening");

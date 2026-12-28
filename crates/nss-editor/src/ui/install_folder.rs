@@ -7,6 +7,7 @@ use std::path::Path;
 use eframe::egui;
 
 use crate::app::App;
+use crate::app::busy::Ask;
 use crate::install::FoundBy;
 use crate::ui::dialog;
 use crate::ui::top_bar::flat;
@@ -76,17 +77,21 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         })
     });
     match act {
-        Some(Act::Choose) => {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                d.error = set_install_dir(app, Some(&dir)).err();
-            }
-        }
+        Some(Act::Choose) => app.ask(Ask::InstallFolder),
         Some(Act::Reset) => d.error = set_install_dir(app, None).err(),
         Some(Act::Close) => return,
         None if dismissed => return,
         None => {}
     }
     app.dialogs.install_folder = Some(d);
+}
+
+/// Takes `dir`, which was chosen while the dialog is open.
+pub(crate) fn chosen(app: &mut App, dir: &Path) {
+    if app.dialogs.install_folder.is_some() {
+        let error = set_install_dir(app, Some(dir)).err();
+        app.dialogs.install_folder = Some(InstallFolder { error });
+    }
 }
 
 /// Saves `dir` as the manual install folder (None: detect), then finds the install again with

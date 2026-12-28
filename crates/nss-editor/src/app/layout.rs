@@ -162,8 +162,15 @@ impl App {
             self.show_page_or_tab(ui, now);
         }
         ui::inspector::write_left_title(self);
+        if !dialog && self.is_busy() {
+            // The click that started it may have focused something.
+            let focused = ctx.memory(|m| m.focused());
+            self.focus_before_dialog = focused.or(self.focus_before_dialog);
+        }
         // One modal at a time; a queued conflict waits for the others, and for a running Apply.
-        if self.dialogs.unsaved.is_some() {
+        if self.is_busy() {
+            ui::busy::show(self, &ctx);
+        } else if self.dialogs.unsaved.is_some() {
             ui::unsaved::show(self, &ctx);
         } else if self.dialogs.recover.is_some() {
             ui::recover::show(self, &ctx);

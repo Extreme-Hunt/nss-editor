@@ -170,7 +170,7 @@ fn a_project_is_opened_from_start() {
     assert_eq!(focused(&h).unwrap().1, "one");
     tab_to(&mut h, Role::Button, "Open");
     h.key_press(Key::Enter);
-    h.run();
+    common::wait(&mut h);
     let root = h.state().workspace().unwrap().root().to_path_buf();
     assert_eq!(root.file_name().unwrap(), "one");
     // On into the menu.
@@ -224,7 +224,7 @@ fn start_keeps_the_focus() {
             h.run();
             h.drop_at(empty);
             h.run();
-            h.state_mut().open_project(&at("project")).unwrap();
+            common::open_project(&mut h, &at("project"));
             h.run();
             assert_eq!(focused(&h).map(|f| f.1), None, "{size:?}");
         }

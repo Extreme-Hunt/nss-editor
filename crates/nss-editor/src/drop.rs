@@ -521,6 +521,7 @@ mod tests {
             std::fs::write(td.path().join(name), "item(title='a')\n").unwrap();
         }
         let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.finish_work();
         let add = |at: u32| {
             vec![TextEdit {
                 range: rowan::TextRange::empty(at.into()),

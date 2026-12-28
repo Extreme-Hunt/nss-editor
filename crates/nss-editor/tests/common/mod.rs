@@ -13,7 +13,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use egui_system_font_provider::SystemFontProvider;
 use nss_editor::app::{App, Tab};
-use nss_editor::workspace::FsChange;
+use nss_editor::workspace::{FsChange, Workspace};
 use nss_eval::FakeSystem;
 
 pub type H = Harness<'static, App>;
@@ -40,12 +40,14 @@ pub fn harness(root: &Path) -> H {
 /// [`harness`] for an app the test built itself (e.g. with an install or an elevator). The text
 /// is shown, which most tests are about; [`harness_as_started`] leaves it as a user finds it.
 pub fn harness_for(mut app: App) -> H {
+    app.finish_work();
     app.open_text();
     harness_as_started(app)
 }
 
 /// [`harness_for`] with `tab` open.
 pub fn harness_on(mut app: App, tab: Tab) -> H {
+    app.finish_work();
     app.set_tab(tab);
     harness_as_started(app)
 }
@@ -213,6 +215,7 @@ fn build_harness(
     mut app: App,
     setup: impl FnOnce(egui_kittest::HarnessBuilder<App>) -> egui_kittest::HarnessBuilder<App>,
 ) -> H {
+    app.finish_work();
     app.set_system(Box::new(FakeSystem::new()));
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);
@@ -237,8 +240,29 @@ fn build_harness(
         app.show(ui);
     };
     let mut harness = setup(builder).build_ui_state(show, app);
-    harness.run();
+    wait(&mut harness);
     harness
+}
+
+/// Runs frames until nothing runs beside the window either: what opens or is copied is there, and
+/// the files on disk were looked at.
+pub fn wait(h: &mut H) {
+    h.run();
+    while h.state_mut().finish_work() {
+        h.run();
+    }
+}
+
+/// Opens the project in `root`; with unsaved changes the question about them is up then.
+pub fn open_project(h: &mut H, root: &Path) {
+    h.state_mut().open_project(root);
+    wait(h);
+}
+
+/// Has `ws` take in every file as it is on disk now.
+pub fn rescan(ws: &mut Workspace) {
+    ws.start_look();
+    ws.take_files(nss_model::project::read_files(ws.root()));
 }
 
 /// A copy of the user fixture, opened.

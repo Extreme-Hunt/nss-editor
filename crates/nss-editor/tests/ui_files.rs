@@ -183,7 +183,7 @@ fn undo_never_loses_an_entry_whose_other_file_is_gone() {
     let ws = h.state_mut().workspace_mut().unwrap();
     ws.save(&shell).unwrap();
     std::fs::remove_file(&shell).unwrap();
-    ws.rescan();
+    common::rescan(ws);
     assert!(ws.doc(&shell).is_none());
     h.state_mut().open_file(&b);
     h.run();
@@ -195,7 +195,7 @@ fn undo_never_loses_an_entry_whose_other_file_is_gone() {
     let ws = h.state_mut().workspace_mut().unwrap();
     ws.save(&b).unwrap();
     std::fs::remove_file(&b).unwrap();
-    ws.rescan();
+    common::rescan(ws);
     h.state_mut().open_file(&shell);
     h.run();
     ctrl(&mut h, Key::Z);

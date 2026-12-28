@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,8 +55,19 @@ fn type_at_end(ws: &mut Workspace, path: &Path, extra: &str, now: Instant) {
     ws.edited(now);
 }
 
+/// As the app has it.
+fn dirs_after(ws: &Workspace, before: &WatchDirs) -> WatchDirs {
+    let unreadable = ws.unreadable().keys().map(|p| p.as_path());
+    let files: Vec<_> = ws
+        .files()
+        .chain(unreadable)
+        .map(Path::to_path_buf)
+        .collect();
+    WatchDirs::of(ws.root(), &files, before)
+}
+
 fn watch_dirs(ws: &Workspace) -> WatchDirs {
-    WatchDirs::of(ws, &WatchDirs::default())
+    dirs_after(ws, &WatchDirs::default())
 }
 
 fn poll_until(w: &Watcher, want: &FsChange) -> bool {
@@ -525,7 +538,7 @@ fn saving_a_file_whose_folder_was_deleted_asks_then_recreates_it() {
     assert!(!b.exists());
     ws.resolve(&b, Resolution::KeepMine).unwrap();
     // Looking again does not ask again.
-    ws.rescan();
+    common::rescan(&mut ws);
     assert!(ws.conflicts().is_empty());
     ws.save(&b).unwrap();
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "// mine\n");
@@ -622,6 +635,7 @@ fn rescan_finds_what_changed_joined_and_left() {
     std::fs::rename(td.path().join("old"), td.path().join("new")).unwrap();
     std::fs::write(&p, "// two\n").unwrap();
     assert!(ws.handle_fs_change(FsChange::Rescan));
+    common::rescan(&mut ws);
     assert_eq!(ws.doc(&p).unwrap().text(), "// two\n");
     let a = td.path().join("new").join("a.nss");
     assert!(ws.doc(&a).is_some());
@@ -682,5 +696,5 @@ fn watcher_follows_a_linked_file() {
     assert!(poll_until(&w, &FsChange::Created(link)));
     // While the target is away the watch on its folder stays.
     std::fs::remove_file(&real).unwrap();
-    assert_eq!(WatchDirs::of(&ws, &dirs), dirs);
+    assert_eq!(dirs_after(&ws, &dirs), dirs);
 }

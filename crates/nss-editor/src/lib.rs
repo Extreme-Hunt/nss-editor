@@ -1,4 +1,5 @@
 pub mod app;
+pub mod ask;
 pub mod config;
 pub mod crash;
 #[cfg(windows)]
@@ -23,4 +24,5 @@ mod ui;
 pub mod watcher;
 #[cfg(windows)]
 pub mod winicon;
+pub mod work;
 pub mod workspace;

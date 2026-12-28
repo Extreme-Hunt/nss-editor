@@ -2,6 +2,7 @@
 
 pub(crate) mod apply;
 pub(crate) mod backdrop;
+pub(crate) mod busy;
 pub(crate) mod columns;
 pub(crate) mod complete;
 pub(crate) mod conflict;

@@ -387,7 +387,7 @@ fn the_start() {
             look_at(&mut h, &format!("no-install-{at}"));
             let mut h = start(None, None);
             look_at(&mut h, &format!("welcome-{at}"));
-            h.state_mut().open_project(&live).unwrap();
+            common::open_project(&mut h, &live);
             h.run();
             h.get_by_label("Project Everyday menu").click();
             h.run();
@@ -694,6 +694,27 @@ fn dialogs() {
         drop(kept);
         let (mut h, _tx) = stage.app(look, FoundBy::Registry);
         at_sizes(&mut h, "recover");
+
+        // Long enough to be seen, and then cancelled.
+        let stage = Stage::new();
+        for i in 0..4000 {
+            std::fs::write(stage.root.join(format!("{i}.txt")), "x").unwrap();
+        }
+        let (mut h, _tx) = stage.app(look, FoundBy::Registry);
+        for size in SIZES {
+            resize(&mut h, size);
+            h.run();
+            let to = stage.data.join(format!("Copy {}", size.x));
+            h.state_mut().copy_and_open(&to);
+            while h.query_by_label_contains(" of 4").is_none() {
+                h.step();
+            }
+            request_close(&mut h);
+            h.run();
+            shot(&mut h, &format!("dialog-copying-{}-{name}", size.x));
+            h.get_by_label("Cancel").click();
+            h.run();
+        }
     }
 }
 
@@ -1206,7 +1227,7 @@ fn open_rules(look: Look) -> (tempfile::TempDir, H) {
         std::fs::write(root.join(format!("imports/{file}.nss")), text).unwrap();
     }
     std::fs::write(root.join("shell.nss"), ALL_RULES).unwrap();
-    h.state_mut().open_project(&root).unwrap();
+    common::open_project(&mut h, &root);
     h.state_mut().set_scenario("File");
     settle(&mut h);
     open_tab(&mut h, Tab::Rules);
@@ -1318,7 +1339,7 @@ item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
         ] {
             std::fs::write(root.join(file), text).unwrap();
         }
-        h.state_mut().open_project(&root).unwrap();
+        common::open_project(&mut h, &root);
         h.state_mut().set_scenario("File");
         settle(&mut h);
         let all = |h: &mut H, what: &str| {
@@ -1357,7 +1378,7 @@ item(title='Copy path' image=\\uE8C8 cmd=command.copy(sel.path))\n";
         );
         all(&mut h, "theme-overridden");
         std::fs::write(root.join("unused.nss"), "theme.font.size = 20\n").unwrap();
-        h.state_mut().open_project(&root).unwrap();
+        common::open_project(&mut h, &root);
         h.state_mut().set_scenario("File");
         settle(&mut h);
         open_tab(&mut h, Tab::Theme);

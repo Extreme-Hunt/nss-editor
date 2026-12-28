@@ -3,16 +3,16 @@
 //! What does something calls `ui.close()`: egui closes a menu on a mouse click only, not when Enter
 //! or assistive technology presses the button.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use eframe::egui;
 
-use crate::app::{App, Pending};
+use crate::app::App;
+use crate::app::busy::Ask;
 use crate::config::{IndentSetting, Look};
 use crate::document::History;
 use crate::install::active_project;
-use crate::projects::{CopyReport, copy_project, export_zip, new_project};
 use crate::ui::status::shorten_path;
 use crate::ui::top_bar::{Part, other_look};
 use crate::ui::{
@@ -100,36 +100,10 @@ fn zoom_items(ui: &mut egui::Ui) {
     }
 }
 
-pub(crate) fn pick_folder() -> Option<PathBuf> {
-    rfd::FileDialog::new().pick_folder()
-}
-
-/// Asks for a folder and opens it as the project. A failure is shown in the status bar.
-fn open_folder(app: &mut App) {
-    if let Some(dir) = pick_folder() {
-        let _ = app.open_project(&dir);
-    }
-}
-
-/// Asks for a folder and makes a new project in it; the folder, to be opened. A failure is shown in
-/// the status bar.
-pub(crate) fn create_project(app: &mut App) -> Option<PathBuf> {
-    let dir = pick_folder()?;
-    match new_project(&dir) {
-        Ok(()) => Some(dir),
-        Err(e) => {
-            app.status_error = Some(format!("Could not create a project: {e}"));
-            None
-        }
-    }
-}
-
 /// Opens the project the install's links point at.
 pub(crate) fn open_active(app: &mut App) {
     match app.install.as_ref().and_then(active_project) {
-        Some(dir) => {
-            let _ = app.open_project(&dir);
-        }
+        Some(dir) => app.open_project(&dir),
         None if app.install.is_none() => {
             app.status_note = Some("No Shell install was found".into());
         }
@@ -151,7 +125,7 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     }
     if ui.button("Open folder…").clicked() {
         ui.close();
-        open_folder(app);
+        app.ask(Ask::OpenFolder);
     }
     let mut pick = None;
     ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
@@ -160,20 +134,16 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     if let Some(p) = pick {
-        let _ = app.open_project(&p);
+        app.open_project(&p);
     }
     if ui.button("New project…").clicked() {
         ui.close();
-        if let Some(dir) = create_project(app) {
-            let _ = app.open_project(&dir);
-        }
+        app.ask(Ask::NewProject);
     }
     let copy = egui::Button::new("Copy project…");
-    if ui.add_enabled(has_project, copy).clicked()
-        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-    {
+    if ui.add_enabled(has_project, copy).clicked() {
         ui.close();
-        app.copy_and_open(&dir);
+        app.ask(Ask::CopyProject);
     }
     if ui.button("Open active project").clicked() {
         ui.close();
@@ -181,21 +151,14 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.separator();
     let to_folder = egui::Button::new("Export to folder…");
-    if ui.add_enabled(has_project, to_folder).clicked()
-        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-    {
+    if ui.add_enabled(has_project, to_folder).clicked() {
         ui.close();
-        export(app, "folder", |root| copy_project(root, &dir));
+        app.ask(Ask::ExportFolder);
     }
     let to_zip = egui::Button::new("Export to zip…");
-    if ui.add_enabled(has_project, to_zip).clicked()
-        && let Some(file) = rfd::FileDialog::new()
-            .add_filter("Zip archive", &["zip"])
-            .set_file_name("project.zip")
-            .save_file()
-    {
+    if ui.add_enabled(has_project, to_zip).clicked() {
         ui.close();
-        export(app, "zip", |root| export_zip(root, &file));
+        app.ask(Ask::ExportZip);
     }
     ui.separator();
     let files = app.acts_on();
@@ -328,64 +291,4 @@ fn shell_menu(app: &mut App, ui: &mut egui::Ui) {
         ui.close();
         install_folder::open(app);
     }
-}
-
-/// Runs an export of the open project and reports it in the status bar. It exports what is on
-/// disk, so unsaved changes are left out (and the note says so).
-fn export(
-    app: &mut App,
-    what: &str,
-    run: impl FnOnce(&std::path::Path) -> std::io::Result<CopyReport>,
-) {
-    let Some(root) = app.ws.as_ref().map(|ws| ws.root().to_path_buf()) else {
-        return;
-    };
-    let unsaved = app.dirty_count() > 0;
-    match run(&root) {
-        Ok(report) => {
-            app.succeeded();
-            app.status_note = Some(report_note(
-                "Exported",
-                &format!("to a {what}"),
-                &report,
-                unsaved,
-            ));
-        }
-        Err(e) => app.status_error = Some(format!("Could not export: {e}")),
-    }
-}
-
-/// The status note for a finished copy or export: what was done, what was left out.
-impl App {
-    /// Copies the project into `dir` and opens the copy.
-    pub fn copy_and_open(&mut self, dir: &Path) {
-        let Some(root) = self.ws.as_ref().map(|ws| ws.root().to_path_buf()) else {
-            return;
-        };
-        // Copied from disk: asked before the open, which may leave the unsaved edits behind.
-        let unsaved = self.dirty_count() > 0;
-        match copy_project(&root, dir) {
-            Ok(report) => {
-                let note = report_note("Copied", "to the new project", &report, unsaved);
-                let _ = self.open_project(dir);
-                // After the open, which clears the note, and what is asked before it.
-                match &mut self.dialogs.unsaved {
-                    Some(Pending::Open(_, after)) => *after = Some(note),
-                    _ => self.status_note = Some(note),
-                }
-            }
-            Err(e) => self.status_error = Some(format!("Could not copy the project: {e}")),
-        }
-    }
-}
-
-fn report_note(verb: &str, to: &str, report: &CopyReport, unsaved: bool) -> String {
-    let mut note = format!("{verb} {} files {to}", report.files.len());
-    if !report.skipped.is_empty() {
-        note.push_str(&format!(", {} skipped", report.skipped.len()));
-    }
-    if unsaved {
-        note.push_str(" (unsaved changes are not included)");
-    }
-    note
 }

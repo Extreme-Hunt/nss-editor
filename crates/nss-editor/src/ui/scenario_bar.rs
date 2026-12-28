@@ -7,6 +7,7 @@ use eframe::egui::{self, Button, Frame, Margin, RichText, UiBuilder, vec2};
 use nss_eval::{BackOf, DriveKind, Scenario, Target, builtin_scenarios};
 
 use crate::app::App;
+use crate::app::busy::Ask;
 use crate::config::Backdrop;
 use crate::ui::inspector::finish_title;
 use crate::ui::style::palette;
@@ -359,12 +360,20 @@ pub(crate) fn backdrop_setting(app: &mut App, ui: &mut egui::Ui, label: egui::Id
     let picked = ui
         .horizontal(|ui| backdrop_picker(ui, label, &current, width))
         .inner;
-    if let Some(picked) = picked {
-        app.set_backdrop(picked);
+    match picked {
+        Some(Picked::This(picked)) => app.set_backdrop(picked),
+        Some(Picked::Image) => app.ask(Ask::Backdrop),
+        None => {}
     }
     if let Some(why) = app.backdrop.note().filter(|n| !n.is_empty()) {
         ui.label(RichText::new(why).color(ui.visuals().warn_fg_color));
     }
+}
+
+enum Picked {
+    This(Backdrop),
+    /// An image file, still to be chosen.
+    Image,
 }
 
 /// The backdrop's choice (named by `label`) and "Image…". `width`: that of both together.
@@ -373,7 +382,7 @@ fn backdrop_picker(
     label: egui::Id,
     current: &Backdrop,
     width: f32,
-) -> Option<Backdrop> {
+) -> Option<Picked> {
     const IMAGE: &str = "Image…";
     let mut picked = None;
     let taken = button_width(ui, IMAGE) + ui.spacing().item_spacing.x;
@@ -384,7 +393,7 @@ fn backdrop_picker(
         .show_ui(ui, |ui| {
             for b in Backdrop::FIXED {
                 if ui.selectable_label(*current == b, b.title()).clicked() {
-                    picked = Some(b);
+                    picked = Some(Picked::This(b));
                 }
             }
             if let Backdrop::Image(_) = current {
@@ -398,11 +407,8 @@ fn backdrop_picker(
         .button(IMAGE)
         .on_hover_text("Draw an image file behind the menu")
         .clicked()
-        && let Some(file) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "bmp"])
-            .pick_file()
     {
-        picked = Some(Backdrop::Image(file));
+        picked = Some(Picked::Image);
     }
     picked
 }

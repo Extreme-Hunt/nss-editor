@@ -382,7 +382,8 @@ fn save_as_keeps_it() {
     click(&mut h, "Save");
     assert_eq!(title(&h), "With Ctrl");
     assert_eq!(chosen(&h, SAVED), ["With Ctrl"]);
-    let again = App::new(Some(td.path().to_path_buf()), None);
+    let mut again = App::new(Some(td.path().to_path_buf()), None);
+    again.finish_work();
     let kept = again
         .preview()
         .scenarios

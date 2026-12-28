@@ -629,7 +629,7 @@ fn live_is_read_again_when_the_window_gets_the_focus() {
     let project = s.root.join("project-c");
     std::fs::create_dir_all(project.join("sub")).unwrap();
     std::fs::write(project.join("shell.nss"), "item(title='x')\n").unwrap();
-    s.h.state_mut().open_project(&project).unwrap();
+    common::open_project(&mut s.h, &project);
     s.h.run();
     assert_eq!(*s.h.state().live(), Live::No);
     std::fs::remove_file(s.inst.join("shell.nss")).unwrap();
@@ -680,7 +680,7 @@ fn hand_picked_install_is_trusted_only_when_it_is_the_detected_one() {
     });
     // A project that can be opened, and isn't active.
     std::fs::write(s.a.join("shell.nss"), "// a\n").unwrap();
-    s.h.state_mut().open_project(&s.a).unwrap();
+    common::open_project(&mut s.h, &s.a);
     let other = s.root.join("other");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("shell.dll"), "dll").unwrap();
@@ -748,7 +748,7 @@ fn more_refreshes_the_active_marker() {
         })
     });
     std::fs::write(s.a.join("shell.nss"), "// a\n").unwrap();
-    s.h.state_mut().open_project(&s.a).unwrap();
+    common::open_project(&mut s.h, &s.a);
     s.h.run();
     let active = |s: &Setup| s.h.state().window_title().contains("(active)");
     assert!(!active(&s));

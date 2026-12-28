@@ -133,7 +133,7 @@ fn start_shows_the_menu_of_the_chosen_project() {
     assert!(picture(&h).unwrap().contains("entry of one"));
     h.get_by_label(&t.one.to_string_lossy());
     h.get_by_role_and_label(Role::Button, "Open").click();
-    h.run();
+    common::wait(&mut h);
     assert_eq!(root(&h), Some(t.one));
 }
 
@@ -250,9 +250,12 @@ fn a_project_that_is_gone_is_not_opened_in_another_way() {
             "Enter" => {
                 wait(&mut h);
                 h.key_press(Key::Enter);
-                h.run();
+                common::wait(&mut h);
             }
-            _ => double_click(&mut h, at),
+            _ => {
+                double_click(&mut h, at);
+                common::wait(&mut h);
+            }
         }
         assert!(h.query_by_label("Unsaved changes").is_none(), "{way}");
         assert_eq!(root(&h), Some(t.two.clone()));
@@ -298,12 +301,12 @@ fn a_copy_is_told_after_the_question() {
             insert_at_start(&mut h, &t.two.join("shell.nss"), "//");
         }
         h.state_mut().copy_and_open(to.path());
-        h.run();
+        common::wait(&mut h);
         if let Some(answer) = answer {
             h.get_by_label("Unsaved changes");
             assert!(!status_text(&h).contains("Copied"), "{answer}");
             h.get_by_label(answer).click();
-            h.run();
+            common::wait(&mut h);
         }
         let status = status_text(&h);
         assert!(
@@ -325,7 +328,7 @@ fn opening_asks_about_unsaved_changes() {
     wait(&mut h);
     let open = |h: &mut H| {
         h.get_by_role_and_label(Role::Button, "Open").click();
-        h.run();
+        common::wait(h);
     };
     open(&mut h);
     h.get_by_label("Unsaved changes");
@@ -336,7 +339,7 @@ fn opening_asks_about_unsaved_changes() {
     assert_eq!(chosen(&h, RECENT), ["one"]);
     open(&mut h);
     h.get_by_label("Discard changes").click();
-    h.run();
+    common::wait(&mut h);
     assert_eq!(root(&h), Some(t.one));
     h.get_by_label("Columns");
 }
@@ -355,6 +358,7 @@ fn recent_projects_open_with_a_double_click_or_the_keyboard() {
     };
     let at = row(&h, "one").center();
     double_click(&mut h, at);
+    common::wait(&mut h);
     assert_eq!(root(&h), Some(t.one));
     assert!(h.query_by_label("Columns").is_some());
     assert!(h.query_by_label(RECENT).is_none());
@@ -368,7 +372,7 @@ fn recent_projects_open_with_a_double_click_or_the_keyboard() {
     h.run();
     assert_eq!(root(&h), None);
     h.key_press(Key::Enter);
-    h.run();
+    common::wait(&mut h);
     assert_eq!(root(&h), Some(t.two));
 }
 
@@ -393,7 +397,7 @@ fn it_is_a_page_when_a_project_is_open() {
     assert_eq!(chosen(&h, RECENT), ["one"]);
     insert_at_start(&mut h, &t.one.join("shell.nss"), "//");
     h.get_by_role_and_label(Role::Button, "Open").click();
-    h.run();
+    common::wait(&mut h);
     h.get_by_label("Columns");
     assert!(h.query_by_label("Unsaved changes").is_none());
     assert_eq!(h.state().tab(), Tab::Menu);
@@ -429,7 +433,7 @@ fn the_active_project_has_a_row() {
     assert!(picture(&h).unwrap().contains("entry of live"));
     assert!(h.query_by_label("Remove from the list").is_none());
     h.get_by_role_and_label(Role::Button, "Open").click();
-    h.run();
+    common::wait(&mut h);
     assert_eq!(root(&h), Some(live));
 }
 

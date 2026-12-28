@@ -322,14 +322,14 @@ fn the_project_name_opens_other_projects() {
     };
     let (first, second) = (project("First"), project("Second"));
     let config = Some(cfg.path().to_path_buf());
-    App::new(Some(first.clone()), config.clone());
+    App::new(Some(first.clone()), config.clone()).finish_work();
     let mut h = harness_as_started(App::new(Some(second), config));
     click(&mut h, "Project Second");
     h.get_by_label("Open folder…");
     h.get_by_label("New project…");
     click_in_list(&mut h, "Recent", "First");
     h.get_by_role_and_label(Role::Button, "Open").click();
-    h.run();
+    common::wait(&mut h);
     assert_eq!(h.state().workspace().unwrap().root(), first);
     h.get_by_label("Project First");
 }
@@ -945,7 +945,7 @@ fn another_project_opened_in_text_shows_its_text() {
     let (_td, mut h) = two_files();
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("shell.nss"), "item(title='other')\n").unwrap();
-    h.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut h, other.path());
     h.run();
     assert_eq!(h.state().tab(), Tab::Text);
     assert!(has_editor(&h));

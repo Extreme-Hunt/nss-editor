@@ -12,14 +12,14 @@ use eframe::egui::{
 };
 
 use crate::app::App;
+use crate::app::busy::{Ask, Then};
 use crate::config::remove_recent;
-use crate::projects::same_folder;
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over, TALL_ROW};
-use crate::ui::project_picture::{ProjectMenu, ProjectPicture, why_unreadable};
+use crate::ui::project_picture::{ProjectMenu, ProjectPicture};
 use crate::ui::status::shorten_path;
 use crate::ui::style::{self, palette};
 use crate::ui::top_bar::flat;
-use crate::ui::{file_name, more_menu, preview, shown_path};
+use crate::ui::{file_name, preview, shown_path};
 
 pub(crate) const PAGE: &str = "Projects";
 const WAYS: &str = "Open a project";
@@ -156,11 +156,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 
 /// The page over a tab.
 pub(crate) fn page(app: &mut App, ui: &mut egui::Ui) -> Next {
-    match body(app, ui) {
-        Opened::No => Next::Stay(Over::Start),
-        Opened::Was => Next::Leave,
-        Opened::Now => Next::Done,
-    }
+    // It goes once a project was opened.
+    body(app, ui);
+    Next::Stay(Over::Start)
 }
 
 /// One step back in the page: the column before in a narrow window, else out of it.
@@ -171,17 +169,7 @@ pub(crate) fn back(app: &mut App, narrow: bool) -> Next {
     }
 }
 
-/// Whether the project to open is open.
-#[derive(Clone, Copy, PartialEq)]
-enum Opened {
-    /// It isn't, or it asks first.
-    No,
-    /// It was already.
-    Was,
-    Now,
-}
-
-fn body(app: &mut App, ui: &mut egui::Ui) -> Opened {
+fn body(app: &mut App, ui: &mut egui::Ui) {
     app.warm_fonts(ui.ctx());
     // Another program may have changed the projects, or which one Shell loads.
     if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
@@ -189,10 +177,7 @@ fn body(app: &mut App, ui: &mut egui::Ui) -> Opened {
         app.refresh_active();
     }
     if app.recent.is_empty() && app.active_project.is_none() {
-        return match welcome(app, ui) {
-            Some(path) => open_project(app, &path),
-            None => Opened::No,
-        };
+        return welcome(app, ui);
     }
     let mut state = std::mem::take(&mut app.start);
     let width = ui.available_width();
@@ -202,43 +187,24 @@ fn body(app: &mut App, ui: &mut egui::Ui) -> Opened {
     ];
     let mut open = None;
     over::columns(ui, &widths, state.step as usize, |ui, i| match i {
-        0 => ways(&mut state, app, ui, &mut open),
+        0 => ways(&mut state, app, ui),
         1 => projects(&mut state, app, ui, &mut open),
         _ => project(&mut state, app, ui, &mut open),
     });
     app.start = state;
-    match open {
-        Some(path) => open_project(app, &path),
-        None => Opened::No,
+    if let Some(path) = open {
+        app.open_and(
+            &path,
+            Then {
+                unless_open: true,
+                ..Then::default()
+            },
+        );
     }
 }
 
-fn open_project(app: &mut App, path: &Path) -> Opened {
-    let is_open = |app: &App| {
-        let ws = app.ws.as_ref();
-        ws.is_some_and(|ws| same_folder(ws.root(), path))
-    };
-    if is_open(app) {
-        return Opened::Was;
-    }
-    // Before it asks about unsaved changes, which would be for nothing.
-    if let Some(why) = why_unreadable(path) {
-        app.status_error = Some(format!("Could not open '{}'. {why}", file_name(path)));
-        return Opened::No;
-    }
-    // A failure is shown in the status bar.
-    match app.open_project(path).is_ok() && is_open(app) {
-        true => {
-            app.start = StartState::default();
-            Opened::Now
-        }
-        false => Opened::No,
-    }
-}
-
-/// The first start: nothing to choose from yet. The project to open, once there is one.
-fn welcome(app: &mut App, ui: &mut egui::Ui) -> Option<PathBuf> {
-    let mut open = None;
+/// The first start: nothing to choose from yet.
+fn welcome(app: &mut App, ui: &mut egui::Ui) {
     let width = ui.available_width().min(440.0);
     let place = ui.available_rect_before_wrap();
     let left = place.center().x - width / 2.0;
@@ -260,17 +226,16 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) -> Option<PathBuf> {
             folder.inner.request_focus();
         }
         if folder.inner.clicked() {
-            open = more_menu::pick_folder();
+            app.ask(Ask::OpenFolder);
         }
         if ui.button("New project…").clicked() {
-            open = more_menu::create_project(app);
+            app.ask(Ask::NewProject);
         }
     });
     ui.add_space(12.0);
     let muted = palette(ui.visuals()).muted;
     let why = no_active(app);
     ui.add(Label::new(RichText::new(why).color(muted)).wrap());
-    open
 }
 
 /// Why there is no active project.
@@ -282,7 +247,7 @@ fn no_active(app: &App) -> &'static str {
 }
 
 /// Where a project can come from.
-fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
+fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
     over::column_heading(ui, WAYS);
     let about_active = match app.active_project {
         Some(_) => "The project Shell loads now",
@@ -321,10 +286,10 @@ fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut Opt
 
     let mut ui = ui.new_child(UiBuilder::new().max_rect(bottom.shrink2(vec2(INSET, 0.0))));
     if way(&mut ui, "Open folder…", "A folder with a shell.nss file") {
-        *open = more_menu::pick_folder();
+        app.ask(Ask::OpenFolder);
     }
     if way(&mut ui, "New project…", "An empty folder to start in") {
-        *open = more_menu::create_project(app);
+        app.ask(Ask::NewProject);
     }
 }
 

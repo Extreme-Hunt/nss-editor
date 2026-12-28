@@ -145,6 +145,7 @@ fn frames_of_the_largest_project() {
         copy_dir(&fixture, td.path());
         println!("{screen}");
         let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.finish_work();
         app.set_system(Box::new(FakeSystem::new()));
         app.set_build_budget(None);
         let time = 0.0;
@@ -241,4 +242,60 @@ fn frames_of_the_largest_project() {
             println!("  {:34}{}", "a Windows entry, 4 frames", told(all));
         }
     }
+}
+
+/// Opening and looking at a project whose folder holds 10,000 other files: no frame waits for the
+/// disk. Printed are the longest frame, and how long it takes beside the window.
+#[test]
+#[ignore = "measures time; for a release build on a quiet machine"]
+fn frames_beside_a_large_folder() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user");
+    let (first, large) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    copy_dir(&fixture, first.path());
+    copy_dir(&fixture, large.path());
+    for i in 0..100 {
+        let dir = large.path().join(format!("other{i}"));
+        std::fs::create_dir(&dir).unwrap();
+        for j in 0..100 {
+            std::fs::write(dir.join(format!("{j}.txt")), "x").unwrap();
+        }
+    }
+    let mut app = App::new(Some(first.path().to_path_buf()), None);
+    app.finish_work();
+    app.set_system(Box::new(FakeSystem::new()));
+    let mut w = Window {
+        ctx: egui::Context::default(),
+        app,
+        time: 0.0,
+        height: HEIGHT,
+        texts: Vec::new(),
+    };
+    w.frames();
+    w.app.finish_work();
+    // Frames until `is_done`, and a second more.
+    let watch = |w: &mut Window, what: &str, is_done: &dyn Fn(&App) -> bool| {
+        let start = Instant::now();
+        let (mut done, mut longest) = (None, Duration::ZERO);
+        while done.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(1)) {
+            longest = longest.max(w.frame(Vec::new()));
+            if done.is_none() && is_done(&w.app) {
+                done = Some(Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let took = done.unwrap() - start;
+        println!("  {what:34}longest frame {longest:?}, done after {took:?}");
+    };
+    let start = Instant::now();
+    w.app.open_project(large.path());
+    println!("  {:34}{:?}", "asking to open it", start.elapsed());
+    watch(&mut w, "opening", &|app| {
+        app.workspace().unwrap().root() == large.path()
+    });
+    let new = large.path().join("new").join("joined.nss");
+    std::fs::create_dir(new.parent().unwrap()).unwrap();
+    std::fs::write(&new, "// new\n").unwrap();
+    watch(&mut w, "a folder that joins", &|app| {
+        app.workspace().unwrap().doc(&new).is_some()
+    });
 }

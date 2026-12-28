@@ -920,7 +920,7 @@ fn the_active_project_can_link_a_new_folder() {
     ));
     let mut install = s.h.state().install().unwrap().clone();
     install.config_override = Some(project.path().join("shell.nss"));
-    s.h.state_mut().open_project(project.path()).unwrap();
+    common::open_project(&mut s.h, project.path());
     s.h.state_mut().set_install(Some(install));
     s.h.run();
     assert!(s.h.state().window_title().contains("(active)"));
@@ -1542,7 +1542,7 @@ fn the_dialog_fits_small_windows() {
         eframe::egui::vec2(507.0, 373.0),
     ] {
         let mut s = setup(Options::default());
-        s.h.state_mut().open_project(&project).unwrap();
+        common::open_project(&mut s.h, &project);
         s.h.run();
         open_apply(&mut s.h);
         s.h.set_size(size);

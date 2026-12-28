@@ -16,6 +16,7 @@ use eframe::egui::{self, Label, RichText, Sense, UiBuilder, vec2};
 use nss_model::diagnostics::{Diagnostic, Severity};
 
 use crate::app::App;
+use crate::app::busy::Ask;
 use crate::install::history::{self, LinkSet};
 use crate::install::state::shown;
 use crate::install::{
@@ -23,12 +24,13 @@ use crate::install::{
     build_plan, build_restore_plan, entry_state, is_linkable, remove_plan, unlinkable_entries,
     write_plan,
 };
-use crate::projects::copy_project;
+use crate::projects::{CopyReport, copy_project};
 use crate::ui::find::swallow_press;
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over};
 use crate::ui::style::palette;
 use crate::ui::top_bar::flat;
 use crate::ui::{inspector, problems, reload, switch_back};
+use crate::work::Progress;
 
 /// What the page changes the install to.
 enum Source {
@@ -576,20 +578,16 @@ impl ApplyPage {
                 return Next::Done;
             }
             Some(Act::CopyBackup(backup)) => {
-                if let Some(dest) = rfd::FileDialog::new().pick_folder() {
-                    match copy_backup(&backup, &dest) {
-                        Ok(()) => {
-                            // A failure is shown in the status bar.
-                            let _ = app.open_project(&dest);
-                            self.forget(app);
-                            return Next::Done;
-                        }
-                        Err(e) => self.error = Some(format!("Could not copy the backup: {e}")),
-                    }
-                }
+                self.error = None;
+                app.ask(Ask::CopyBackup(backup));
             }
         }
         Next::Stay(Over::Apply(self))
+    }
+
+    /// The backup could not be copied to a new project.
+    pub(crate) fn copy_failed(&mut self, why: String) {
+        self.error = Some(why);
     }
 
     /// One step back: a narrow window's column before, or out of the page.
@@ -1368,8 +1366,13 @@ fn kept_in_backup(plan: &RelinkPlan) -> String {
 /// Copies the backup to `dest` (empty, or not there yet) as a project the user can edit. The
 /// backup itself keeps the permissions its entries had in the install, normally read-only for
 /// the user; a copy made here, not as administrator, takes the folder's.
-fn copy_backup(backup: &Path, dest: &Path) -> io::Result<()> {
-    for file in copy_project(backup, dest)?.files {
+pub(crate) fn copy_backup(
+    backup: &Path,
+    dest: &Path,
+    progress: &Progress,
+) -> io::Result<CopyReport> {
+    let report = copy_project(backup, dest, progress)?;
+    for file in &report.files {
         let file = dest.join(file);
         let mut permissions = std::fs::metadata(&file)?.permissions();
         if permissions.readonly() {
@@ -1379,7 +1382,7 @@ fn copy_backup(backup: &Path, dest: &Path) -> io::Result<()> {
             std::fs::set_permissions(&file, permissions)?;
         }
     }
-    Ok(())
+    Ok(report)
 }
 
 /// What the entry becomes, as the page says it.
@@ -1496,7 +1499,7 @@ mod tests {
         let blocked = std::fs::write(imports.join("new.nss"), "x").is_err();
 
         let dest = td.path().join("copy");
-        let copied = copy_backup(&backup, &dest);
+        let copied = copy_backup(&backup, &dest, &Progress::default());
         icacls(&imports, &["/reset", "/T"]);
         copied.unwrap();
         if !blocked {

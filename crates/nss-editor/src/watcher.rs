@@ -12,7 +12,7 @@ use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use nss_model::project::key_of;
 
-use crate::workspace::{FsChange, Workspace};
+use crate::workspace::FsChange;
 
 /// What to watch for a project.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,20 +27,16 @@ pub struct WatchDirs {
 }
 
 impl WatchDirs {
-    /// The folders for `ws`. A file link that leads nowhere at the moment keeps the target it
-    /// had in `before`, so the target is noticed when it comes back.
-    pub fn of(ws: &Workspace, before: &WatchDirs) -> WatchDirs {
-        let root = ws.root().to_path_buf();
+    /// The folders for the project in `root` with `files`. A file link that leads nowhere at the
+    /// moment keeps the target it had in `before`, so the target is noticed when it comes back.
+    pub fn of(root: &Path, files: &[PathBuf], before: &WatchDirs) -> WatchDirs {
         let mut out = WatchDirs {
-            trees: BTreeSet::from([root.clone()]),
-            root,
+            trees: BTreeSet::from([root.to_path_buf()]),
+            root: root.to_path_buf(),
             ..WatchDirs::default()
         };
         let mut checked = BTreeSet::new();
-        for file in ws
-            .files()
-            .chain(ws.unreadable().keys().map(PathBuf::as_path))
-        {
+        for file in files {
             for dir in file.ancestors().skip(1).take_while(|d| *d != out.root) {
                 if checked.insert(dir.to_path_buf()) && link_target(dir).is_some() {
                     out.trees.insert(dir.to_path_buf());

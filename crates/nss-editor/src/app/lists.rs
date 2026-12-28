@@ -552,6 +552,7 @@ mod tests {
         let td = tempfile::tempdir().unwrap();
         std::fs::write(td.path().join("shell.nss"), "").unwrap();
         let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.finish_work();
         app.tab = Tab::Rules;
         app.here.selection = Some(Selection {
             file: td.path().join("gone.nss"),

@@ -134,8 +134,9 @@ fn run(args: &[std::ffi::OsString], data_dir: Option<PathBuf>) -> eframe::Result
     eframe::run_native(
         "NSS Editor",
         options,
-        Box::new(|_cc| {
-            let mut app = App::new(project, config_dir)
+        Box::new(|cc| {
+            let mut app = App::new(None, config_dir)
+                .with_context(cc.egui_ctx.clone())
                 .with_helper_detector(detect_for_helper)
                 .with_install(install);
             #[cfg(windows)]
@@ -146,6 +147,9 @@ fn run(args: &[std::ffi::OsString], data_dir: Option<PathBuf>) -> eframe::Result
             }
             if let Some(dir) = data_dir {
                 app = app.with_data_dir(dir);
+            }
+            if let Some(project) = project {
+                app.open_argument(&project);
             }
             Ok(Box::new(app))
         }),

@@ -130,7 +130,7 @@ fn restore_brings_the_text_back_unsaved() {
     // Started without a project.
     let mut h = s.app(None);
     h.get_by_label("Restore").click();
-    h.run();
+    common::wait(&mut h);
     assert_eq!(shell_text(&h, &s), "// mine\n");
     assert_eq!(std::fs::read_to_string(s.shell()).unwrap(), "// one\n");
     assert!(h.query_by_label("Restore").is_none());
@@ -149,7 +149,7 @@ fn restore_over_a_newer_file_asks() {
     std::fs::write(s.shell(), "// theirs\n").unwrap();
     let mut h = s.app(Some(s.proj.clone()));
     h.get_by_label("Restore").click();
-    h.run();
+    common::wait(&mut h);
     h.get_by_label("Keep mine");
     h.get_by_label("Reload").click();
     h.run();
@@ -170,7 +170,7 @@ fn a_deleted_file_comes_back_unsaved() {
     std::fs::remove_dir_all(s.proj.join("sub")).unwrap();
     let mut h = s.app(None);
     h.get_by_label("Restore").click();
-    h.run();
+    common::wait(&mut h);
     assert!(!gone.exists());
     let ws = h.state_mut().workspace_mut().unwrap();
     ws.save(&gone).unwrap();
@@ -200,7 +200,7 @@ fn a_project_that_is_gone_keeps_the_copy() {
     std::fs::rename(&s.proj, s.proj.with_file_name("moved")).unwrap();
     let mut h = s.app(None);
     h.get_by_label("Restore").click();
-    h.run();
+    common::wait(&mut h);
     assert!(status_text(&h).contains("Could not open"));
     assert_eq!(s.left(), 1);
 }
@@ -350,7 +350,7 @@ fn a_deleted_file_comes_back_in_its_encoding() {
         std::fs::remove_file(&file).unwrap();
         let mut h = s.app(None);
         h.get_by_label("Restore").click();
-        h.run();
+        common::wait(&mut h);
         h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
         h.run();
         assert_eq!(std::fs::read(&file).unwrap(), encode("// \u{e9}\n"));

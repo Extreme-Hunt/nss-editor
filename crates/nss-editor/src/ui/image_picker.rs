@@ -25,6 +25,7 @@ use nss_preview::{IconSource, substitute_svg_colors};
 use rowan::TextRange;
 
 use crate::app::App;
+use crate::app::busy::Ask;
 use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{builtin_glyph, svg_problem};
 use crate::shell_font::SHELL_FONT_FAMILY;
@@ -49,7 +50,7 @@ const PICTURE: f32 = 150.0;
 const SVG_HEIGHT: f32 = 260.0;
 const FLUENT: &str = "Segoe Fluent Icons";
 const MDL2: &str = "Segoe MDL2 Assets";
-const FILE_TYPES: [&str; 6] = ["exe", "dll", "ico", "png", "bmp", "svg"];
+pub(crate) const FILE_TYPES: [&str; 6] = ["exe", "dll", "ico", "png", "bmp", "svg"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Icons,
@@ -157,6 +158,11 @@ pub(crate) struct IconPage {
 }
 
 impl IconPage {
+    /// Takes a file that was chosen with "Browse…".
+    pub(crate) fn file_chosen(&mut self, file: &Path) {
+        self.path = file.display().to_string();
+    }
+
     /// The page for `target`, with its current image chosen.
     pub(crate) fn new(app: &mut App, target: IconFor) -> IconPage {
         let default_font = app
@@ -1083,12 +1089,8 @@ fn file(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> List
             }
             did.enter = path.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
-        if ui.button("Browse…").clicked()
-            && let Some(file) = rfd::FileDialog::new()
-                .add_filter("Images and icons", &FILE_TYPES)
-                .pick_file()
-        {
-            p.path = file.display().to_string();
+        if ui.button("Browse…").clicked() {
+            app.ask(Ask::Icon);
         }
     });
     over::field_label(ui, "Icon index");

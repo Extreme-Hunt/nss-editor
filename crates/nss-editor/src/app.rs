@@ -1,6 +1,7 @@
 //! The eframe app: owns the workspace, the open tabs and the UI state, and
 //! runs one frame of input handling, external-change syncing and drawing.
 
+pub(crate) mod busy;
 pub(crate) mod clipboard;
 pub(crate) mod columns;
 mod edits;
@@ -18,6 +19,7 @@ mod tab;
 mod watch;
 mod windows;
 
+use busy::{Busy, Then};
 pub(crate) use columns::Chosen;
 pub(crate) use entries::placement_point;
 pub(crate) use layout::MIN_WIDTH_WITH_COLUMNS;
@@ -34,6 +36,7 @@ use nss_eval::System;
 use nss_preview::columns::RowKey;
 use rowan::TextRange;
 
+use crate::ask::{AskPath, RealAsk};
 use crate::config::{IndentSetting, Look, Settings, load_recent, open_settings};
 use crate::fonts::ShellFont;
 use crate::highlight::Highlighter;
@@ -45,6 +48,7 @@ use crate::recovery::Recovery;
 use crate::ui;
 use crate::ui::gutter::GutterCache;
 use crate::watcher::{WatchDirs, Watcher};
+use crate::work::Cancelled;
 use crate::workspace::Workspace;
 
 /// An entry selected in a list, the preview or the text: the lists, the inspector and the cursor
@@ -60,8 +64,8 @@ pub struct Selection {
 pub(crate) enum Pending {
     /// Closing the window.
     Close,
-    /// Opening another project folder, and what to say once this is answered.
-    Open(PathBuf, Option<String>),
+    /// Opening another project folder.
+    Open(PathBuf, Then),
 }
 
 #[derive(Default)]
@@ -104,6 +108,13 @@ pub(crate) struct SaveError {
 }
 
 pub struct App {
+    /// The window's: what runs beside it (see `work`) has it draw a frame.
+    ctx: egui::Context,
+    /// What the user waits for.
+    pub(crate) busy: Option<Busy>,
+    cancelled: Cancelled,
+    /// Has the user choose files and folders (`with_ask`; tests pass a fake).
+    ask: Arc<dyn AskPath>,
     /// The tab that is open.
     tab: Tab,
     /// The tab Ctrl+E goes back to from Text.
@@ -114,9 +125,13 @@ pub struct App {
     away: HashMap<Group, TabState>,
     pub(crate) ws: Option<Workspace>,
     watcher: Option<Watcher>,
-    /// The folders the current watcher watches, and the workspace's `file_set` they are for;
-    /// `None`: none built yet.
-    watched: Option<(WatchDirs, u64)>,
+    /// The folders the current watcher watches.
+    watched: WatchDirs,
+    /// The look at the files on disk that is under way, and the next one (see `watch`).
+    scan: Option<watch::Scan>,
+    scan_due: Option<watch::Reach>,
+    /// The workspace's `file_set` the last look was started for; `None`: none was yet.
+    scanned_for: Option<u64>,
     /// When to try again after a folder could not be watched.
     watch_retry: Option<Instant>,
     pub(crate) tabs: Vec<PathBuf>,
@@ -271,7 +286,8 @@ fn default_system() -> (Box<dyn System>, bool) {
 }
 
 impl App {
-    /// `project` is a project folder, or a `.nss` file in one. `config_dir` holds the recent list;
+    /// `project` is a project folder, or a `.nss` file in one; it is read beside the window.
+    /// `config_dir` holds the recent list;
     /// `None` keeps no list.
     pub fn new(project: Option<PathBuf>, config_dir: Option<PathBuf>) -> App {
         let recent = config_dir.as_deref().map(load_recent).unwrap_or_default();
@@ -285,13 +301,20 @@ impl App {
         };
         let (system, real_system) = default_system();
         let mut app = App {
+            ctx: egui::Context::default(),
+            busy: None,
+            cancelled: Cancelled::default(),
+            ask: Arc::new(RealAsk),
             tab: Tab::Menu,
             before_text: Tab::Menu,
             here: TabState::default(),
             away: HashMap::new(),
             ws: None,
             watcher: None,
-            watched: None,
+            watched: WatchDirs::default(),
+            scan: None,
+            scan_due: None,
+            scanned_for: None,
             watch_retry: None,
             tabs: Vec::new(),
             active: None,
@@ -362,13 +385,19 @@ impl App {
             focus_tab: false,
             focus_is_gone: false,
         };
-        if let Some(path) = project {
-            app.open_argument(&path);
-        }
         if let Some(why) = settings_error {
             app.add_error(why);
         }
+        if let Some(path) = project {
+            app.open_argument(&path);
+        }
         app
+    }
+
+    /// Sets the window's context.
+    pub fn with_context(mut self, ctx: egui::Context) -> App {
+        self.ctx = ctx;
+        self
     }
 
     /// Says `why` in the status bar, after what is said there already.
@@ -461,18 +490,16 @@ impl App {
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Pending::Open(root, _) => {
-                // A failure is shown in the status bar.
-                let _ = self.open_project_now(&root);
-            }
+            Pending::Open(root, then) => self.load(&root, then, false),
         }
     }
 
-    /// What has to go on without a frame, too: closing the window, the copy of the unsaved texts
-    /// and what the administrator's part did.
+    /// What has to go on without a frame, too: closing the window, the copy of the unsaved texts,
+    /// what the user waits for and what the administrator's part did.
     fn go_on(&mut self, ctx: &egui::Context) {
         // First: a finished one no longer keeps the window open.
         ui::apply::poll(self, ctx);
+        self.poll_busy();
         self.handle_close_request(ctx);
         self.keep_unsaved(ctx, Instant::now());
     }
@@ -498,7 +525,7 @@ impl App {
             self.status_note = Some("Apply is still running; close once it has finished".into());
             return false;
         }
-        if !ui::inspector::finish_title(self) {
+        if !self.leave_busy() || !ui::inspector::finish_title(self) {
             return false;
         }
         if self.dirty_count() > 0 {
@@ -529,6 +556,7 @@ impl eframe::App for App {
         }
         #[cfg(not(windows))]
         let _ = frame;
+        self.ctx = ctx.clone();
         self.go_on(ctx);
     }
 

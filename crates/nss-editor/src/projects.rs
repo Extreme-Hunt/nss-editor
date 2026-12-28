@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use nss_model::files::is_temp;
 use zip::write::SimpleFileOptions;
 
+use crate::work::Progress;
+
 /// Folders that belong to tooling, not to the project: never copied or exported.
 const SKIPPED_NAMES: [&str; 2] = [".nss-editor", ".git"];
 
@@ -76,43 +78,100 @@ pub fn new_project(dest: &Path) -> io::Result<()> {
 }
 
 /// Copies every file under `src` (but not the temp files of unfinished saves) into `dest` as
-/// real files and folders.
-pub fn copy_project(src: &Path, dest: &Path) -> io::Result<CopyReport> {
+/// real files and folders. When it fails or is stopped, what it wrote is taken away again.
+pub fn copy_project(src: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
     let src = src.canonicalize()?;
     check_destination(&src, dest)?;
-    let listing = list(&src)?;
-    fs::create_dir_all(dest)?;
-    for dir in &listing.dirs {
-        fs::create_dir_all(dest.join(dir))?;
+    let listing = list(&src, progress)?;
+    let mut made = Made::default();
+    let result = made.copy_of(&src, dest, &listing, progress);
+    if result.is_err() {
+        made.take_away();
     }
-    for file in &listing.report.files {
-        // `fs::copy` reads through a link and writes a regular file.
-        fs::copy(src.join(file), dest.join(file))?;
+    result.map(|()| listing.report)
+}
+
+/// The files and folders a copy has made so far.
+#[derive(Default)]
+struct Made {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Made {
+    fn copy_of(
+        &mut self,
+        src: &Path,
+        dest: &Path,
+        listing: &Listing,
+        progress: &Progress,
+    ) -> io::Result<()> {
+        let missing = dest.ancestors().take_while(|dir| !dir.exists());
+        let missing: Vec<_> = missing.map(Path::to_path_buf).collect();
+        let inside = listing.dirs.iter().map(|dir| dest.join(dir));
+        for dir in missing.into_iter().rev().chain(inside) {
+            fs::create_dir(&dir)?;
+            self.dirs.push(dir);
+        }
+        for file in &listing.report.files {
+            progress.go_on()?;
+            let to = dest.join(file);
+            // It was empty: another program's file is neither written over nor taken away.
+            if to.exists() {
+                return Err(invalid(format!("{} is there already", to.display())));
+            }
+            self.files.push(to.clone());
+            // `fs::copy` reads through a link and writes a regular file.
+            fs::copy(src.join(file), to)?;
+            progress.step();
+        }
+        progress.finish()
     }
-    Ok(listing.report)
+
+    fn take_away(self) {
+        for file in &self.files {
+            // The read-only attribute is copied along, and keeps a file from being deleted.
+            if let Ok(meta) = fs::metadata(file)
+                && meta.permissions().readonly()
+            {
+                let mut permissions = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(file, permissions);
+            }
+            let _ = fs::remove_file(file);
+        }
+        // Only empty ones go.
+        for dir in self.dirs.iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
+    }
 }
 
 /// The same file set as [`copy_project`], deflated into a zip with `/` separated paths. It is
-/// written beside `zip_path` and renamed at the end: a failure leaves an earlier zip as it was.
-pub fn export_zip(src: &Path, zip_path: &Path) -> io::Result<CopyReport> {
+/// written beside `zip_path` and renamed at the end: when it fails or is stopped, an earlier zip
+/// stays as it was.
+pub fn export_zip(src: &Path, zip_path: &Path, progress: &Progress) -> io::Result<CopyReport> {
     let src = src.canonicalize()?;
     if resolve_future(zip_path)?.starts_with(&src) {
         return Err(invalid("the zip would be inside the project"));
     }
-    let listing = list(&src)?;
+    let listing = list(&src, progress)?;
     let part = zip_path.with_added_extension(format!("{}.part", std::process::id()));
-    let result =
-        write_zip(&src, &listing.report.files, &part).and_then(|()| fs::rename(&part, zip_path));
+    let result = write_zip(&src, &listing.report.files, &part, progress)
+        .and_then(|()| progress.finish())
+        .and_then(|()| fs::rename(&part, zip_path));
     if result.is_err() {
         let _ = fs::remove_file(&part);
     }
     result.map(|()| listing.report)
 }
 
-fn write_zip(src: &Path, files: &[PathBuf], to: &Path) -> io::Result<()> {
+fn write_zip(src: &Path, files: &[PathBuf], to: &Path, progress: &Progress) -> io::Result<()> {
     let mut zip = zip::ZipWriter::new(fs::File::create(to)?);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for file in files {
+        progress.go_on()?;
         let name: Vec<_> = file
             .components()
             .map(|c| c.as_os_str().to_string_lossy())
@@ -120,6 +179,7 @@ fn write_zip(src: &Path, files: &[PathBuf], to: &Path) -> io::Result<()> {
         zip.start_file(name.join("/"), options)
             .map_err(io::Error::other)?;
         zip.write_all(&fs::read(src.join(file))?)?;
+        progress.step();
     }
     zip.finish().map_err(io::Error::other)?.sync_all()
 }
@@ -185,13 +245,14 @@ struct Listing {
 }
 
 /// Every folder and file under `src` (canonical), links followed.
-fn list(src: &Path) -> io::Result<Listing> {
+fn list(src: &Path, progress: &Progress) -> io::Result<Listing> {
     let mut listing = Listing {
         dirs: Vec::new(),
         report: CopyReport::default(),
     };
     let mut ancestors = HashSet::from([src.to_path_buf()]);
-    walk(src, Path::new(""), &mut ancestors, &mut listing)?;
+    walk(src, Path::new(""), &mut ancestors, &mut listing, progress)?;
+    progress.expect(listing.report.files.len());
     Ok(listing)
 }
 
@@ -200,7 +261,9 @@ fn walk(
     rel: &Path,
     ancestors: &mut HashSet<PathBuf>,
     out: &mut Listing,
+    progress: &Progress,
 ) -> io::Result<()> {
+    progress.go_on()?;
     let mut entries: Vec<_> = fs::read_dir(root.join(rel))?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -229,7 +292,7 @@ fn walk(
                 continue;
             }
             out.dirs.push(rel.clone());
-            walk(root, &rel, ancestors, out)?;
+            walk(root, &rel, ancestors, out, progress)?;
             ancestors.remove(&real);
         } else if meta.is_file() {
             out.report.files.push(rel);

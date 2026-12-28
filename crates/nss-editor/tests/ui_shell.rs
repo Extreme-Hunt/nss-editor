@@ -160,11 +160,10 @@ fn close_when_clean_is_not_cancelled() {
 fn unknown_folder_shows_error() {
     let (_td, mut harness) = fixture();
     let empty = tempfile::tempdir().unwrap();
-    let err = harness.state_mut().open_project(empty.path()).unwrap_err();
-    harness.run();
+    common::open_project(&mut harness, empty.path());
     harness
         .get_by_label("Status bar")
-        .get_by_label_contains(&err.to_string());
+        .get_by_label_contains("There is no shell.nss in this folder");
 }
 
 /// A second project to switch to.
@@ -205,7 +204,7 @@ fn open_project_while_dirty_asks_and_cancel_stays() {
     open_develop(&mut harness);
     type_in_editor(&mut harness, "x");
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all");
     harness.get_by_label("Discard changes");
@@ -223,10 +222,10 @@ fn open_project_while_dirty_discard_opens() {
     open_develop(&mut harness);
     type_in_editor(&mut harness, "x");
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Discard changes").click();
-    harness.run();
+    common::wait(&mut harness);
     assert_eq!(root(&harness), other.path());
     assert!(harness.query_by_label("Discard changes").is_none());
     assert_eq!(disk(&td), original);
@@ -239,10 +238,10 @@ fn open_project_while_dirty_save_all_saves_then_opens() {
     type_in_editor(&mut harness, "x");
     let edited = active_text(&harness);
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all").click();
-    harness.run();
+    common::wait(&mut harness);
     assert_eq!(disk(&td), edited);
     assert_eq!(root(&harness), other.path());
 }
@@ -255,7 +254,7 @@ fn open_project_save_all_failure_stays_and_reports() {
     // An unresolved external change makes the save refuse (R12).
     change_on_disk(&mut harness, &develop(&td), "changed elsewhere\n");
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all").click();
     harness.run();
@@ -275,7 +274,7 @@ fn successful_save_clears_save_error() {
     // Ctrl+S is ignored behind the conflict prompt; Save all from the
     // unsaved-changes prompt is refused (R12) and reports it.
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all").click();
     harness.run();
@@ -582,11 +581,10 @@ fn messages_clear_when_something_succeeds() {
     let (td, mut harness) = project(&[("shell.nss", b"item(title='a')\nitem(title='b')\n")]);
     let missing = td.path().join("missing");
     let fail = |h: &mut H| {
-        let _ = h.state_mut().open_project(&missing);
-        h.run();
+        common::open_project(h, &missing);
         if h.query_by_label("Discard changes").is_some() {
             h.get_by_label("Discard changes").click();
-            h.run();
+            common::wait(h);
         }
         assert!(status_text(h).contains("Could not open"));
     };

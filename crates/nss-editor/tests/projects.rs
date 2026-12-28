@@ -11,6 +11,7 @@ use eframe::egui::ViewportCommand;
 use egui_kittest::kittest::Queryable;
 use nss_editor::install::{FoundBy, Install};
 use nss_editor::projects::{copy_project, export_zip, new_project};
+use nss_editor::work::Progress;
 use nss_editor::workspace::Workspace;
 
 fn fixture_dir() -> PathBuf {
@@ -77,7 +78,7 @@ fn copy_of_linked_project_is_real() {
     let dest = tempfile::tempdir().unwrap();
     let dest = dest.path().join("copy");
 
-    let report = copy_project(src.path(), &dest).unwrap();
+    let report = copy_project(src.path(), &dest, &Progress::default()).unwrap();
 
     // The source's own junction is untouched.
     let after = (
@@ -138,7 +139,7 @@ fn copy_of_file_symlink_is_a_real_file() {
     );
     let dest = tempfile::tempdir().unwrap();
     let dest = dest.path().join("copy");
-    copy_project(src.path(), &dest).unwrap();
+    copy_project(src.path(), &dest, &Progress::default()).unwrap();
     let meta = std::fs::symlink_metadata(dest.join("link.nss")).unwrap();
     assert!(meta.file_type().is_file(), "a link was copied as a link");
     assert_eq!(
@@ -153,16 +154,23 @@ fn copy_refuses_bad_destinations() {
     // Non-empty.
     let full = tempfile::tempdir().unwrap();
     std::fs::write(full.path().join("keep.txt"), "x").unwrap();
-    assert!(copy_project(src.path(), full.path()).is_err());
+    assert!(copy_project(src.path(), full.path(), &Progress::default()).is_err());
     assert!(full.path().join("keep.txt").exists());
     // Inside the source.
     let inside = src.path().join("sub").join("copy");
-    assert!(copy_project(src.path(), &inside).is_err());
+    assert!(copy_project(src.path(), &inside, &Progress::default()).is_err());
     assert!(!inside.exists());
     // The source itself.
-    assert!(copy_project(src.path(), src.path()).is_err());
+    assert!(copy_project(src.path(), src.path(), &Progress::default()).is_err());
     // A parent of the source (the source is inside the destination).
-    assert!(copy_project(src.path(), src.path().parent().unwrap()).is_err());
+    assert!(
+        copy_project(
+            src.path(),
+            src.path().parent().unwrap(),
+            &Progress::default()
+        )
+        .is_err()
+    );
 }
 
 #[cfg(windows)]
@@ -173,7 +181,7 @@ fn copy_refuses_destination_through_a_link_into_the_source() {
     let via = links.path().join("via");
     assert!(common::make_junction(src.path(), &via));
     let dest = via.join("imports").join("copy");
-    assert!(copy_project(src.path(), &dest).is_err());
+    assert!(copy_project(src.path(), &dest, &Progress::default()).is_err());
     assert!(!src.path().join("imports").join("copy").exists());
 }
 
@@ -185,7 +193,7 @@ fn export_zip_lists_files() {
     let out = tempfile::tempdir().unwrap();
     let zip_path = out.path().join("project.zip");
 
-    let report = export_zip(src.path(), &zip_path).unwrap();
+    let report = export_zip(src.path(), &zip_path, &Progress::default()).unwrap();
 
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
     let names: BTreeSet<String> = archive
@@ -209,7 +217,14 @@ fn export_zip_lists_files() {
         );
     }
     // A zip inside the project is refused.
-    assert!(export_zip(src.path(), &src.path().join("self.zip")).is_err());
+    assert!(
+        export_zip(
+            src.path(),
+            &src.path().join("self.zip"),
+            &Progress::default()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -222,7 +237,7 @@ fn copy_matches_the_source_tree() {
     std::fs::write(src.path().join(".GIT").join("HEAD"), "x").unwrap();
     let dest = tempfile::tempdir().unwrap();
     // An existing empty folder is fine.
-    copy_project(src.path(), dest.path()).unwrap();
+    copy_project(src.path(), dest.path(), &Progress::default()).unwrap();
     assert_eq!(files_of(dest.path()), files_of(src.path()));
     assert!(!dest.path().join(".git").exists());
     assert!(!dest.path().join(".GIT").exists());
@@ -311,14 +326,14 @@ fn failed_export_keeps_the_earlier_zip() {
     let src = source();
     let out = tempfile::tempdir().unwrap();
     let zip_path = out.path().join("project.zip");
-    export_zip(src.path(), &zip_path).unwrap();
+    export_zip(src.path(), &zip_path, &Progress::default()).unwrap();
     let good = std::fs::read(&zip_path).unwrap();
     let _lock = std::fs::File::options()
         .read(true)
         .share_mode(0)
         .open(src.path().join("shell.nss"))
         .unwrap();
-    assert!(export_zip(src.path(), &zip_path).is_err());
+    assert!(export_zip(src.path(), &zip_path, &Progress::default()).is_err());
     assert!(std::fs::read(&zip_path).unwrap() == good, "the zip changed");
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
 }
@@ -328,7 +343,7 @@ fn copies_leave_save_temps_out() {
     let src = source();
     std::fs::write(src.path().join(".shell.nss.12.0.nss-tmp"), "x").unwrap();
     let dest = tempfile::tempdir().unwrap();
-    let report = copy_project(src.path(), dest.path()).unwrap();
+    let report = copy_project(src.path(), dest.path(), &Progress::default()).unwrap();
     assert!(
         !report
             .files
@@ -336,4 +351,40 @@ fn copies_leave_save_temps_out() {
             .any(|f| f.to_string_lossy().contains("nss-tmp"))
     );
     assert!(!dest.path().join(".shell.nss.12.0.nss-tmp").exists());
+}
+
+/// An error in the middle (here: one file can't be read) and a stop leave nothing behind.
+#[cfg(windows)]
+#[test]
+fn a_copy_that_fails_leaves_nothing_behind() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let src = source();
+    let read_only = src.path().join("a-first.nss");
+    std::fs::write(&read_only, "x").unwrap();
+    let mut permissions = std::fs::metadata(&read_only).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&read_only, permissions.clone()).unwrap();
+    let lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(src.path().join("shell.nss"))
+        .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let there = out.path().join("there");
+    std::fs::create_dir(&there).unwrap();
+    for dest in [there.clone(), out.path().join("new").join("copy")] {
+        copy_project(src.path(), &dest, &Progress::default()).unwrap_err();
+    }
+    let left = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    assert_eq!((left(&there), left(out.path())), (0, 1));
+    drop(lock);
+
+    let stopped = Progress::default();
+    stopped.stop();
+    copy_project(src.path(), &there, &stopped).unwrap_err();
+    export_zip(src.path(), &out.path().join("a.zip"), &stopped).unwrap_err();
+    assert_eq!((left(&there), left(out.path())), (0, 1));
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&read_only, permissions).unwrap();
 }

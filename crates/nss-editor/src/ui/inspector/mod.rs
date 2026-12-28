@@ -748,6 +748,7 @@ mod tests {
         let file = td.path().join("shell.nss");
         std::fs::write(&file, TEXT).unwrap();
         let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.finish_work();
         let start = TextSize::new(10);
         let entry = entry_starting_at(&Root::parse(TEXT).0, start).unwrap();
         let cx = FormCx {

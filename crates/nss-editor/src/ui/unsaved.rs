@@ -35,7 +35,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         })
     });
     let after = match &pending {
-        Pending::Open(_, after) => after.clone(),
+        Pending::Open(_, then) => then.note.clone(),
         Pending::Close => None,
     };
     match choice {

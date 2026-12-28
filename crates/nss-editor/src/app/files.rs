@@ -4,16 +4,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use eframe::egui::{self};
+use eframe::egui;
 
 use crate::config::push_recent;
 use crate::preview_state::PreviewState;
-use crate::recovery::{self};
+use crate::recovery;
 use crate::ui;
+use crate::watcher::WatchDirs;
 use crate::workspace::Workspace;
 
+use super::busy::Then;
 use super::columns::ColumnsState;
-use super::{App, Pending, SaveError, Tab, TabState};
+use super::{App, SaveError, Tab, TabState};
 
 /// The nearest folder above `file` that holds a `shell.nss`.
 fn project_root_of(file: &Path) -> Option<&Path> {
@@ -24,78 +26,60 @@ fn project_root_of(file: &Path) -> Option<&Path> {
 
 impl App {
     /// Opens what the command line names: a project folder, or a file (as "Open with" passes it)
-    /// with the project it belongs to. A failure is shown in the status bar.
-    pub(super) fn open_argument(&mut self, path: &Path) {
+    /// with the project it belongs to. A failure is shown in the status bar, after what is said
+    /// there of the start itself.
+    pub fn open_argument(&mut self, path: &Path) {
+        let said = self.status_error.take();
         if !path.is_file() {
-            let _ = self.open_project(path);
-            return;
-        }
-        let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        match project_root_of(&file) {
-            Some(root) => {
-                if self.open_project(root).is_ok() {
-                    self.open_file(&file);
+            self.open_project(path);
+        } else {
+            let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            match project_root_of(&file).map(Path::to_path_buf) {
+                Some(root) => {
+                    let file = Some(file);
+                    self.open_and(
+                        &root,
+                        Then {
+                            file,
+                            ..Then::default()
+                        },
+                    );
+                }
+                None => {
+                    self.status_error = Some(format!(
+                        "Could not open {}: it belongs to no project (no shell.nss in its folder or above)",
+                        file.display()
+                    ));
                 }
             }
-            None => {
-                self.status_error = Some(format!(
-                    "Could not open {}: it belongs to no project (no shell.nss in its folder or above)",
-                    file.display()
-                ));
-            }
+        }
+        if let Some(said) = said {
+            let more = self.status_error.replace(said);
+            more.into_iter().for_each(|why| self.add_error(why));
         }
     }
 
-    /// Opens `root` as the project, replacing the current one. While the
-    /// current project has unsaved changes it first asks (Save all, Discard,
-    /// Cancel) and opens after the answer; `Ok` then means the question is up.
-    /// Errors also go to the status bar. A title typed for one of Windows' entries is written
-    /// first; one that is refused is said there, and nothing is opened.
-    pub fn open_project(&mut self, root: &Path) -> io::Result<()> {
-        if self.is_applying() {
-            // Nothing in the window asks for it then.
-            return Ok(());
-        }
-        if !ui::inspector::finish_title(self) {
-            return Ok(());
-        }
-        if self.dirty_count() > 0 {
-            self.dialogs.unsaved = Some(Pending::Open(root.to_path_buf(), None));
-            return Ok(());
-        }
-        self.open_project_now(root)
-    }
-
-    /// Opens `root`, dropping any unsaved changes of the current project.
-    pub(super) fn open_project_now(&mut self, root: &Path) -> io::Result<()> {
-        let result = self.try_open_project(root);
-        if let Err(e) = &result {
-            self.status_error = Some(format!("Could not open {}: {e}", root.display()));
-        }
-        result
-    }
-
-    pub(super) fn try_open_project(&mut self, root: &Path) -> io::Result<()> {
-        let ws = Workspace::open(root)?;
-        self.status_error = None;
+    /// Replaces the current project, and any unsaved changes of it, with `ws`.
+    pub(super) fn opened(&mut self, ws: Workspace, then: Then) {
         self.save_errors.clear();
         self.watch_error = None;
         if let Some(dir) = &self.config_dir {
             match push_recent(dir, ws.root()) {
                 Ok(list) => self.recent = list,
-                Err(e) => self.status_error = Some(format!("Could not save the recent list: {e}")),
+                Err(e) => self.add_error(format!("Could not save the recent list: {e}")),
             }
         }
         let budget = self.preview.build_budget();
         self.preview = PreviewState::new(Some(ws.root()));
         self.preview.set_build_budget(budget);
         self.icons.clear();
-        self.status_note = None;
+        self.status_note = then.note;
         self.format_note = None;
         self.ws = Some(ws);
         self.refresh_active();
         self.watcher = None;
-        self.watched = None;
+        self.watched = WatchDirs::default();
+        (self.scan, self.scan_due, self.scanned_for) = (None, None, None);
         self.watch_retry = None;
         self.tabs.clear();
         self.active = None;
@@ -118,10 +102,16 @@ impl App {
         self.typing_target = None;
         self.key_targets.clear();
         self.dialogs.diff = None;
+        self.start = Default::default();
         if self.tab == Tab::Text {
             self.open_some_file();
         }
-        Ok(())
+        if let Some((from, kept)) = then.restore {
+            ui::recover::put_back(self, &from, &kept);
+        }
+        if let Some(file) = then.file {
+            self.open_file(&file);
+        }
     }
 
     /// Opens a tab for a project file (or activates its tab), as the user's choice: Undo, Redo and
@@ -214,8 +204,8 @@ impl App {
     }
 
     /// Save (the files of the last change) or Save all as the user asked for it: when that saved
-    /// changes of the project
-    /// Shell loads, the Reload Shell prompt opens (unless ticked off for the session).
+    /// changes of the project Shell loads, the Reload Shell prompt opens (unless ticked off for the
+    /// session).
     pub(crate) fn user_save(&mut self, all: bool) {
         // What is meant: a title that is written is the last change then, in the file with its rule.
         let mut meant = self.acts_on();

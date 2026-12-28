@@ -7,7 +7,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 
 use crate::app::App;
-use crate::recovery;
+use crate::app::busy::Then;
+use crate::recovery::{self, Kept};
 use crate::ui::dialog;
 use crate::ui::over::main_button;
 
@@ -59,8 +60,17 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
             })
         },
     );
-    if restore {
-        restore_kept(app, &file);
+    if restore && let Some((file, kept)) = app.dialogs.recover.take() {
+        let root = kept.root.clone();
+        let restore = Some((file, kept));
+        // When that fails, the copy stays for the next start.
+        app.open_and(
+            &root,
+            Then {
+                restore,
+                ..Then::default()
+            },
+        );
     } else if discard {
         recovery::discard(&file);
     }
@@ -69,16 +79,9 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// Opens the project of the offered copy and puts its texts back as unsaved edits. The copy in
-/// `file` is deleted once this session's own copy holds them.
-fn restore_kept(app: &mut App, file: &Path) {
-    let Some((_, kept)) = app.dialogs.recover.take() else {
-        return;
-    };
-    // The status bar says why; the copy stays for the next start.
-    if app.open_project(&kept.root).is_err() || app.dirty_count() > 0 {
-        return;
-    }
+/// Puts the texts `kept` back into their project, which was just opened, as unsaved edits. The copy
+/// in `file` is deleted once this session's own copy holds them.
+pub(crate) fn put_back(app: &mut App, file: &Path, kept: &Kept) {
     let now = Instant::now();
     let Some(ws) = app.ws.as_mut() else { return };
     let mut failed = Vec::new();
@@ -95,7 +98,7 @@ fn restore_kept(app: &mut App, file: &Path) {
         app.open_file(&first.path);
     }
     if !failed.is_empty() {
-        app.status_error = Some(format!(
+        app.add_error(format!(
             "Could not put back {}; the text is still in {}",
             failed.join(", "),
             file.display()
