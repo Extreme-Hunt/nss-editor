@@ -15,6 +15,7 @@ use nss_eval::{Named, Scenario, builtin_scenarios, scenario_named};
 use crate::app::App;
 use crate::preview_state::{PreviewState, set_path};
 use crate::ui::direction::{cut, in_field, short, shown};
+use crate::ui::drop_down;
 use crate::ui::inspector::finish_title;
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Next, Over, TALL_ROW};
@@ -590,20 +591,19 @@ fn paths(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario, delay: Dura
 
 fn windows(ui: &mut egui::Ui, sc: &mut Scenario) {
     let label = over::field_label(ui, "Windows");
-    ComboBox::from_id_salt("nss_situation_windows")
+    let combo = ComboBox::from_id_salt("nss_situation_windows")
         .width(ui.available_width())
-        .selected_text(windows_name(sc.windows_build))
-        .show_ui(ui, |ui| {
-            // A saved one may have another build: keep it selectable.
-            let mut builds = vec![WINDOWS_10, WINDOWS_11];
-            if !builds.contains(&sc.windows_build) {
-                builds.push(sc.windows_build);
-            }
-            for b in builds {
-                ui.selectable_value(&mut sc.windows_build, b, windows_name(b));
-            }
-        })
-        .response
-        .labelled_by(label);
+        .selected_text(windows_name(sc.windows_build));
+    drop_down(ui, combo, |ui| {
+        // A saved one may have another build: keep it selectable.
+        let mut builds = vec![WINDOWS_10, WINDOWS_11];
+        if !builds.contains(&sc.windows_build) {
+            builds.push(sc.windows_build);
+        }
+        for b in builds {
+            ui.selectable_value(&mut sc.windows_build, b, windows_name(b));
+        }
+    })
+    .labelled_by(label);
     ui.add_space(GAP);
 }

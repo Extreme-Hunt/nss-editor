@@ -9,7 +9,8 @@ use nss_eval::{BackOf, DriveKind, Scenario, Target, builtin_scenarios};
 use crate::app::App;
 use crate::app::busy::Ask;
 use crate::config::Backdrop;
-use crate::ui::direction::shown;
+use crate::ui::direction::{in_box, shown};
+use crate::ui::drop_down;
 use crate::ui::inspector::finish_title;
 use crate::ui::style::palette;
 use crate::ui::top_bar::button_width;
@@ -390,26 +391,26 @@ fn backdrop_picker(
     const IMAGE: &str = "Image…";
     let mut picked = None;
     let taken = button_width(ui, IMAGE) + ui.spacing().item_spacing.x;
-    egui::ComboBox::from_id_salt("nss_backdrop")
-        .width(width - taken)
+    let width = width - taken;
+    let combo = egui::ComboBox::from_id_salt("nss_backdrop")
+        .width(width)
         .truncate()
-        .selected_text(shown(ui, current.title()))
-        .show_ui(ui, |ui| {
-            for b in Backdrop::FIXED {
-                if ui
-                    .selectable_label(*current == b, shown(ui, b.title()))
-                    .clicked()
-                {
-                    picked = Some(Picked::This(b));
-                }
+        .selected_text(in_box(ui, current.title(), width));
+    drop_down(ui, combo, |ui| {
+        for b in Backdrop::FIXED {
+            if ui
+                .selectable_label(*current == b, shown(ui, b.title()))
+                .clicked()
+            {
+                picked = Some(Picked::This(b));
             }
-            if let Backdrop::Image(_) = current {
-                let _ = ui.selectable_label(true, shown(ui, current.title()));
-            }
-        })
-        .response
-        .labelled_by(label)
-        .on_hover_text("What the preview draws behind the menu");
+        }
+        if let Backdrop::Image(_) = current {
+            let _ = ui.selectable_label(true, shown(ui, current.title()));
+        }
+    })
+    .labelled_by(label)
+    .on_hover_text("What the preview draws behind the menu");
     if ui
         .button(IMAGE)
         .on_hover_text("Draw an image file behind the menu")

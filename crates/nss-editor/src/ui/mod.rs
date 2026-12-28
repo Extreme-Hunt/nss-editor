@@ -515,6 +515,49 @@ pub(crate) fn announced(
     label
 }
 
+/// A list to choose from in a box: `list` draws the choices. egui closes it only for a click with
+/// the pointer; a choice by key, or by assistive technology, closes it here. The focus then goes
+/// back to the box.
+pub(crate) fn drop_down(
+    ui: &mut egui::Ui,
+    combo: egui::ComboBox,
+    list: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let shown = combo.show_ui(ui, |ui| {
+        list(ui);
+        let is_chosen = is_chosen_by_key(ui);
+        if is_chosen {
+            ui.close();
+        }
+        is_chosen || escape
+    });
+    if shown.inner == Some(true) {
+        shown.response.request_focus();
+    }
+    shown.response
+}
+
+/// Whether something on the layer of `ui` is pressed with a key, or by assistive technology.
+fn is_chosen_by_key(ui: &egui::Ui) -> bool {
+    use egui::{Event, Key};
+    let is_asked = ui.input(|i| {
+        let mut events = i.events.iter();
+        i.key_pressed(Key::Enter)
+            || i.key_pressed(Key::Space)
+            || events.any(|e| matches!(e, Event::AccessKitActionRequest(_)))
+    });
+    if !is_asked {
+        return false;
+    }
+    let widgets: Vec<egui::Id> = ui.ctx().viewport(|v| {
+        let of_layer = v.this_pass.widgets.get_layer(ui.layer_id());
+        of_layer.map(|w| w.id).collect()
+    });
+    let mut widgets = widgets.into_iter();
+    widgets.any(|id| ui.ctx().read_response(id).is_some_and(|r| r.clicked()))
+}
+
 /// Why something could not be done, on the page it was asked on.
 pub(crate) fn page_error(ui: &mut egui::Ui, name: &str, why: &str) -> egui::Response {
     announced(ui, name, egui::accesskit::Live::Assertive, |ui| {

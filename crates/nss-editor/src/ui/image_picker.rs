@@ -28,7 +28,8 @@ use crate::app::busy::Ask;
 use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{Look, is_text};
 use crate::shell_font::SHELL_FONT_FAMILY;
-use crate::ui::direction::{cut, in_field, shown};
+use crate::ui::direction::{cut, in_box, in_field, shown};
+use crate::ui::drop_down;
 use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, Item, Listed, Next, Over};
@@ -936,17 +937,18 @@ fn glyphs(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
     let mut field = |ui: &mut egui::Ui, i: usize| {
         if i == 0 {
             ui.name_inputs("glyph font", |ui| {
-                ComboBox::from_id_salt("image_picker_font")
-                    .selected_text(shown(ui, &p.font))
+                let width = ui.available_width();
+                let combo = ComboBox::from_id_salt("image_picker_font")
+                    .selected_text(in_box(ui, &p.font, width))
                     .truncate()
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for f in p.fonts.iter().flatten() {
-                            if ui.selectable_label(f == &p.font, shown(ui, f)).clicked() {
-                                picked = Some(f.clone());
-                            }
+                    .width(width);
+                drop_down(ui, combo, |ui| {
+                    for f in p.fonts.iter().flatten() {
+                        if ui.selectable_label(f == &p.font, shown(ui, f)).clicked() {
+                            picked = Some(f.clone());
                         }
-                    });
+                    }
+                });
             });
         } else {
             ui.name_inputs("glyph code", |ui| {
@@ -1188,16 +1190,16 @@ fn swatch(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
             return;
         }
         ui.name_inputs("named color", |ui| {
-            ComboBox::from_id_salt("image_picker_named")
+            let combo = ComboBox::from_id_salt("image_picker_named")
                 .selected_text("Choose…")
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for (name, c) in nss_eval::css_color_names() {
-                        if ui.selectable_label(false, *name).clicked() {
-                            chosen = Some(Color32::from_rgb(c.r, c.g, c.b));
-                        }
+                .width(ui.available_width());
+            drop_down(ui, combo, |ui| {
+                for (name, c) in nss_eval::css_color_names() {
+                    if ui.selectable_label(false, *name).clicked() {
+                        chosen = Some(Color32::from_rgb(c.r, c.g, c.b));
                     }
-                });
+                }
+            });
         });
     });
     if let Some(c) = chosen {

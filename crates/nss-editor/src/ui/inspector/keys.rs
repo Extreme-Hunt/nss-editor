@@ -40,7 +40,8 @@ use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::named;
-use crate::ui::direction::shown;
+use crate::ui::direction::{in_box, shown};
+use crate::ui::drop_down;
 use crate::ui::link;
 use crate::ui::over::field_label;
 use crate::ui::property_search::Choice;
@@ -751,22 +752,22 @@ pub(crate) fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static 
         .collect();
     let mut picked = None;
     let label = field_label(ui, "New keys go to");
-    ComboBox::from_id_salt(("key_target", section))
-        .width(ui.available_width())
+    let width = ui.available_width();
+    let combo = ComboBox::from_id_salt(("key_target", section))
+        .width(width)
         .truncate()
-        .selected_text(shown(ui, relative(&root, &target)))
-        .show_ui(ui, |ui| {
-            for f in &files {
-                if ui
-                    .selectable_label(same_file(f, &target), shown(ui, relative(&root, f)))
-                    .clicked()
-                {
-                    picked = Some(f.clone());
-                }
+        .selected_text(in_box(ui, relative(&root, &target), width));
+    drop_down(ui, combo, |ui| {
+        for f in &files {
+            if ui
+                .selectable_label(same_file(f, &target), shown(ui, relative(&root, f)))
+                .clicked()
+            {
+                picked = Some(f.clone());
             }
-        })
-        .response
-        .labelled_by(label);
+        }
+    })
+    .labelled_by(label);
     if let Some(f) = picked {
         app.key_targets.insert(section, f);
     }

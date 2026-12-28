@@ -555,6 +555,123 @@ fn a_row_higher_than_its_list_shows_its_top() {
     assert!(at.top() >= list.top(), "{at} in {list}");
 }
 
+/// Opens the list `name` and takes its second choice with the keyboard: it closes, and its box has
+/// the focus. So it has after Escape.
+fn choose_by_key(h: &mut H, name: &str) {
+    for key in [Key::Enter, Key::Space, Key::Escape] {
+        let list = h.get_by_role_and_label(Role::ComboBox, name);
+        list.scroll_to_me();
+        list.focus();
+        h.run();
+        for key in [Key::Enter, Key::Tab, Key::Tab] {
+            h.key_press(key);
+            h.run();
+            assert!(egui::Popup::is_any_open(&h.ctx), "{name} is open");
+        }
+        assert_ne!(focused(h).unwrap().1, name);
+        h.key_press(key);
+        h.run();
+        settle(h);
+        assert!(
+            !egui::Popup::is_any_open(&h.ctx),
+            "{name} stays open after {key:?}"
+        );
+        let focus = focused(h).map(|(role, name, _)| (role, name));
+        assert_eq!(focus, Some((Role::ComboBox, name.to_string())), "{key:?}");
+    }
+}
+
+/// egui closes a list for a click only.
+#[test]
+fn a_choice_by_key_closes_every_list() {
+    let td = tempfile::tempdir().unwrap();
+    let shell = "import 'theme.nss'\nimport 'other.nss'\n\
+menu(title='Group') { item(title='a') }\nitem(title='First' window='hidden' cmd='a.exe')\n";
+    let empty = "theme\n{\n\tbackground.color=#112233\n}\n";
+    write(
+        td.path(),
+        &[
+            ("shell.nss", shell),
+            ("theme.nss", empty),
+            ("other.nss", empty),
+        ],
+    );
+    let start = || {
+        let mut h = harness_as_started(App::new(Some(td.path().to_path_buf()), None));
+        h.set_size(SIZES[0]);
+        h.run();
+        h
+    };
+
+    let mut h = start();
+    choose_row(&mut h, "Cut, Windows");
+    click_in_form(&mut h, "Move it");
+    for name in ["Submenu", "Place"] {
+        choose_by_key(&mut h, name);
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Place").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Before…").click();
+    h.run();
+    choose_by_key(&mut h, "Entry");
+
+    let mut h = start();
+    choose_row(&mut h, "First");
+    choose_by_key(&mut h, "window value");
+    click_in_form(&mut h, "Change icon");
+    for (kind, name) in [("Glyphs", "glyph font"), ("Swatch", "named color")] {
+        h.get_by_label("Kinds of icons").get_by_label(kind).click();
+        h.run();
+        choose_by_key(&mut h, name);
+    }
+
+    let mut h = start();
+    open_tab(&mut h, Tab::Theme);
+    settle(&mut h);
+    for name in ["New keys go to", "Behind the menu"] {
+        choose_by_key(&mut h, name);
+    }
+
+    let mut h = start();
+    h.get_by_label("Right-click on: File").click();
+    h.run();
+    choose_by_key(&mut h, "Windows");
+}
+
+fn choose_row(h: &mut H, name: &str) {
+    h.set_size(vec2(1280.0, 1600.0));
+    h.run();
+    column_row(h, name).click();
+    h.run();
+    settle(h);
+}
+
+/// A button of the bar keeps the focus when others before it go to More.
+#[test]
+fn a_tab_keeps_the_focus_when_the_bar_gets_narrow() {
+    let (_td, mut h) = opened(SIZES[0]);
+    open_tab(&mut h, Tab::Files);
+    let focus = |h: &H| focused(h).map(|(role, name, _)| (role, name));
+    for name in ["Files", "Apply…", "More"] {
+        let is = |n: &egui_kittest::Node| n.accesskit_node().label().as_deref() == Some(name);
+        h.set_size(SIZES[0]);
+        h.run();
+        let node = h.root().children_recursive().find(is);
+        let Some(node) = node.filter(|n| !n.accesskit_node().is_disabled()) else {
+            continue;
+        };
+        node.focus();
+        h.run();
+        let before = focus(&h);
+        assert_eq!(before.as_ref().unwrap().1, name);
+        for size in [SIZES[1], SIZES[2]] {
+            h.set_size(size);
+            h.run();
+            assert_eq!(focus(&h), before, "{size}");
+        }
+    }
+}
+
 /// Menus and lists give the focus back when Escape closes them.
 #[test]
 fn escape_leads_back_from_menus() {

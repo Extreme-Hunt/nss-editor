@@ -18,7 +18,8 @@ use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
 use crate::app::App;
 use crate::drop::FILE_CHANGED;
-use crate::ui::direction::{in_field, shown};
+use crate::ui::direction::{in_box, in_field, shown};
+use crate::ui::drop_down;
 use crate::ui::style::{self, palette};
 use crate::ui::top_bar::flat;
 use crate::ui::{link, page_error};
@@ -698,12 +699,11 @@ fn reveal(ui: &Ui, rect: Rect) {
 fn choice(ui: &mut Ui, name: &str, chosen: &str, list: impl FnOnce(&mut Ui)) -> Response {
     let width = ui.available_width();
     ui.name_inputs(name, |ui| {
-        ComboBox::from_id_salt(("windows", name))
+        let combo = ComboBox::from_id_salt(("windows", name))
             .width(width)
             .truncate()
-            .selected_text(shown(ui, chosen))
-            .show_ui(ui, list)
-            .response
+            .selected_text(in_box(ui, chosen, width));
+        drop_down(ui, combo, list)
     })
 }
 
