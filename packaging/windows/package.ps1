@@ -139,10 +139,10 @@ try {
   $Zip = Join-Path $Dist "nss-editor-$Version-windows-x64-portable.zip"
   Remove-Item -Force $Zip -ErrorAction SilentlyContinue
   Compress-Archive -Path $Portable -DestinationPath $Zip
-  # In the form that sha256sum -c reads.
+  # In the form that sha256sum -c reads, which takes a CR as part of the name.
   $sums = Get-FileHash -Algorithm SHA256 -LiteralPath $Msi, $Zip |
     ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
-  Set-Content -LiteralPath (Join-Path $Dist 'SHA256SUMS.txt') -Value $sums
+  Set-Content -LiteralPath (Join-Path $Dist 'SHA256SUMS.txt') -NoNewline -Value "$($sums -join "`n")`n"
   Get-Item $Msi, $Zip | Format-Table Name, Length
 } finally {
   Pop-Location
