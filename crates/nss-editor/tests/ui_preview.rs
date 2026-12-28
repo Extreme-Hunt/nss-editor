@@ -1095,6 +1095,17 @@ fn sees(h: &H, row: &str) -> bool {
 }
 
 #[test]
+fn the_mark_of_a_row_out_of_sight_is_there_for_a_screen_reader() {
+    let many: String = (0..40).map(|i| format!("item(title='i{i}')\n")).collect();
+    let (_td, mut h) = preview_of(&format!("{many}item(title='s' where=msg.beep())\n"));
+    h.set_size(vec2(900.0, 560.0));
+    h.run();
+    assert!(!sees(&h, "s"));
+    let menu = h.get_by_label("Menu preview");
+    menu.get_by_role_and_label(Role::Image, "runs only in the real menu");
+}
+
+#[test]
 fn a_new_selection_comes_into_view_once() {
     let many: String = (0..40).map(|i| format!("item(title='i{i}')\n")).collect();
     let deep = "menu(title='p') { menu(title='q') { menu(title='r') { item(title='z') } } }\n";

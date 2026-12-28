@@ -651,17 +651,17 @@ fn paint_menu(
                 let open = p.open.contains(&row.path);
                 ctx.accesskit_node_builder(resp.id, |n| n.set_expanded(open));
             }
-            // What has the focus or a menu may be scrolled away with it, and a screen reader can
-            // click any row.
-            if !seen && !resp.has_focus() && !resp.context_menu_opened() && !resp.clicked() {
-                continue;
-            }
             if row.side_effect {
                 let fx = side_effect_rect(r);
                 let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
                 let resp = ui.interact(fx, id, Sense::hover());
                 resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, ONLY_REAL));
                 resp.on_hover_text(ONLY_REAL);
+            }
+            // What has the focus or a menu may be scrolled away with it, and a screen reader can
+            // click any row.
+            if !seen && !resp.has_focus() && !resp.context_menu_opened() && !resp.clicked() {
+                continue;
             }
             focus_ring(ui, &resp);
             let tip = node
