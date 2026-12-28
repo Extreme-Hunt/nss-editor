@@ -54,20 +54,25 @@ impl App {
     }
 
     /// Applies file-system events and the debounced refresh, keeps the watcher
-    /// covering every project folder, and drops tabs of files that left.
+    /// covering every project folder, and drops tabs of files that left. While a press of a button may
+    /// still be a click nothing changes, so that it is for the row that was pressed.
     pub(super) fn sync_external(&mut self, ctx: &egui::Context, now: Instant) {
-        self.poll_scan();
+        let waits = self.press.is_on();
+        if !waits {
+            self.poll_scan();
+        }
         let Some(ws) = self.ws.as_mut() else {
             return;
         };
-        let changes = self.watcher.as_ref().map(Watcher::poll).unwrap_or_default();
+        let watcher = self.watcher.as_ref().filter(|_| !waits);
+        let changes = watcher.map(Watcher::poll).unwrap_or_default();
         let changed = !changes.is_empty();
         let mut whole = self.scanned_for.is_none()
             || self.watch_retry.is_some_and(|at| now >= at)
             || changes.len() > AT_ONCE;
         // A look at the whole folder finds the other changes, too.
         whole = whole || changes.into_iter().any(|c| ws.handle_fs_change(c));
-        if ws.tick(now) {
+        if !waits && ws.tick(now) {
             // The text may have changed under a cursor that didn't move
             // (undo, reload, forward delete): derive the selection again.
             self.synced_cursor = None;

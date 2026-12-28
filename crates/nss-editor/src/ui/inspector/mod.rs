@@ -31,7 +31,7 @@ use nss_model::imports::import_lines;
 use nss_model::locate::entry_starting_at;
 use nss_model::{Entry, Root};
 use nss_preview::columns::Nesting;
-use nss_preview::{Explain, SourceRef};
+use nss_preview::{Explain, ONLY_REAL, SourceRef, capitalised};
 use rowan::{TextRange, TextSize};
 
 use crate::app::lists::RuleKind;
@@ -724,7 +724,7 @@ fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
         ui.monospace(format!("{name}: {value}"));
     }
     if e.side_effect {
-        ui.weak("side effect skipped");
+        ui.weak(capitalised(ONLY_REAL));
     }
 }
 

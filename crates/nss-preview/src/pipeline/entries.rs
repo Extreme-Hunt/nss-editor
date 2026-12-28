@@ -1,9 +1,9 @@
 //! The entries of the config, made into rows.
 
-use crate::matchers::{TypeFilter, menu_path, mode_matches, title_id};
+use crate::matchers::{TypeFilter, menu_path, mode_matches};
 use crate::places::{Does, mode_reason, type_reason};
 use crate::tree::{MenuNode, NodeKind};
-use nss_model::Entry;
+use nss_model::{Entry, title_id};
 
 use super::assemble::first_group_end;
 use super::decls::literal_text;
@@ -12,6 +12,7 @@ use super::{
     B, Builder, Cond, Decl, HiddenMenu, HiddenNew, Info, MovedNew, Prop, Saved, no_source,
     this_item,
 };
+use crate::tree::ONLY_REAL;
 
 /// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
 pub(super) fn menu_ids(dest: &str) -> Vec<String> {
@@ -184,18 +185,17 @@ impl<'a> Builder<'a> {
                 Cond::Yes => b.n.evaluated.push(("where".into(), "✓".into())),
                 Cond::No => {
                     b.n.evaluated.push(("where".into(), "✗".into()));
-                    let reason = format!("where: {} is false", raw(&w));
+                    let reason = format!("Only when: {} is false", raw(&w));
                     self.leave_out(entry, reason, &b.n, &info);
                     return;
                 }
                 Cond::Unknown(r) => {
                     b.n.evaluated
                         .push(("where".into(), format!("can't evaluate: {r}")));
-                    b.n.undetermined.push(format!("where: {r}"));
+                    b.n.undetermined.push(format!("Only when: {r}"));
                 }
                 Cond::SideEffect => {
-                    b.n.evaluated
-                        .push(("where".into(), "side effect skipped".into()));
+                    b.n.evaluated.push(("where".into(), ONLY_REAL.into()));
                     b.n.side_effect = true;
                 }
             }
@@ -310,9 +310,9 @@ impl<'a> Builder<'a> {
             Some(rule) => {
                 self.no_menu.insert(dest.to_string());
                 let label = self.label(&rule.file, rule.range);
-                format!("moved by modify ({label}) to '{dest}', which isn't in this menu")
+                format!("moved by a rule ({label}) to '{dest}', which isn't in this menu")
             }
-            None => format!("its menu= names '{dest}', which isn't in this menu"),
+            None => format!("its Parent menu names '{dest}', which isn't in this menu"),
         };
         let title = b.n.title.replace('&', "");
         self.notes.push(format!("'{title}' is not shown: {reason}"));

@@ -1,10 +1,11 @@
 //! Encoding-preserving source files and the project import graph.
 
-use crate::ast::{AstNode, Import, Root};
+use crate::ast::{AstNode, Import};
 use crate::files::replace;
 use crate::links::{Known, leads_to_share, refused};
+use crate::source_text::SourceText;
 use rowan::TextRange;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -23,7 +24,7 @@ pub enum Encoding {
 pub struct SourceFile {
     pub path: PathBuf,
     /// Decoded text, BOM stripped.
-    pub text: String,
+    pub text: SourceText,
     pub encoding: Encoding,
 }
 
@@ -57,7 +58,7 @@ impl SourceFile {
         };
         Ok(SourceFile {
             path: path.to_path_buf(),
-            text,
+            text: text.into(),
             encoding,
         })
     }
@@ -111,7 +112,10 @@ pub struct ImportEdge {
 #[derive(Debug)]
 pub struct Project {
     pub root: PathBuf,
+    /// Files join and leave with [`Project::insert_file`] and [`Project::remove_file`] only.
     pub files: BTreeMap<PathBuf, SourceFile>,
+    /// The path in `files` of each [`key_of`].
+    by_key: HashMap<OsString, PathBuf>,
     pub imports: Vec<ImportEdge>,
     pub unresolved: Vec<(PathBuf, TextRange)>,
     /// Files / folders that could not be read; skipped from `files`.
@@ -124,6 +128,7 @@ impl Clone for Project {
         Project {
             root: self.root.clone(),
             files: self.files.clone(),
+            by_key: self.by_key.clone(),
             imports: self.imports.clone(),
             unresolved: self.unresolved.clone(),
             errors: self
@@ -306,18 +311,22 @@ pub fn is_unchecked_target(root: &Path, to: &Path) -> bool {
 
 /// An import target exists if it is a project file or a file on disk (see
 /// [`is_unchecked_target`] for the ones not looked up).
-fn target_exists(root: &Path, lookup: &HashSet<OsString>, to: &Path) -> bool {
-    lookup.contains(&key_of(to)) || (!is_unchecked_target(root, to) && to.is_file())
+fn target_exists(root: &Path, by_key: &HashMap<OsString, PathBuf>, to: &Path) -> bool {
+    by_key.contains_key(&key_of(to)) || (!is_unchecked_target(root, to) && to.is_file())
+}
+
+fn keys_of(files: &BTreeMap<PathBuf, SourceFile>) -> HashMap<OsString, PathBuf> {
+    files.keys().map(|p| (key_of(p), p.clone())).collect()
 }
 
 /// Import edges and unresolvable imports of one file's `text`; `exists`
 /// decides whether a resolved target is present.
 fn edges_of(
     path: &Path,
-    text: &str,
+    text: &SourceText,
     exists: &dyn Fn(&Path) -> bool,
 ) -> (Vec<ImportEdge>, Vec<(PathBuf, TextRange)>) {
-    let (ast, _) = Root::parse(text);
+    let ast = text.root();
     let dir = path.parent().unwrap_or(Path::new(""));
     let mut edges = Vec::new();
     let mut unresolved = Vec::new();
@@ -346,9 +355,9 @@ impl Project {
         let root = std::path::absolute(root)?;
         let (files, mut errors) = read_files(&root)?;
 
-        let lookup: HashSet<OsString> = files.keys().map(|p| key_of(p)).collect();
+        let by_key = keys_of(&files);
         let shell_key = key_of(&root.join("shell.nss"));
-        if !lookup.contains(&shell_key) {
+        if !by_key.contains_key(&shell_key) {
             if let Some(i) = errors.iter().position(|(p, _)| key_of(p) == shell_key) {
                 return Err(errors.swap_remove(i).1);
             }
@@ -362,7 +371,7 @@ impl Project {
         let mut unresolved = Vec::new();
         Known::default().during(|| {
             for (path, sf) in &files {
-                let (e, u) = edges_of(path, &sf.text, &|to| target_exists(&root, &lookup, to));
+                let (e, u) = edges_of(path, &sf.text, &|to| target_exists(&root, &by_key, to));
                 imports.extend(e);
                 unresolved.extend(u);
             }
@@ -370,6 +379,7 @@ impl Project {
         Ok(Project {
             root,
             files,
+            by_key,
             imports,
             unresolved,
             errors,
@@ -384,6 +394,7 @@ impl Project {
         let shell = root.join("shell.nss");
         let mut project = Project {
             files: BTreeMap::from([(shell.clone(), SourceFile::load_in(&root, &shell)?)]),
+            by_key: HashMap::new(),
             imports: Vec::new(),
             unresolved: Vec::new(),
             errors: Vec::new(),
@@ -419,31 +430,38 @@ impl Project {
             project.imports.extend(edges);
             project.unresolved.extend(unresolved);
         }
-        let read: HashSet<OsString> = project.files.keys().map(|p| key_of(p)).collect();
+        project.by_key = keys_of(&project.files);
         for edge in &mut project.imports {
-            edge.exists = read.contains(&key_of(&edge.to));
+            edge.exists = project.by_key.contains_key(&key_of(&edge.to));
         }
         Ok(Some(project))
     }
 
     /// The stored key of `path` (case-insensitive on Windows).
-    fn stored_key(&self, path: &Path) -> Option<PathBuf> {
-        let k = key_of(path);
-        self.files.keys().find(|p| key_of(p) == k).cloned()
+    fn stored_key(&self, path: &Path) -> Option<&PathBuf> {
+        self.by_key.get(&key_of(path))
     }
 
     pub fn file(&self, path: &Path) -> Option<&SourceFile> {
-        self.stored_key(path).and_then(|k| self.files.get(&k))
+        // Most ask with the path as it is stored.
+        self.files
+            .get(path)
+            .or_else(|| self.files.get(self.stored_key(path)?))
+    }
+
+    /// The file the import `imp` written in `from` means, when the project has it.
+    pub fn imported(&self, from: &Path, imp: &Import) -> Option<&SourceFile> {
+        self.file(&resolve_import(from.parent()?, &imp.path_literal()?)?)
     }
 
     /// Replaces a known file's text (keeping its encoding) and re-derives its
     /// import edges. Returns false for an unknown path.
-    pub fn set_text(&mut self, path: &Path, text: String) -> bool {
-        let Some(key) = self.stored_key(path) else {
+    pub fn set_text(&mut self, path: &Path, text: impl Into<SourceText>) -> bool {
+        let Some(key) = self.stored_key(path).cloned() else {
             return false;
         };
         if let Some(sf) = self.files.get_mut(&key) {
-            sf.text = text;
+            sf.text = text.into();
         }
         self.rederive_edges(&key);
         true
@@ -451,17 +469,18 @@ impl Project {
 
     /// Adds (or replaces) a file and re-derives its import edges.
     pub fn insert_file(&mut self, sf: SourceFile) {
-        if let Some(old) = self.stored_key(&sf.path) {
+        if let Some(old) = self.stored_key(&sf.path).cloned() {
             self.files.remove(&old);
             self.drop_edges_of(&old);
         }
         let path = sf.path.clone();
+        self.by_key.insert(key_of(&path), path.clone());
         self.files.insert(path.clone(), sf);
         self.rederive_edges(&path);
     }
 
     pub fn remove_file(&mut self, path: &Path) -> Option<SourceFile> {
-        let key = self.stored_key(path)?;
+        let key = self.by_key.remove(&key_of(path))?;
         let sf = self.files.remove(&key);
         self.drop_edges_of(&key);
         self.refresh_exists();
@@ -486,34 +505,31 @@ impl Project {
     }
 
     fn refresh_exists(&mut self) {
-        let lookup: HashSet<OsString> = self.files.keys().map(|p| key_of(p)).collect();
         Known::default().during(|| {
             for e in &mut self.imports {
-                e.exists = target_exists(&self.root, &lookup, &e.to);
+                e.exists = target_exists(&self.root, &self.by_key, &e.to);
             }
         });
     }
 
     /// Files reachable from `root/shell.nss` through existing edges.
     pub fn reachable(&self) -> BTreeSet<PathBuf> {
-        let by_key: BTreeMap<OsString, &PathBuf> =
-            self.files.keys().map(|p| (key_of(p), p)).collect();
+        let mut targets: HashMap<&Path, Vec<&Path>> = HashMap::new();
+        for e in self.imports.iter().filter(|e| e.exists) {
+            targets.entry(&e.from).or_default().push(&e.to);
+        }
         let mut out = BTreeSet::new();
-        let mut seen: HashSet<OsString> = HashSet::new();
-        let Some(start) = by_key.get(&key_of(&self.root.join("shell.nss"))) else {
-            return out;
-        };
-        let mut stack = vec![(*start).clone()];
+        let mut stack: Vec<&PathBuf> = self
+            .stored_key(&self.root.join("shell.nss"))
+            .into_iter()
+            .collect();
         while let Some(f) = stack.pop() {
-            if !seen.insert(key_of(&f)) {
+            if out.contains(f) {
                 continue;
             }
-            for e in self.imports.iter().filter(|e| e.exists && e.from == f) {
-                if let Some(t) = by_key.get(&key_of(&e.to)) {
-                    stack.push((*t).clone());
-                }
-            }
-            out.insert(f);
+            let next = targets.remove(f.as_path()).unwrap_or_default();
+            stack.extend(next.into_iter().filter_map(|to| self.stored_key(to)));
+            out.insert(f.clone());
         }
         out
     }

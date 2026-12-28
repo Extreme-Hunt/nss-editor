@@ -127,6 +127,30 @@ fn var_decl_and_import_non_literal() {
 }
 
 #[test]
+fn quoted_image_names_are_written_as_ids() {
+    // As Shell makes an id of a title: `icon.cut_copy` is the icon of `Cut/Copy`.
+    for (quoted, id) in [
+        ("cut/copy", "cut_copy"),
+        ("Copy as  path...", "copy_as_path"),
+        ("&Send to\\tCtrl+S", "send_to"),
+        ("a_b", "a_b"),
+    ] {
+        let (root, errors) = Root::parse(&format!("@\"{quoted}\" = 1"));
+        assert_eq!(errors, []);
+        let Some(Entry::ImageDecl(d)) = root.entries().next() else {
+            panic!()
+        };
+        assert_eq!(d.names(), [id]);
+    }
+    // A name without quotes is looked up as it is.
+    let (root, _) = Root::parse("@A__b_ = 1");
+    let Some(Entry::ImageDecl(d)) = root.entries().next() else {
+        panic!()
+    };
+    assert_eq!(d.names(), ["a__b_"]);
+}
+
+#[test]
 fn entry_props_and_kind_name() {
     let src = "item(title='a')\nmenu(title='m'){}\nseparator\nmodify(find='x')\nremove(find='y')\nx=1\n$v=2\n@a='<svg/>'\nimport 'p.nss'\nsection{}\n";
     let (root, _) = Root::parse(src);

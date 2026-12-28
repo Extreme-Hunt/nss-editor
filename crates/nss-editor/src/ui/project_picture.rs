@@ -3,6 +3,7 @@
 //! written, run or asked of the machine, and only what `shell.nss` imports is read, however large
 //! its folder is.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,12 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::Context;
+use eframe::egui::{Context, FontFamily};
 use nss_eval::{NoSystem, Value, builtin_scenarios};
 use nss_model::project::{Project, SourceFile};
 use nss_preview::{
-    MenuNode, MenuTree, NodeKind, PreviewEnv, ResolvedTheme, THEME_BUDGET, build_menu_with_budget,
-    resolve_theme_with_budget,
+    MenuNode, MenuTree, NodeKind, Panel, PreviewEnv, ResolvedTheme, THEME_BUDGET,
+    build_menu_with_budget, resolve_theme_with_budget,
 };
 
 use crate::projects::same_folder;
@@ -44,6 +45,8 @@ pub(crate) struct ProjectMenu {
     pub note: Option<String>,
     /// It is the project that is open.
     pub is_open: bool,
+    /// The menu as it was last laid out, and with which font.
+    pub drawn: RefCell<Option<(FontFamily, Option<Panel>)>>,
 }
 
 #[derive(Default)]
@@ -94,6 +97,7 @@ impl ProjectPicture {
                         theme: read.theme,
                         note: read.note,
                         is_open: read.is_open,
+                        drawn: RefCell::default(),
                     }));
                 }
                 Ok(Err(why)) => self.state = State::Unreadable(why),

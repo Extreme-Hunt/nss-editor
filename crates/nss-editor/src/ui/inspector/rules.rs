@@ -36,6 +36,8 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
     Some(match name {
         "find" => FINDS,
         "menu" => "To the submenu",
+        // As the reasons say it: "Only applies on folders".
+        "type" => "Applies on",
         _ => return None,
     })
 }

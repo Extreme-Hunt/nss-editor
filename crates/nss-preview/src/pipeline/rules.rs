@@ -63,7 +63,7 @@ impl Gone {
     pub(super) fn why_unmet(&self, no_menu: &HashSet<String>) -> String {
         let title = shown(original_title(&self.n));
         let told = self.told("", no_menu);
-        format!("its where isn't met for '{title}', which {told}")
+        format!("Only when isn't met for '{title}', which {told}")
     }
 }
 
@@ -249,7 +249,7 @@ impl<'a> Builder<'a> {
                 let mode = mode.as_deref().unwrap_or("single");
                 mode_reason(mode, self.scenario, Does::Show)
             } else {
-                "is left out by its `where`".to_string()
+                "is left out by Only when".to_string()
             };
             let why = inside_hidden(&name_of(entry), &format!("it {why}"));
             self.skip_rules(&d.kids, &why);
@@ -293,9 +293,9 @@ impl<'a> Builder<'a> {
         // A rule needs a `find` or a `where`; otherwise it would change every item.
         if find.is_none() && where_node.is_none() {
             self.notes.push(format!(
-                "`{kind}` at {label} was skipped: it has neither `find` nor `where`"
+                "`{kind}` at {label} was skipped: it has neither Find nor Only when"
             ));
-            self.rules[log].log.skipped = Some("it has neither find nor where".to_string());
+            self.rules[log].log.skipped = Some("it has neither Find nor Only when".to_string());
             return None;
         }
         let own_type = match prop_of(entry, "type") {
@@ -468,7 +468,7 @@ impl<'a> Builder<'a> {
         let place = rule.in_pattern.trim();
         state.unreachable = Some(match menu_path(place).is_empty() {
             true => format!(
-                "Windows has '{title}' in {home}; a rule without in only finds entries of \
+                "Windows has '{title}' in {home}; a rule without In only finds entries of \
                  {RIGHT_CLICK_MENU}"
             ),
             false => format!("Windows has '{title}' in {home}, not in '{place}'"),
@@ -534,7 +534,7 @@ impl<'a> Builder<'a> {
                 }
                 Cond::Unknown(r) => {
                     self.rules[rule.log].where_counts[2] += 1;
-                    b.n.undetermined.push(format!("where: {r}"));
+                    b.n.undetermined.push(format!("Only when: {r}"));
                     return Applied::Stays;
                 }
                 Cond::SideEffect => {
@@ -550,10 +550,10 @@ impl<'a> Builder<'a> {
             .push(title.replace('&', ""));
         b.n.modified_by.push(rule.source.clone());
         if rule.is_remove {
-            return Applied::Hide(format!("removed by `remove` ({})", rule.label));
+            return Applied::Hide(format!("removed by a rule ({})", rule.label));
         }
         if self.apply_props(&rule.entry, b, true, false).is_some() {
-            return Applied::Hide(format!("hidden by modify ({})", rule.label));
+            return Applied::Hide(format!("hidden by a rule ({})", rule.label));
         }
         match b.place.menu.take().map(|m| (menu_path(&m), m)) {
             Some((dest, written)) if dest != parent.unwrap_or_default() => {

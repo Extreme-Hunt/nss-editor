@@ -3,7 +3,7 @@
 use crate::system_items::SysItem;
 use crate::tree::{MenuNode, NodeKind, SourceRef, SysOrigin, VisState};
 use nss_eval::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::assemble::collapse_separators;
 use super::props::clean;
@@ -112,18 +112,11 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn drop_where(&mut self, list: &mut Vec<B>, source: &SourceRef, key: &str) {
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         let mut kept = Vec::new();
         for mut b in std::mem::take(list) {
             let drop = match key {
-                "duplicate" => {
-                    b.n.kind != NodeKind::Separator && {
-                        let t = clean(&b.n.title);
-                        let dup = seen.contains(&t);
-                        seen.push(t);
-                        dup
-                    }
-                }
+                "duplicate" => b.n.kind != NodeKind::Separator && !seen.insert(clean(&b.n.title)),
                 _ => b.n.state == VisState::Disabled,
             };
             if drop {

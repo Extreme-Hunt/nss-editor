@@ -221,7 +221,7 @@ fn search_finds_labels_names_aliases_and_explanations() {
     assert_eq!(f.search("run as")[0], "Run as admin, Command");
     assert_eq!(f.search("cmd-pwsh"), ["PowerShell Core, Command"]);
     let mut rule = entry(RULE);
-    assert_eq!(rule.search("condition")[0], "Where, Conditions");
+    assert_eq!(rule.search("condition")[0], "Only when, Conditions");
     assert_eq!(f.search("pops pointed"), ["Tip, Basic"]);
     assert!(f.search("nothing like this").is_empty());
     // What starts with the words comes first.
@@ -635,7 +635,7 @@ fn the_icon_picker_gives_the_value_to_the_page() {
 #[test]
 fn each_kind_of_property_opens_its_editor() {
     let mut f = entry(RULE);
-    choose_property(&mut f.h, "Where, Conditions");
+    choose_property(&mut f.h, "Only when, Conditions");
     assert!(f.has("where value") && !f.enabled("Add"));
     assert_eq!(f.text(), RULE);
     let mut f = entry(ITEM);
@@ -686,7 +686,7 @@ fn undo_brings_it_back() {
 #[test]
 fn an_unapplied_draft_keeps_its_row() {
     let mut f = entry(RULE);
-    add_property(&mut f.h, "Where, Conditions", "1");
+    add_property(&mut f.h, "Only when, Conditions", "1");
     let added = f.text();
     f.h.key_press(Key::Home);
     f.type_text("(");
@@ -697,7 +697,10 @@ fn an_unapplied_draft_keeps_its_row() {
     let shown = f.h.get_by_label("where value").value();
     assert_eq!(shown.as_deref(), Some("(1"));
     f.add();
-    assert!(!f.all_offered().contains(&"Where, Conditions".to_string()));
+    assert!(
+        !f.all_offered()
+            .contains(&"Only when, Conditions".to_string())
+    );
 }
 
 #[test]
@@ -985,7 +988,7 @@ fn the_buttons_stay_in_a_low_window() {
     let mut f = entry(RULE);
     f.h.set_size(NARROW);
     f.h.run();
-    choose_property(&mut f.h, "Type, Conditions");
+    choose_property(&mut f.h, "Applies on, Conditions");
     // The list of types is higher than the window.
     let bar = status_top(&f.h);
     for label in ["Add", "Cancel"] {

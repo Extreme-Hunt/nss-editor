@@ -28,7 +28,7 @@ use crate::ui::preview::paint_icon_on;
 use crate::ui::style::{self, Palette, palette, subheading};
 use crate::ui::top_bar::flat;
 use crate::ui::{
-    DropMark, drag_payload, drop_feedback, file_name, focus_ring, inspector, row_menu,
+    DropMark, MenuOf, drag_payload, drop_feedback, file_name, focus_ring, inspector, row_menu,
     row_menu_entries,
 };
 
@@ -150,8 +150,11 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
             let list = app.column_path[..depth.min(app.column_path.len())].to_vec();
             // The keyboard goes on over rows that can't be selected, too.
             let selected = app.select_row(&list, &row, open);
-            app.columns.details = selected && details;
-            app.columns.to_fields = selected && title;
+            if details {
+                app.columns.open_details(selected, title);
+            } else {
+                (app.columns.details, app.columns.to_fields) = (false, false);
+            }
             if let Some(key) = row.key.as_ref().filter(|_| focus) {
                 ctx.memory_mut(|m| m.request_focus(row_id(key)));
             }
@@ -651,7 +654,7 @@ impl<'a> Column<'a> {
         let Some(key) = &r.key else { return };
         let (opened, action) = match key {
             RowKey::Own { source, .. } => {
-                let menu = row_menu(ui, response, |ui, focus| {
+                let menu = row_menu(ui, response, MenuOf::Entry(key.clone()), |ui, focus| {
                     row_menu_entries(ui, is_menu, focus)
                 });
                 let act = |action| Act::Menu(selection(source), action);
@@ -660,7 +663,7 @@ impl<'a> Column<'a> {
             // No rule can change a line.
             RowKey::Windows { .. } if r.kind == NodeKind::Separator => return,
             RowKey::Windows { .. } => {
-                let menu = row_menu(ui, response, |ui, focus| {
+                let menu = row_menu(ui, response, MenuOf::Entry(key.clone()), |ui, focus| {
                     if inspector::needs_a_look(app, key) {
                         acts.push(Act::LookAt(key.clone()));
                     }

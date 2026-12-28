@@ -343,6 +343,9 @@ impl PartialEq for MenuTree {
     }
 }
 
+/// What is said of an expression that calls something with side effects, which the preview skips.
+pub const ONLY_REAL: &str = "runs only in the real menu";
+
 /// What a property evaluates to in its entry's context, for the inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldValue {
@@ -370,7 +373,7 @@ fn recorded(evaluated: &[(String, String)], name: &str) -> Option<FieldValue> {
         FieldValue::Yes
     } else if text.starts_with('✗') {
         FieldValue::No
-    } else if text == "side effect skipped" {
+    } else if text == ONLY_REAL {
         FieldValue::SideEffect
     } else if let Some(r) = text.strip_prefix("can't evaluate: ") {
         FieldValue::CantEvaluate(r.to_string())

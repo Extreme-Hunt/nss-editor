@@ -2,7 +2,7 @@
 
 use nss_eval::Value;
 use nss_model::project::Project;
-use nss_model::{AstNode, Entry, LiteralValue, Root, literal_value};
+use nss_model::{AstNode, Entry, LiteralValue, literal_value};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::TextRange;
 use std::collections::{BTreeMap, HashMap};
@@ -117,14 +117,8 @@ pub(super) fn collect_loc(project: &Project, flat: &Flat) -> HashMap<String, Str
                 }
             }
             Entry::Import(i) if i.is_lang() => {
-                let range = i.syntax().text_range();
-                let target = project
-                    .imports
-                    .iter()
-                    .find(|e| e.lang && e.exists && e.from == *file && e.range == range)
-                    .and_then(|e| project.file(&e.to));
-                if let Some(sf) = target {
-                    lang_entries(Root::parse(&sf.text).0.entries(), &[], &mut map);
+                if let Some(sf) = project.imported(file, i) {
+                    lang_entries(sf.text.root().entries(), &[], &mut map);
                 }
             }
             _ => {}

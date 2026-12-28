@@ -16,6 +16,7 @@ use nss_preview::{NodeKind, SourceRef};
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::row_id;
+use crate::ui::follow_row_menu;
 use crate::workspace::Workspace;
 
 use super::tab::{Group, Tab};
@@ -38,6 +39,8 @@ pub(crate) struct ColumnsState {
     /// edited since the build. Nothing else is selected meanwhile, and it is as soon as it can be,
     /// while the tab is open.
     refused: Option<RowKey>,
+    /// What was asked for with the refused row, here or in a list.
+    pub(super) late: Option<Late>,
     /// Windows' entry that was last selected and found.
     windows: Option<Found>,
     /// Scroll to this row, and to the last column.
@@ -59,6 +62,13 @@ pub(crate) struct ColumnsState {
     pub(crate) windows_lookups: u64,
     /// The keyboard focus was in the details in the last frame, so that Escape leads back.
     in_details: bool,
+}
+
+/// The details of a row are to open once it can be selected.
+#[derive(Clone, Copy)]
+pub(super) struct Late {
+    /// With the focus in the first field.
+    to_fields: bool,
 }
 
 /// One of Windows' entries as the menu had it.
@@ -92,6 +102,21 @@ impl ColumnsState {
             && let Some(s) = sel.take_if(|s| s.file == file)
         {
             *sel = map_range(s.range, edits).map(|range| Selection { range, ..s });
+        }
+    }
+
+    /// Opens the details of the row that was just gone to, whose first field gets the focus with
+    /// `to_fields`. When the row was refused (not `selected`) that is done once it is selected.
+    pub(crate) fn open_details(&mut self, selected: bool, to_fields: bool) {
+        self.details = selected;
+        self.to_fields = selected && to_fields;
+        self.late = (!selected).then_some(Late { to_fields });
+    }
+
+    /// The refused row is selected now. `has_focus`: the keyboard is still at it.
+    pub(super) fn open_late(&mut self, late: Option<Late>, has_focus: bool) {
+        if let Some(late) = late {
+            self.open_details(true, late.to_fields && has_focus);
         }
     }
 
@@ -237,6 +262,10 @@ impl App {
             };
             self.columns.selected = follow(selected);
             self.columns.refused = follow(refused);
+            if let Some(refused) = &mut self.list.refused {
+                refused.key = refused.key.take().and_then(|key| moved(key, &seen));
+            }
+            follow_row_menu(ctx, |key| moved(key, &seen));
         }
         // The other tabs have a selection of their own.
         let is_open = self.tab.group() == Group::Entry;
@@ -246,14 +275,17 @@ impl App {
             // To be looked for once their tab is open.
             self.columns.synced = None;
         }
+        let widget = self.row_widget();
+        let focused = ctx.memory(|m| m.focused());
+        let has_focus = |key: &RowKey| focused.is_some() && widget.map(|id| id(key)) == focused;
         if self.tab.shows_menu() {
-            self.select_refused();
+            self.select_refused(before.as_ref().is_some_and(has_focus));
         }
         // The row has another place now: the keyboard focus goes along.
         if let (Some(old), Some(new)) = (before, reached(&self.columns))
             && old != new
-            && let Some(widget) = self.row_widget()
-            && ctx.memory(|m| m.focused()) == Some(widget(&old))
+            && let Some(widget) = widget
+            && has_focus(&old)
         {
             ctx.memory_mut(|m| m.request_focus(widget(&new)));
         }
@@ -269,7 +301,8 @@ impl App {
     }
 
     /// Selects the refused row once it can be, unless something else was selected since.
-    fn select_refused(&mut self) {
+    /// `has_focus`: the keyboard is at it.
+    fn select_refused(&mut self, has_focus: bool) {
         let Some(key) = self.columns.refused.take() else {
             return;
         };
@@ -283,6 +316,8 @@ impl App {
         {
             self.columns.selected = Some(key);
             self.columns.synced = Some(self.chosen());
+            let late = self.columns.late.take();
+            self.columns.open_late(late, has_focus);
         }
     }
 
@@ -356,13 +391,9 @@ impl App {
         else {
             return;
         };
-        if self.held_row() == Some(&key) || self.select_shown(key.clone()) {
-            return;
+        if self.held_row() != Some(&key) {
+            self.select_shown(key);
         }
-        self.select_nothing();
-        self.columns.selected = None;
-        self.columns.refused = Some(key);
-        self.columns.synced = Some(self.chosen());
     }
 
     pub(crate) fn select_nothing(&mut self) {
@@ -492,6 +523,7 @@ impl App {
     /// acts on an entry that was left.
     pub(crate) fn select_row(&mut self, list: &[RowKey], row: &Row, open: bool) -> bool {
         let Some(key) = &row.key else { return false };
+        self.columns.late = None;
         let selected = match key {
             RowKey::Own { source, .. } => self.click_shown(source),
             RowKey::Windows { .. } => {
@@ -536,11 +568,16 @@ impl App {
     }
 
     /// Selects what the menu in the preview shows as `key`; the columns follow. False as in
-    /// [`Self::select_row`], but what was selected stays so.
+    /// [`Self::select_row`].
     pub(crate) fn select_shown(&mut self, key: RowKey) -> bool {
+        self.columns.late = None;
         match &key {
             RowKey::Own { source, .. } => {
                 if !self.click_shown(source) {
+                    self.select_nothing();
+                    self.columns.selected = None;
+                    self.columns.refused = Some(key);
+                    self.columns.synced = Some(self.chosen());
                     return false;
                 }
             }

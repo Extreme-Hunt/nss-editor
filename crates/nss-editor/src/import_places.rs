@@ -2,13 +2,13 @@
 //! that is off is only a comment, which the import graph leaves out, so every line is resolved
 //! here the way the graph resolves the ones that are on. Worked out once per refresh.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-use nss_model::Root;
 use nss_model::imports::{ImportLine, import_lines};
 use nss_model::links::Known;
 use nss_model::project::{Project, is_unchecked_target};
+use rowan::TextRange;
 
 use crate::workspace::norm;
 
@@ -64,6 +64,12 @@ impl ImportPlaces {
             .map(|p| norm(p))
             .chain(more.map(|p| norm(&p)))
             .collect();
+        let missing: HashSet<(&Path, TextRange)> = project
+            .imports
+            .iter()
+            .filter(|e| !e.exists)
+            .map(|e| (e.from.as_path(), e.range))
+            .collect();
         let mut places = ImportPlaces::default();
         let mut known = Known::default();
         for reached in [true, false] {
@@ -72,13 +78,12 @@ impl ImportPlaces {
                 if reachable.contains(&norm(file)) != reached {
                     continue;
                 }
-                let lines = import_lines(&Root::parse(&source.text).0);
+                let lines = import_lines(&source.text.root());
                 for (index, line) in lines.into_iter().enumerate() {
-                    let start = usize::from(line.range.start());
                     let at = ImportAt {
                         file: file.clone(),
                         index,
-                        line_number: source.text[..start].matches('\n').count() + 1,
+                        line_number: source.text.line_number(line.range.start().into()),
                         line,
                     };
                     let target = at.line.target(file);
@@ -86,7 +91,8 @@ impl ImportPlaces {
                     match key.filter(|k| rows.contains(k) && *k != main) {
                         Some(key) => by_target.entry(key).or_default().push(at),
                         None if reached => {
-                            let row = || no_row(project, &main, &at, target.as_deref());
+                            let is_missing = missing.contains(&(file.as_path(), at.line.range));
+                            let row = || no_row(project, &main, &at, target.as_deref(), is_missing);
                             let why = known.during(row);
                             places.others.push((at, why));
                         }
@@ -129,19 +135,19 @@ impl ImportPlaces {
     }
 }
 
-fn no_row(project: &Project, main: &str, at: &ImportAt, target: Option<&Path>) -> NoRow {
+fn no_row(
+    project: &Project,
+    main: &str,
+    at: &ImportAt,
+    target: Option<&Path>,
+    is_missing: bool,
+) -> NoRow {
     let Some(target) = target else {
         return NoRow::Expression;
     };
-    let missing = || {
-        let edge =
-            |e: &&nss_model::project::ImportEdge| e.from == at.file && e.range == at.line.range;
-        let edge = project.imports.iter().find(edge);
-        edge.is_some_and(|e| !e.exists) && !is_unchecked_target(&project.root, target)
-    };
     if norm(target) == *main {
         NoRow::Main
-    } else if at.line.enabled && missing() {
+    } else if at.line.enabled && is_missing && !is_unchecked_target(&project.root, target) {
         NoRow::Missing
     } else {
         NoRow::Elsewhere

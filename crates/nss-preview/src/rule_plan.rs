@@ -300,7 +300,7 @@ impl<'a> Planner<'a> {
             return Err(format!("{rule} hides it, and can find other entries too"));
         }
         if !matches!(hider.1, Entry::Remove(_)) && !is_plain(&hider.1, "vis") {
-            return Err(format!("{rule} works out its vis="));
+            return Err(format!("{rule} works out its Visibility"));
         }
         Ok(hider)
     }

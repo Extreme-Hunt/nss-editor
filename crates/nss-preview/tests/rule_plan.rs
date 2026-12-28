@@ -146,7 +146,7 @@ impl World {
 impl Done {
     fn text(&self, name: &str) -> String {
         let file = self.project.root.join(name);
-        self.project.file(&file).unwrap().text.clone()
+        self.project.file(&file).unwrap().text.to_string()
     }
 
     fn shell(&self) -> String {
@@ -457,6 +457,19 @@ fn showing_again_takes_the_change_away() {
         assert_eq!(done.shell(), after);
         assert!(done.at("Cut").is_some(), "{text}");
     }
+    // It is said in the words of the form.
+    let mut w = World::shell("modify(where=this.id==id.cut vis=normal title='x')\n");
+    let hide = w.done("Cut", Wish::Hide);
+    assert_eq!(
+        describe(&w.project, &w.tree(), &hide.plan),
+        "Set Visibility to hidden on the modify rule at line 1 in shell.nss"
+    );
+    w.project = hide.project;
+    let show = w.done("Cut", Wish::Show);
+    assert_eq!(
+        describe(&w.project, &w.tree(), &show.plan),
+        "Remove Visibility on the modify rule at line 1 in shell.nss"
+    );
     // Hiding and showing again leaves the text as it was.
     let mut w = World::shell("item(title='a')\n");
     w.project = w.done("Cut", Wish::Hide).project;
@@ -476,7 +489,7 @@ fn what_cannot_be_shown_again_says_why() {
         ),
         (
             "modify(where=this.id==id.cut vis=if(key.shift(), 'hidden', 'normal'))\n",
-            "the rule at line 1 in shell.nss works out its vis=",
+            "the rule at line 1 in shell.nss works out its Visibility",
         ),
         (
             "modify(where=this.id==id.cut vis=hidden)\nremove(find='cut')\n",

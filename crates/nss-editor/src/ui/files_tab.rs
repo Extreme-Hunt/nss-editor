@@ -5,7 +5,7 @@
 //! What is chosen is a file or, where there is none of the project, an import. The app's selection
 //! is the entry, and always one of the chosen file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -16,7 +16,9 @@ use eframe::egui::{
 };
 use nss_model::locate::entry_starting_at;
 use nss_model::outline::{OutlineKind, OutlineNode, file_outline};
+use nss_model::{AstNode, Entry};
 use nss_preview::shown_title;
+use rowan::TextSize;
 
 use super::columns::{back_button, named};
 use super::image_picker::{NEW_IMAGES_PER_FRAME, paint_budgeted};
@@ -25,7 +27,7 @@ use super::over::{self, INSET, Item, Listed, MARGIN, Place, Rows, row_id};
 use super::rules::heading;
 use super::style::{self, palette, subheading};
 use super::top_bar::flat;
-use super::{file_name, problems, row_menu};
+use super::{MenuOf, file_name, problems, row_menu};
 use crate::app::columns::is_in;
 use crate::app::{App, Selection, Tab};
 use crate::import_places::{ImportAt, NoRow};
@@ -58,7 +60,7 @@ enum Step {
 }
 
 /// What is chosen: a file, there or not, or an import that is of none.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Chosen {
     File(PathBuf),
     /// By its file, its place among the imports there, and its path.
@@ -420,6 +422,11 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
     let Some(root) = app.ws.as_mut().and_then(|ws| ws.parsed(file)) else {
         return Vec::new();
     };
+    // Of two that start at one place the inner one counts, as in `entry_starting_at`.
+    let entries = root.syntax().descendants().filter_map(Entry::cast);
+    let entries: HashMap<TextSize, Entry> = entries
+        .map(|e| (e.syntax().text_range().start(), e))
+        .collect();
     let mut out = Vec::new();
     let mut waiting: Vec<(OutlineNode, usize)> = Vec::new();
     let push = |waiting: &mut Vec<_>, nodes: Vec<OutlineNode>, depth: usize| {
@@ -427,7 +434,7 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
     };
     push(&mut waiting, file_outline(file, &root), 0);
     while let Some((node, depth)) = waiting.pop() {
-        let entry = entry_starting_at(&root, node.range.start());
+        let entry = entries.get(&node.range.start());
         let mut row = EntryRow {
             title: shown_title(&node.label),
             sel: Selection {
@@ -445,10 +452,10 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
             (OutlineKind::Separator, _) => row.title = "Separator".into(),
             (OutlineKind::Modify | OutlineKind::Remove, Some(rule)) => {
                 row.kind = "Rule";
-                row.title = app.says(file, &rule, false).title;
+                row.title = app.says(file, rule, false).title;
             }
             (OutlineKind::Variable, _) => row.kind = "Variable",
-            (OutlineKind::Image, Some(nss_model::Entry::ImageDecl(d))) => {
+            (OutlineKind::Image, Some(Entry::ImageDecl(d))) => {
                 row.kind = "Image";
                 row.image = d.names().first().cloned();
             }
@@ -459,7 +466,7 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
                 }
             }
             (OutlineKind::Assign, Some(entry)) => {
-                if let Some((section, keys)) = inspector::keys_of(app, file, &entry) {
+                if let Some((section, keys)) = inspector::keys_of(app, file, entry) {
                     row.kind = if section == "theme" {
                         "Theme"
                     } else {
@@ -566,17 +573,20 @@ fn choose_folder(app: &mut App, name: &str) {
     (files.chosen, files.new_file) = (None, None);
 }
 
-fn choose_entry(app: &mut App, i: usize) {
+/// `again`: also when it seems chosen. After a deletion the next one is, not the one still seen.
+fn choose_entry(app: &mut App, i: usize, again: bool) {
     let Some((_, _, rows)) = app.here.files.entries.clone() else {
         return;
     };
-    if app.here.files.entry == Some(i) && app.here.selection.is_some() {
+    if !again && app.here.files.entry == Some(i) && app.here.selection.is_some() {
         return;
     }
-    if let Some(row) = rows.get(i)
-        && app.click_row(row.sel.clone(), false)
-    {
+    let Some(row) = rows.get(i) else { return };
+    if app.click_row(row.sel.clone(), false) {
         app.here.files.entry = Some(i);
+    } else {
+        // No key acts on an entry that was left.
+        app.select_nothing();
     }
 }
 
@@ -585,7 +595,7 @@ pub(crate) fn choose_focused(app: &mut App, focused: Id) {
     if app.tab() == Tab::Files
         && let Some(i) = entry_with(app, focused)
     {
-        choose_entry(app, i);
+        choose_entry(app, i, false);
     }
 }
 
@@ -820,7 +830,12 @@ fn list_of(
         };
         let r = draw_file(app, ui, &place, row, is_chosen);
         if !row.imports.is_empty() {
-            let menu = row_menu(ui, &r, |ui, focus| go_to_buttons(ui, &row.imports, focus));
+            let menu = row_menu(
+                ui,
+                &r,
+                MenuOf::File(egui::Id::unique(("file", &row.chosen))),
+                |ui, focus| go_to_buttons(ui, &row.imports, focus),
+            );
             if let Some(at) = menu.action {
                 go_to = Some(at);
             }
@@ -1340,7 +1355,7 @@ fn in_this_file(app: &mut App, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
     if let Some(i) = did.chosen.or(first) {
-        choose_entry(app, i);
+        choose_entry(app, i, did.click);
         ui.ctx().request_repaint();
     }
     if (did.click || did.enter) && app.here.selection.is_some() {

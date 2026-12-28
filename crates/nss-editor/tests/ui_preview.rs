@@ -593,13 +593,12 @@ fn stale_file_rows_do_not_select() {
         harness.state().workspace().unwrap().stale_files(),
         vec![develop(&td)]
     );
-    let before = harness.state().selection().cloned();
     reveal(&mut harness, "Develop");
     region(&mut harness, "Menu preview")
         .get_by_label("Develop")
         .click();
     harness.run();
-    assert_eq!(harness.state().selection().cloned(), before);
+    assert_eq!(harness.state().selection(), None);
     let status = status_text(&harness);
     assert!(
         status.contains("imports/develop.nss has errors; the menu shows its last good version"),
@@ -1095,6 +1094,17 @@ fn sees(h: &H, row: &str) -> bool {
 }
 
 #[test]
+fn the_mark_of_a_row_out_of_sight_is_there_for_a_screen_reader() {
+    let many: String = (0..40).map(|i| format!("item(title='i{i}')\n")).collect();
+    let (_td, mut h) = preview_of(&format!("{many}item(title='s' where=msg.beep())\n"));
+    h.set_size(vec2(900.0, 560.0));
+    h.run();
+    assert!(!sees(&h, "s"));
+    let menu = h.get_by_label("Menu preview");
+    menu.get_by_role_and_label(Role::Image, "runs only in the real menu");
+}
+
+#[test]
 fn a_new_selection_comes_into_view_once() {
     let many: String = (0..40).map(|i| format!("item(title='i{i}')\n")).collect();
     let deep = "menu(title='p') { menu(title='q') { menu(title='r') { item(title='z') } } }\n";
@@ -1444,5 +1454,74 @@ fn a_resize_with_fractions_is_drawn_once() {
             let passes = h.output().platform_output.num_completed_passes;
             assert_eq!(passes, 1, "{tab:?} {zoom}");
         }
+    }
+}
+
+/// The texts painted in the last frame.
+fn painted(harness: &H) -> usize {
+    fn texts(shape: &egui::Shape) -> usize {
+        match shape {
+            egui::Shape::Text(_) => 1,
+            egui::Shape::Vec(all) => all.iter().map(texts).sum(),
+            _ => 0,
+        }
+    }
+    let shapes = &harness.output().shapes;
+    shapes.iter().map(|s| texts(&s.shape)).sum()
+}
+
+#[test]
+fn rows_out_of_sight_are_not_painted() {
+    let entry = |i| format!("item(title='Entry {i}')\n");
+    let all: String = (0..600).map(entry).collect();
+    let (_td, mut harness) = project(&[("shell.nss", all.as_bytes())]);
+    region(&mut harness, "Menu preview");
+    harness.run();
+    assert!(painted(&harness) < 200, "{}", painted(&harness));
+    // They are there all the same: for a screen reader, and to be scrolled to.
+    assert!(in_preview(&mut harness, "Entry 599"));
+    reveal(&mut harness, "Entry 599");
+    let before = painted(&harness);
+    assert!(before > 5 && before < 200, "{before}");
+    let click = region(&mut harness, "Menu preview").get_by_label("Entry 0");
+    click.click_accesskit();
+    harness.run();
+    let sel = harness.state().selection().unwrap();
+    assert_eq!(usize::from(sel.range.start()), 0);
+}
+
+#[test]
+fn an_edit_parses_its_file_once() {
+    let part = "item(title='Part')\n".repeat(50);
+    let (_td, mut harness) = project(&[
+        ("shell.nss", b"import 'part.nss'\nitem(title='One')\n"),
+        ("part.nss", part.as_bytes()),
+    ]);
+    open_tab(&mut harness, Tab::Preview);
+    let file = harness
+        .state()
+        .workspace()
+        .unwrap()
+        .root()
+        .join("shell.nss");
+    for text in [
+        "import 'part.nss'\nitem(title='Two')\n",
+        "item(title='Three')\n",
+    ] {
+        let before = nss_syntax::parsed_bytes();
+        let ws = harness.state_mut().workspace_mut().unwrap();
+        let now = std::time::Instant::now();
+        ws.doc_mut(&file)
+            .unwrap()
+            .set_text(text.into(), EditKind::Other, now);
+        ws.refresh();
+        harness.run();
+        let title = if text.contains("Two") { "Two" } else { "Three" };
+        assert!(
+            in_preview(&mut harness, title),
+            "the preview is of the new text"
+        );
+        let parsed = nss_syntax::parsed_bytes() - before;
+        assert_eq!(parsed, text.len(), "the other file is as it was");
     }
 }

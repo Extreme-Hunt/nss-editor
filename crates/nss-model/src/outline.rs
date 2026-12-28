@@ -76,7 +76,7 @@ pub fn project_outline(project: &Project) -> ProjectOutline {
     };
     let nodes = build(
         &shell.path,
-        &Root::parse(&shell.text).0,
+        &shell.text.root(),
         &mut project_resolver(project),
     );
     let mut out = ProjectOutline::default();

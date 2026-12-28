@@ -19,7 +19,7 @@ pub(crate) use values::{eval_field, eval_global_vars, eval_image_decl, project_g
 
 use crate::columns::{Listing, RowKey};
 use crate::drop::capitalised;
-use crate::matchers::{FindPattern, menu_path, plain_title};
+use crate::matchers::{FindPattern, menu_path};
 use crate::system_items::lookup;
 use crate::tree::{Hidden, Idle, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
 use assemble::inherit_images;
@@ -29,7 +29,7 @@ use nss_eval::{
     assigned_vars, is_fixed,
 };
 use nss_model::project::Project;
-use nss_model::{Entry, walk_entries};
+use nss_model::{Entry, plain_title, walk_entries};
 use nss_syntax::SyntaxNode;
 use props::target_label;
 use rowan::TextRange;
@@ -317,27 +317,27 @@ impl RuleState {
         }
         let [_, no, unknown] = self.where_counts;
         if unknown > 0 {
-            let why = format!("its where can't be evaluated for {unknown}");
+            let why = format!("Only when can't be evaluated for {unknown}");
             return idle("can't tell what it changes", &why);
         }
         if let Some(gone) = &self.too_late {
             return idle(NOTHING, &gone.why(no_menu));
         }
         if self.needs_find {
-            const NEEDS_FIND: &str = "in a submenu a rule that moves needs a find";
+            const NEEDS_FIND: &str = "in a submenu a rule that moves needs a Find";
             // Only the top level was asked then.
             return match no {
                 0 => idle(NOTHING, NEEDS_FIND),
                 _ => {
-                    let unmet = "its where isn't met for any entry of Windows in";
+                    let unmet = "Only when isn't met for any entry of Windows in";
                     let why = format!("{unmet} {RIGHT_CLICK_MENU}, and {NEEDS_FIND}");
                     idle(NOTHING, &why)
                 }
             };
         }
         if self.has_find && no > 0 {
-            let why = format!("it finds {no}, but its where isn't met for any");
-            return idle("left out by its where", &why);
+            let why = format!("it finds {no}, but Only when isn't met for any");
+            return idle("left out by Only when", &why);
         }
         if let Some(gone) = &self.too_late_unmet {
             return idle(NOTHING, &gone.why_unmet(no_menu));
@@ -357,7 +357,7 @@ impl RuleState {
         match self.reached {
             true => idle(
                 NOTHING,
-                &format!("its where isn't met for any entry of Windows{place}"),
+                &format!("Only when isn't met for any entry of Windows{place}"),
             ),
             false => idle(NOTHING, &format!("Windows has no entries{place}")),
         }
@@ -428,12 +428,10 @@ impl<'a> Builder<'a> {
         let name = file
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().to_string());
-        let start = usize::from(range.start());
         let line = self
             .project
             .file(file)
-            .and_then(|f| f.text.get(..start))
-            .map_or(1, |head| head.matches('\n').count() + 1);
+            .map_or(1, |f| f.text.line_number(range.start().into()));
         format!("{name}:{line}")
     }
 

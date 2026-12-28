@@ -7,6 +7,7 @@ use crate::matchers::{TypeFilter, TypeWord, mode_matches, type_words};
 use crate::pipeline::{Prop, literal_text, prop_of};
 use nss_eval::{BackOf, DriveKind, Scenario, Target};
 use nss_model::Entry;
+use nss_model::form::label_of;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -438,13 +439,13 @@ pub fn inside_hidden(menu: &str, reason: &str) -> String {
     let rule = |start: &str| Some(reason.strip_prefix(start)?.trim_start());
     let why = if let Some(why) = reason.strip_prefix("it ") {
         why.to_string()
-    } else if reason.starts_with("where: ") {
-        "is left out by its `where`".into()
-    } else if reason.starts_with("vis: ") {
-        "is left out by its `vis`".into()
-    } else if let Some(place) = rule("removed by `remove`") {
+    } else if reason.starts_with("Only when: ") {
+        "is left out by Only when".into()
+    } else if reason.starts_with("Visibility: ") {
+        "is left out by Visibility".into()
+    } else if let Some(place) = rule("removed by a rule") {
         format!("isn't shown: a rule removes it {place}")
-    } else if let Some(place) = rule("hidden by modify") {
+    } else if let Some(place) = rule("hidden by a rule") {
         format!("isn't shown: a rule hides it {place}")
     } else {
         format!("isn't shown: {reason}")
@@ -489,16 +490,16 @@ fn word(target: &Target) -> &'static str {
     }
 }
 
-/// "its `where` decides", for all conditions of the entry and the submenus around it.
+/// "its 'Only when' decides", for all conditions of the entry and the submenus around it.
 fn who_decides(chain: &Chain) -> Option<String> {
     let mut all = Vec::new();
     for (_, menu) in chain.menus() {
-        for name in conditions(menu) {
-            all.push(format!("the `{name}` of the submenu '{}'", name_of(menu)));
+        for name in conditions(menu).into_iter().map(label_of) {
+            all.push(format!("the '{name}' of the submenu '{}'", name_of(menu)));
         }
     }
     let own = conditions(&chain.entry).into_iter();
-    all.extend(own.map(|name| format!("its `{name}`")));
+    all.extend(own.map(|name| format!("its '{}'", label_of(name))));
     let verb = if all.len() == 1 { "decides" } else { "decide" };
     (!all.is_empty()).then(|| format!("{} {verb}", and_list(&all)))
 }
@@ -531,8 +532,8 @@ pub fn and_list<S: AsRef<str>>(items: &[S]) -> String {
 pub fn with_place(chain: &Chain, place: Place, on: bool) -> TypeEdit {
     if let Some(menu) = chain.hidden_by() {
         return TypeEdit::Refused(match menu {
-            None => "Its `vis` hides it everywhere.".into(),
-            Some(menu) => format!("The `vis` of the submenu '{menu}' hides it everywhere."),
+            None => "Its Visibility hides it everywhere.".into(),
+            Some(menu) => format!("The Visibility of the submenu '{menu}' hides it everywhere."),
         });
     }
     let place_set = place_set(place);

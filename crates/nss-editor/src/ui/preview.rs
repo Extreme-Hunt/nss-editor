@@ -26,7 +26,8 @@ use nss_model::outline::entry_label;
 use nss_preview::columns::RowKey;
 use nss_preview::{
     CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, MenuNode, NodeKind, NodePath,
-    PRect, Panel, Row, SUBMENU_OVERLAP, SourceRef, TextMeasure, VisState, layout_with_icons,
+    ONLY_REAL, PRect, Panel, Row, SUBMENU_OVERLAP, SourceRef, TextMeasure, VisState,
+    layout_with_icons,
 };
 use nss_preview::{Gradient, GradientShape, PreviewEnv, ResolvedTheme};
 
@@ -45,8 +46,8 @@ use crate::ui::project_picture::ProjectMenu;
 use crate::ui::scenario_bar;
 use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
 use crate::ui::{
-    DropMark, RowAction, drag_payload, drop_feedback, file_name, focus_ring, row_menu,
-    row_menu_entries,
+    DropMark, MenuOf, RowAction, drag_payload, drop_feedback, file_name, focus_ring, has_open_menu,
+    row_menu, row_menu_entries,
 };
 
 /// Space around the root panel inside the preview area.
@@ -289,7 +290,7 @@ fn clicked(app: &mut App, path: &NodePath) {
     let selected = key.is_some_and(|key| app.select_shown(key));
     if app.tab() == Tab::Preview {
         // Only a narrow window looks at it.
-        app.columns.details = selected;
+        app.columns.open_details(selected, false);
     }
 }
 
@@ -618,7 +619,11 @@ fn paint_menu(
                 selected,
                 ..RowStyle::plain(theme, fonts)
             };
-            paint_row(&painter, r, row, &style, icons, origin);
+            // One out of sight still has its place for the keyboard and for screen readers.
+            let seen = ui.is_rect_visible(r);
+            if seen {
+                paint_row(&painter, r, row, &style, icons, origin);
+            }
             if selected && p.reveal {
                 ui.scroll_to_rect(r.expand(REVEAL_MARGIN), None);
             }
@@ -631,8 +636,9 @@ fn paint_menu(
             };
             let node = node_at(tree, &row.path);
             // Stable across frames: the row's context menu is remembered under it.
-            let id = match node.and_then(MenuNode::key) {
-                Some(key) => row_id(&key),
+            let key = node.and_then(MenuNode::key);
+            let id = match &key {
+                Some(key) => row_id(key),
                 None => Id::unique(("nss-preview-row", &row.path.0)),
             };
             let sense = if ok && !input.looks_only {
@@ -645,6 +651,20 @@ fn paint_menu(
             if row.kind == NodeKind::Menu {
                 let open = p.open.contains(&row.path);
                 ctx.accesskit_node_builder(resp.id, |n| n.set_expanded(open));
+            }
+            if row.side_effect {
+                let fx = side_effect_rect(r);
+                let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
+                let resp = ui.interact(fx, id, Sense::hover());
+                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, ONLY_REAL));
+                resp.on_hover_text(ONLY_REAL);
+            }
+            // What has the focus or a menu may be scrolled away with it, and a screen reader can
+            // click any row.
+            let menu_of = key.map(MenuOf::Entry);
+            let has_menu = menu_of.as_ref().is_some_and(|of| has_open_menu(&ctx, of));
+            if !seen && !resp.has_focus() && !has_menu && !resp.clicked() {
+                continue;
             }
             focus_ring(ui, &resp);
             let tip = node
@@ -684,8 +704,11 @@ fn paint_menu(
                 });
             }
             // Only entries of the user's files; system rows have no menu.
-            if ok && let Some(src) = node.and_then(|n| n.source.as_ref()) {
-                let menu = row_menu(ui, &resp, |ui, focus| {
+            if ok
+                && let Some(src) = node.and_then(|n| n.source.as_ref())
+                && let Some(of) = menu_of
+            {
+                let menu = row_menu(ui, &resp, of, |ui, focus| {
                     row_menu_entries(ui, row.kind == NodeKind::Menu, focus)
                 });
                 if menu.opened {
@@ -698,13 +721,6 @@ fn paint_menu(
                     };
                     out.action = Some((sel, action));
                 }
-            }
-            if row.side_effect {
-                let fx = side_effect_rect(r);
-                let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
-                let resp = ui.interact(fx, id, Sense::hover());
-                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "side effect skipped"));
-                resp.on_hover_text("side effect skipped");
             }
         }
     }
@@ -740,29 +756,21 @@ pub(crate) struct Picture {
     font: FontFamily,
     /// The panel, its look and which row the entry is; `None` when it isn't in the menu.
     shown: Option<(Panel, ResolvedTheme, usize)>,
-    /// `shown` is the one before: the entry isn't in the menu now.
-    held: bool,
 }
 
 impl Picture {
-    /// Makes `picture` the one of `entry` with `icon`, when it isn't. `holds`: when the menu has no
-    /// such entry any more, the picture stays as it was.
+    /// Makes `picture` the one of `entry` with `icon`, when it isn't.
     pub(crate) fn update(
         picture: &mut Option<Picture>,
         app: &mut App,
         ctx: &Context,
         entry: &SourceRef,
         icon: PictureIcon,
-        holds: bool,
     ) {
         let font = resolve_fonts(ctx, &mut app.preview).text;
         let rebuilds = app.preview.rebuild_count();
         let same = |p: &Picture| {
-            p.entry == *entry
-                && p.icon == icon
-                && p.rebuilds == rebuilds
-                && p.font == font
-                && (holds || !p.held)
+            p.entry == *entry && p.icon == icon && p.rebuilds == rebuilds && p.font == font
         };
         if picture.as_ref().is_some_and(same) {
             return;
@@ -772,17 +780,13 @@ impl Picture {
             family: font.clone(),
         };
         let shown = menu_around(&app.preview, app.system.as_ref(), entry, &icon, &measure);
-        let before = picture.take().filter(|_| holds && shown.is_none());
-        let before = before.and_then(|p| p.shown);
-        let held = before.is_some();
         app.preview.pictures_made += 1;
         *picture = Some(Picture {
             entry: entry.clone(),
             icon,
             rebuilds,
             font,
-            shown: shown.or(before),
-            held,
+            shown,
         });
     }
 
@@ -838,6 +842,9 @@ fn paint_still(
     paint_panel(&painter, rect(panel.rect, origin), theme, &app.backdrop);
     for (i, row) in panel.rows.iter().enumerate() {
         let r = rect(row.rect, origin);
+        if !r.intersects(area) {
+            continue;
+        }
         if row.kind == NodeKind::Separator {
             painter.rect_filled(r, 0.0, color(theme.separator.color));
             continue;
@@ -868,22 +875,38 @@ pub(crate) fn paint_project(
     root: &Path,
 ) {
     let (fonts, _) = fonts_of(ui.ctx(), Some(&menu.theme));
-    let measure = EguiMeasure {
-        ctx: ui.ctx().clone(),
-        family: fonts.text.clone(),
+    let mut drawn = menu.drawn.borrow_mut();
+    if drawn.as_ref().is_none_or(|(font, _)| *font != fonts.text) {
+        let measure = EguiMeasure {
+            ctx: ui.ctx().clone(),
+            family: fonts.text.clone(),
+        };
+        *drawn = Some((fonts.text.clone(), project_panel(menu, root, &measure)));
+        app.preview.pictures_made += 1;
+    }
+    let Some((_, Some(panel))) = drawn.as_ref() else {
+        return;
     };
+    let style = RowStyle {
+        // An SVG file has the colours of this menu, not of the one in the Preview.
+        image_colors: Some(menu.theme.image_colors),
+        ..RowStyle::plain(&menu.theme, &fonts)
+    };
+    paint_still(app, ui, area, panel, &style, None);
+}
+
+/// The panel of the right-click menu of the project in the folder `root`, at the origin.
+fn project_panel(menu: &ProjectMenu, root: &Path, measure: &EguiMeasure) -> Option<Panel> {
     let mut images = |name: &str| menu.images.get(name).cloned();
-    let mut list = layout_with_icons(
+    let list = layout_with_icons(
         &menu.tree,
         &menu.theme,
         &[],
         (0.0, 0.0),
-        &measure,
+        measure,
         &mut images,
     );
-    let Some(panel) = list.panels.first_mut() else {
-        return;
-    };
+    let mut panel = list.panels.into_iter().next()?;
     let is_ours = |path: &str| {
         let path = Path::new(path);
         path.starts_with(root) && !path.components().any(|c| c == Component::ParentDir)
@@ -892,12 +915,7 @@ pub(crate) fn paint_project(
         row.icon
             .take_if(|icon| matches!(icon, IconSource::File { path, .. } if !is_ours(path)));
     }
-    let style = RowStyle {
-        // An SVG file has the colours of this menu, not of the one in the Preview.
-        image_colors: Some(menu.theme.image_colors),
-        ..RowStyle::plain(&menu.theme, &fonts)
-    };
-    paint_still(app, ui, area, panel, &style, None);
+    Some(panel)
 }
 
 /// The panel `entry` is in, at the origin, with `icon` on its row.

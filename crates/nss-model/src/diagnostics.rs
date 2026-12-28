@@ -11,7 +11,7 @@ use crate::schema::{
 };
 use nss_syntax::{SyntaxError, SyntaxKind};
 use rowan::TextRange;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,6 +54,19 @@ const LEGACY_SECTIONS: &[&str] = &["shell", "static", "dynamic", "images", "vari
 struct Sink<'a> {
     file: &'a Path,
     out: Vec<Diagnostic>,
+    /// What each unknown property was probably meant to be: it takes a comparison with every name,
+    /// and what one entry has wrong many often have.
+    meant: HashMap<String, Option<String>>,
+}
+
+impl<'a> Sink<'a> {
+    fn new(file: &'a Path) -> Sink<'a> {
+        Sink {
+            file,
+            out: Vec::new(),
+            meant: HashMap::new(),
+        }
+    }
 }
 
 impl Sink<'_> {
@@ -82,10 +95,7 @@ impl Sink<'_> {
 
 /// Diagnostics of one parsed file: parse errors, per-entry property checks and legacy constructs.
 pub fn check_file(path: &Path, root: &Root, errors: &[SyntaxError]) -> Vec<Diagnostic> {
-    let mut sink = Sink {
-        file: path,
-        out: Vec::new(),
-    };
+    let mut sink = Sink::new(path);
     for e in errors {
         sink.push(
             e.range,
@@ -175,13 +185,15 @@ fn check_prop(prop: &Property, kind: &str, sink: &mut Sink) -> bool {
     let canonical = prop.canonical();
     let range = prop.syntax().text_range();
     let Some(spec) = prop_spec(&canonical) else {
-        let candidates = prop_specs().iter().map(|s| s.name).chain(alias_names());
+        let known = || prop_specs().iter().map(|s| s.name).chain(alias_names());
+        let meant = sink.meant.entry(name.clone());
+        let meant = meant.or_insert_with(|| suggest(&name, known())).clone();
         sink.push(
             range,
             Severity::Warning,
             DiagCode::UnknownProperty,
             format!("unknown property '{name}'"),
-            suggest(&name, candidates),
+            meant,
         );
         return false;
     };
@@ -304,8 +316,7 @@ fn check_type_list(list: &str, range: TextRange, sink: &mut Sink) {
 pub fn check_project(project: &Project) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (path, sf) in &project.files {
-        let (root, errors) = Root::parse(&sf.text);
-        out.extend(check_file(path, &root, &errors));
+        out.extend(check_file(path, &sf.text.root(), sf.text.errors()));
     }
     let mut known = Known::default();
     for e in project.imports.iter().filter(|e| !e.exists) {
@@ -393,9 +404,8 @@ fn check_sections(project: &Project) -> Vec<Diagnostic> {
             .collect();
         for (path, sf) in &project.files {
             if !reachable_keys.contains(&key_of(path)) {
-                let (root, _) = Root::parse(&sf.text);
                 assigns.extend(
-                    flatten(&root, section)
+                    flatten(&sf.text.root(), section)
                         .into_iter()
                         .map(|a| (path.clone(), a)),
                 );
@@ -405,10 +415,7 @@ fn check_sections(project: &Project) -> Vec<Diagnostic> {
             if !seen.insert((key_of(&file), a.range, section)) {
                 continue;
             }
-            let mut sink = Sink {
-                file: &file,
-                out: Vec::new(),
-            };
+            let mut sink = Sink::new(&file);
             check_key(section, &a, &mut sink);
             out.extend(sink.out);
         }

@@ -1,4 +1,4 @@
-//! Per-file editor state: text, saved text, snapshot undo/redo, lazy parse and
+//! Per-file editor state: text, saved text, undo/redo, lazy parse and
 //! the disk-change rules. No GUI types, so it is fully testable.
 
 use std::collections::VecDeque;
@@ -7,11 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use nss_model::Root;
-use nss_model::edit::{EditError, TextEdit, apply_edits};
+use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit};
 use nss_model::edit_entries::newline_style;
 use nss_model::project::{Encoding, SourceFile};
-use nss_syntax::SyntaxError;
+use nss_model::{Root, SourceText};
 
 /// Document versions are drawn from one process-wide counter, so no two documents (e.g. the
 /// old and the new one for a file deleted and created again) ever share a version: a cache
@@ -24,6 +23,9 @@ pub(crate) fn next_version() -> u64 {
 
 /// Maximum number of undo steps kept per file; the oldest are dropped.
 const MAX_HISTORY: usize = 500;
+/// Maximum length of the texts that a file's undo and redo steps hold together (16 MiB); the
+/// oldest are dropped. The last step stays, however large it is.
+const MAX_HISTORY_BYTES: usize = 16 << 20;
 /// Typing edits closer together than this share one undo step.
 const COALESCE_WINDOW: Duration = Duration::from_millis(1000);
 
@@ -42,7 +44,6 @@ pub enum DiskChange {
 
 pub struct Parsed {
     pub root: Root,
-    pub errors: Vec<SyntaxError>,
     /// The document version this parse was derived from.
     pub version: u64,
 }
@@ -63,19 +64,57 @@ pub enum History {
     Redo,
 }
 
-/// The text on the other side of a step, and the move the step belongs to.
+/// A step of the history: `new` stands where `old` was, at the byte `at`.
 struct Step {
-    text: String,
+    at: usize,
+    old: String,
+    new: String,
+    /// The move the step belongs to.
     half: Option<MoveHalf>,
+}
+
+impl Step {
+    /// What makes `new` of `old`. A step between equal texts has nothing in it.
+    fn between(old: &str, new: &str) -> Step {
+        let (at, end, insert) = match diff_edit(old, new) {
+            Some(e) => (e.range.start().into(), e.range.end().into(), e.insert),
+            None => (0, 0, String::new()),
+        };
+        Step {
+            at,
+            old: old[at..end].to_string(),
+            new: insert,
+            half: None,
+        }
+    }
+
+    fn undone(&self, text: &str) -> String {
+        replaced(text, self.at, &self.new, &self.old)
+    }
+
+    fn redone(&self, text: &str) -> String {
+        replaced(text, self.at, &self.old, &self.new)
+    }
+
+    fn len(&self) -> usize {
+        self.old.len() + self.new.len()
+    }
+}
+
+/// `text` with `new` in place of `old`, which is at `at`.
+fn replaced(text: &str, at: usize, old: &str, new: &str) -> String {
+    let after = at + old.len();
+    debug_assert_eq!(&text[at..after], old);
+    [&text[..at], new, &text[after..]].concat()
 }
 
 pub struct Document {
     path: PathBuf,
     encoding: Encoding,
-    text: String,
+    text: SourceText,
     /// The text on disk as far as the editor knows; `None` when the file was
     /// deleted and the user kept their text.
-    saved: Option<String>,
+    saved: Option<SourceText>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     /// Time of the last `Typing` edit, while it can still absorb the next one.
@@ -112,6 +151,11 @@ impl Document {
         &self.text
     }
 
+    /// The text with its parse.
+    pub fn source(&self) -> &SourceText {
+        &self.text
+    }
+
     /// Changes on every text change (edit, undo, redo, reload). Unique across all documents
     /// of the process; not consecutive and not starting at 0.
     pub fn version(&self) -> u64 {
@@ -125,23 +169,29 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.saved.as_deref() != Some(self.text.as_str())
+        self.saved.as_ref() != Some(&self.text)
     }
 
     pub fn set_text(&mut self, new: String, kind: EditKind, now: Instant) {
-        if new == self.text {
+        if self.text == *new {
             return;
         }
         let coalesce = kind == EditKind::Typing
             && self
                 .last_typing
                 .is_some_and(|t| now.saturating_duration_since(t) < COALESCE_WINDOW);
-        if !coalesce {
-            self.push_undo(self.text.clone());
-        }
+        // The step this typing belongs to starts where the last one did.
+        let last = coalesce.then(|| self.undo.pop_back()).flatten();
+        let step = match last {
+            Some(last) => Step {
+                half: last.half,
+                ..Step::between(&last.undone(&self.text), &new)
+            },
+            None => Step::between(&self.text, &new),
+        };
+        self.push_step(step);
         self.last_typing = (kind == EditKind::Typing).then_some(now);
-        self.redo.clear();
-        self.replace_text(new);
+        self.replace_text(new.into());
     }
 
     pub fn apply(&mut self, edits: &[TextEdit], now: Instant) -> Result<(), EditError> {
@@ -181,29 +231,22 @@ impl Document {
     /// Undoes this file's last step, whatever it belongs to (`Workspace::step_history` keeps the
     /// two halves of a move together).
     pub fn undo(&mut self) -> bool {
-        let Some(prev) = self.undo.pop_back() else {
+        let Some(step) = self.undo.pop_back() else {
             return false;
         };
-        self.redo.push(Step {
-            text: std::mem::take(&mut self.text),
-            half: prev.half,
-        });
         self.last_typing = None;
-        self.replace_text(prev.text);
+        self.replace_text(step.undone(&self.text).into());
+        self.redo.push(step);
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo.pop() else {
+        let Some(step) = self.redo.pop() else {
             return false;
         };
-        let current = std::mem::take(&mut self.text);
-        self.push_step(Step {
-            text: current,
-            half: next.half,
-        });
         self.last_typing = None;
-        self.replace_text(next.text);
+        self.replace_text(step.redone(&self.text).into());
+        self.undo.push_back(step);
         true
     }
 
@@ -269,8 +312,7 @@ impl Document {
     /// Adopt `disk` as the text and the saved baseline, as one undoable step.
     pub fn reload(&mut self, disk: SourceFile) {
         if disk.text != self.text {
-            self.push_undo(self.text.clone());
-            self.redo.clear();
+            self.push_step(Step::between(&self.text, &disk.text));
             self.last_typing = None;
             self.replace_text(disk.text.clone());
         }
@@ -281,28 +323,23 @@ impl Document {
     pub fn parsed(&mut self) -> &Parsed {
         let version = self.version;
         let text = &self.text;
-        self.parsed.get_or_insert_with(|| {
-            let (root, errors) = Root::parse(text);
-            Parsed {
-                root,
-                errors,
-                version,
-            }
+        self.parsed.get_or_insert_with(|| Parsed {
+            root: text.root(),
+            version,
         })
     }
 
-    fn push_undo(&mut self, text: String) {
-        self.push_step(Step { text, half: None });
-    }
-
+    /// Adds a new step; what could be redone is gone with it.
     fn push_step(&mut self, step: Step) {
+        self.redo.clear();
         self.undo.push_back(step);
-        if self.undo.len() > MAX_HISTORY {
-            self.undo.pop_front();
+        let mut bytes: usize = self.undo.iter().map(Step::len).sum();
+        while self.undo.len() > MAX_HISTORY || (bytes > MAX_HISTORY_BYTES && self.undo.len() > 1) {
+            bytes -= self.undo.pop_front().map_or(0, |s| s.len());
         }
     }
 
-    fn replace_text(&mut self, new: String) {
+    fn replace_text(&mut self, new: SourceText) {
         self.text = new;
         self.version = next_version();
         self.parsed = None;

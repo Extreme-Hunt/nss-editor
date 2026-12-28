@@ -8,12 +8,12 @@ use nss_model::ast::AstNode;
 use nss_model::conditions::{QuickPick, in_words};
 use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit};
 use nss_model::form::{
-    FieldState, Literal, field_edits, field_state, fields_for, preferred_choice_style,
+    FieldState, Literal, field_edits, field_state, fields_for, label_of, preferred_choice_style,
 };
 use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
 use nss_preview::places::{Cause, Chain, Place, Shows, TypeEdit, and_list, shows, with_place};
-use nss_preview::{FieldValue, SourceRef};
+use nss_preview::{FieldValue, ONLY_REAL, SourceRef, capitalised};
 use rowan::TextSize;
 
 use super::details::spec_of;
@@ -111,9 +111,12 @@ fn condition(written: Option<&str>) -> String {
     in_words(written).unwrap_or_else(|| format!("`{}` is true", collapse(written)))
 }
 
-/// "`find` and `mode`", "decide"
-fn names(properties: &[&str]) -> (String, &'static str) {
-    let names: Vec<String> = properties.iter().map(|p| format!("`{p}`")).collect();
+/// "'Find' and 'Selection mode'", "decide"
+fn names(properties: &[&'static str]) -> (String, &'static str) {
+    let names: Vec<String> = properties
+        .iter()
+        .map(|p| format!("'{}'", label_of(p)))
+        .collect();
     let verb = if names.len() == 1 {
         "decides"
     } else {
@@ -131,7 +134,7 @@ fn situation(shown: Shown) -> String {
         Shown::Value(FieldValue::CantEvaluate(why)) => {
             format!("Can't tell for the current right-click: {why}")
         }
-        Shown::Value(FieldValue::SideEffect) => "side effect skipped".into(),
+        Shown::Value(FieldValue::SideEffect) => format!("{}.", capitalised(ONLY_REAL)),
         Shown::Pending | Shown::NotApplied(_) => "…".into(),
     }
 }

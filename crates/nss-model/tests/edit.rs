@@ -203,6 +203,38 @@ fn remove_first_and_last_and_only() {
     assert!(remove_property(&first_item(src), "tip").is_empty());
 }
 
+/// At the top level `menu {` and `item {` are settings sections: the list stays, also empty.
+#[test]
+fn the_last_property_leaves_the_list_of_an_entry_with_a_body() {
+    let cases = [
+        ("menu(title='a') {}\n", "menu", "menu() {}\n"),
+        (
+            "menu( title='a' ){ item(cmd='x') }",
+            "menu",
+            "menu( ){ item(cmd='x') }",
+        ),
+        (
+            "menu(\r\n\ttitle='a'\r\n)\r\n{\r\n}\r\n",
+            "menu",
+            "menu(\r\n)\r\n{\r\n}\r\n",
+        ),
+        ("menu(title='a' title='b') {}", "menu", "menu() {}"),
+        ("item(title='a') { cmd='x' }", "item", "item() { cmd='x' }"),
+    ];
+    for (src, kind, want) in cases {
+        let edits = match Root::parse(src).0.entries().next() {
+            Some(Entry::Menu(m)) => remove_property(&m, "title"),
+            Some(Entry::Item(i)) => remove_property(&i, "title"),
+            _ => panic!("{src:?}"),
+        };
+        let new = apply_edits(src, &edits).unwrap();
+        assert_eq!(new, want);
+        let (root, errors) = Root::parse(&new);
+        assert_eq!(errors, [], "{new:?}");
+        assert_eq!(root.entries().next().unwrap().kind_name(), kind);
+    }
+}
+
 #[test]
 fn remove_duplicates() {
     let src = "item(title='a' title='b' tip='t')";

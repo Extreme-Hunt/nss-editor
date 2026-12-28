@@ -234,8 +234,9 @@ fn the_order_is_the_specs() {
         assert!(!d.has(gone), "{gone}");
     }
     // Each only once: the rows for `type` and `where` are these two.
-    for label in ["Type", "Where"] {
-        assert!(!d.has(label), "{label}");
+    for label in ["Shows on", "Only when"] {
+        let said = d.said().iter().filter(|l| *l == label).count();
+        assert_eq!(said, 1, "{label}");
     }
 }
 
@@ -328,8 +329,8 @@ fn other_set_properties_follow() {
     // Those with a place of their own are not offered.
     d.click("Add property");
     for (group, name) in [
-        ("Conditions", "Where, Conditions"),
-        ("Conditions", "Type, Conditions"),
+        ("Conditions", "Only when, Conditions"),
+        ("Conditions", "Shows on, Conditions"),
         ("Basic", "Title, Basic"),
     ] {
         d.h.get_by_role_and_label(Role::ListBoxOption, group)
@@ -432,7 +433,7 @@ fn a_type_that_shell_ignores_can_be_put_right() {
             .any(|l| l.starts_with("Its `type` is an expression, which Shell ignores.")),
     );
     assert!(d.has("type value"));
-    d.click("Clear Type");
+    d.click("Clear Shows on");
     assert_eq!(d.text(), "item(title='a')\n");
     assert!(!d.place("File").accesskit_node().is_disabled());
 }
@@ -594,7 +595,7 @@ fn the_sentence_says_what_the_situation_gives() {
     assert!(d.says("Shows only when more than one is selected."));
     assert!(d.says("Not true for the current right-click."));
     assert!(d.says("The submenu 'Tools' shows only when Shift is held."));
-    assert!(d.says("The `find` of the submenu 'Tools' decides, too."));
+    assert!(d.says("The 'Find' of the submenu 'Tools' decides, too."));
 
     d.select("item(title='b'");
     assert!(d.says("Shows only when `sel.count==1` is true."));
@@ -602,9 +603,13 @@ fn the_sentence_says_what_the_situation_gives() {
     d.select("item(title='c'");
     assert!(d.says("Always, where it shows."), "{:?}", d.said());
     d.select("item(title='d'");
-    assert!(d.says("Its `vis` hides it everywhere."), "{:?}", d.said());
+    assert!(
+        d.says("Its Visibility hides it everywhere."),
+        "{:?}",
+        d.said()
+    );
     d.select("item(title='e'");
-    assert!(d.says("Its `find` decides."), "{:?}", d.said());
+    assert!(d.says("Its 'Find' decides."), "{:?}", d.said());
 }
 
 #[test]
@@ -652,7 +657,7 @@ fn many_conditions_are_joined_like_a_sentence() {
         "item",
     );
     assert!(
-        d.says("Its `find`, `mode` and `vis` decide."),
+        d.says("Its 'Find', 'Selection mode' and 'Visibility' decide."),
         "{:?}",
         d.said()
     );
@@ -688,7 +693,7 @@ fn in_the_preview_says_what_it_says_now() {
     assert!(d.says("In the preview"));
     let hidden = d.said().into_iter().find(|l| l.starts_with("Hidden: "));
     assert!(
-        hidden.is_some_and(|l| l.contains("where")),
+        hidden.is_some_and(|l| l.contains("Only when")),
         "{:?}",
         d.said()
     );

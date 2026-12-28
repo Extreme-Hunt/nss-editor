@@ -499,8 +499,14 @@ fn trimmed_range(node: &SyntaxNode) -> TextRange {
     own.last().map_or(first, |t| first.cover(t.text_range()))
 }
 
+/// Whether the entry `node` is only an entry with its `( )`: at the top level `menu {` and
+/// `item {` are settings sections.
+pub(crate) fn needs_list(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::MENU || child_of_kind(node, SyntaxKind::ITEM_BODY).is_some()
+}
+
 /// Remove every property matching `canonical` (alias-aware). Returns no edits
-/// when none match.
+/// when none match. The empty `( )` goes too, unless the entry needs it.
 pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> {
     let want = canonical_prop(canonical);
     let all = entry.props();
@@ -513,6 +519,7 @@ pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> 
 
     if let Some(list) = child_of_kind(node, SyntaxKind::PROP_LIST)
         && matched.len() == all.len()
+        && !needs_list(node)
         && list_holds_only(&list, &matched)
     {
         // Nothing else lives in `( ... )`: drop the list, and the gap before it.

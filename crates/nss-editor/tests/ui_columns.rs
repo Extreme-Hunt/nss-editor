@@ -251,11 +251,11 @@ fn add_goes_below_the_selected_entry_of_that_column() {
     click(&mut h, "n");
     // In the first column `m` is on the open path: it is the one below which it goes.
     add(&mut h, "Right-click menu", "Entry");
-    let added = "\titem(title='b')\n}\nitem(title='New item')\nitem(title='a')\n";
+    let added = "\titem(title='b')\n}\nitem(title='New entry')\nitem(title='a')\n";
     assert!(text(&h).ends_with(added), "{}", text(&h));
     settle(&mut h);
-    assert!(is_selected(&h, "New item"));
-    assert_eq!(own_rows(&h), ["m", "New item", "a"]);
+    assert!(is_selected(&h, "New entry"));
+    assert_eq!(own_rows(&h), ["m", "New entry", "a"]);
 
     click(&mut h, "m");
     click(&mut h, "n");
@@ -271,7 +271,7 @@ fn add_goes_below_the_selected_entry_of_that_column() {
     // Nothing of a column is selected: at its end.
     click(&mut h, "n");
     add(&mut h, "n", "Entry");
-    assert!(text(&h).contains("\t\titem(title='y')\n\t\titem(title='New item')\n\t}\n"));
+    assert!(text(&h).contains("\t\titem(title='y')\n\t\titem(title='New entry')\n\t}\n"));
 }
 
 /// Its neighbour is where it is through `pos=`; the new one would be somewhere else without.
@@ -282,11 +282,11 @@ fn add_goes_below_an_entry_that_was_moved() {
     click(&mut h, "top");
     add(&mut h, "Right-click menu", "Entry");
     settle(&mut h);
-    assert_eq!(rows(&h, ROOT)[..2], ["top", "New item"], "{}", text(&h));
+    assert_eq!(rows(&h, ROOT)[..2], ["top", "New entry"], "{}", text(&h));
     // One step to undo.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run();
-    assert!(!text(&h).contains("New item"));
+    assert!(!text(&h).contains("New entry"));
 }
 
 /// Shell leaves an empty submenu out.
@@ -298,12 +298,12 @@ fn add_works_in_an_empty_menu() {
     assert!(h.query_by_label_contains("This submenu is empty").is_some());
     add(&mut h, "m", "Entry");
     assert!(
-        text(&h).contains("item(title='New item')\n}"),
+        text(&h).contains("item(title='New entry')\n}"),
         "{}",
         text(&h)
     );
     settle(&mut h);
-    assert_eq!(rows(&h, "Entries of m"), ["New item"]);
+    assert_eq!(rows(&h, "Entries of m"), ["New entry"]);
     assert!(h.query_by_label_contains("This submenu is empty").is_none());
 }
 
@@ -317,8 +317,8 @@ fn an_empty_project_explains_add() {
     h.get_by_label("Choose an entry to see and change it.");
     add(&mut h, "Right-click menu", "Entry");
     settle(&mut h);
-    assert_eq!(text(&h).trim(), "item(title='New item')");
-    assert_eq!(own_rows(&h), ["New item"]);
+    assert_eq!(text(&h).trim(), "item(title='New entry')");
+    assert_eq!(own_rows(&h), ["New entry"]);
     assert!(
         h.query_by_label_contains("Nothing of yours is here")
             .is_none()
@@ -444,9 +444,9 @@ fn add_below_a_windows_entry_lands_there() {
     settle(&mut h);
     let all = rows(&h, ROOT);
     let cut = all.iter().position(|r| r == "Cut, Windows").unwrap();
-    assert_eq!(all[cut + 1], "New item", "{all:?}\n{}", text(&h));
+    assert_eq!(all[cut + 1], "New entry", "{all:?}\n{}", text(&h));
     assert!(text(&h).contains("pos="), "{}", text(&h));
-    assert!(is_selected(&h, "New item"));
+    assert!(is_selected(&h, "New entry"));
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run();
     assert_eq!(text(&h), "item(title='a')\n", "one step");
@@ -457,7 +457,7 @@ fn add_below_a_windows_entry_lands_there() {
     add(&mut h, "Open with", "Entry");
     settle(&mut h);
     assert!(
-        rows(&h, "Entries of Open with").contains(&"New item".to_string()),
+        rows(&h, "Entries of Open with").contains(&"New entry".to_string()),
         "{}",
         text(&h)
     );

@@ -1,9 +1,10 @@
 //! Rows in the order Shell puts them in, with separators and icons settled.
 
 use crate::columns::RowKey;
-use crate::matchers::{FindPattern, title_id};
+use crate::matchers::FindPattern;
 use crate::tree::{MenuNode, NodeKind};
 use nss_eval::Value;
+use nss_model::title_id;
 
 use super::{B, Builder, Pos, Spot, join, no_source, path_of};
 

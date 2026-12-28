@@ -208,7 +208,7 @@ fn try_add(
         _ => (&project.root.join("shell.nss"), None, Placement::Auto),
     };
     let file = project.file(file).ok_or("its file is gone")?;
-    let root = Root::parse(&file.text).0;
+    let root = file.text.root();
     let at = at.map(|s| s.range.start());
     let (container, index) = placement_point(&root, at, kind, placement);
     let edits = insert_entry(&container, index, &entry_template(kind, &root));
@@ -271,8 +271,8 @@ fn plan_new(
             let mut done = trial.project.clone();
             let drop = drop_edits(&trial.project, plan)?;
             for (file, edits) in &drop.files {
-                let text = done.file(file).map(|f| f.text.clone()).unwrap_or_default();
-                let text = apply_edits(&text, edits).map_err(|e| e.to_string())?;
+                let text = done.file(file).map_or("", |f| f.text.as_str());
+                let text = apply_edits(text, edits).map_err(|e| e.to_string())?;
                 done.set_text(file, text);
             }
             // Both as one step: from the text there is to the last one.

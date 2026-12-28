@@ -76,11 +76,11 @@ fn add_item_after_selection() {
     add(&mut harness, NewEntry::Item);
     assert_eq!(
         text(&harness, &f),
-        "item(title='a')\nitem(title='New item')\nitem(title='b')\n"
+        "item(title='a')\nitem(title='New entry')\nitem(title='b')\n"
     );
     assert_eq!(
         selected_text(&mut harness).as_deref(),
-        Some("item(title='New item')")
+        Some("item(title='New entry')")
     );
     undo(&mut harness);
     assert_eq!(text(&harness, &f), String::from_utf8_lossy(TWO_ITEMS));
@@ -94,11 +94,11 @@ fn add_into_menu() {
     add(&mut harness, NewEntry::Item);
     assert_eq!(
         text(&harness, &f),
-        "menu(title='m') {\n    item(title='a')\n    item(title='New item')\n}\n"
+        "menu(title='m') {\n    item(title='a')\n    item(title='New entry')\n}\n"
     );
     assert_eq!(
         selected_text(&mut harness).as_deref(),
-        Some("item(title='New item')")
+        Some("item(title='New entry')")
     );
 }
 
@@ -145,7 +145,7 @@ fn add_goes_to_the_active_tab_without_selection() {
     let x = td.path().join("imports/x.nss");
     assert_eq!(
         text(&harness, &x),
-        "item(title='x')\nitem(title='New item')\n"
+        "item(title='x')\nitem(title='New entry')\n"
     );
     assert_eq!(
         text(&harness, &shell(&td)),
@@ -220,6 +220,28 @@ fn delete_key_after_a_row_click_deletes_the_entry() {
     harness.key_press(Key::Delete);
     harness.run();
     assert_eq!(text(&harness, &f), "");
+}
+
+#[test]
+fn a_click_never_selects_the_row_that_comes_under_the_pointer() {
+    for late in [false, true] {
+        let text = b"item(title='a')\nitem(title='b')\nitem(title='c')\nitem(title='d')\n";
+        let (td, mut harness) = project(&[("shell.nss", text)]);
+        select_at(&mut harness, &shell(&td), "item(title='a')");
+        harness.state_mut().set_tab(Tab::Preview);
+        region(&mut harness, "Menu preview")
+            .get_by_label("c")
+            .scroll_to_me();
+        harness.run();
+        hold_refresh(&mut harness);
+        delete(&mut harness);
+        let c = region(&mut harness, "Menu preview").get_by_label("c");
+        let at = c.rect().center();
+        click_as_refresh_comes(&mut harness, at, late);
+        // The rows moved up. The one that was clicked is selected as soon as it can be.
+        assert_eq!(selected_text(&mut harness).unwrap(), "item(title='c')");
+        assert!(!status_text(&harness).contains("The file changed; try again"));
+    }
 }
 
 #[test]
@@ -482,15 +504,18 @@ fn stale_row_left_click_changes_nothing() {
     let mapped = harness.state().selection().cloned();
     assert_ne!(mapped, before, "the selection moved with the text");
     harness.step();
-    // In the columns the row gets the keyboard, so what was selected is not any more.
-    for (part, selected) in [("Menu preview", mapped), ("Columns", None)] {
+    // What was selected is not any more: no key acts on an entry that was left.
+    for part in ["Menu preview", "Columns"] {
         region(&mut harness, part).get_by_label("b").click();
         harness.step();
         harness.step();
         assert!(harness.state().workspace().unwrap().refresh_pending());
-        assert_eq!(harness.state().selection().cloned(), selected, "{part}");
+        assert_eq!(harness.state().selection(), None, "{part}");
         assert!(status_text(&harness).contains("The file changed"), "{part}");
     }
+    resume_refresh(&mut harness);
+    settle(&mut harness);
+    assert_eq!(selected_text(&mut harness).unwrap(), "item(title='b')");
 }
 
 #[test]

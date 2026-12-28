@@ -1,6 +1,7 @@
 //! Token classification, highlighted egui layout jobs, and the byte/char
 //! offset conversion used at the UI boundary.
 
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -257,6 +258,41 @@ fn bounds(text: &str, range: TextRange) -> (usize, usize) {
     (start, end)
 }
 
+/// Where the severity to underline with may change, walked through from start to end of the text.
+struct Marks {
+    /// The starts and ends of the diagnostics by place: how many of which severity are added.
+    changes: std::iter::Peekable<std::vec::IntoIter<(usize, Severity, i32)>>,
+    /// The number of diagnostics of each severity at the current place.
+    here: BTreeMap<Severity, i32>,
+}
+
+impl Marks {
+    fn of(text: &str, diags: &[(TextRange, Severity)]) -> Marks {
+        let mut changes = Vec::new();
+        for &(range, severity) in diags {
+            let (start, end) = bounds(text, range);
+            if start < end {
+                changes.extend([(start, severity, 1), (end, severity, -1)]);
+            }
+        }
+        changes.sort_unstable_by_key(|&(at, ..)| at);
+        Marks {
+            changes: changes.into_iter().peekable(),
+            here: BTreeMap::new(),
+        }
+    }
+
+    /// The most severe one at `at`, and the place where that may change next. No place asked for
+    /// is before the last one.
+    fn at(&mut self, at: usize) -> (Option<Severity>, Option<usize>) {
+        while let Some((_, severity, n)) = self.changes.next_if(|&(place, ..)| place <= at) {
+            *self.here.entry(severity).or_default() += n;
+        }
+        let most = self.here.iter().find(|&(_, n)| *n > 0).map(|(s, _)| *s);
+        (most, self.changes.peek().map(|&(place, ..)| place))
+    }
+}
+
 /// Builds the layout job. Sections split at class and diagnostic boundaries;
 /// stale or mid-character ranges are clamped, never trusted.
 pub fn layout_job(
@@ -285,28 +321,13 @@ pub fn layout_job(
         segments.push((cursor, text.len(), TokenClass::Plain));
     }
 
-    let diags: Vec<(usize, usize, Severity)> = diags
-        .iter()
-        .map(|&(r, s)| {
-            let (a, b) = bounds(text, r);
-            (a, b, s)
-        })
-        .filter(|(a, b, _)| a < b)
-        .collect();
-    let mut cuts: Vec<usize> = diags.iter().flat_map(|&(a, b, _)| [a, b]).collect();
-    cuts.sort_unstable();
-    cuts.dedup();
-
+    let mut marks = Marks::of(text, diags);
     let mut job = LayoutJob::default();
     for (start, end, class) in segments {
         let mut from = start;
-        let inner = cuts.iter().copied().filter(|&c| c > start && c < end);
-        for to in inner.chain([end]) {
-            let severity = diags
-                .iter()
-                .filter(|&&(a, b, _)| a < to && b > from)
-                .map(|&(_, _, s)| s)
-                .min();
+        while from < end {
+            let (severity, until) = marks.at(from);
+            let to = until.map_or(end, |until| until.min(end));
             job.append(
                 &text[from..to],
                 0.0,

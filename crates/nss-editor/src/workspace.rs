@@ -7,12 +7,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nss_model::Root;
 use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
 use nss_model::files::remove_stale_temps;
 use nss_model::links::{is_folder, leads_to_share};
 use nss_model::outline::{ProjectOutline, project_outline};
 use nss_model::project::{Encoding, Project, SourceFile};
+use nss_model::{Root, SourceText};
 
 use crate::document::{DiskChange, Document, EditKind, History, MoveHalf, next_version};
 use crate::import_places::ImportPlaces;
@@ -99,7 +99,7 @@ pub struct Workspace {
     /// Parses of the project's text, made on demand and dropped when it changes.
     parsed: BTreeMap<PathBuf, Root>,
     /// Per file, its last text without parse errors (as of a refresh).
-    last_good: BTreeMap<PathBuf, String>,
+    last_good: BTreeMap<PathBuf, SourceText>,
     /// Files whose current text has parse errors and that have a last good text.
     stale: Vec<PathBuf>,
     /// Counts refreshes: what the preview was built from.
@@ -334,7 +334,7 @@ impl Workspace {
     pub fn refresh(&mut self) {
         for (path, doc) in &self.docs {
             if self.synced.get(path) != Some(&doc.version()) {
-                self.project.set_text(path, doc.text().to_string());
+                self.project.set_text(path, doc.source().clone());
                 self.synced.insert(path.clone(), doc.version());
                 self.parsed.remove(path);
             }
@@ -390,7 +390,7 @@ impl Workspace {
     pub fn parsed(&mut self, path: &Path) -> Option<Root> {
         let key = self.key(path)?;
         if !self.parsed.contains_key(&key) {
-            let root = Root::parse(&self.project.file(&key)?.text).0;
+            let root = self.project.file(&key)?.text.root();
             self.parsed.insert(key.clone(), root);
         }
         self.parsed.get(&key).cloned()
@@ -617,7 +617,7 @@ impl Workspace {
             self.looked_at.insert(norm(path), path.to_path_buf());
             self.insert(SourceFile {
                 path: path.to_path_buf(),
-                text: text.to_string(),
+                text: text.into(),
                 encoding,
             });
             if let Some(doc) = self.docs.get_mut(path) {

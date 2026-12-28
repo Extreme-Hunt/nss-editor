@@ -476,7 +476,7 @@ impl IconPage {
         };
         let icon = choice.and_then(|c| self.source(app, c));
         let icon = PictureIcon::Other(icon);
-        Picture::update(&mut self.picture, app, ui.ctx(), &entry, icon, false);
+        Picture::update(&mut self.picture, app, ui.ctx(), &entry, icon);
         let picture = self.picture.as_ref();
         if let Some(picture) = picture.filter(|p| p.has_entry()) {
             let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));

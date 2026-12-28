@@ -13,7 +13,7 @@ use super::over::{self, INSET, Item, MARGIN, Rows};
 use super::preview::{Picture, PictureIcon};
 use super::top_bar::flat;
 use super::{find, problems, style};
-use crate::app::App;
+use crate::app::{App, Selection};
 use crate::workspace::Workspace;
 use nss_model::project::relative;
 
@@ -59,6 +59,10 @@ pub(crate) struct TextState {
     /// The file whose entry at the caret the form was last asked for; `None` until that is known.
     file: Option<PathBuf>,
     picture: Option<Picture>,
+    /// It has a place above the form.
+    has_picture: bool,
+    /// The entry whose form was clicked, until the pointer leaves the form.
+    clicked: Option<Selection>,
 }
 
 /// The active file is another one: the form is of the entry at the caret there.
@@ -156,6 +160,7 @@ pub(crate) fn form(app: &mut App, ui: &mut egui::Ui) {
     // A panel gets as narrow as what is in it.
     ui.set_min_width(ui.available_width());
     ui.spacing_mut().item_spacing.y = 0.0;
+    follow_click(app, ui);
     picture(app, ui);
     let place = ui.available_rect_before_wrap();
     let margin = style::details_frame(ui.style()).inner_margin;
@@ -165,23 +170,42 @@ pub(crate) fn form(app: &mut App, ui: &mut egui::Ui) {
     ui.advance_cursor_after_rect(place);
 }
 
+/// Who clicked in the form is about to click again there: a type goes from included to excluded to
+/// off. Nothing moves away from under the pointer until it leaves the form.
+fn follow_click(app: &mut App, ui: &egui::Ui) {
+    let (pressed, at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.latest_pos()));
+    // After a tap there is none, and the next one is in the same place.
+    let has_left = at.is_some_and(|at| !ui.max_rect().contains(at));
+    let entry = app.here.selection.as_ref();
+    if pressed {
+        app.text.clicked = entry.cloned();
+    }
+    app.text.clicked.take_if(|of| {
+        let same = entry.is_some_and(|e| e.file == of.file && e.range.start() == of.range.start());
+        !same || has_left
+    });
+}
+
 fn picture(app: &mut App, ui: &mut egui::Ui) {
     let Some((file, entry)) = app.current_entry() else {
+        app.text.has_picture = false;
         return;
     };
     let ctx = ui.ctx();
     // Something is typed in the form.
-    let holds = ctx.text_edit_focused() && app.cursor_byte().is_none() && !find::field_focused(ctx);
-    let mut picture = app.text.picture.take();
-    if !holds || picture.as_ref().is_some_and(Picture::has_entry) {
-        small_menu(app, ui, &file, &entry, holds, &mut picture);
+    let types = ctx.text_edit_focused() && app.cursor_byte().is_none() && !find::field_focused(ctx);
+    let holds = types || app.text.clicked.is_some();
+    if holds && !app.text.has_picture {
+        return;
     }
+    let mut picture = app.text.picture.take();
+    app.text.has_picture = small_menu(app, ui, &file, &entry, holds, &mut picture);
     app.text.picture = picture;
 }
 
 /// The menu around `entry` of `file`, kept in `picture`. Only what is in the menu has one, and only
-/// where there is room below it for what is said of the entry. `holds`: one that is there stays, so
-/// that what is below it stays where it is.
+/// where there is room below it for what is said of the entry. `holds`: its place is there all the
+/// same, so that what is below it stays where it is. Whether it has one.
 pub(crate) fn small_menu(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -189,26 +213,31 @@ pub(crate) fn small_menu(
     entry: &Entry,
     holds: bool,
     picture: &mut Option<Picture>,
-) {
+) -> bool {
     let height = (ui.available_height() * PICTURE_SHARE).min(PICTURE);
     if height < MIN_PICTURE {
-        return;
+        return false;
     }
     match inspector::in_menu(app, file, entry) {
-        InMenu::No if !holds => {
-            *picture = None;
-            return;
-        }
-        // While something is typed the last one stays.
-        InMenu::No | InMenu::Pending => {}
-        InMenu::At(entry) => {
-            Picture::update(picture, app, ui.ctx(), &entry, PictureIcon::Own, holds)
+        InMenu::No => *picture = None,
+        // The last one stays until then.
+        InMenu::Pending => {}
+        InMenu::At(entry) => Picture::update(picture, app, ui.ctx(), &entry, PictureIcon::Own),
+    }
+    let picture = picture.as_ref().filter(|p| p.has_entry());
+    if picture.is_none() && !holds {
+        return false;
+    }
+    let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
+    match picture {
+        Some(picture) => picture.paint(app, ui, area),
+        None => {
+            let color = style::palette(ui.visuals()).muted;
+            let text = egui::RichText::new("The entry isn't in this menu now.").color(color);
+            ui.put(area, egui::Label::new(text).wrap());
         }
     }
-    if let Some(picture) = picture.as_ref().filter(|p| p.has_entry()) {
-        let (_, area) = ui.allocate_space(vec2(ui.available_width(), height));
-        picture.paint(app, ui, area);
-    }
+    true
 }
 
 /// The buttons that lead to what there is no room for, beside the open files.

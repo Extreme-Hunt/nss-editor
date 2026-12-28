@@ -13,7 +13,7 @@ use super::image_picker::{NEW_IMAGES_PER_FRAME, Painted, paint_budgeted};
 use super::over::{self, HEADING, INSET, Item, MARGIN, Rows};
 use super::style::{palette, subheading};
 use super::top_bar::{button_width, flat};
-use super::{DropMark, drag_payload, drop_feedback, row_menu, row_menu_entries};
+use super::{DropMark, MenuOf, drag_payload, drop_feedback, row_menu, row_menu_entries};
 use crate::app::App;
 use crate::app::lists::RuleKind;
 use crate::drop::{DragFrom, SlotPlace};
@@ -231,7 +231,9 @@ fn rows(app: &mut App, ui: &mut egui::Ui, of: RuleKind) {
                     .accesskit_node_builder(r.id, |n| n.set_label(name.as_str()));
             }
         }
-        let menu = row_menu(ui, &r, |ui, focus| row_menu_entries(ui, false, focus));
+        let menu = row_menu(ui, &r, MenuOf::Entry(app.list.key(i)), |ui, focus| {
+            row_menu_entries(ui, false, focus)
+        });
         if menu.opened {
             opened = Some(i);
         }
@@ -264,8 +266,9 @@ fn rows(app: &mut App, ui: &mut egui::Ui, of: RuleKind) {
         // Images are still waiting for their turn.
         ui.ctx().request_repaint();
     }
+    // A click also when it seems selected: after a deletion the next one is, not the one still seen.
     if let Some(i) = out.chosen.or(opened)
-        && (chosen != Some(i) || opened.is_some())
+        && (chosen != Some(i) || opened.is_some() || out.click)
     {
         app.select_row_of_list(i);
         ui.ctx().request_repaint();
@@ -273,8 +276,8 @@ fn rows(app: &mut App, ui: &mut egui::Ui, of: RuleKind) {
     if out.click || out.enter {
         // Also when it was selected already, for the one that was deleted before it.
         app.turn_to_selected();
-        app.columns.details = app.here.selection.is_some();
-        app.columns.to_fields = out.enter && app.columns.details;
+        let selected = app.here.selection.is_some();
+        app.columns.open_details(selected, out.enter);
         ui.ctx().request_repaint();
     }
     if let Some((i, act)) = act {

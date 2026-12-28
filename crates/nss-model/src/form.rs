@@ -97,6 +97,12 @@ const CHECKED: Widget = Widget::Number {
     int: true,
 };
 
+/// What the form calls the property `name`; the name itself when it has no field.
+pub fn label_of(name: &'static str) -> &'static str {
+    let spec = CATALOG.iter().find(|spec| spec.name == name);
+    spec.map_or(name, |spec| spec.label)
+}
+
 static CATALOG: &[FieldSpec] = &[
     f("title", "Title", Basic, Text, false),
     f("image", "Image", Basic, Image, true),
@@ -120,7 +126,7 @@ static CATALOG: &[FieldSpec] = &[
     f("menu", "Parent menu", Placement, Text, false),
     f("col", "Column", Placement, COL, true),
     f("expanded", "Expanded", Placement, Bool, true),
-    f("type", "Type", Conditions, TypeList, false),
+    f("type", "Shows on", Conditions, TypeList, false),
     f(
         "mode",
         "Selection mode",
@@ -128,7 +134,7 @@ static CATALOG: &[FieldSpec] = &[
         Choice(&["none", "single", "multi_unique", "multi_single", "multiple"]),
         false,
     ),
-    f("where", "Where", Conditions, ExprOnly, false),
+    f("where", "Only when", Conditions, ExprOnly, false),
     f("find", "Find", Conditions, Text, false),
     f("in", "In", Conditions, Text, false),
     f("clsid", "CLSID", Conditions, Text, false),

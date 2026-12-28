@@ -653,6 +653,27 @@ pub fn resume_refresh(harness: &mut H) {
     ws.set_refresh_delay(nss_editor::workspace::REFRESH_DELAY);
 }
 
+/// After [`hold_refresh`]: a click at `at` during which the refresh comes due, in the frame of the
+/// press or (`late`) in that of the release, as on a slow machine.
+pub fn click_as_refresh_comes(h: &mut H, at: egui::Pos2, late: bool) {
+    h.hover_at(at);
+    h.step();
+    for pressed in [true, false] {
+        if pressed != late {
+            let ws = h.state_mut().workspace_mut().unwrap();
+            ws.set_refresh_delay(std::time::Duration::ZERO);
+        }
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run();
+}
+
 /// Two clicks at `at` in one frame: the harness' frames are longer than a double click may take.
 pub fn double_click(h: &mut H, at: egui::Pos2) {
     h.hover_at(at);

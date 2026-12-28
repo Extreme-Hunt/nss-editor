@@ -778,3 +778,24 @@ fn not_saved_is_in_sight_at_every_width() {
         }
     }
 }
+
+/// A row that couldn't be selected before is once it can be, but under the page.
+#[test]
+fn a_name_being_typed_stays_when_a_file_has_no_errors_any_more() {
+    let (td, mut h) = start(vec2(1280.0, 800.0));
+    let file = td.path().join("shell.nss");
+    change_on_disk(&mut h, &file, &MENU.replacen(')', "", 1));
+    settle(&mut h);
+    column_row(&h, "always").click();
+    h.run();
+    assert!(h.state().selection().is_none());
+    open(&mut h);
+    click(&mut h, "Save as…");
+    write(&mut h, "Name", "My own");
+    change_on_disk(&mut h, &file, MENU);
+    settle(&mut h);
+    assert!(is_open(&h));
+    let name = h.get_by_role_and_label(Role::TextInput, "Name");
+    assert_eq!(name.value().as_deref(), Some("My own"));
+    assert!(has_focus(&name));
+}

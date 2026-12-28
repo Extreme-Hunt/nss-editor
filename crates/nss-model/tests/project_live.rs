@@ -1,5 +1,10 @@
+use nss_model::SourceText;
+use nss_model::diagnostics::check_project;
 use nss_model::flatten::flatten_project;
+use nss_model::imports::import_lines;
+use nss_model::outline::project_outline;
 use nss_model::project::*;
+use nss_syntax::parsed_bytes;
 use std::path::Path;
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -72,7 +77,7 @@ fn insert_and_remove_file_update_exists() {
     assert!(!p.imports.iter().find(|e| e.to == c).unwrap().exists);
     p.insert_file(SourceFile {
         path: c.clone(),
-        text: "z = 1\n".to_string(),
+        text: "z = 1\n".into(),
         encoding: Encoding::Utf8,
     });
     assert!(p.imports.iter().find(|e| e.to == c).unwrap().exists);
@@ -89,7 +94,7 @@ fn insert_file_derives_its_own_edges() {
     let c = p.root.join("c.nss");
     p.insert_file(SourceFile {
         path: c.clone(),
-        text: "import 'shell.nss'\nimport '@bad'\n".to_string(),
+        text: "import 'shell.nss'\nimport '@bad'\n".into(),
         encoding: Encoding::Utf8,
     });
     assert!(p.imports.iter().any(|e| e.from == c && e.exists));
@@ -204,4 +209,68 @@ fn flatten_project_on_user_fixture() {
         all.iter()
             .all(|a| a.file.file_name().unwrap() != "catppuccin-mocha-blue.nss")
     );
+}
+
+#[test]
+fn a_file_has_one_parse_for_all_that_read_it() {
+    let (_td, mut p) = project_with(&[
+        ("shell.nss", "import 'a.nss'\ntheme { import 'a.nss' }\n"),
+        ("a.nss", "name = 'x' // a comment\n$v = 1\n"),
+    ]);
+    let shell = p.root.join("shell.nss");
+    let before = parsed_bytes();
+    let read_all = |p: &Project| {
+        check_project(p);
+        project_outline(p);
+        flatten_project(p, "theme");
+        for sf in p.files.values() {
+            import_lines(&sf.text.root());
+        }
+    };
+    read_all(&p);
+    read_all(&p.clone());
+    assert_eq!(parsed_bytes(), before, "opening has parsed them");
+
+    let new = "import 'a.nss'\n";
+    assert!(p.set_text(&shell, new));
+    read_all(&p);
+    assert_eq!(parsed_bytes(), before + new.len());
+    assert_eq!(p.file(&shell).unwrap().text.root().entries().count(), 1);
+}
+
+#[test]
+fn a_file_is_found_by_any_spelling_as_files_join_and_leave() {
+    let (_td, mut p) = project_with(&[("shell.nss", "import 'C.nss'\n")]);
+    let (small, large) = (p.root.join("c.nss"), p.root.join("C.nss"));
+    assert!(p.file(&p.root.join("SHELL.NSS")).is_some());
+    let file = |path: &Path, text: &str| SourceFile {
+        path: path.to_path_buf(),
+        text: text.into(),
+        encoding: Encoding::Utf8,
+    };
+    assert!(p.file(&small).is_none());
+    p.insert_file(file(&small, "a = 1\n"));
+    assert_eq!(p.file(&large).unwrap().text, "a = 1\n");
+    assert!(p.reachable().contains(&small));
+    // The same file under its other spelling takes its place.
+    p.insert_file(file(&large, "b = 1\n"));
+    assert_eq!(p.files.len(), 2);
+    assert_eq!(p.file(&small).unwrap().path, large);
+    assert_eq!(p.clone().file(&small).unwrap().path, large);
+    assert!(p.set_text(&small, "c = 1\n"));
+    assert_eq!(p.file(&large).unwrap().text, "c = 1\n");
+    assert!(p.remove_file(&small).is_some());
+    assert!(p.file(&large).is_none());
+    assert_eq!(p.reachable().len(), 1);
+}
+
+#[test]
+fn a_line_number_counts_the_line_breaks_before() {
+    let text = "a\n\nbc\r\né\n";
+    let source = SourceText::from(text);
+    for at in 0..=text.len() + 2 {
+        let before = text.bytes().take(at).filter(|b| *b == b'\n').count();
+        assert_eq!(source.line_number(at), before + 1, "at {at}");
+    }
+    assert_eq!(SourceText::from("").line_number(0), 1);
 }

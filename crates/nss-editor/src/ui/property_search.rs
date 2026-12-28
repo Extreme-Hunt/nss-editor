@@ -20,10 +20,11 @@ pub(crate) struct Choice {
 }
 
 impl Choice {
-    pub fn property(spec: &'static FieldSpec, group: &'static str) -> Choice {
+    /// `label` is what the entry's form calls it.
+    pub fn property(spec: &'static FieldSpec, label: &'static str, group: &'static str) -> Choice {
         Choice {
             name: spec.name,
-            label: spec.label,
+            label,
             group,
             about: spec.about(),
             aliases: aliases_of(spec.name).collect(),

@@ -50,6 +50,50 @@ pub(super) struct KeptFocus {
     is_lost: bool,
 }
 
+/// A press of a button. What the window shows is not read or built anew until it is known what
+/// comes of it: egui gives the click or the drag to the widget at the place that was pressed, and
+/// another row could be there by then.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Press {
+    #[default]
+    No,
+    /// It may become a click; since when.
+    New(f64),
+    /// It is none any more: if it is a drag, that begins in this frame.
+    Known,
+}
+
+impl Press {
+    /// Call once at the start of a frame.
+    fn follow(&mut self, ctx: &egui::Context) {
+        let most = ctx.options(|o| o.input_options.max_click_duration);
+        let (pressed, can_click, now) = ctx.input(|i| {
+            let p = &i.pointer;
+            (p.any_pressed(), p.could_any_button_be_click(), i.time)
+        });
+        *self = match *self {
+            _ if pressed => Press::New(now),
+            Press::New(at) if can_click && now - at <= most => *self,
+            Press::New(_) => {
+                if can_click {
+                    // To egui it still is one, as another button was let go of since. It would be
+                    // for another row once there is one, so it is for none.
+                    ctx.input_mut(|i| i.pointer = egui::PointerState::default());
+                }
+                Press::Known
+            }
+            _ => Press::No,
+        };
+        if self.is_on() {
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn is_on(self) -> bool {
+        self != Press::No
+    }
+}
+
 impl App {
     /// Builds the preview when the text (a refresh) or the scenario changed since the last
     /// build, or when it was built before the font index was ready. With the real system the
@@ -66,7 +110,9 @@ impl App {
         self.preview
             .set_install_dir(self.install.as_ref().map(|i| i.dir.as_path()));
         self.warm_fonts(ctx);
-        self.build_preview();
+        if !self.press.is_on() {
+            self.build_preview();
+        }
     }
 
     /// Has the fonts of the machine listed in the background, once.
@@ -123,6 +169,7 @@ impl App {
         if !dialog && !self.restore_focus {
             self.focus_before_dialog = ctx.memory(|m| m.focused());
         }
+        self.press.follow(&ctx);
         // A reload since the last frame (e.g. a conflict's "Reload") before any key acts.
         self.follow_reloads();
         // Before any TextEdit is drawn, so egui's own undo never sees these keys.

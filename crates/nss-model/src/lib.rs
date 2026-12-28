@@ -23,6 +23,7 @@ pub mod project;
 pub mod rule_text;
 pub mod schema;
 pub mod section_edit;
+mod source_text;
 pub mod templates;
 
 pub use ast::*;
@@ -30,3 +31,4 @@ pub use edit::map_range;
 pub use flatten::{FlatAssign, ProjectAssign, flatten, flatten_project, walk_entries};
 pub use literal::{LiteralValue, literal_value, string_value};
 pub use locate::{container_holding, entry_at, entry_starting_at};
+pub use source_text::SourceText;

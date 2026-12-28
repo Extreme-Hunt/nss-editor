@@ -433,6 +433,51 @@ fn a_missing_import_is_named_by_its_place_in_the_project() {
     assert!(h.query_by_label_contains(&whole).is_some(), "{whole}");
 }
 
+const NOT_THERE: &str = "The entry isn't in this menu now.";
+
+/// The text changed, as it does in another program.
+fn change(h: &mut H, text: &str) {
+    let file = h.state().active().unwrap().to_path_buf();
+    let now = std::time::Instant::now();
+    let kind = nss_editor::document::EditKind::Other;
+    let ws = h.state_mut().workspace_mut().unwrap();
+    ws.doc_mut(&file).unwrap().set_text(text.into(), kind, now);
+    ws.edited(now);
+    settle(h);
+}
+
+/// Only its place is kept while something is typed: it is of the menu as it is.
+#[test]
+fn a_picture_that_is_kept_in_place_shows_the_menu_as_it_is() {
+    let text = "item(title='Pic' cmd='a')\nitem(title='Other' cmd='b')\n";
+    let (_td, mut h) = project(&[("shell.nss", text.as_bytes())]);
+    open_in_tree(&mut h, "shell.nss");
+    caret_at(&mut h, "'Pic'");
+    settle(&mut h);
+    let picture = |h: &H| {
+        let node = h.query_by_label("Picture of the menu")?;
+        Some((node.rect(), node.accesskit_node().description().unwrap()))
+    };
+    let field_top = |h: &H| h.get_by_label("title value").rect().top();
+    h.get_by_label("title value").focus();
+    h.run();
+    let ((place, says), top) = (picture(&h).unwrap(), field_top(&h));
+    assert!(says.contains("Other"), "{says}");
+    change(&mut h, &text.replace("Other", "New"));
+    let (now, says) = picture(&h).unwrap();
+    assert!(says.contains("New") && !says.contains("Other"), "{says}");
+    assert_eq!((now, field_top(&h)), (place, top));
+    // Out of the menu, and in it again.
+    change(&mut h, &text.replace(" cmd='a'", " cmd='a' vis=false"));
+    assert_eq!(picture(&h), None);
+    assert!(place.contains_rect(h.get_by_label(NOT_THERE).rect()));
+    assert_eq!(field_top(&h), top);
+    change(&mut h, text);
+    assert_eq!(picture(&h).unwrap().0, place);
+    assert!(h.query_by_label(NOT_THERE).is_none());
+    assert_eq!(field_top(&h), top);
+}
+
 /// The picture comes and goes with the entry, but not above a field that is being typed in.
 #[test]
 fn the_picture_does_not_move_the_field_that_is_typed_in() {
@@ -450,14 +495,11 @@ fn the_picture_does_not_move_the_field_that_is_typed_in() {
         h.get_by_label("title value").focus();
         h.run();
         let top = field_top(&h);
-        let file = h.state().active().unwrap().to_path_buf();
-        let now = std::time::Instant::now();
-        let kind = nss_editor::document::EditKind::Other;
-        let ws = h.state_mut().workspace_mut().unwrap();
-        ws.doc_mut(&file).unwrap().set_text(after.into(), kind, now);
-        ws.edited(now);
-        settle(&mut h);
-        assert_eq!((picture(&h), field_top(&h)), (had, top));
+        change(&mut h, after);
+        // Where there was one its place stays, and says that there is none.
+        let says = h.query_by_label(NOT_THERE).is_some();
+        assert_eq!((says, field_top(&h)), (had, top));
+        assert!(!picture(&h));
         h.get_by_role(Role::MultilineTextInput).focus();
         h.run();
         assert_eq!(picture(&h), !had);
