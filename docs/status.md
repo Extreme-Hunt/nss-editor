@@ -1,7 +1,7 @@
 # Status and known gaps
 
-NSS Editor 0.1.0 is not released yet. What it does is in the [README](../README.md). It is covered by automatic tests, with
-a made-up Shell install where one is needed.
+NSS Editor 0.1.0 is the first version, a pre-release. What it does is in the [README](../README.md). It is covered by
+automatic tests, with a made-up Shell install where one is needed.
 
 ## Never tried on a real machine
 
