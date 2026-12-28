@@ -1251,6 +1251,44 @@ fn the_icon_picker() {
     }
 }
 
+/// Shell's own icons, which its files draw in the colours of the menu, on the window: a menu of the
+/// same look and one of the other, in the columns, the form and the picker.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn shells_icons() {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/upstream");
+    for (look, name) in LOOKS {
+        for menu in ["light", "dark"] {
+            let (td, mut h) = open(look);
+            let root = td.path().join("Shells menu");
+            std::fs::create_dir_all(root.join("imports")).unwrap();
+            std::fs::copy(from.join("shell.nss"), root.join("shell.nss")).unwrap();
+            for file in std::fs::read_dir(from.join("imports")).unwrap() {
+                let file = file.unwrap();
+                std::fs::copy(file.path(), root.join("imports").join(file.file_name())).unwrap();
+            }
+            let theme = root.join("imports/theme.nss");
+            let text = std::fs::read_to_string(&theme).unwrap();
+            let dark = format!("dark={}", menu == "dark");
+            std::fs::write(&theme, text.replace("dark=auto", &dark)).unwrap();
+            common::open_project(&mut h, &root);
+            h.state_mut().set_scenario("File");
+            settle(&mut h);
+            menu_row(&mut h, "Terminal, only sometimes").click();
+            h.run();
+            settle(&mut h);
+            shot(&mut h, &format!("icons-{menu}-menu-{name}"));
+            h.get_by_label("Change icon").scroll_to_me();
+            h.run();
+            h.get_by_label("Change icon").click();
+            h.run();
+            click_in_list(&mut h, "Kinds of icons", "Icons");
+            settle(&mut h);
+            shot(&mut h, &format!("icons-{menu}-menu-picker-{name}"));
+        }
+    }
+}
+
 /// Selects the entry around `at` in the text of `file`.
 fn select_at(h: &mut H, file: &Path, at: usize) {
     let app = h.state_mut();

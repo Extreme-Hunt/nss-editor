@@ -214,6 +214,24 @@ pub(crate) fn legible_mark(color: Color32, back: Color32, instead: Color32) -> C
     }
 }
 
+/// The three colours of the menu's icons, for one drawn on `back` in `look`, by a text in `text`.
+/// `menu` is what they were made for: lines, an accent, and a fill as the menu behind them.
+pub(crate) fn icon_colors(
+    [line, accent, fill]: [Color32; 3],
+    menu: Color32,
+    [back, text]: [Color32; 2],
+    look: &Palette,
+) -> [Color32; 3] {
+    let line = legible_mark(line, back, text);
+    let own = legible_mark(accent, back, text);
+    // Where the window's accent is the row's, or its text: a softer text.
+    let accents = [own, look.accent, text.lerp_to_gamma(back, 0.35)];
+    let is_apart = |c: &Color32| *c != line && contrast(*c, back) >= 3.0;
+    let accent = accents.into_iter().find(is_apart).unwrap_or(own);
+    let is_see_through = contrast(fill, menu) < 3.0 || contrast(fill, line) < 3.0;
+    [line, accent, if is_see_through { back } else { fill }]
+}
+
 /// Sets the fonts and both looks; which one shows is egui's theme preference.
 pub(crate) fn apply(ctx: &Context) {
     let semibold = fonts::set_ui_fonts(ctx);
@@ -302,6 +320,49 @@ mod tests {
             }
         }
         assert_eq!(legible_mark(black, white, LIGHT.text), black);
+    }
+
+    /// An icon keeps its parts apart where it is drawn on the window: the lines and the accent show,
+    /// and the fill lets both be seen.
+    #[test]
+    fn the_parts_of_an_icon_stay_apart() {
+        let menus = [
+            // The two of Windows 11.
+            ([0x000000, 0x0067c0, 0xf9f9f9], 0xf9f9f9),
+            ([0xffffff, 0x60cdff, 0x2c2c2c], 0x2c2c2c),
+            // One whose third colour is no background.
+            ([0x4c4f69, 0x1e66f5, 0xdf8e1d], 0xeff1f5),
+        ];
+        let mut found = Vec::new();
+        for (name, look) in PALETTES {
+            for (on, back, text) in [
+                ("window", look.background, look.text),
+                ("panel", look.panel, look.text),
+                ("chosen", look.soft_accent, look.text),
+                ("accent", look.accent, look.on_accent),
+            ] {
+                for (colors, menu) in menus {
+                    let [line, accent, fill] =
+                        icon_colors(colors.map(hex), hex(menu), [back, text], look);
+                    let mut check = |what: &str, is_good: bool| {
+                        if !is_good {
+                            found.push(format!("{name}, {on}, {:06x}: {what}", colors[0]));
+                        }
+                    };
+                    check("line on the row", contrast(line, back) >= 3.0);
+                    check("accent on the row", contrast(accent, back) >= 3.0);
+                    check("line on the fill", contrast(line, fill) >= 3.0);
+                    check("line and accent are one", line != accent);
+                }
+            }
+        }
+        assert!(found.is_empty(), "{}", found.join("\n"));
+        // On the menu's own background they are as they were.
+        for (colors, menu) in &menus[..2] {
+            let own = colors.map(hex);
+            let row = [hex(*menu), own[0]];
+            assert_eq!(icon_colors(own, hex(*menu), row, &LIGHT), own);
+        }
     }
 
     const PALETTES: [(&str, &Palette); 2] = [("light", &LIGHT), ("dark", &DARK)];

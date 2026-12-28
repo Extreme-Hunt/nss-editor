@@ -688,7 +688,7 @@ pub(crate) fn paint_budgeted(
     let px = (rect.width() * ctx.pixels_per_point())
         .round()
         .clamp(1.0, 256.0) as u32;
-    let Some((src, colors)) = recolored(app, src, back, text) else {
+    let Some((src, colors)) = recolored(app, src, [back, text], palette(ui.visuals())) else {
         return Painted::Later;
     };
     if !app.icons.is_cached_in(&src, px, Some(colors)) {

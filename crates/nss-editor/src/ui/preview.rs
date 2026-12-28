@@ -45,7 +45,9 @@ use crate::ui::columns::evaluated_title;
 use crate::ui::direction::{cut, line, shown};
 use crate::ui::project_picture::ProjectMenu;
 use crate::ui::scenario_bar;
-use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
+use crate::ui::style::{
+    PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, Palette, icon_colors, legible_mark, palette,
+};
 use crate::ui::{
     DropMark, MenuOf, RowAction, drag_payload, drop_feedback, file_name, focus_ring, has_open_menu,
     row_menu, row_menu_entries,
@@ -1314,7 +1316,7 @@ pub(crate) fn paint_icon_on(
     text: Color32,
 ) {
     let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
-    let Some((icon, colors)) = recolored(app, icon, back, text) else {
+    let Some((icon, colors)) = recolored(app, icon, [back, text], palette(ui.visuals())) else {
         return;
     };
     let Some(theme) = app.preview.theme.as_ref() else {
@@ -1332,18 +1334,21 @@ pub(crate) fn paint_icon_on(
 pub(crate) fn recolored(
     app: &App,
     icon: &IconSource,
-    back: Color32,
-    text: Color32,
+    [back, text]: [Color32; 2],
+    look: &Palette,
 ) -> Option<(IconSource, [Rgba; 3])> {
     let theme = app.preview.theme.as_ref()?;
-    let shown = |c: Rgba| {
-        let [r, g, b, a] = legible_mark(color(c), back, text).to_array();
+    let rgba = |c: Color32| {
+        let [r, g, b, a] = c.to_array();
         Rgba { r, g, b, a }
     };
-    let colors = theme.image_colors.map(shown);
+    let own = theme.image_colors.map(color);
+    let menu = theme.colors_of("background.color").first();
+    let menu = menu.map_or(back, |c| Color32::from_rgb(c.r, c.g, c.b));
+    let colors = icon_colors(own, menu, [back, text], look).map(rgba);
     let mut icon = icon.clone();
     if let IconSource::Glyph { color: Some(c), .. } = &mut icon {
-        *c = shown(*c);
+        *c = rgba(legible_mark(color(*c), back, text));
     }
     Some((icon, colors))
 }
