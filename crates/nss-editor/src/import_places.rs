@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use nss_model::Root;
 use nss_model::imports::{ImportLine, import_lines};
+use nss_model::links::Known;
 use nss_model::project::{Project, is_unchecked_target};
 
 use crate::workspace::norm;
@@ -64,6 +65,7 @@ impl ImportPlaces {
             .chain(more.map(|p| norm(&p)))
             .collect();
         let mut places = ImportPlaces::default();
+        let mut known = Known::default();
         for reached in [true, false] {
             let mut by_target: BTreeMap<String, Vec<ImportAt>> = BTreeMap::new();
             for (file, source) in &project.files {
@@ -84,7 +86,8 @@ impl ImportPlaces {
                     match key.filter(|k| rows.contains(k) && *k != main) {
                         Some(key) => by_target.entry(key).or_default().push(at),
                         None if reached => {
-                            let why = no_row(project, &main, &at, target.as_deref());
+                            let row = || no_row(project, &main, &at, target.as_deref());
+                            let why = known.during(row);
                             places.others.push((at, why));
                         }
                         // It does nothing, and its own file shows it.

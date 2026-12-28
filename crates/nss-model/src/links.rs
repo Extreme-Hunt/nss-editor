@@ -4,11 +4,13 @@
 //! leads to a share is not followed. Links to local files and folders are, and so are those that
 //! stay on the share the project itself is on.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use crate::project::key_of;
+use crate::project::{key_of, normalize};
 
 /// As many links as Windows follows in one path.
 const MAX_LINKS: usize = 63;
@@ -23,14 +25,53 @@ struct Machine<'a> {
 }
 
 const THIS_MACHINE: Machine = Machine {
-    read_link: &|p| {
-        let is_link = |m: std::fs::Metadata| m.file_type().is_symlink();
-        let found = std::fs::symlink_metadata(p).is_ok_and(is_link);
-        found.then(|| std::fs::read_link(p).ok()).flatten()
-    },
+    read_link: &link_target,
     is_mapped: &is_mapped,
     really: &|p| std::fs::canonicalize(p).ok(),
 };
+
+// What [`Known::during`] knows of on this thread, if one is at work.
+thread_local! {
+    static KNOWN: RefCell<Option<Links>> = RefCell::default();
+}
+
+/// The paths asked about, by [`key_of`], and what those that are links lead to.
+type Links = HashMap<OsString, Option<PathBuf>>;
+
+/// Remembers which paths are links. Each path is checked from the drive down, so many in the same
+/// folders ask about those again and again.
+#[derive(Default)]
+pub struct Known(Links);
+
+impl Known {
+    /// Does `work`, in which [`leads_to_share`] asks once about each path. A link made meanwhile
+    /// may go unseen, so this is for one walk of a folder or one build.
+    pub fn during<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        /// Puts back what was there, also when `work` panics.
+        struct Back<'a>(&'a mut Links, Option<Links>);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                *self.0 = KNOWN.replace(self.1.take()).unwrap_or_default();
+            }
+        }
+        let before = KNOWN.replace(Some(std::mem::take(&mut self.0)));
+        let _back = Back(&mut self.0, before);
+        work()
+    }
+}
+
+/// What `path` leads to when it is a link, without following it.
+fn link_target(path: &Path) -> Option<PathBuf> {
+    let look = || {
+        let is_link = |m: std::fs::Metadata| m.file_type().is_symlink();
+        let found = std::fs::symlink_metadata(path).is_ok_and(is_link);
+        found.then(|| std::fs::read_link(path).ok()).flatten()
+    };
+    KNOWN.with_borrow_mut(|known| match known {
+        Some(known) => known.entry(key_of(path)).or_insert_with(look).clone(),
+        None => look(),
+    })
+}
 
 /// Whether looking at `path` would follow a link to a file share (or device) other than the one
 /// `path` names itself. `root` is the folder the user opened, if there is one: the share that is on
@@ -103,34 +144,43 @@ fn follow(root: Option<&Path>, path: &Path, machine: &Machine) -> bool {
         let really = || Some(place(&(machine.really)(root.as_deref()?)?, machine));
         *to == own || Some(to) == of_root().as_ref() || Some(to) == really().as_ref()
     };
-    // The parts still to go, the next one last.
-    let mut rest = parts(&path);
-    let mut at = PathBuf::new();
     let mut links = 0;
-    while let Some(part) = rest.pop() {
-        if part == ".." {
+    let mut readings = vec![path];
+    while let Some(path) = readings.pop() {
+        // The parts still to go, the next one last.
+        let mut rest = parts(&path);
+        let mut at = PathBuf::new();
+        while let Some(part) = rest.pop() {
+            if part == ".." {
+                at.pop();
+                continue;
+            }
+            at.push(&part);
+            let is_way_to_root = root_key
+                .as_ref()
+                .is_some_and(|r| r.starts_with(key_of(&at)));
+            if at.file_name().is_none() || is_way_to_root {
+                continue;
+            }
+            let Some(target) = (machine.read_link)(&at) else {
+                continue;
+            };
+            links += 1;
             at.pop();
-            continue;
+            let mut next = at.join(target);
+            let to = place(&next, machine);
+            if links > MAX_LINKS || (to != Place::Local && !is_users(&to)) {
+                return true;
+            }
+            next.extend(rest.iter().rev());
+            // Windows takes a `..` off as text, other programs follow the link before it first.
+            let as_text = normalize(&next);
+            if as_text != next {
+                readings.push(as_text);
+            }
+            rest = parts(&next);
+            at = PathBuf::new();
         }
-        at.push(&part);
-        let is_way_to_root = root_key
-            .as_ref()
-            .is_some_and(|r| r.starts_with(key_of(&at)));
-        if at.file_name().is_none() || is_way_to_root {
-            continue;
-        }
-        let Some(target) = (machine.read_link)(&at) else {
-            continue;
-        };
-        links += 1;
-        at.pop();
-        let next = at.join(target);
-        let to = place(&next, machine);
-        if links > MAX_LINKS || (to != Place::Local && !is_users(&to)) {
-            return true;
-        }
-        rest.extend(parts(&next));
-        at = PathBuf::new();
     }
     false
 }
@@ -272,9 +322,80 @@ mod tests {
         assert!(leads(&beside, r"C:\docs\p", r"C:\docs\p\b"));
     }
 
+    /// A `..` after a link leads elsewhere when the link is followed first than when the path is
+    /// read as text, as Windows does.
+    #[test]
+    fn a_step_back_after_a_link_is_read_both_ways() {
+        let share = (r"C:\p\bar", r"\\server\share");
+        let foo = (r"C:\p\foo", r"D:\there\deep");
+        for way in [
+            r"foo\..\bar\a.nss",
+            r"C:\p\foo\..\bar\a.nss",
+            r"x\..\foo\..\bar\a.nss",
+        ] {
+            let links = [share, foo, (r"C:\p\evil.nss", way)];
+            assert!(leads(&links, r"C:\p", r"C:\p\evil.nss"), "{way}");
+        }
+        // Only when the link is followed first.
+        let links = [
+            foo,
+            (r"D:\there\bar", share.1),
+            (r"C:\p\evil.nss", r"foo\..\bar\a.nss"),
+        ];
+        assert!(leads(&links, r"C:\p", r"C:\p\evil.nss"));
+        // The step back is in the target of a link on the way.
+        let links = [
+            share,
+            foo,
+            (r"C:\p\way", r"foo\.."),
+            (r"C:\p\a", r"way\bar"),
+        ];
+        assert!(leads(&links, r"C:\p", r"C:\p\a"));
+        let links = [foo, (r"C:\p\good.nss", r"foo\..\bar\a.nss")];
+        assert!(!leads(&links, r"C:\p", r"C:\p\good.nss"));
+    }
+
+    /// Two ways to read each of many links would be more than can be tried.
+    #[test]
+    fn many_steps_back_are_soon_read() {
+        let links: Vec<(String, String)> = (0..60)
+            .map(|i| (format!(r"C:\p\l{i}"), format!(r"d{i}\..\l{}", i + 1)))
+            .collect();
+        let links: Vec<_> = links.iter().map(|(a, b)| (&**a, &**b)).collect();
+        let started = std::time::Instant::now();
+        leads(&links, r"C:\p", r"C:\p\l0");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
     #[test]
     fn a_circle_of_links_ends() {
         let links = [(r"C:\p\a", r"C:\p\b"), (r"C:\p\b", r"C:\p\a")];
         assert!(leads(&links, r"C:\p", r"C:\p\a"));
+    }
+
+    #[test]
+    fn what_is_known_is_asked_once_and_not_kept_for_others() {
+        let td = tempfile::tempdir().unwrap();
+        let sub = td.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let mut known = Known::default();
+        let asked = |known: &Known| known.0.len();
+        known.during(|| leads_to_share(None, &sub.join("a.nss")));
+        let once = asked(&known);
+        assert!(once > 1);
+        known.during(|| {
+            leads_to_share(None, &sub.join("A.nss"));
+            leads_to_share(None, &sub.join("b.nss"));
+            // One within another has its own, and gives the first back.
+            Known::default().during(|| leads_to_share(None, &sub.join("c.nss")));
+            leads_to_share(None, &sub.join("b.nss"));
+        });
+        assert_eq!(asked(&known), once + 1);
+        leads_to_share(None, &sub.join("d.nss"));
+        assert_eq!(asked(&known), once + 1);
+        let panics = std::panic::AssertUnwindSafe(|| known.during(|| panic!("on purpose")));
+        assert!(std::panic::catch_unwind(panics).is_err());
+        assert_eq!(asked(&known), once + 1);
+        assert!(KNOWN.with_borrow(Option::is_none));
     }
 }

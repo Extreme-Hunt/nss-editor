@@ -3,6 +3,7 @@
 use crate::aliases::alias_names;
 use crate::ast::{AstNode, Entry, PropValue, Property, Root};
 use crate::flatten::{FlatAssign, flatten, flatten_project};
+use crate::links::Known;
 use crate::literal::{LiteralValue, literal_value};
 use crate::project::{Project, is_unchecked_target, key_of};
 use crate::schema::{
@@ -306,9 +307,11 @@ pub fn check_project(project: &Project) -> Vec<Diagnostic> {
         let (root, errors) = Root::parse(&sf.text);
         out.extend(check_file(path, &root, &errors));
     }
+    let mut known = Known::default();
     for e in project.imports.iter().filter(|e| !e.exists) {
         let to = e.to.display();
-        let (severity, message) = if is_unchecked_target(&project.root, &e.to) {
+        let is_unchecked = known.during(|| is_unchecked_target(&project.root, &e.to));
+        let (severity, message) = if is_unchecked {
             let why = format!("import target '{to}' is on the network, so it is not checked");
             (Severity::Info, why)
         } else {

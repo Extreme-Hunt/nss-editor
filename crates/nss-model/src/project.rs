@@ -1,7 +1,7 @@
 //! Encoding-preserving source files and the project import graph.
 
 use crate::ast::{AstNode, Import, Root};
-use crate::links::{leads_to_share, refused};
+use crate::links::{Known, leads_to_share, refused};
 use rowan::TextRange;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -246,7 +246,7 @@ fn expand_env(s: &str) -> String {
 }
 
 /// Lexically removes `.` and resolves `..` without touching the filesystem.
-fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -291,7 +291,7 @@ pub fn read_files(root: &Path) -> io::Result<(BTreeMap<PathBuf, SourceFile>, Wal
     std::fs::read_dir(root)?;
     let mut visited = HashSet::from([std::fs::canonicalize(root)?]);
     let (mut files, mut errors) = (BTreeMap::new(), Vec::new());
-    walk(root, root, &mut visited, &mut files, &mut errors);
+    Known::default().during(|| walk(root, root, &mut visited, &mut files, &mut errors));
     Ok((files, errors))
 }
 
@@ -432,11 +432,13 @@ impl Project {
 
         let mut imports = Vec::new();
         let mut unresolved = Vec::new();
-        for (path, sf) in &files {
-            let (e, u) = edges_of(path, &sf.text, &|to| target_exists(&root, &lookup, to));
-            imports.extend(e);
-            unresolved.extend(u);
-        }
+        Known::default().during(|| {
+            for (path, sf) in &files {
+                let (e, u) = edges_of(path, &sf.text, &|to| target_exists(&root, &lookup, to));
+                imports.extend(e);
+                unresolved.extend(u);
+            }
+        });
         Ok(Project {
             root,
             files,
@@ -557,9 +559,11 @@ impl Project {
 
     fn refresh_exists(&mut self) {
         let lookup: HashSet<OsString> = self.files.keys().map(|p| key_of(p)).collect();
-        for e in &mut self.imports {
-            e.exists = target_exists(&self.root, &lookup, &e.to);
-        }
+        Known::default().during(|| {
+            for e in &mut self.imports {
+                e.exists = target_exists(&self.root, &lookup, &e.to);
+            }
+        });
     }
 
     /// Files reachable from `root/shell.nss` through existing edges.

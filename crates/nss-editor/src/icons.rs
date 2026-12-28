@@ -8,6 +8,7 @@
 
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use nss_eval::Rgba;
+use nss_model::links::Known;
 use nss_preview::{IconSource, SvgText, substitute_svg_colors};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -69,6 +70,8 @@ pub struct IconCache {
     textures: HashMap<u64, Cached>,
     /// The state of each icon file, asked once per build.
     stamps: HashMap<String, Stamp>,
+    /// The links on the way to those files.
+    links: Known,
     /// Counts the builds.
     build: u64,
     attempts: usize,
@@ -88,6 +91,7 @@ impl Default for IconCache {
         IconCache {
             textures: HashMap::new(),
             stamps: HashMap::new(),
+            links: Known::default(),
             build: 0,
             attempts: 0,
             image_colors: None,
@@ -265,7 +269,7 @@ impl IconCache {
             IconSource::File { path, .. } => match self.stamps.get(path) {
                 Some(stamp) => *stamp,
                 None => {
-                    let stamp = file_stamp(path);
+                    let stamp = self.links.during(|| file_stamp(path));
                     self.stamps.insert(path.clone(), stamp);
                     stamp
                 }
@@ -293,6 +297,7 @@ impl IconCache {
     /// Looks at the icon files again when they are next drawn: a changed one is read again.
     pub fn recheck_files(&mut self) {
         self.stamps.clear();
+        self.links = Known::default();
     }
 
     /// Forgets every texture and every remembered failure.
@@ -628,4 +633,60 @@ fn fitted(w: u32, h: u32, rgba: Vec<u8>, size: u32) -> Option<Contents> {
     );
     let image = ColorImage::from_rgba_unmultiplied([size as usize; 2], canvas.as_raw());
     Some(Contents::Image(image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: Rgba = Rgba {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    const BLUE: Rgba = Rgba {
+        r: 0,
+        g: 0,
+        b: 255,
+        a: 255,
+    };
+
+    /// Other colours than the theme's are put in when it is drawn, and are another picture.
+    #[test]
+    fn an_inline_svg_takes_the_colours_of_its_place() {
+        let mut icons = IconCache::default();
+        icons.set_image_colors([RED; 3]);
+        let icon = IconSource::Svg(format!("<svg fill='{}'/>", RED.to_hex()).into());
+        let text = |colors| match contents(&icon, 16, colors, icons.image_colors) {
+            Ok(Contents::Svg(text)) => text.to_string(),
+            _ => panic!("no SVG"),
+        };
+        assert_eq!(
+            text(Some([RED; 3])),
+            format!("<svg fill='{}'/>", RED.to_hex())
+        );
+        assert_eq!(
+            text(Some([BLUE; 3])),
+            format!("<svg fill='{}'/>", BLUE.to_hex())
+        );
+        let own = icons.key(&icon, 16, icons.image_colors);
+        assert_eq!(icons.key(&icon, 16, Some([RED; 3])), own);
+        assert_ne!(icons.key(&icon, 16, Some([BLUE; 3])), own);
+    }
+
+    /// It is looked up for every item in every frame.
+    #[test]
+    fn a_long_svg_is_hashed_once() {
+        let text = format!("<svg><!--{}--></svg>", "x".repeat(2 << 20));
+        let icon = IconSource::Svg(text.into());
+        let mut icons = IconCache::default();
+        icons.key(&icon, 16, None);
+        let started = Instant::now();
+        for _ in 0..1000 {
+            icons.key(&icon.clone(), 16, None);
+        }
+        // Even one hash of that text for each would take seconds.
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
 }
