@@ -1,9 +1,9 @@
 //! The entries of the config, made into rows.
 
-use crate::matchers::{TypeFilter, menu_path, mode_matches, title_id};
+use crate::matchers::{TypeFilter, menu_path, mode_matches};
 use crate::places::{Does, mode_reason, type_reason};
 use crate::tree::{MenuNode, NodeKind};
-use nss_model::Entry;
+use nss_model::{Entry, title_id};
 
 use super::assemble::first_group_end;
 use super::decls::literal_text;

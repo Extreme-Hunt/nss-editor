@@ -130,6 +130,39 @@ impl Entry {
     }
 }
 
+/// A title as Shell compares it: without `&` markers (`&&` is one `&`), cut at the accelerator
+/// column, without trailing dots. Case is kept.
+pub fn plain_title(title: &str) -> String {
+    let title = title.split(['\t', '\u{8}']).next().unwrap_or_default();
+    let mut out = String::new();
+    let mut chars = title.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            out.push(c);
+        } else if chars.next_if_eq(&'&').is_some() {
+            out.push('&');
+        }
+    }
+    out.trim_end_matches('.').trim().to_string()
+}
+
+/// A title as Shell hashes it into an id: every run of blanks and punctuation is one `_`, none
+/// at the end. `Sort by` and `sort_by` are the same.
+pub fn title_id(title: &str) -> String {
+    let mut out = String::new();
+    for c in plain_title(title).chars() {
+        if !(c.is_whitespace() || c.is_control() || c.is_ascii_punctuation()) {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    if out.len() > 1 && out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
 /// The text of the whole tree `node` is in.
 pub(crate) fn full_text(node: &SyntaxNode) -> String {
     node.ancestors()
@@ -362,7 +395,7 @@ impl VarDecl {
 }
 
 impl ImageDecl {
-    /// Names with quotes stripped, lowercased, spaces replaced by `_`.
+    /// Names lowercased; a quoted one is a title, so it is its [`title_id`].
     pub fn names(&self) -> Vec<String> {
         let Some(names) = child_of_kind(&self.0, SyntaxKind::IMAGE_NAMES) else {
             return Vec::new();
@@ -371,11 +404,12 @@ impl ImageDecl {
             .children_with_tokens()
             .filter_map(|e| e.into_token())
             .filter_map(|t| match t.kind() {
-                SyntaxKind::IDENT => Some(t.text().to_string()),
-                SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => string_value(t.text()),
+                SyntaxKind::IDENT => Some(t.text().to_lowercase()),
+                SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => {
+                    string_value(t.text()).map(|s| title_id(&s))
+                }
                 _ => None,
             })
-            .map(|n| n.to_lowercase().replace(' ', "_"))
             .collect()
     }
 

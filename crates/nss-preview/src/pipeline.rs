@@ -19,7 +19,7 @@ pub(crate) use values::{eval_field, eval_global_vars, eval_image_decl, project_g
 
 use crate::columns::{Listing, RowKey};
 use crate::drop::capitalised;
-use crate::matchers::{FindPattern, menu_path, plain_title};
+use crate::matchers::{FindPattern, menu_path};
 use crate::system_items::lookup;
 use crate::tree::{Hidden, Idle, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
 use assemble::inherit_images;
@@ -29,7 +29,7 @@ use nss_eval::{
     assigned_vars, is_fixed,
 };
 use nss_model::project::Project;
-use nss_model::{Entry, walk_entries};
+use nss_model::{Entry, plain_title, walk_entries};
 use nss_syntax::SyntaxNode;
 use props::target_label;
 use rowan::TextRange;

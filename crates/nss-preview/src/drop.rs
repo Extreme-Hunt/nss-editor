@@ -10,14 +10,15 @@
 use crate::drop_check::{Outcome, Promise};
 use crate::drop_edits::new_modify_text;
 use crate::layout::NodePath;
-use crate::matchers::{FindPattern, plain_title, title_id};
+use crate::matchers::FindPattern;
 use crate::pipeline::PreviewEnv;
 use crate::tree::{MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry, same_file};
 use nss_eval::{MemoSystem, Target};
 use nss_model::edit_entries::{Container, allowed_in};
 use nss_model::project::{Project, key_of};
 use nss_model::{
-    AstNode, Entry, Root, container_holding, entry_starting_at, string_value, walk_entries,
+    AstNode, Entry, Root, container_holding, entry_starting_at, plain_title, string_value,
+    title_id, walk_entries,
 };
 use nss_syntax::SyntaxKind;
 use rowan::TextSize;
