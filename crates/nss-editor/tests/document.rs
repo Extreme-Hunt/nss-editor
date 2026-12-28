@@ -211,7 +211,7 @@ fn small_steps_in_a_large_file_are_all_kept() {
     let mut texts = Vec::new();
     for i in 0..400 {
         texts.push(text.clone());
-        text.insert_str((i * 4) % 1000, "ü");
+        text.insert((i * 4) % 1000, 'ü');
         d.set_text(text.clone(), EditKind::Other, t0);
     }
     assert_eq!(undo_all(&mut d, &texts), 400);

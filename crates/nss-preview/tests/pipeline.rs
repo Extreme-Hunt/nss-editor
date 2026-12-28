@@ -696,7 +696,7 @@ fn user_taskbar_scenario() {
     let reason = t
         .hidden
         .iter()
-        .find(|h| h.source.file.ends_with("taskbar.nss") && h.reason.starts_with("vis:"))
+        .find(|h| h.source.file.ends_with("taskbar.nss") && h.reason.starts_with("Visibility:"))
         .expect("taskbar menu hidden without a key")
         .reason
         .clone();
