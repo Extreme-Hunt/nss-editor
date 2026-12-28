@@ -293,6 +293,8 @@ impl App {
             && old != new
             && let Some(widget) = widget
             && has_focus(&old)
+            // The Preview has only what the menu shows, for one no copies (`modify.remove.duplicate`).
+            && (self.tab == Tab::Menu || self.preview.shown_row(|key| *key == new).is_some())
         {
             ctx.memory_mut(|m| m.request_focus(widget(&new)));
         }

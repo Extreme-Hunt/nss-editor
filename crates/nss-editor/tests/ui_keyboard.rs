@@ -394,6 +394,45 @@ fn what_is_added_has_the_focus() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Enter ends the typing, not the way through the form.
+#[test]
+fn enter_in_a_field_keeps_the_focus() {
+    for size in SIZES {
+        let (td, mut h) = opened(size);
+        to_first(&mut h);
+        to_details(&mut h, size);
+        tab_to(&mut h, Role::TextInput, "title value");
+        typed(&mut h, "Zed");
+        h.key_press(Key::Enter);
+        settle(&mut h);
+        let at = focused(&h).map(|f| f.1);
+        assert_eq!(at.as_deref(), Some("title value"), "{size:?}");
+        assert!(text_in(&h, &td.path().join("shell.nss")).contains("Zed"));
+        press(&mut h, Key::Tab);
+        assert_ne!(focused(&h).unwrap().1, "Project", "{size:?}");
+    }
+}
+
+/// `modify.remove.duplicate=1`, which the default config has, leaves the copy out of the menu: the
+/// focus stays at the entry.
+#[test]
+fn a_copy_that_is_not_shown_does_not_take_the_focus() {
+    let td = tempfile::tempdir().unwrap();
+    let text = "settings { modify.remove.duplicate=1 }\nitem(title='First' cmd='a.exe')\n";
+    write(td.path(), &[("shell.nss", text)]);
+    let mut h = harness_as_started(App::new(Some(td.path().to_path_buf()), None));
+    h.set_size(SIZES[0]);
+    h.run();
+    open_tab(&mut h, Tab::Preview);
+    tab_to(&mut h, Role::MenuItem, "First");
+    h.key_press_modifiers(COMMAND, Key::D);
+    settle(&mut h);
+    settle(&mut h);
+    let text = text_in(&h, &td.path().join("shell.nss"));
+    assert_eq!(text.matches("First").count(), 2, "{text}");
+    assert_eq!(focused(&h).map(|f| f.1).as_deref(), Some("First"));
+}
+
 /// The same for the other tabs with entries, and for what copies one or takes it away: the row
 /// that is chosen then has the focus, and without one what adds the first.
 #[test]

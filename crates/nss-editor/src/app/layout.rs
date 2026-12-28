@@ -492,7 +492,8 @@ impl App {
             return;
         }
         let Some(id) = kept.last else { return };
-        kept.by_key |= ctx.input(|i| i.key_pressed(Key::Escape));
+        // Both leave a field of one line.
+        kept.by_key |= ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter));
         // With Tab egui gives it to the next widget, which can take a frame.
         if to_come || ctx.input(|i| i.key_pressed(Key::Tab)) {
             kept.is_lost = false;
