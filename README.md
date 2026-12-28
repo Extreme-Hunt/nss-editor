@@ -64,13 +64,15 @@ Find text in the open file (Ctrl+F) or in the whole project (Ctrl+Shift+F).
 
 ## Get started
 
-You need Windows x64, and Nilesoft Shell to use the result. Download one of these from the
+You need Windows 10 (1809 or later) or 11, x64, and Nilesoft Shell to use the result. Download one of these from the
 [releases page](https://github.com/Extreme-Hunt/nss-editor/releases), or [build it](#build):
 
 - `nss-editor-<version>-windows-x64.msi` installs the app, for you alone or for everyone.
 - `nss-editor-<version>-windows-x64-portable.zip` is the same app to unpack anywhere, without installing.
 
-The files are not signed, so Windows SmartScreen warns when you start them: **More info > Run anyway**. Check first that
+The files are not signed, so Windows SmartScreen warns when you start them: **More info > Run anyway**. Smart App
+Control, which can be on in Windows 11, blocks unsigned apps without such a way on: there the app can't run until it is
+signed. Check first that
 the file is the published one. This prints its SHA-256, which must be in `SHA256SUMS.txt` on the releases page, where it
 is in small letters:
 
