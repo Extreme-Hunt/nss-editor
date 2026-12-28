@@ -2,7 +2,8 @@
 //! right edge of where it is drawn, on any page of the tour, in a wide, a small and the smallest
 //! window. What the tour doesn't reach is in `common/tour.rs`.
 //! Fields are left out: what is typed scrolls in them. So is the drawn menu, which is as wide as
-//! the real one.
+//! the real one. Nor are
+//! tooltips looked at.
 
 mod common;
 #[path = "common/tour.rs"]

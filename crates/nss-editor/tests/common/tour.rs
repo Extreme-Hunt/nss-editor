@@ -231,6 +231,7 @@ pub fn tabs(names: &dyn Names, sizes: &[Vec2], look: Look) {
         for tab in [Tab::Rules, Tab::Files, Tab::Theme, Tab::Settings] {
             rows(&stage, size, tab, look);
         }
+        lists_of_files(&stage, size, look);
         // The file a value is set in.
         for (tab, rows) in [
             (Tab::Theme, ["Background", "Color"]),
@@ -319,6 +320,49 @@ fn rows(stage: &Stage, size: Vec2, tab: Tab, look: Look) {
         let short: String = row.chars().take(12).collect();
         look(&mut h, &format!("{tab:?}, {short}"), Sight::Page);
     }
+}
+
+/// The lists and menus that name files.
+fn lists_of_files(stage: &Stage, size: Vec2, look: Look) {
+    let file = |word| format!("{}.nss", stage.names.file(word));
+    let mut h = stage.open(size);
+    open_tab(&mut h, Tab::Files);
+    press(&mut h, Role::Button, "Add to the project");
+    press(&mut h, Role::Button, "Import a file");
+    h.get_by_role_and_label(Role::Button, &file(Word::Unused));
+    look(&mut h, "Files, Import a file", Sight::List);
+
+    let mut h = stage.open(size);
+    open_tab(&mut h, Tab::Text);
+    h.state_mut().open_file(&stage.tools());
+    wait(&mut h);
+    // Not in a wide window first: the menu closes when that gets small.
+    h.get_by_label("Top bar").get_by_label("More").click();
+    h.run();
+    // Both may be further down.
+    h.get_by_role_and_label(Role::Button, "File").scroll_to_me();
+    h.run();
+    // Opens as the pointer comes.
+    let entry = h.get_by_role_and_label(Role::Button, "File").rect();
+    h.hover_at(entry.center());
+    h.run();
+    let tools = file(Word::Tools);
+    let save = format!("Save {}", tools.rsplit('/').next().unwrap());
+    h.get_by_label_contains(&save).scroll_to_me();
+    h.run();
+    let entry = h.get_by_label_contains(&save).rect();
+    h.hover_at(entry.center());
+    h.run();
+    look(&mut h, "More, Save", Sight::List);
+
+    let mut h = stage.open(size);
+    open_tab(&mut h, Tab::Theme);
+    for row in ["Background", "Color"] {
+        press(&mut h, Role::ListBoxOption, row);
+    }
+    press(&mut h, Role::ComboBox, "New keys go to");
+    h.get_by_role_and_label(Role::Button, &file(Word::Tools));
+    look(&mut h, "Theme, New keys go to", Sight::List);
 }
 
 /// The pages that take the window's place, and the dialogs.

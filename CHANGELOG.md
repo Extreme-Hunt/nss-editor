@@ -17,5 +17,6 @@ The first version.
 - Keeps unsaved text after a crash.
 - Has a light and a dark look, and works without a mouse.
 
-Not signed yet, so Windows SmartScreen warns about it. What is untested or missing is in
+Not signed yet, so Windows SmartScreen warns about it, and Smart App Control, where it is on, blocks it. What is untested
+or missing is in
 [status and known gaps](https://github.com/Extreme-Hunt/nss-editor/blob/main/docs/status.md).
