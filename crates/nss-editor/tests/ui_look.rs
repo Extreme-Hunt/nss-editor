@@ -5,10 +5,10 @@ mod common;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Color32, Key, Modifiers, Shape, Stroke, Theme};
-use egui_kittest::kittest::Queryable;
+use eframe::egui::{Color32, Key, Modifiers, Shape, Stroke, Theme, vec2};
+use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
-use nss_editor::config::{Look, Settings, load_settings, save_settings};
+use nss_editor::config::{Look, Settings, load_settings, push_recent, save_settings};
 
 const LIGHT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
 const DARK: Color32 = Color32::from_rgb(0x1a, 0x1d, 0x21);
@@ -163,6 +163,41 @@ fn menus_show_the_keyboard_focus() {
     h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
     h.run();
     check(&mut h, "Duplicate Ctrl+D");
+}
+
+/// A long path under a button of a menu, in a window narrower than egui lets a tooltip be.
+#[test]
+fn a_tooltip_stays_in_a_narrow_window() {
+    let td = tempfile::tempdir().unwrap();
+    let cfg = td.path().join("cfg");
+    let long = ["A folder with a long name"; 5].join(" in ");
+    let recent = td.path().join(long).join("My menu");
+    push_recent(&cfg, &recent).unwrap();
+    let mut h = harness_as_started(App::new(None, Some(cfg)));
+    let whole = recent.display().to_string();
+    for width in [1280.0, 480.0] {
+        h.set_size(vec2(width, 480.0));
+        h.run();
+        for name in ["More", "File", "Recent"] {
+            h.get_by_role_and_label(Role::Button, name).click();
+            h.run();
+        }
+        let button = h
+            .query_all_by_role(Role::Button)
+            .find(|n| {
+                let name = n.accesskit_node().label().unwrap_or_default();
+                name.contains('…') && name.ends_with("My menu")
+            })
+            .unwrap()
+            .rect();
+        h.hover_at(button.center());
+        h.run();
+        // The page behind it has the path, too.
+        let tip = h.query_all_by_label(&whole).last().unwrap().rect();
+        let window = h.ctx.content_rect();
+        assert!(window.contains_rect(tip.expand(6.0)), "{width}: {tip:?}");
+        close_menus(&mut h);
+    }
 }
 
 /// The largest size `text` is drawn in: a row can have it, too.

@@ -168,6 +168,7 @@ impl App {
             self.save_setting(|s| s.zoom = Some(ctx.zoom_factor()));
         }
         ctx.set_theme(ui::style::theme(self.look));
+        ui::style::fit_tooltips(&ctx);
         // `ui` was made before that, with the style of the last frame.
         ui.set_style(ctx.global_style());
         let dialog = self.modal_open();

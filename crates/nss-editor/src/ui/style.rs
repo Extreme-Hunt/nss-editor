@@ -239,6 +239,15 @@ pub(crate) fn apply(ctx: &Context) {
     ctx.style_mut_of(Theme::Dark, |s| fill(s, &DARK, &semibold));
 }
 
+/// Keeps the tooltips in the window: egui lets them be 500 wide in any.
+pub(crate) fn fit_tooltips(ctx: &Context) {
+    // The rest is their frame and some room beside it.
+    let width = (ctx.content_rect().width() - 40.0).clamp(0.0, 500.0);
+    if ctx.global_style().spacing.tooltip_width != width {
+        ctx.all_styles_mut(|s| s.spacing.tooltip_width = width);
+    }
+}
+
 fn fill(style: &mut Style, p: &Palette, semibold: &FontFamily) {
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(13.0)),
