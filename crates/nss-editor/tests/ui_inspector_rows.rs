@@ -494,6 +494,33 @@ fn rows_fit_the_narrowest_panel() {
     check(&f, 20);
 }
 
+/// The small buttons at the end of a row can be hit: 24 points each way, at the least.
+#[test]
+fn the_buttons_of_a_row_are_big_enough() {
+    let mut f = item("item(title='x' tip='y' cmd='a' vis=disable)\n", "item");
+    let mut seen = 0;
+    let check = |h: &H, seen: &mut usize| {
+        for n in h.get_by_label("Details panel").children_recursive() {
+            let name = n.accesskit_node().label().unwrap_or_default();
+            let end = ["Clear ", "Other ways to write ", "Set "];
+            if n.accesskit_node().role() == Role::Button && end.iter().any(|e| name.starts_with(e))
+            {
+                let size = n.rect().size();
+                assert!(size.x >= 24.0 && size.y >= 24.0, "{name}: {size:?}");
+                *seen += 1;
+            }
+        }
+    };
+    check(&f.h, &mut seen);
+    assert!(seen >= 4, "{seen}");
+    f.h.set_size(vec2(640.0, 400.0));
+    f.h.run();
+    let form = f.h.query_by_label("Details panel").is_some();
+    if form {
+        check(&f.h, &mut seen);
+    }
+}
+
 #[test]
 fn a_value_is_shown_only_when_the_editor_does_not_say_it() {
     let shown = |text: &str, value: &str| {

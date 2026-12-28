@@ -21,8 +21,8 @@ use crate::ui::style;
 
 /// The widths of the controls at the right end; both pairs are equally wide.
 const FX: f32 = 24.0;
-const CLEAR: f32 = 22.0;
-const MORE: f32 = 18.0;
+const CLEAR: f32 = 24.0;
+const MORE: f32 = 24.0;
 const TAIL_GAP: f32 = 2.0;
 /// The height of the line a label has for itself.
 pub(super) const LABEL_LINE: f32 = 24.0;
