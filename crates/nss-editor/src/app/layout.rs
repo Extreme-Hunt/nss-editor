@@ -35,7 +35,7 @@ const MIN_SIDE: f32 = 200.0;
 const MIN_WIDTH_WITH_FILES: f32 = MIN_SIDE + LEAST_TEXT + DETAILS_WIDTH;
 
 /// What the problems leave of the height for the text above them, and what they can have in a low
-/// window all the same: their heading and two rows.
+/// window all the same: their heading and two rows, or half of it in the lowest.
 const MIN_ABOVE: f32 = 300.0;
 const LEAST_PROBLEMS: f32 = ui::problems::HEIGHT_OF_TWO;
 
@@ -252,7 +252,7 @@ impl App {
 
     fn show_problems(&mut self, ui: &mut egui::Ui) {
         let height = ui.available_height();
-        let max = (height - MIN_ABOVE).max(LEAST_PROBLEMS);
+        let max = (height - MIN_ABOVE).max(LEAST_PROBLEMS.min(height * 0.5));
         let panel = Sized {
             name: "problems",
             edge: Edge::Bottom,

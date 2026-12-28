@@ -178,7 +178,7 @@ fn selecting_entries_never_squeezes_what_is_beside_the_form() {
 /// code read, all without scrolling to them.
 #[test]
 fn small_windows_keep_room_for_every_step() {
-    for size in [vec2(760.0, 560.0), vec2(640.0, 400.0)] {
+    for size in [vec2(760.0, 560.0), vec2(640.0, 400.0), vec2(480.0, 320.0)] {
         let (_td, mut h) = project(&[(
             "shell.nss",
             b"item(title='first' pos=top cmd='a')\nitem(title='second' cmd='b')\n",
@@ -212,6 +212,27 @@ fn small_windows_keep_room_for_every_step() {
         show_form(&mut h);
         title_in_sight(&h);
     }
+}
+
+/// Problems leave some lines of the text in sight in the smallest window.
+#[test]
+fn problems_leave_room_for_the_text() {
+    let (_td, mut h) = project(&[(
+        "shell.nss",
+        b"item(titel='a' cmd='a')\nitem(titel='b' cmd='b')\nitem(titel='c' cmd='c')\n",
+    )]);
+    h.set_size(vec2(480.0, 320.0));
+    open_tab(&mut h, Tab::Text);
+    h.run();
+    let tab = h.get_by_label("Tabs").get_by_label("shell.nss").rect();
+    let code = problems_edge(&h) - tab.max.y;
+    assert!(code >= 60.0, "{code}");
+    // Their heading and a whole one.
+    let list = h.get_by_role_and_label(Role::ListBox, "List of problems");
+    let mut rows = list.query_all_by_role(Role::ListBoxOption);
+    let first = rows.next().unwrap().rect();
+    let status = h.ctx.content_rect().max.y - 32.0;
+    assert!(first.max.y <= status, "{first} {status}");
 }
 
 /// A passing small window (or zoom) does not leave a panel small.

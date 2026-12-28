@@ -501,7 +501,7 @@ fn click_bar(h: &mut H) {
 /// the rest is in More.
 fn bar_fits(root: &Path, install: &Install, edited: &[&str], texts: [&str; 2]) {
     let mut each = Vec::new();
-    for width in [1280.0, 900.0, 640.0] {
+    for width in [1280.0, 900.0, 640.0, 480.0] {
         for tab in Tab::ALL {
             each.extend([(width, tab, false), (width, tab, true)]);
         }
@@ -543,7 +543,9 @@ fn bar_fits(root: &Path, install: &Install, edited: &[&str], texts: [&str; 2]) {
             "Apply",
             "More",
         ] {
-            assert!(has(always), "{what}: {always} in {bar:?}");
+            // In the smallest window Apply says whether the project is live.
+            let by_apply = always == texts[0] && width < 640.0;
+            assert!(has(always) || by_apply, "{what}: {always} in {bar:?}");
         }
         // The least used go first, and what is not in the bar is in More.
         let look = if has("Dark mode") || has("Light mode") {
@@ -579,6 +581,24 @@ fn bar_fits(root: &Path, install: &Install, edited: &[&str], texts: [&str; 2]) {
             assert!(window.contains_rect(item.rect()), "{what}: {name}");
         }
     }
+}
+
+/// Where the bar has no room for it, Apply says whether the project is live.
+#[test]
+fn apply_says_what_the_bar_has_no_room_for() {
+    let (td, _) = start(Tab::Menu);
+    let inst = tempfile::tempdir().unwrap();
+    let install = install_at(inst.path(), None);
+    let app = App::new(Some(td.path().to_path_buf()), None).with_install(Some(install));
+    let mut h = harness_on(app, Tab::Text);
+    h.set_size(vec2(480.0, 320.0));
+    insert_at_start(&mut h, &td.path().join("shell.nss"), "//");
+    h.run();
+    let bar = h.get_by_label("Top bar");
+    let said = "Not live: Apply to use it";
+    assert!(bar.query_by_label(said).is_none());
+    let apply = bar.get_by_label("Apply…");
+    assert_eq!(apply.accesskit_node().description().as_deref(), Some(said));
 }
 
 #[test]

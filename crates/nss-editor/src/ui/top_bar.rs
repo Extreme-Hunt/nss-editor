@@ -20,8 +20,8 @@ const GAP: f32 = 4.0;
 const NAME: (f32, f32) = (180.0, 90.0);
 const SITUATION: (f32, f32) = (240.0, 120.0);
 
-/// What is left of the project's name when nothing else can give way.
-const LEAST_NAME: f32 = 40.0;
+/// What is left of the project's name when the tabs have moved and the situation is cut off.
+const LEAST_NAME: f32 = 32.0;
 
 const RIGHT_CLICK: &str = "Right-click on: ";
 
@@ -173,27 +173,33 @@ struct Plan {
     name: f32,
     situation: f32,
     moved: Vec<Part>,
+    /// Whether the project is live has a text of its own.
+    says_live: bool,
     /// Between the tabs and the rest.
     space: f32,
 }
 
-/// Fits the bar into `room` points. `fixed` is the width of what always shows, its gaps included.
-/// `least`: of the situation.
+/// The least width of the situation, with and without "Right-click on".
+struct Least(f32, f32);
+
+/// Fits the bar into `room` points. `fixed` is the width of what always shows, its gaps included;
+/// `live` is that of the live text.
 fn plan(
     room: f32,
     name: f32,
-    (situation, least): (f32, f32),
-    fixed: f32,
+    (situation, least): (f32, Least),
+    (fixed, live): (f32, f32),
     movable: &[(Part, f32)],
 ) -> Plan {
     let mut out = Plan {
         name: name.min(NAME.0),
         situation: situation.min(SITUATION.0),
         moved: Vec::new(),
+        says_live: live > 0.0,
         space: 0.0,
     };
     let parts: f32 = movable.iter().map(|(_, w)| w + GAP).sum();
-    let mut over = fixed + out.name + out.situation + parts - room;
+    let mut over = fixed + live + out.name + out.situation + parts - room;
     let shrink = |width: &mut f32, least: f32, over: &mut f32| {
         let by = over.clamp(0.0, (*width - least).max(0.0));
         *width -= by;
@@ -207,8 +213,14 @@ fn plan(
         out.moved.push(*part);
         over -= width + GAP;
     }
-    shrink(&mut out.situation, least, &mut over);
+    shrink(&mut out.situation, least.0, &mut over);
     shrink(&mut out.name, LEAST_NAME, &mut over);
+    // The situation can do without "Right-click on" before that goes.
+    if over > least.0 - least.1 && out.says_live {
+        out.says_live = false;
+        over -= live;
+    }
+    shrink(&mut out.situation, least.1, &mut over);
     out.space = (-over).max(0.0);
     out
 }
@@ -235,19 +247,23 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
         true => NOT_SAVED,
         false => "",
     };
-    // That it isn't saved is never cut off.
+    // That it isn't saved is never cut off, and some of the name is there.
+    let first: String = situation.chars().take(1).collect();
     let least = match suffix {
-        "" => 0.0,
-        _ => button_width(ui, format!("{RIGHT_CLICK}W…{suffix}")),
+        "" => Least(SITUATION.1, SITUATION.1),
+        _ => Least(
+            button_width(ui, format!("{RIGHT_CLICK}{first}…{suffix}")).max(SITUATION.1),
+            button_width(ui, format!("{first}…{suffix}")),
+        ),
     };
     let live = live_text(app.live());
     let unsaved = app.dirty_count();
     let save = format!("Save ({unsaved})");
 
     let mut fixed = button_width(ui, "Apply") + button_width(ui, "More") + 3.0 * GAP;
-    if let Some((short, _)) = &live {
-        fixed += button_width(ui, short) + GAP;
-    }
+    let live_width = live
+        .as_ref()
+        .map_or(0.0, |(short, _)| button_width(ui, short) + GAP);
     if unsaved > 0 {
         fixed += button_width(ui, &save) + GAP;
     }
@@ -261,9 +277,9 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
         button_width(ui, subheading(&name)),
         (
             button_width(ui, format!("{RIGHT_CLICK}{situation}{suffix}")),
-            least.max(SITUATION.1),
+            least,
         ),
-        fixed,
+        (fixed, live_width),
         &movable,
     );
 
@@ -283,13 +299,14 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
             part.button(app, ui);
         }
     }
-    if let Some((short, sentence)) = &live {
+    if let Some((short, sentence)) = live.as_ref().filter(|_| plan.says_live) {
         live_label(ui, short, sentence);
     }
     if unsaved > 0 {
         save_button(app, ui, save, unsaved);
     }
-    apply_button(app, ui);
+    let unsaid = live.filter(|_| !plan.says_live);
+    apply_button(app, ui, unsaid.map(|(_, sentence)| sentence));
     // In More they read as in the bar, whichever went first.
     let tabs = Tab::ALL.map(Part::Tab);
     let mut moved: Vec<Part> = [Part::Find, Part::Look].into_iter().chain(tabs).collect();
@@ -324,7 +341,8 @@ fn project_button(app: &mut App, ui: &mut egui::Ui, name: &str) {
     }
 }
 
-/// What the situation's button says, with as much of `name` as there is room for.
+/// What the situation's button says, with as much of `name` as there is room for. Without any for
+/// that, what the name is of goes instead.
 fn shortened(ui: &egui::Ui, name: &str, suffix: &str) -> String {
     let room = ui.available_width();
     let fits = |text: &String| button_width(ui, text) <= room;
@@ -333,7 +351,16 @@ fn shortened(ui: &egui::Ui, name: &str, suffix: &str) -> String {
         return whole;
     }
     let ends: Vec<usize> = name.char_indices().map(|(i, _)| i).collect();
-    let cut = |end: &usize| format!("{RIGHT_CLICK}{}…{suffix}", name[..*end].trim_end());
+    let first = ends.get(1).copied().unwrap_or(name.len());
+    let prefix = match fits(&format!("{RIGHT_CLICK}{}…{suffix}", &name[..first])) {
+        true => RIGHT_CLICK,
+        false => "",
+    };
+    let bare = format!("{prefix}{name}{suffix}");
+    if fits(&bare) {
+        return bare;
+    }
+    let cut = |end: &usize| format!("{prefix}{}…{suffix}", name[..*end].trim_end());
     let n = ends.partition_point(|end| fits(&cut(end)));
     cut(&ends.get(n.saturating_sub(1)).copied().unwrap_or(0))
 }
@@ -377,7 +404,8 @@ fn save_button(app: &mut App, ui: &mut egui::Ui, text: String, unsaved: usize) {
     }
 }
 
-fn apply_button(app: &mut App, ui: &mut egui::Ui) {
+/// `live`: whether the project is, when the bar had no room to say it.
+fn apply_button(app: &mut App, ui: &mut egui::Ui, live: Option<String>) {
     let why_not = if app.install.is_some() && !app.install_is_detected() {
         apply::NOT_DETECTED
     } else {
@@ -393,6 +421,14 @@ fn apply_button(app: &mut App, ui: &mut egui::Ui) {
         })
         .inner
         .on_disabled_hover_text(why_not);
+    let apply = match live {
+        Some(live) => {
+            let node = |n: &mut egui::accesskit::Node| n.set_description(live.as_str());
+            ui.ctx().accesskit_node_builder(apply.id, node);
+            apply.on_hover_text(live)
+        }
+        None => apply,
+    };
     // It asks before it does something.
     ui.ctx()
         .accesskit_node_builder(apply.id, |n| n.set_label("Apply…"));
@@ -488,7 +524,16 @@ mod tests {
     #[test]
     fn the_least_used_parts_move_first() {
         let movable: Vec<_> = Part::movable(Tab::Files).map(|p| (p, 60.0)).collect();
-        let moved = |room: f32| plan(room, 90.0, (120.0, 120.0), 200.0, &movable).moved;
+        let moved = |room: f32| {
+            plan(
+                room,
+                90.0,
+                (120.0, Least(120.0, 120.0)),
+                (200.0, 0.0),
+                &movable,
+            )
+            .moved
+        };
         let whole = 200.0 + 90.0 + 120.0 + 8.0 * 64.0;
         assert_eq!(moved(whole), []);
         assert_eq!(moved(whole - 1.0), [Part::Find]);

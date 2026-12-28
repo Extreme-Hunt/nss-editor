@@ -28,6 +28,7 @@ use crate::app::busy::Ask;
 use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{Look, is_text};
 use crate::shell_font::SHELL_FONT_FAMILY;
+use crate::ui::direction::in_field;
 use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, Item, Listed, Next, Over};
@@ -399,12 +400,16 @@ impl IconPage {
     /// What there is of the chosen kind; whether Enter or a double click is to use the choice.
     fn images_column(&mut self, app: &mut App, ui: &mut egui::Ui, budget: &mut usize) -> bool {
         let title = KINDS.iter().find(|(k, ..)| *k == self.kind);
+        let heading = ui.available_rect_before_wrap();
         over::column_heading(ui, title.map_or("", |(_, title, _)| title));
         let narrow = over::is_narrow(ui.ctx());
         let place = ui.available_rect_before_wrap();
+        let heading = heading.with_max_y(place.top());
+        // In the lowest window the way on is beside the heading.
+        let below = narrow && place.height() >= 200.0;
         let place = Rect::from_min_max(
             place.min + vec2(18.0, 0.0),
-            place.max - vec2(12.0, if narrow { 52.0 } else { 8.0 }),
+            place.max - vec2(12.0, if below { 52.0 } else { 8.0 }),
         );
         let mut content =
             ui.new_child(UiBuilder::new().id_salt(title.map(|t| t.1)).max_rect(place));
@@ -427,8 +432,16 @@ impl IconPage {
         if !narrow {
             return did.enter;
         }
-        let bar = Rect::from_min_max(place.left_bottom(), ui.max_rect().max);
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let (bar, layout) = match below {
+            true => (
+                Rect::from_min_max(place.left_bottom(), ui.max_rect().max),
+                egui::Layout::left_to_right(egui::Align::Center),
+            ),
+            false => (
+                heading.shrink2(vec2(12.0, 0.0)),
+                egui::Layout::right_to_left(egui::Align::Center),
+            ),
+        };
         let next = ui
             .new_child(UiBuilder::new().max_rect(bar).layout(layout))
             .button("Next");
@@ -1073,7 +1086,9 @@ fn file(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> List
         let browse = 96.0;
         ui.name_inputs("file path", |ui| {
             let width = ui.available_width() - browse;
-            let path = ui.add(egui::TextEdit::singleline(&mut p.path).desired_width(width));
+            let mut layouter = in_field(egui::FontSelection::Default);
+            let path = egui::TextEdit::singleline(&mut p.path).layouter(&mut layouter);
+            let path = ui.add(path.desired_width(width));
             if focus {
                 path.request_focus();
             }

@@ -8,18 +8,20 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Button, Key, Label, Layout, Modifiers, RichText, TextStyle, UiBuilder, vec2,
+    self, Align, Button, Key, Label, Layout, Margin, Modifiers, Response, RichText, ScrollArea,
+    TextStyle, UiBuilder, vec2,
 };
 
 use crate::app::App;
 use crate::app::busy::{Ask, Then};
 use crate::config::remove_recent;
+use crate::ui::direction::shown;
 use crate::ui::more_menu::{NO_INSTALL, START_FROM_SHELL};
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over, TALL_ROW};
 use crate::ui::project_picture::{ProjectMenu, ProjectPicture};
 use crate::ui::status::shorten_path;
 use crate::ui::style::{self, palette};
-use crate::ui::top_bar::flat;
+use crate::ui::top_bar::{button_width, flat};
 use crate::ui::{file_name, preview, shown_path};
 
 pub(crate) const PAGE: &str = "Projects";
@@ -206,13 +208,21 @@ fn body(app: &mut App, ui: &mut egui::Ui) {
 
 /// The first start: nothing to choose from yet.
 fn welcome(app: &mut App, ui: &mut egui::Ui) {
-    let width = ui.available_width().min(440.0);
+    let width = ui.available_width().min(500.0);
     let place = ui.available_rect_before_wrap();
     let left = place.center().x - width / 2.0;
     let top = place.top() + (place.height() * 0.2).min(140.0);
     let place = egui::Rect::from_min_max(egui::pos2(left, top), place.max);
-    let place = place.with_max_x(left + width).shrink2(vec2(20.0, 0.0));
+    let place = place.with_max_x(left + width);
     let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
+    let margin = Margin::symmetric(20, 0);
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .content_margin(margin)
+        .show(&mut ui, |ui| welcome_text(app, ui));
+}
+
+fn welcome_text(app: &mut App, ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing = vec2(INSET, 6.0);
     ui.heading(WAYS);
     ui.add(Label::new("A project is a folder with a shell.nss file.").wrap());
@@ -227,6 +237,10 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) {
             ("New project…", Ask::NewProject),
         ];
         for (i, (name, ask)) in shell.into_iter().chain(others).enumerate() {
+            // A row breaks between buttons, not in one.
+            if ui.available_size_before_wrap().x < button_width(ui, name) {
+                ui.end_row();
+            }
             let button = ui.scope(|ui| {
                 if i == 0 {
                     style::primary(ui.style_mut());
@@ -237,6 +251,7 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) {
             if i == 0 && takes_focus(&mut app.start, ui, step, false) {
                 button.inner.request_focus();
             }
+            in_sight(&button.inner);
             if button.inner.clicked() {
                 app.ask(ask);
             }
@@ -259,6 +274,13 @@ fn no_active(app: &App) -> &'static str {
 /// Where a project can come from.
 fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
     over::column_heading(ui, WAYS);
+    ScrollArea::vertical()
+        .id_salt("all ways")
+        .auto_shrink(false)
+        .show(ui, |ui| every_way(state, app, ui));
+}
+
+fn every_way(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
     let about_active = match app.active_project {
         Some(_) => "The project Shell loads now",
         None if app.install.is_some() => "Shell loads its own files now",
@@ -277,9 +299,8 @@ fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
     });
     let from = state.from(app);
     let chosen = rows.iter().position(|(f, ..)| *f == from);
-    let all = ui.available_rect_before_wrap();
-    let height = (rows.len() as f32 * TALL_ROW + INSET).min(all.height() * 0.5);
-    let (top, bottom) = all.split_top_bottom_at_y(all.top() + height);
+    let height = rows.len() as f32 * TALL_ROW + INSET;
+    let (_, top) = ui.allocate_space(vec2(ui.available_width(), height));
     let has_projects = from == From::Active && app.active_project.is_some()
         || from == From::Recent && !app.recent.is_empty();
     let wide_skips = has_projects && !over::is_narrow(ui.ctx());
@@ -295,18 +316,28 @@ fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
 
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(bottom.shrink2(vec2(INSET, 0.0))));
-    if app.install.is_some()
-        && app.active_project.is_none()
-        && way(&mut ui, START_FROM_SHELL, "A copy of it, in a new folder")
-    {
-        app.ask(Ask::ShellConfig);
-    }
-    if way(&mut ui, "Open folder…", "A folder with a shell.nss file") {
-        app.ask(Ask::OpenFolder);
-    }
-    if way(&mut ui, "New project…", "An empty folder to start in") {
-        app.ask(Ask::NewProject);
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(INSET as i8, 0))
+        .show(ui, |ui| {
+            if app.install.is_some()
+                && app.active_project.is_none()
+                && way(ui, START_FROM_SHELL, "A copy of it, in a new folder")
+            {
+                app.ask(Ask::ShellConfig);
+            }
+            if way(ui, "Open folder…", "A folder with a shell.nss file") {
+                app.ask(Ask::OpenFolder);
+            }
+            if way(ui, "New project…", "An empty folder to start in") {
+                app.ask(Ask::NewProject);
+            }
+        });
+}
+
+/// Scrolls to `button` when the keyboard gets to it.
+fn in_sight(button: &Response) {
+    if button.gained_focus() {
+        button.scroll_to_me(None);
     }
 }
 
@@ -350,6 +381,7 @@ fn way(ui: &mut egui::Ui, title: &str, about: &str) -> bool {
         n.set_label(title);
         n.set_description(about);
     });
+    in_sight(&button);
     button.clicked()
 }
 
@@ -438,7 +470,8 @@ fn project(state: &mut StartState, app: &mut App, ui: &mut egui::Ui, open: &mut 
     ui.spacing_mut().item_spacing = vec2(INSET, 4.0);
     over::above_buttons(&mut ui, "start_project", |ui| {
         ui.set_max_width(ui.available_width() - 8.0);
-        ui.add(Label::new(RichText::new(file_name(&path)).heading()).wrap());
+        let name = shown(ui, RichText::new(file_name(&path)).heading());
+        ui.add(Label::new(name).wrap());
         let muted = |text: &str| Label::new(RichText::new(text).color(look.muted)).wrap();
         ui.add(muted(&shown_path(&path)));
         if is_open {

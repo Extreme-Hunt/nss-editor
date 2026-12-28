@@ -346,7 +346,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.spacing_mut().item_spacing.y = 0.0;
             over::column_heading(ui, &format!("Problems ({count})"));
             format_button(app, ui);
-            let least = count.min(2) as f32 * TALL_ROW;
+            let least = count.min(1) as f32 * TALL_ROW;
             let (width, height) = (ui.available_width(), ui.available_height().max(least));
             let (_, place) = ui.allocate_space(vec2(width, height));
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));

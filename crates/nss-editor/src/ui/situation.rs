@@ -14,6 +14,7 @@ use nss_eval::{Named, Scenario, builtin_scenarios, scenario_named};
 
 use crate::app::App;
 use crate::preview_state::{PreviewState, set_path};
+use crate::ui::direction::in_field;
 use crate::ui::inspector::finish_title;
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Next, Over, TALL_ROW};
@@ -305,33 +306,38 @@ impl SituationPage {
         let Some(saving) = &mut self.saving else {
             return;
         };
-        let label = over::field_label(ui, "Name");
-        let edit = TextEdit::singleline(&mut saving.name).desired_width(f32::INFINITY);
-        let mut field = edit.show(ui);
-        let response = field.response.response.labelled_by(label);
-        if std::mem::take(&mut saving.fresh) {
-            response.request_focus();
-            let all = egui::text::CCursorRange::select_all(&field.galley);
-            field.state.cursor.set_char_range(Some(all));
-            field.state.store(ui.ctx(), response.id);
-        }
-        if response.changed() {
-            saving.replaces = None;
-        }
-        let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if let Some(there) = &saving.replaces {
-            ui.add_space(GAP);
-            let what = match there {
-                Named::Saved(name) => format!("'{name}' exists already."),
-                Named::Unreadable(name) => {
-                    format!("'{name}' is saved, but can't be read by this version.")
-                }
-                Named::Builtin(name) => format!("'{name}' is one of the app's own."),
-            };
-            let text = format!("{what} Replace it with these settings?");
-            ui.add(Label::new(text).wrap());
-        }
-        ui.add_space(16.0);
+        let enter = over::above_buttons(ui, "save_as", |ui| {
+            let label = over::field_label(ui, "Name");
+            let mut layouter = in_field(egui::FontSelection::Default);
+            let edit = TextEdit::singleline(&mut saving.name)
+                .layouter(&mut layouter)
+                .desired_width(f32::INFINITY);
+            let mut field = edit.show(ui);
+            let response = field.response.response.labelled_by(label);
+            if std::mem::take(&mut saving.fresh) {
+                response.request_focus();
+                let all = egui::text::CCursorRange::select_all(&field.galley);
+                field.state.cursor.set_char_range(Some(all));
+                field.state.store(ui.ctx(), response.id);
+            }
+            if response.changed() {
+                saving.replaces = None;
+            }
+            let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(there) = &saving.replaces {
+                ui.add_space(GAP);
+                let what = match there {
+                    Named::Saved(name) => format!("'{name}' exists already."),
+                    Named::Unreadable(name) => {
+                        format!("'{name}' is saved, but can't be read by this version.")
+                    }
+                    Named::Builtin(name) => format!("'{name}' is one of the app's own."),
+                };
+                let text = format!("{what} Replace it with these settings?");
+                ui.add(Label::new(text).wrap());
+            }
+            enter
+        });
         let name = saving.name.trim().to_string();
         let why_not = name.is_empty().then_some("It needs a name");
         let text = match saving.replaces {
@@ -542,7 +548,9 @@ fn paths(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario, delay: Dura
             Some((at, draft, _)) if *at == i => draft.clone(),
             _ => sc.paths.get(i).cloned().unwrap_or_default(),
         };
+        let mut layouter = in_field(egui::FontSelection::Default);
         let edit = TextEdit::singleline(&mut text)
+            .layouter(&mut layouter)
             .id_salt(("path", i))
             .desired_width(f32::INFINITY);
         let edit = ui.add_enabled(has_path, edit).labelled_by(label);

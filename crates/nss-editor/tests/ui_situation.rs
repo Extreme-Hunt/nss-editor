@@ -730,7 +730,7 @@ fn the_bar_and_the_page_remember_the_same_paths() {
 #[test]
 fn not_saved_is_in_sight_at_every_width() {
     let long = "A situation with quite a long name for a bar";
-    for width in [1280.0, 900.0, 640.0] {
+    for width in [1280.0, 900.0, 640.0, 480.0] {
         let (td, _) = start(vec2(width, 800.0));
         std::fs::write(saved_file(&td), MINE.replace("Mine", long)).unwrap();
         let app = App::new(Some(td.path().to_path_buf()), None);
@@ -798,4 +798,25 @@ fn a_name_being_typed_stays_when_a_file_has_no_errors_any_more() {
     let name = h.get_by_role_and_label(Role::TextInput, "Name");
     assert_eq!(name.value().as_deref(), Some("My own"));
     assert!(has_focus(&name));
+}
+
+/// In the smallest window the answers to "Replace it?" are in sight.
+#[test]
+fn the_answers_are_in_sight_in_the_smallest_window() {
+    let (_td, mut h) = start(vec2(480.0, 320.0));
+    assert!(h.state_mut().set_scenario("Mine"));
+    h.run();
+    open(&mut h);
+    if h.query_by_label("Save as…").is_none() {
+        click_in_list(&mut h, "Saved", "Mine");
+    }
+    h.get_by_label("Shift").scroll_to_me();
+    h.run();
+    for name in ["Shift", "Save as…", "Save"] {
+        click(&mut h, name);
+    }
+    for name in ["Replace", "Cancel"] {
+        let r = h.get_by_role_and_label(Role::Button, name).rect();
+        assert!(r.max.y <= 288.0, "{name}: {r}");
+    }
 }

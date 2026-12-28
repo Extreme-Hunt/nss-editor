@@ -440,7 +440,7 @@ fn the_active_project_has_a_row() {
 /// The first start: the ways to begin, and no empty lists.
 #[test]
 fn without_projects_there_is_a_welcome() {
-    for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
+    for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0), vec2(480.0, 320.0)] {
         let mut h = harness_as_started(App::new(None, None));
         h.set_size(size);
         h.run();
@@ -577,4 +577,40 @@ fn the_first_way_is_the_menu_one_has() {
     // Shell loads a project: that is there to be opened.
     let h = with("used", Some(install(&inst, Some(&folder(&td, "live")))));
     assert!(h.query_by_role_and_label(Role::Button, name).is_none());
+}
+
+/// In the smallest window everything there is to choose can be scrolled to, whole.
+#[test]
+fn every_way_is_reached_in_the_smallest_window() {
+    let t = two();
+    let install = Install {
+        dir: t.cfg.join("Shell"),
+        found_by: FoundBy::Manual,
+        config_override: None,
+    };
+    for cfg in [t.cfg.clone(), t.cfg.join("none yet")] {
+        let app = App::new(None, Some(cfg)).with_install(Some(install.clone()));
+        let mut h = harness_as_started(app);
+        h.set_size(vec2(480.0, 320.0));
+        h.run();
+        for name in [
+            "New project…",
+            "Open folder…",
+            "Start from Shell's current menu…",
+        ] {
+            h.get_by_role_and_label(Role::Button, name).scroll_to_me();
+            h.run();
+            let r = h.get_by_role_and_label(Role::Button, name).rect();
+            // Between the bars.
+            assert!(r.min.y >= 52.0 && r.max.y <= 288.0, "{name}: {r}");
+            // One line for a name, two with what it is.
+            assert!(r.width() > 80.0 && r.height() <= 52.0, "{name}: {r}");
+        }
+        // The keyboard brings it into sight, too.
+        h.get_by_role_and_label(Role::Button, "New project…")
+            .focus();
+        h.run();
+        let r = h.get_by_role_and_label(Role::Button, "New project…").rect();
+        assert!(r.max.y <= 288.0, "{r}");
+    }
 }

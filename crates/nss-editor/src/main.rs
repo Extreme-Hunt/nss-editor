@@ -137,7 +137,7 @@ fn run(args: &[std::ffi::OsString], data_dir: Option<PathBuf>) -> eframe::Result
                     .expect("the icon is a valid PNG"),
             )
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([760.0, 560.0]),
+            .with_min_inner_size([480.0, 320.0]),
         ..Default::default()
     };
     let config_dir = config::config_dir();

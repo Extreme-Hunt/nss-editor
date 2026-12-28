@@ -78,7 +78,10 @@ fn open_with(look: Look, setup: impl FnOnce(App) -> App) -> (tempfile::TempDir, 
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let mut h = harness_with_icons(setup(App::new(Some(root), None)));
+    let mut app = App::new(Some(root), None);
+    // `setup` looks at the project.
+    app.finish_work();
+    let mut h = harness_with_icons(setup(app));
     resize(&mut h, vec2(1280.0, 800.0));
     h.state_mut().set_look(look);
     h.run();
@@ -86,14 +89,18 @@ fn open_with(look: Look, setup: impl FnOnce(App) -> App) -> (tempfile::TempDir, 
 }
 
 /// The sizes everything is looked at in: the one the window opens in, narrow ones, of which the last
-/// is what 200 % zoom leaves of 1280 points (a page has one of its columns there), and a large one.
-const SIZES: [egui::Vec2; 4] = [
+/// but one is what 200 % zoom leaves of 1280 points (a page has one of its columns there), and a
+/// large one.
+const SIZES: [egui::Vec2; 5] = [
     vec2(1280.0, 800.0),
     vec2(900.0, 700.0),
     ZOOMED,
+    SMALLEST,
     vec2(1920.0, 1080.0),
 ];
 const ZOOMED: egui::Vec2 = vec2(640.0, 400.0);
+/// The smallest the window can be made.
+const SMALLEST: egui::Vec2 = vec2(480.0, 320.0);
 
 /// Gives the window `size`, with the zoom that goes with it.
 fn resize(h: &mut H, size: egui::Vec2) {
@@ -103,6 +110,16 @@ fn resize(h: &mut H, size: egui::Vec2) {
     h.set_size(size);
     h.step();
     h.step();
+}
+
+/// Does what needs more rows in sight than the window has: only those are there to click.
+fn in_high_window(h: &mut H, act: impl FnOnce(&mut H)) {
+    let size = h.ctx.content_rect().size();
+    h.set_size(vec2(size.x, 1600.0));
+    h.run();
+    act(h);
+    h.set_size(size);
+    h.run();
 }
 
 const LOOKS: [(Look, &str); 2] = [(Look::Light, "light"), (Look::Dark, "dark")];
@@ -509,8 +526,10 @@ fn apply_shots(h: &mut H, what: &str, list: &str, name: &str) {
         };
         // It opens on the list when something there warns.
         if h.query_by_role_and_label(Role::ListBox, "Parts").is_none() {
-            h.get_by_label("Back").click();
-            h.run();
+            while h.query_by_role_and_label(Role::ListBox, "Parts").is_none() {
+                h.get_by_label("Back").click();
+                h.run();
+            }
             shot(h, &format!("apply-{what}-parts-{}-{name}", size.x));
         }
         click_in_list(h, "Parts", part);
@@ -804,8 +823,10 @@ fn columns() {
         change_on_disk(&mut h, &td.path().join("My menu/shell.nss"), DEEP);
         settle(&mut h);
         let click = |h: &mut H, label: &str| {
-            column_row(h, label).click();
-            h.run();
+            in_high_window(h, |h| {
+                column_row(h, label).click();
+                h.run();
+            });
         };
         for (width, height) in SIZES.map(|s| (s.x, s.y)) {
             let look_at = |h: &mut H, what: &str| {
@@ -1000,7 +1021,7 @@ menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe
             std::fs::write(root.join("imports/modify.nss"), RULES).unwrap();
             App::new(Some(root), None)
         });
-        for (width, height) in [(1280.0, 800.0), (640.0, 400.0)] {
+        for (width, height) in [(1280.0, 800.0), (640.0, 400.0), (480.0, 320.0)] {
             // Only the rows in sight are there to click: all of them are in a high window.
             let show = |h: &mut H, row: &str| {
                 resize(h, vec2(1280.0, 1600.0));
@@ -1044,6 +1065,11 @@ menu(title='File manage' image=\\uE8B7) { item(title='Take ownership' cmd='a.exe
             h.run();
             show(&mut h, "Print, Windows, not shown here");
             shot(&mut h, "hidden");
+            h.get_by_label("Only on files").scroll_to_me();
+            h.run();
+            button(&mut h, "Only on files");
+            shot(&mut h, "hidden-here");
+            button(&mut h, "Everywhere but on the taskbar");
             show(&mut h, "Edit, Windows, not shown here");
             shot(&mut h, "hidden-by-more");
             show(&mut h, "File manage");
@@ -1153,7 +1179,7 @@ fn the_icon_picker() {
                 if narrow && kind == "Icons" {
                     shot(&mut h, &shot_of("-kinds"));
                 }
-                h.get_by_label("Kinds of icons").get_by_label(kind).click();
+                click_in_list(&mut h, "Kinds of icons", kind);
                 settle(&mut h);
                 match kind {
                     "Icons" | "Glyphs" => {
@@ -1482,7 +1508,7 @@ fn files() {
                 ("missing", "imports/taskbar.nss"),
             ] {
                 back(&mut h);
-                show_file(&mut h, file);
+                in_high_window(&mut h, |h| show_file(h, file));
                 look_at(&mut h, what);
             }
             back(&mut h);
@@ -1648,4 +1674,83 @@ fn readme() {
     h.run();
     settle(&mut h);
     shot(&mut h, "readme-find");
+}
+
+/// Starting from the menu Shell shows: without a project, with recent ones, and in More.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn starting_from_shell() {
+    let td = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let recent = td.path().join("recent");
+    let project = td.path().join("My menu");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("shell.nss"), DEEP).unwrap();
+    nss_editor::config::push_recent(&recent, &project).unwrap();
+    let install = Install {
+        dir: td.path().join("Shell"),
+        found_by: FoundBy::Manual,
+        config_override: None,
+    };
+    for (look, name) in LOOKS {
+        for size in SIZES {
+            for (what, cfg, found) in [
+                ("first", td.path().join("new"), Some(install.clone())),
+                ("without", td.path().join("new"), None),
+                ("recent", recent.clone(), Some(install.clone())),
+            ] {
+                let mut h = harness_as_started(App::new(None, Some(cfg)).with_install(found));
+                h.state_mut().set_look(look);
+                resize(&mut h, size);
+                h.run();
+                settle(&mut h);
+                shot(&mut h, &format!("from-shell-{what}-{}-{name}", size.x));
+                if what == "first" {
+                    open_more(&mut h, &["File"]);
+                    shot(&mut h, &format!("from-shell-menu-{}-{name}", size.x));
+                }
+            }
+        }
+    }
+}
+
+/// Titles in two directions, in the columns, the form and the picture of the menu.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn two_directions() {
+    let text = "menu(title='פתח VS Code') { item(title='עמוד 12 כאן') }\n\
+item(title='افتح Paint هنا' cmd='a.exe')\nitem(title='Open פתח with' cmd='a.exe')\n";
+    let text = text.to_string();
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open_with(look, |app| {
+            let root = app.workspace().unwrap().root().to_path_buf();
+            std::fs::write(root.join("shell.nss"), &text).unwrap();
+            App::new(Some(root), None)
+        });
+        column_row(&h, "פתח VS Code").click();
+        for tab in [Tab::Menu, Tab::Text] {
+            open_tab(&mut h, tab);
+            settle(&mut h);
+            let tab = tab.name().to_lowercase();
+            shot(&mut h, &format!("directions-{tab}-{name}"));
+        }
+    }
+}
+
+/// A number that can't be read.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn no_number() {
+    for (look, name) in LOOKS {
+        let (_td, mut h) = open(look);
+        open_tab(&mut h, Tab::Settings);
+        let field = "showdelay value number";
+        show_key(&mut h, "showdelay");
+        h.get_by_label(field).focus();
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run();
+        h.get_by_label(field).type_text("12x");
+        h.run();
+        shot(&mut h, &format!("no-number-{name}"));
+    }
 }

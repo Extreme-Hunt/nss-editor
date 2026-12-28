@@ -727,6 +727,24 @@ fn a_narrow_window_has_one_column_at_a_time() {
     assert_eq!(shown(&harness), [true, false, false]);
 }
 
+/// In the smallest window there is a whole row of what to choose from, and the way on.
+#[test]
+fn the_smallest_window_has_room_for_a_row_of_icons() {
+    let (_td, mut harness, _) = small("item(title='One'");
+    open_picker(&mut harness, "image");
+    harness.set_size(egui::vec2(480.0, 320.0));
+    harness.run();
+    click_kind(&mut harness, "Icons");
+    settle(&mut harness);
+    let next = harness.get_by_label("Next").rect();
+    let bar = status_top(&harness);
+    assert!(next.bottom() <= bar && next.right() <= 480.0, "{next}");
+    let grid = harness.get_by_label("Icons to choose from");
+    let mut cells = grid.query_all_by_role(Role::Button).map(|n| n.rect());
+    let cell = cells.next().unwrap();
+    assert!(cell.bottom() <= bar && !cell.intersects(next), "{cell}");
+}
+
 #[test]
 fn saving_with_formatting_keeps_the_page_and_the_choice() {
     let text = "item( title='a'   cmd='b' )\n item(title='x'   cmd='y' )\n";
