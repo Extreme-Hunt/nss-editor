@@ -245,6 +245,53 @@ fn more_offers_what_there_is_to_undo_and_save() {
     assert_eq!(p.on_disk("b.nss"), p.text("b.nss"));
 }
 
+/// Ctrl+S is for the file of the last change. With nothing to save there it says so, and what is
+/// left to save.
+#[test]
+fn save_says_when_what_is_unsaved_is_in_another_file() {
+    let (kind, a, b) = LISTS[0];
+    let mut p = two_lists(kind, a, b);
+    p.press(CTRL, Key::S);
+    assert!(
+        !p.status().contains("Nothing"),
+        "nothing is unsaved anywhere"
+    );
+    p.list_row(kind, 1);
+    p.press(CTRL, Key::D);
+    p.list_row(kind, 0);
+    p.press(Modifiers::NONE, Key::Delete);
+    p.undo();
+    p.press(CTRL, Key::S);
+    let said = "Nothing to save in a.nss. 1 other file is unsaved: Save all (Ctrl+Shift+S)";
+    assert!(p.status().contains(said), "{}", p.status());
+    assert_eq!(p.on_disk("b.nss"), b);
+    p.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    assert_eq!(p.on_disk("b.nss"), p.text("b.nss"));
+    assert!(!p.status().contains("Nothing"), "{}", p.status());
+    // More than one.
+    let files = [
+        (
+            "shell.nss",
+            "import 'a.nss'\nimport 'sub/b.nss'\nimport 'sub/c.nss'\n",
+        ),
+        ("a.nss", a),
+        ("sub/b.nss", b),
+        ("sub/c.nss", "modify(find='paste' pos=bottom)\n"),
+    ];
+    let mut p = open(&files, Tab::Rules);
+    open_kind(&mut p.h, kind);
+    // The copy of b.nss's rule is above that of c.nss.
+    for row in [1, 3] {
+        p.list_row(kind, row);
+        p.press(CTRL, Key::D);
+    }
+    p.list_row(kind, 0);
+    p.press(CTRL, Key::S);
+    let said = "Nothing to save in a.nss. 2 other files are unsaved: Save all (Ctrl+Shift+S)";
+    assert!(p.status().contains(said), "{}", p.status());
+    assert_eq!(p.on_disk("sub/b.nss"), b);
+}
+
 /// Undo goes on in the file of the last change until another one is chosen: by its entry, by its
 /// tab or by typing in it.
 #[test]

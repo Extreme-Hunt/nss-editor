@@ -114,7 +114,7 @@ impl App {
     }
 
     /// `files` by their places in the project: "shell.nss and imports/a.nss".
-    fn named(&self, files: &[PathBuf]) -> String {
+    pub(super) fn named(&self, files: &[PathBuf]) -> String {
         let name = |f: &PathBuf| match &self.ws {
             Some(ws) => relative(ws.root(), f),
             None => file_name(f),

@@ -212,6 +212,7 @@ impl App {
     /// changes of the project Shell loads, the Reload Shell prompt opens (unless ticked off for the
     /// session).
     pub(crate) fn user_save(&mut self, all: bool) {
+        let before = self.status_note.clone();
         // What is meant: a title that is written is the last change then, in the file with its rule.
         let mut meant = self.acts_on();
         // Refused, it stays in its field with the reason, and the rest is saved.
@@ -249,10 +250,35 @@ impl App {
             !self.save_errors.iter().any(|e| meant.contains(&e.file))
         };
         notes.dedup();
+        // What a click before this did is no answer to it.
+        let is_new = notes.iter().any(|n| Some(n) != before.as_ref());
+        if !all
+            && !dirty
+            && !is_new
+            && let Some(note) = self.nothing_to_save(&meant)
+        {
+            notes = vec![note];
+        }
         self.status_note = (!notes.is_empty()).then(|| notes.join("; "));
         if dirty && saved {
             self.offer_reload();
         }
+    }
+
+    /// What Save says when none of `meant` had changes, but other files do.
+    fn nothing_to_save(&self, meant: &[PathBuf]) -> Option<String> {
+        let others = match self.dirty_count() {
+            0 => return None,
+            1 => "1 other file is".to_string(),
+            n => format!("{n} other files are"),
+        };
+        let nothing = match meant {
+            [] => "Nothing to save here".to_string(),
+            meant => format!("Nothing to save in {}", self.named(meant)),
+        };
+        Some(format!(
+            "{nothing}. {others} unsaved: Save all (Ctrl+Shift+S)"
+        ))
     }
 
     /// Changes of the project Shell loads were saved: the Reload Shell prompt opens (unless
