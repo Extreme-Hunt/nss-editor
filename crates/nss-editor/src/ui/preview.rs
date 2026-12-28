@@ -34,7 +34,7 @@ use crate::app::{App, Selection, Tab};
 use crate::fonts::{
     FontIndex, ShellGlyphs, ensure_font, font_retry, glyph_family, shell_glyphs, take_gave_up,
 };
-use crate::icons::{IconCache, builtin_glyph};
+use crate::icons::{IconCache, Look, builtin_glyph};
 use crate::preview_cache::FontsPending;
 use crate::preview_cache::{chain_to, find_source, node_at, node_at_mut};
 use crate::preview_state::{LayoutKey, PreviewState};
@@ -1391,17 +1391,24 @@ fn paint_icon(
     }
     let ppp = painter.ctx().pixels_per_point();
     let px = (ir.width() * ppp).round().clamp(1.0, 256.0) as u32;
-    let texture = match colors {
-        None => icons.get(painter.ctx(), icon, px),
-        _ => icons.get_in(painter.ctx(), icon, px, colors),
+    let look = match colors {
+        None => icons.look(painter.ctx(), icon, px),
+        _ => icons.look_in(painter.ctx(), icon, px, colors),
     };
-    if let Some(tex) = texture {
-        painter.image(
-            tex.id(),
-            ir,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+    match look {
+        Look::Ready(tex) => {
+            painter.image(
+                tex.id(),
+                ir,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        Look::Drawing => {
+            let faint = Stroke::new(1.0, symbol.gamma_multiply(0.3));
+            painter.rect_stroke(ir.shrink(2.0), 2.0, faint, StrokeKind::Inside);
+        }
+        Look::Failed(_) => {}
     }
 }
 

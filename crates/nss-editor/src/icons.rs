@@ -1,29 +1,61 @@
 //! Turns an [`IconSource`] into an egui texture, once per (source, size, state of its file). Glyphs are text and
-//! stay with the painter; everything that can fail fails to `None`, is remembered, and is never
+//! stay with the painter; everything that can fail fails with a reason, is remembered, and is never
 //! retried until its file changes.
+//!
+//! What is read or parsed comes from the project, which may be someone else's: that is done on a
+//! thread of its own, so nothing in it can hold the window or overflow its stack.
 
 use eframe::egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use nss_eval::Rgba;
 use nss_preview::{IconSource, substitute_svg_colors};
-use resvg::usvg;
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::{self, Write as _};
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::svg;
 
 /// Largest icon edge produced.
 const MAX_SIZE: u32 = 256;
 /// Largest SVG or image file read.
 const MAX_FILE: u64 = 16 << 20;
-const MAX_SVG: usize = 2 << 20;
 /// Decoded image limits: edge in pixels and total decoder allocation in bytes.
 const MAX_IMAGE_EDGE: u32 = 4096;
 const MAX_IMAGE_ALLOC: u64 = 64 << 20;
+/// How long a picture may take. The limits of `svg` and those above stop what is known to take
+/// longer; this stops the rest from holding up the pictures after it.
+const DEADLINE: Duration = Duration::from_secs(5);
+/// How many threads may be left behind with a picture that takes too long. A thread can't be
+/// stopped, so with that many no more pictures are drawn until one is done.
+const MAX_STUCK: usize = 3;
+/// How long a frame of the app waits for pictures in all. Most take less, and then never flicker.
+pub const FRAME_PATIENCE: Duration = Duration::from_millis(8);
+
+/// What there is of a picture.
+#[derive(Clone)]
+pub enum Look {
+    /// It is being drawn; a repaint is asked for when it is done.
+    Drawing,
+    Ready(TextureHandle),
+    /// It can't be drawn, and why.
+    Failed(String),
+}
+
+impl fmt::Debug for Look {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Look::Drawing => f.write_str("Drawing"),
+            Look::Ready(t) => write!(f, "Ready({:?})", t.resolution()),
+            Look::Failed(why) => write!(f, "Failed({why})"),
+        }
+    }
+}
 
 struct Cached {
-    texture: Option<TextureHandle>,
+    look: Look,
     /// The build it was last drawn in.
     used: u64,
 }
@@ -31,7 +63,6 @@ struct Cached {
 /// Modified time and size; `None` for a file that is missing or never read.
 type Stamp = Option<(SystemTime, u64)>;
 
-#[derive(Default)]
 pub struct IconCache {
     textures: HashMap<u64, Cached>,
     /// The state of each icon file, asked once per build.
@@ -41,61 +72,188 @@ pub struct IconCache {
     attempts: usize,
     /// `@image.color1`..`3` in `svgf:` files; `None` leaves them as written.
     image_colors: Option<[Rgba; 3]>,
+    /// The thread that draws, once there was something to draw.
+    artist: Option<Artist>,
+    /// Those left behind with a picture that takes too long.
+    stuck: Vec<Artist>,
+    /// How long a frame waits for pictures, and how long the one with that number did.
+    patience: Duration,
+    waited: (u64, Duration),
+}
+
+impl Default for IconCache {
+    /// Waits for each picture; the app sets [`FRAME_PATIENCE`].
+    fn default() -> Self {
+        IconCache {
+            textures: HashMap::new(),
+            stamps: HashMap::new(),
+            build: 0,
+            attempts: 0,
+            image_colors: None,
+            artist: None,
+            stuck: Vec::new(),
+            patience: Duration::MAX,
+            waited: (0, Duration::ZERO),
+        }
+    }
 }
 
 impl IconCache {
-    /// The texture for `src` at `size_px`. `None` when the painter draws it as text (glyphs and
-    /// built-in ids that have a glyph) and when it cannot be drawn at all.
-    pub fn get(&mut self, ctx: &Context, src: &IconSource, size_px: u32) -> Option<TextureHandle> {
-        self.get_in(ctx, src, size_px, self.image_colors)
+    /// How long a frame waits for pictures that aren't drawn yet, in all.
+    pub fn set_patience(&mut self, patience: Duration) {
+        self.patience = patience;
     }
 
-    /// [`Self::get`] with other colours for `@image.color1`..`3` in SVG files than the theme's.
-    pub fn get_in(
+    /// The texture for `src` at `size_px`. `None` when the painter draws it as text (glyphs and
+    /// built-in ids that have a glyph), while it is being drawn, and when it can't be.
+    pub fn get(&mut self, ctx: &Context, src: &IconSource, size_px: u32) -> Option<TextureHandle> {
+        match self.look(ctx, src, size_px) {
+            Look::Ready(texture) => Some(texture),
+            Look::Drawing | Look::Failed(_) => None,
+        }
+    }
+
+    /// What there is of `src` at `size_px`; when it is new, it is drawn from now on.
+    pub fn look(&mut self, ctx: &Context, src: &IconSource, size_px: u32) -> Look {
+        self.look_in(ctx, src, size_px, self.image_colors)
+    }
+
+    /// [`Self::look`] with other colours for `@image.color1`..`3` in SVG files than the theme's.
+    pub fn look_in(
         &mut self,
         ctx: &Context,
         src: &IconSource,
         size_px: u32,
         colors: Option<[Rgba; 3]>,
-    ) -> Option<TextureHandle> {
-        match src {
-            IconSource::Glyph { .. } => return None,
-            IconSource::Builtin(name) if builtin_glyph(name).is_some() => return None,
-            _ => {}
+    ) -> Look {
+        if is_text(src) {
+            return Look::Failed("it is text".into());
         }
+        self.collect(ctx);
         let size = size_px.clamp(1, MAX_SIZE);
         let key = self.key(src, size, colors);
-        if let Some(hit) = self.textures.get_mut(&key) {
-            hit.used = self.build;
-            return hit.texture.clone();
+        if !self.textures.contains_key(&key) {
+            self.attempts += 1;
+            let look = match src {
+                IconSource::Svg(_) | IconSource::File { .. } => {
+                    let job = Job {
+                        key,
+                        src: src.clone(),
+                        size,
+                        colors,
+                        ctx: ctx.clone(),
+                    };
+                    self.ask(job)
+                }
+                _ => finished(ctx, rasterise(src, size, colors)),
+            };
+            self.textures.insert(key, Cached { look, used: 0 });
         }
-        self.attempts += 1;
-        let tex = self
-            .rasterise_in(src, size, colors)
-            .map(|img| ctx.load_texture("nss-icon", img, TextureOptions::LINEAR));
-        let cached = Cached {
-            texture: tex.clone(),
-            used: self.build,
+        if self.is_drawing(key) {
+            self.wait(ctx, key);
+        }
+        let Some(hit) = self.textures.get_mut(&key) else {
+            return Look::Drawing;
         };
-        self.textures.insert(key, cached);
-        tex
+        hit.used = self.build;
+        if matches!(hit.look, Look::Drawing) {
+            // For the deadline: a finished one asks for a frame itself.
+            ctx.request_repaint_after(DEADLINE);
+        }
+        hit.look.clone()
     }
 
-    /// Whether [`Self::get_in`] for `src` at `size_px` would rasterise nothing: the result (or the
-    /// failure) is cached, or the painter draws it as text.
+    fn is_drawing(&self, key: u64) -> bool {
+        let look = self.textures.get(&key).map(|c| &c.look);
+        matches!(look, Some(Look::Drawing))
+    }
+
+    fn ask(&mut self, job: Job) -> Look {
+        if self.stuck.len() >= MAX_STUCK {
+            return Look::Failed("others take too long to draw".into());
+        }
+        if self.artist.is_none() {
+            self.artist = Artist::start();
+        }
+        match &self.artist {
+            Some(artist) => {
+                artist.0.lock().queue.push_back(job);
+                artist.0.changed.notify_all();
+                Look::Drawing
+            }
+            None => Look::Failed("no thread could be started".into()),
+        }
+    }
+
+    /// Waits for the picture `key` as long as this frame may still wait.
+    fn wait(&mut self, ctx: &Context, key: u64) {
+        let frame = ctx.cumulative_frame_nr();
+        if self.waited.0 != frame {
+            self.waited = (frame, Duration::ZERO);
+        }
+        while self.is_drawing(key) {
+            let left = self.patience.saturating_sub(self.waited.1);
+            let Some(artist) = self.artist.as_ref().filter(|_| !left.is_zero()) else {
+                return;
+            };
+            let started = Instant::now();
+            let state = artist.0.lock();
+            // Not longer than the deadline, which `collect` looks at.
+            let turn = left.min(DEADLINE);
+            let waiting = |s: &mut State| !s.done.iter().any(|(k, _)| *k == key);
+            let waited = artist.0.changed.wait_timeout_while(state, turn, waiting);
+            drop(waited);
+            self.waited.1 = self.waited.1.saturating_add(started.elapsed());
+            self.collect(ctx);
+        }
+    }
+
+    /// Takes in the pictures that are done, and gives up on one that takes too long.
+    fn collect(&mut self, ctx: &Context) {
+        self.stuck.retain(|a| a.0.lock().busy.is_some());
+        let Some(artist) = &self.artist else { return };
+        let mut state = artist.0.lock();
+        let done = std::mem::take(&mut state.done);
+        let late = state.busy.filter(|(_, since)| since.elapsed() >= DEADLINE);
+        let rest = match late {
+            Some(_) => std::mem::take(&mut state.queue),
+            None => VecDeque::new(),
+        };
+        drop(state);
+        for (key, image) in done {
+            // One that is no longer wanted has no entry.
+            if let Some(cached) = self.textures.get_mut(&key) {
+                cached.look = finished(ctx, image);
+            }
+        }
+        let Some((key, _)) = late else { return };
+        self.fail(key, "it takes too long to draw");
+        self.stuck.extend(self.artist.take());
+        for job in rest {
+            let key = job.key;
+            if let Look::Failed(why) = self.ask(job) {
+                self.fail(key, &why);
+            }
+        }
+    }
+
+    fn fail(&mut self, key: u64, why: &str) {
+        if let Some(cached) = self.textures.get_mut(&key) {
+            cached.look = Look::Failed(why.to_string());
+        }
+    }
+
+    /// Whether [`Self::look_in`] for `src` at `size_px` would draw nothing new: the result (or the
+    /// failure) is cached or on its way, or the painter draws it as text.
     pub fn is_cached_in(
         &mut self,
         src: &IconSource,
         size_px: u32,
         colors: Option<[Rgba; 3]>,
     ) -> bool {
-        match src {
-            IconSource::Glyph { .. } => true,
-            IconSource::Builtin(name) if builtin_glyph(name).is_some() => true,
-            _ => {
-                let key = self.key(src, size_px.clamp(1, MAX_SIZE), colors);
-                self.textures.contains_key(&key)
-            }
+        is_text(src) || {
+            let key = self.key(src, size_px.clamp(1, MAX_SIZE), colors);
+            self.textures.contains_key(&key)
         }
     }
 
@@ -119,6 +277,7 @@ impl IconCache {
     pub fn next_build(&mut self) {
         let last = self.build;
         self.textures.retain(|_, c| c.used == last);
+        self.drop_unwanted();
         self.build += 1;
         self.recheck_files();
     }
@@ -131,6 +290,23 @@ impl IconCache {
     /// Forgets every texture and every remembered failure.
     pub fn clear(&mut self) {
         self.textures.clear();
+        self.drop_unwanted();
+    }
+
+    /// Forgets `src`, which was looked at while it was being typed.
+    pub fn forget(&mut self, src: &IconSource, size_px: u32) {
+        let key = self.key(src, size_px.clamp(1, MAX_SIZE), self.image_colors);
+        self.textures.remove(&key);
+        self.drop_unwanted();
+    }
+
+    /// Takes what is forgotten off the list of what is still to be drawn.
+    fn drop_unwanted(&mut self) {
+        if let Some(artist) = &self.artist {
+            let wanted = &self.textures;
+            let mut state = artist.0.lock();
+            state.queue.retain(|job| wanted.contains_key(&job.key));
+        }
     }
 
     /// The theme's image colours, substituted for `@image.color1`..`3` in SVG files (`svgf:`).
@@ -142,36 +318,123 @@ impl IconCache {
         }
     }
 
+    /// The pixels of `src` at `size_px` x `size_px`, drawn on this thread and not kept (tests).
+    pub fn rasterise(&self, src: &IconSource, size_px: u32) -> Option<ColorImage> {
+        rasterise(src, size_px.clamp(1, MAX_SIZE), self.image_colors).ok()
+    }
+
     /// How many times a source was actually rasterised (cache misses).
     pub fn raster_attempts(&self) -> usize {
         self.attempts
     }
+}
 
-    /// The pixels of `src` at `size_px` x `size_px`, without touching the cache. Never panics.
-    pub fn rasterise(&self, src: &IconSource, size_px: u32) -> Option<ColorImage> {
-        self.rasterise_in(src, size_px, self.image_colors)
+/// Whether the painter draws `src` as text.
+pub fn is_text(src: &IconSource) -> bool {
+    match src {
+        IconSource::Glyph { .. } => true,
+        IconSource::Builtin(name) => builtin_glyph(name).is_some(),
+        _ => false,
+    }
+}
+
+fn finished(ctx: &Context, image: Result<ColorImage, String>) -> Look {
+    match image {
+        Ok(image) => Look::Ready(ctx.load_texture("nss-icon", image, TextureOptions::LINEAR)),
+        Err(why) => Look::Failed(why),
+    }
+}
+
+struct Job {
+    key: u64,
+    src: IconSource,
+    size: u32,
+    colors: Option<[Rgba; 3]>,
+    /// Asked for a frame when the picture is done.
+    ctx: Context,
+}
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<Job>,
+    /// The picture being drawn, and since when.
+    busy: Option<(u64, Instant)>,
+    done: Vec<(u64, Result<ColorImage, String>)>,
+    /// The cache is gone.
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn rasterise_in(
-        &self,
-        src: &IconSource,
-        size_px: u32,
-        colors: Option<[Rgba; 3]>,
-    ) -> Option<ColorImage> {
-        let size = size_px.clamp(1, MAX_SIZE);
-        catch_unwind(AssertUnwindSafe(|| match src {
-            IconSource::Svg(text) => svg_image(text, size),
-            IconSource::File { path, index } => file_image(path, *index, size, colors),
-            IconSource::Swatch(c) => Some(ColorImage::filled(
-                [size as usize; 2],
-                Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a),
-            )),
-            IconSource::Builtin(_) | IconSource::Placeholder(_) => Some(placeholder_image(size)),
-            IconSource::Glyph { .. } => None,
-        }))
-        .ok()
-        .flatten()
+    fn work(&self) {
+        let mut state = self.lock();
+        while !state.closed {
+            let Some(job) = state.queue.pop_front() else {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            state.busy = Some((job.key, Instant::now()));
+            drop(state);
+            let image = rasterise(&job.src, job.size, job.colors);
+            state = self.lock();
+            state.busy = None;
+            state.done.push((job.key, image));
+            drop(state);
+            self.changed.notify_all();
+            job.ctx.request_repaint();
+            state = self.lock();
+        }
     }
+}
+
+/// The thread that draws, for as long as this is kept.
+struct Artist(Arc<Shared>);
+
+impl Artist {
+    fn start() -> Option<Artist> {
+        let shared = Arc::new(Shared::default());
+        let own = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("icons".into())
+            .stack_size(svg::STACK);
+        thread.spawn(move || own.work()).ok()?;
+        Some(Artist(shared))
+    }
+}
+
+impl Drop for Artist {
+    fn drop(&mut self) {
+        self.0.lock().closed = true;
+        self.0.changed.notify_all();
+    }
+}
+
+/// The pixels of `src` at `size` x `size`. Never panics.
+fn rasterise(src: &IconSource, size: u32, colors: Option<[Rgba; 3]>) -> Result<ColorImage, String> {
+    catch_unwind(AssertUnwindSafe(|| match src {
+        IconSource::Svg(text) => svg::draw(text, size),
+        IconSource::File { path, index } => file_image(path, *index, size, colors)
+            .unwrap_or_else(|| Err("the file can't be read".into())),
+        IconSource::Swatch(c) => Ok(ColorImage::filled(
+            [size as usize; 2],
+            Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a),
+        )),
+        IconSource::Builtin(_) | IconSource::Placeholder(_) => Ok(placeholder_image(size)),
+        IconSource::Glyph { .. } => Err("it is text".into()),
+    }))
+    .unwrap_or_else(|_| Err("it crashed the parser".into()))
 }
 
 fn file_stamp(path: &str) -> Stamp {
@@ -223,95 +486,6 @@ fn placeholder_image(size: u32) -> ColorImage {
     img
 }
 
-/// Options that never touch the disk or the network: `<image href>` strings (file paths, UNC
-/// shares, `file:` URLs) resolve to nothing, `resources_dir` is unset and the font database stays
-/// empty (it is never loaded). Only inline `data:` URLs are resolved.
-fn svg_options() -> usvg::Options<'static> {
-    usvg::Options {
-        resources_dir: None,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..usvg::Options::default()
-    }
-}
-
-/// `text` with the SVG namespace on its root start tag when that tag has none.
-fn with_namespace(text: &str) -> Option<String> {
-    const NS: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
-    let lower = text.to_ascii_lowercase();
-    let mut from = 0;
-    let at = loop {
-        let at = from + lower.get(from..)?.find("<svg")?;
-        let after = lower.as_bytes().get(at + 4).copied();
-        if matches!(after, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
-            break at;
-        }
-        from = at + 4;
-    };
-    let tag_end = at + lower.get(at..)?.find('>')?;
-    // `xmlns:xlink=` does not count; the attribute must be exactly `xmlns=` (or `xmlns =`).
-    let tag = text.get(at..tag_end)?;
-    let has_ns = tag
-        .split(|c: char| c.is_whitespace())
-        .any(|part| part.starts_with("xmlns="))
-        || tag.contains("xmlns =");
-    if has_ns {
-        return Some(text.to_string());
-    }
-    Some(format!(
-        "{}{NS}{}",
-        text.get(..at + 4)?,
-        text.get(at + 4..)?
-    ))
-}
-
-/// Why inline SVG `text` can't be drawn, in a few words; `None` when it parses.
-pub fn svg_problem(text: &str) -> Option<String> {
-    if text.len() > MAX_SVG {
-        return Some("too large".into());
-    }
-    let Some(doc) = with_namespace(text) else {
-        return Some("no <svg> element".into());
-    };
-    let parsed = catch_unwind(AssertUnwindSafe(|| {
-        usvg::Tree::from_str(&doc, &svg_options()).map(|t| (t.size().width(), t.size().height()))
-    }));
-    match parsed {
-        Err(_) => Some("the SVG crashed the parser".into()),
-        Ok(Err(e)) => Some(e.to_string()),
-        Ok(Ok((w, h))) if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) => {
-            Some("it has no size".into())
-        }
-        Ok(Ok(_)) => None,
-    }
-}
-
-fn svg_image(text: &str, size: u32) -> Option<ColorImage> {
-    use resvg::tiny_skia;
-    if text.len() > MAX_SVG {
-        return None;
-    }
-    let doc = with_namespace(text)?;
-    let tree = usvg::Tree::from_str(&doc, &svg_options()).ok()?;
-    let (w, h) = (tree.size().width(), tree.size().height());
-    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
-        return None;
-    }
-    let scale = size as f32 / w.max(h);
-    let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
-    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
-        (size as f32 - w * scale) / 2.0,
-        (size as f32 - h * scale) / 2.0,
-    );
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    Some(ColorImage::from_rgba_premultiplied(
-        [size as usize; 2],
-        pixmap.data(),
-    ))
-}
-
 #[cfg(windows)]
 use crate::real_system::safe_to_read;
 #[cfg(not(windows))]
@@ -320,8 +494,13 @@ fn safe_to_read(path: &str) -> bool {
 }
 
 /// The pixels of an icon file. Network and device paths, mapped drives included, are refused
-/// before anything is read.
-fn file_image(path: &str, index: i32, size: u32, colors: Option<[Rgba; 3]>) -> Option<ColorImage> {
+/// before anything is read. `None` when it isn't there or no picture; an SVG says what is wrong.
+fn file_image(
+    path: &str,
+    index: i32,
+    size: u32,
+    colors: Option<[Rgba; 3]>,
+) -> Option<Result<ColorImage, String>> {
     if path.is_empty() || path.contains('\0') || !safe_to_read(path) {
         return None;
     }
@@ -337,10 +516,10 @@ fn file_image(path: &str, index: i32, size: u32, colors: Option<[Rgba; 3]>) -> O
                 return None;
             }
             let text = std::fs::read_to_string(path).ok()?;
-            match colors {
-                Some(c) => svg_image(&substitute_svg_colors(&text, c), size),
-                None => svg_image(&text, size),
-            }
+            Some(match colors {
+                Some(c) => svg::draw(&substitute_svg_colors(&text, c), size),
+                None => svg::draw(&text, size),
+            })
         }
         "png" | "ico" | "bmp" => {
             if !readable(path) {
@@ -356,12 +535,12 @@ fn file_image(path: &str, index: i32, size: u32, colors: Option<[Rgba; 3]>) -> O
             limits.max_alloc = Some(MAX_IMAGE_ALLOC);
             reader.limits(limits);
             let img = reader.decode().ok()?.to_rgba8();
-            fitted(img.width(), img.height(), img.into_raw(), size)
+            fitted(img.width(), img.height(), img.into_raw(), size).map(Ok)
         }
         #[cfg(windows)]
         "exe" | "dll" => {
             let bmp = crate::winicon::extract(path, index, size)?;
-            fitted(bmp.width as u32, bmp.height as u32, bmp.rgba, size)
+            fitted(bmp.width as u32, bmp.height as u32, bmp.rgba, size).map(Ok)
         }
         #[cfg(not(windows))]
         "exe" | "dll" => {

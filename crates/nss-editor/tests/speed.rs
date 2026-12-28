@@ -143,6 +143,7 @@ fn frames_of_the_largest_project() {
         let mut app = App::new(Some(td.path().to_path_buf()), None);
         app.set_system(Box::new(FakeSystem::new()));
         app.set_build_budget(None);
+        app.set_icon_patience(std::time::Duration::MAX);
         let time = 0.0;
         let ctx = egui::Context::default();
         let mut w = Window {

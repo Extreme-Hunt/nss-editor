@@ -216,6 +216,7 @@ fn build_harness(
     app.set_system(Box::new(FakeSystem::new()));
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);
+    app.set_icon_patience(std::time::Duration::MAX);
     let textures = raster::Textures::default();
     let shared = textures.clone();
     let builder = Harness::builder()

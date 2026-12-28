@@ -19,6 +19,7 @@ pub mod real_system;
 pub mod recovery;
 mod search;
 pub mod shell_font;
+mod svg;
 mod ui;
 pub mod watcher;
 #[cfg(windows)]

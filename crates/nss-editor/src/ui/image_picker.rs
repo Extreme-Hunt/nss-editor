@@ -12,8 +12,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::color_picker::Alpha;
 use eframe::egui::{
     self, Color32, ComboBox, DragValue, EventFilter, FontId, Id, Key, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, UiBuilder, Vec2, WidgetInfo,
-    accesskit::Role, vec2,
+    Sense, Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo, accesskit::Role, vec2,
 };
 use nss_eval::Rgba;
 use nss_model::Root;
@@ -26,7 +25,7 @@ use rowan::TextRange;
 
 use crate::app::App;
 use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
-use crate::icons::{builtin_glyph, svg_problem};
+use crate::icons::{Look, is_text};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::over::{self, Item, Listed, Next, Over};
@@ -143,13 +142,11 @@ pub(crate) struct IconPage {
     index: i32,
     // SVG.
     svg: String,
-    /// The SVG text last checked, and why it can't be drawn.
-    svg_checked: Option<(String, Option<String>)>,
     // Swatch.
     swatch: Colour,
     swatch_size: Option<f64>,
-    /// The preview of a file or an SVG: what it shows, and its texture.
-    preview: Option<(IconSource, u32, Option<TextureHandle>)>,
+    /// What the preview of a file or an SVG shows, and at what size.
+    preview: Option<(IconSource, u32)>,
     /// What is written with the choice, and the choice it is of.
     written: Option<(ImageChoice, Result<String, EditError>)>,
     /// The menu with the choice in it.
@@ -192,7 +189,6 @@ impl IconPage {
             path: String::new(),
             index: 0,
             svg: String::new(),
-            svg_checked: None,
             swatch: Colour::from_shown(Color32::from_rgb(0x80, 0x80, 0x80)),
             swatch_size: None,
             preview: None,
@@ -649,7 +645,7 @@ fn glyph_of(code: &str) -> Option<char> {
 pub(crate) enum Painted {
     /// Drawn (or drawn as text).
     Yes,
-    /// It would rasterise a new image and the frame's budget is spent: try next frame.
+    /// It is not there yet: being drawn, or for a later frame, whose budget it takes.
     Later,
     /// It cannot be drawn (a malformed SVG, an unreadable file); the failure is cached.
     Failed,
@@ -681,16 +677,14 @@ pub(crate) fn paint_budgeted(
         *budget -= 1;
     }
     paint_icon_on(app, ui, rect, &src, back, text);
-    // Text is always drawn; any other source drew a texture, or failed (and is remembered).
-    let is_text = match &src {
-        IconSource::Glyph { .. } => true,
-        IconSource::Builtin(name) => builtin_glyph(name).is_some(),
-        _ => false,
-    };
-    if !is_text && app.icons.get_in(ctx, &src, px, Some(colors)).is_none() {
-        return Painted::Failed;
+    if is_text(&src) {
+        return Painted::Yes;
     }
-    Painted::Yes
+    match app.icons.look_in(ctx, &src, px, Some(colors)) {
+        Look::Ready(_) => Painted::Yes,
+        Look::Drawing => Painted::Later,
+        Look::Failed(_) => Painted::Failed,
+    }
 }
 
 /// `count` cells to choose one from, in rows of as many as fit; only the visible rows are drawn,
@@ -1102,8 +1096,8 @@ fn file(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> List
         path: p.path.trim().to_string(),
         index: p.index,
     };
-    if !p.path.trim().is_empty() {
-        live_preview(app, ui, p, src);
+    if !p.path.trim().is_empty() && live_preview(app, ui, p, src).is_some() {
+        ui.weak("This file can't be drawn");
     }
     did
 }
@@ -1129,53 +1123,43 @@ fn svg(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Liste
             });
         });
     let svg = themed_svg(app, &p.svg);
-    if p.svg_checked.as_ref().is_none_or(|(t, _)| t != &svg) {
-        let problem = svg_problem(&svg);
-        p.svg_checked = Some((svg.clone(), problem));
-    }
-    let problem = p.svg_checked.as_ref().and_then(|(_, w)| w.clone());
-    match problem {
-        Some(why) if !p.svg.trim().is_empty() => {
-            ui.label(
-                RichText::new(format!("Can't be drawn: {why}")).color(ui.visuals().warn_fg_color),
-            );
-        }
-        Some(_) => {}
-        None => live_preview(app, ui, p, IconSource::Svg(svg)),
+    if !p.svg.trim().is_empty()
+        && let Some(why) = live_preview(app, ui, p, IconSource::Svg(svg))
+    {
+        ui.label(RichText::new(format!("Can't be drawn: {why}")).color(ui.visuals().warn_fg_color));
     }
     Listed::default()
 }
 
-/// `src` drawn at [`PREVIEW`] points: rasterised again only when it changed.
-fn live_preview(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, src: IconSource) {
+/// `src` at [`PREVIEW`] points, or why it can't be drawn.
+fn live_preview(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    p: &mut IconPage,
+    src: IconSource,
+) -> Option<String> {
     let px = (PREVIEW * ui.ctx().pixels_per_point())
         .round()
         .clamp(1.0, 256.0) as u32;
-    let stale = p
-        .preview
-        .as_ref()
-        .is_none_or(|(s, size, _)| s != &src || *size != px);
-    if stale {
-        let tex = app.icons.rasterise(&src, px).map(|img| {
-            ui.ctx()
-                .load_texture("image-picker", img, TextureOptions::LINEAR)
-        });
-        p.preview = Some((src, px, tex));
+    let now = Some((src, px));
+    if p.preview != now {
+        // Else every key pressed leaves a picture behind.
+        if let Some((old, px)) = std::mem::replace(&mut p.preview, now) {
+            app.icons.forget(&old, px);
+        }
     }
-    match p.preview.as_ref().and_then(|(_, _, t)| t.as_ref()) {
-        Some(tex) => {
+    let (src, px) = p.preview.as_ref()?;
+    match app.icons.look(ui.ctx(), src, *px) {
+        Look::Failed(why) => return Some(why),
+        look => {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(PREVIEW), Sense::hover());
-            ui.painter().image(
-                tex.id(),
-                rect,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        None => {
-            ui.weak("This file can't be drawn");
+            if let Look::Ready(tex) = look {
+                let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+                ui.painter().image(tex.id(), rect, whole, Color32::WHITE);
+            }
         }
     }
+    None
 }
 
 /// A colour button, which shows the swatch, and the CSS colour names.
