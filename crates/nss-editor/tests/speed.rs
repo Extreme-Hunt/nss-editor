@@ -286,6 +286,10 @@ fn large(times: usize) -> Vec<(&'static str, tempfile::TempDir)> {
     let parts: Vec<(&str, String)> = parts.iter().map(|(n, t)| (&**n, t.clone())).collect();
     vec![
         ("entries", in_a_submenu(&entries(1000 * times, ""))),
+        (
+            "entries at the top level",
+            project(&[("shell.nss", entries(1000 * times, ""))]),
+        ),
         ("copies of the largest project", copies),
         (
             "unknown properties",
@@ -299,7 +303,7 @@ fn large(times: usize) -> Vec<(&'static str, tempfile::TempDir)> {
 /// The longest frame after an edit, with and without its build.
 fn measure_edits(times: usize, rounds: usize) {
     for (what, td) in large(times) {
-        for tab in [Tab::Menu, Tab::Preview, Tab::Text] {
+        for tab in [Tab::Menu, Tab::Preview, Tab::Files, Tab::Text] {
             let mut app = App::new(Some(td.path().to_path_buf()), None);
             app.set_system(Box::new(FakeSystem::new()));
             app.set_build_budget(None);
