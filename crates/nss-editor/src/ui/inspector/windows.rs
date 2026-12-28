@@ -15,9 +15,9 @@ use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
 use crate::app::App;
 use crate::drop::FILE_CHANGED;
-use crate::ui::link;
 use crate::ui::style::{self, palette};
 use crate::ui::top_bar::flat;
+use crate::ui::{link, page_error};
 use crate::workspace::{REFRESH_DELAY, Workspace};
 
 const GAP: f32 = 9.0;
@@ -409,7 +409,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
         && let Some((why, _)) = app.here.inspector.windows.refused.clone()
     {
         ui.add_space(GAP);
-        ui.colored_label(ui.visuals().error_fg_color, why);
+        page_error(ui, "windows_refused", &why);
     }
     if !facts.rules.is_empty() {
         ui.add_space(GAP);

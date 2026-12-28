@@ -15,7 +15,7 @@ use crate::install::{Action, build_restore_plan};
 use crate::projects::same_folder;
 use crate::ui::over::{self, INSET, Item, Over, TALL_ROW, main_button};
 use crate::ui::top_bar::flat;
-use crate::ui::{apply, dialog, file_name, reload};
+use crate::ui::{apply, dialog, file_name, page_error, reload};
 
 /// The history as the dialog lists it.
 pub(crate) struct SwitchBack {
@@ -106,7 +106,7 @@ enum Choice {
 fn earlier(d: &mut SwitchBack, ui: &mut egui::Ui) -> bool {
     let rows = match &d.rows {
         Err(e) => {
-            ui.colored_label(ui.visuals().error_fg_color, e);
+            page_error(ui, "switch_back_error", e);
             ui.label("The file is left as it is.");
             return false;
         }

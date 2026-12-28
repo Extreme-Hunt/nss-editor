@@ -5,7 +5,7 @@ use eframe::egui;
 
 use crate::app::{App, Pending};
 use crate::ui::over::main_button;
-use crate::ui::{dialog, shown_path};
+use crate::ui::{dialog, page_error, shown_path};
 use nss_model::project::relative;
 
 enum Choice {
@@ -69,7 +69,7 @@ fn about(app: &App, pending: &Pending, ui: &mut egui::Ui) {
     });
     // First, so it shows without scrolling.
     if let Some(e) = app.save_error() {
-        ui.colored_label(ui.visuals().error_fg_color, e);
+        page_error(ui, "unsaved_error", &e);
     }
     ui.label(match files.len() {
         1 => "1 file has unsaved changes:".to_string(),

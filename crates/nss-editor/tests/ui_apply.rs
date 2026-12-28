@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use common::{H, click_in_list, copy_dir, harness_for, list_rows, make_junction};
-use eframe::egui::accesskit::{Role, Toggled};
+use eframe::egui::accesskit::{Live, Role, Toggled};
 use eframe::egui::{Key, Modifiers, ViewportCommand, ViewportEvent, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
@@ -392,6 +392,13 @@ fn apply_cancelled_changes_nothing() {
     open_apply(&mut s.h);
     s.h.get_by_label("Apply (administrator)").click();
     wait_for(&mut s.h, "Apply cancelled; the install was not changed");
+    // A screen reader says it once, and at once.
+    let said = common::live(&s.h);
+    let texts: Vec<_> = said.iter().map(|(_, how, text)| (*how, &**text)).collect();
+    let outcome = "Apply cancelled; the install was not changed";
+    assert_eq!(texts, [(Live::Assertive, outcome)]);
+    s.h.run();
+    assert_eq!(common::live(&s.h), said);
     assert_eq!(install_snapshot(&s.inst), before);
     assert_eq!(s.seen.lock().unwrap().calls, 1);
     // A harness has no window: no owner for the UAC prompt.
@@ -933,6 +940,8 @@ fn a_changed_install_is_shown_again_before_anything_runs() {
     s.h.get_by_label("Apply (administrator)").click();
     s.h.run();
     s.h.get_by_label_contains("changed since this list was made");
+    let said = common::live(&s.h);
+    assert!(said[0].1 == Live::Assertive && said[0].2.contains("changed since"));
     assert_eq!(s.seen.lock().unwrap().calls, 0);
     assert!(history::load(&s.data).unwrap().is_empty());
     assert_eq!(entries_with(&mut s.h, moves), 2);

@@ -501,6 +501,28 @@ pub(crate) fn color_button(
     button
 }
 
+/// The label `add` makes is a message a screen reader says by itself, once for each text: `name`
+/// keeps it the same one, wherever it moves to.
+pub(crate) fn announced(
+    ui: &mut egui::Ui,
+    name: &str,
+    how: egui::accesskit::Live,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let place = egui::UiBuilder::new().scope_id(egui::Id::unique(("announced", name)));
+    let label = ui.scope_builder(place, add).inner;
+    ui.ctx()
+        .accesskit_node_builder(label.id, |n| n.set_live(how));
+    label
+}
+
+/// Why something could not be done, on the page it was asked on.
+pub(crate) fn page_error(ui: &mut egui::Ui, name: &str, why: &str) {
+    announced(ui, name, egui::accesskit::Live::Assertive, |ui| {
+        ui.colored_label(ui.visuals().error_fg_color, why)
+    });
+}
+
 /// A whole path as the user reads it: one kind of separator (`root.join("imports/x.nss")` has two).
 /// A file of the project is named by [`relative`].
 pub(crate) fn shown_path(path: &Path) -> String {

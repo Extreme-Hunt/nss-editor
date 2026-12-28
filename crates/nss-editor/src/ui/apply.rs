@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, SystemTime};
 
+use eframe::egui::accesskit::Live;
 use eframe::egui::{self, Label, RichText, Sense, UiBuilder, vec2};
 use nss_model::diagnostics::{Diagnostic, Severity};
 
@@ -29,7 +30,7 @@ use crate::ui::find::swallow_press;
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over};
 use crate::ui::style::palette;
 use crate::ui::top_bar::flat;
-use crate::ui::{inspector, problems, reload, switch_back};
+use crate::ui::{announced, inspector, page_error, problems, reload, switch_back};
 use crate::work::Progress;
 
 /// What the page changes the install to.
@@ -901,11 +902,11 @@ impl ApplyPage {
             ui.set_max_width(ui.available_width() - 8.0);
             ui.heading(&heading);
             let mut act = None;
-            for e in [page.plan.as_ref().err(), page.error.as_ref()]
-                .into_iter()
-                .flatten()
-            {
-                ui.colored_label(palette(ui.visuals()).danger, e);
+            if let Err(e) = &page.plan {
+                page_error(ui, "apply_plan_error", e);
+            }
+            if let Some(e) = &page.error {
+                page_error(ui, "apply_error", e);
             }
             match page.part {
                 Part::Check => act = check.and_then(|check| page.check_details(app, ui, check)),
@@ -1205,12 +1206,17 @@ impl ApplyPage {
         let act = over::above_buttons(ui, "apply_outcome", |ui| {
             let danger = palette(ui.visuals()).danger;
             if let Some(e) = &self.error {
-                ui.colored_label(danger, e);
+                page_error(ui, "apply_error", e);
             }
-            for (line, bad) in &outcome.lines {
-                match bad {
+            for (i, (line, bad)) in outcome.lines.iter().enumerate() {
+                let label = |ui: &mut egui::Ui| match bad {
                     true => ui.colored_label(danger, line),
                     false => ui.label(line),
+                };
+                // The first one says how it went; the others are there to be read.
+                match i {
+                    0 => announced(ui, "apply_outcome", Live::Assertive, label),
+                    _ => label(ui),
                 };
             }
             if ok {

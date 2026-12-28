@@ -9,8 +9,8 @@ use eframe::egui;
 use crate::app::App;
 use crate::app::busy::Ask;
 use crate::install::FoundBy;
-use crate::ui::dialog;
 use crate::ui::top_bar::flat;
+use crate::ui::{dialog, page_error};
 
 #[derive(Default)]
 pub(crate) struct InstallFolder {
@@ -51,7 +51,7 @@ fn about(app: &App, d: &InstallFolder, ui: &mut egui::Ui) {
         }
     }
     if let Some(e) = &d.error {
-        ui.colored_label(ui.visuals().error_fg_color, e);
+        page_error(ui, "install_folder_error", e);
     }
 }
 

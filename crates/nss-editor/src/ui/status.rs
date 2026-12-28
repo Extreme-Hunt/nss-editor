@@ -1,16 +1,20 @@
 //! The status bar: the errors, each in full on lines of its own, then one line with the project
 //! path and passing notes.
 
+use eframe::egui::accesskit::Live;
 use eframe::egui::{self, Color32, Label, RichText, TextStyle};
 
 use crate::app::App;
-use crate::ui::{number, shown_path};
+use crate::ui::{announced, number, shown_path};
 
 /// The project path keeps this share of the line when there are notes.
 const PATH_SHARE: f32 = 0.4;
 
 /// The height of the line, which has no buttons.
 const LINE_HEIGHT: f32 = 20.0;
+
+/// The error that can be dismissed.
+const DISMISSABLE: &str = "status_error";
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     number::pass_on_note(app, ui.ctx());
@@ -28,9 +32,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 
 /// The project path and passing notes.
 fn line(app: &App, ui: &mut egui::Ui) {
-    let notes: Vec<&String> = [&app.status_note, &app.format_note]
+    let notes: Vec<(&String, &str)> = [&app.status_note, &app.format_note]
         .into_iter()
-        .flatten()
+        .zip(["note", "format_note"])
+        .filter_map(|(note, name)| Some((note.as_ref()?, name)))
         .collect();
     match &app.ws {
         Some(ws) => {
@@ -47,11 +52,11 @@ fn line(app: &App, ui: &mut egui::Ui) {
             ui.weak("No project open");
         }
     };
-    for (i, note) in notes.iter().enumerate() {
+    for (i, (note, name)) in notes.iter().enumerate() {
         ui.separator();
         // Each gets its share of what is left; the tooltip has the whole of it.
         let width = ui.available_width() / (notes.len() - i) as f32;
-        narrow_label(ui, width, note);
+        announced(ui, name, Live::Polite, |ui| narrow_label(ui, width, note));
     }
 }
 
@@ -75,13 +80,13 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
 /// The errors, wrapped so the reason at the end always shows. A failed save stays until the file
 /// is saved; any other error until something succeeds or it is dismissed.
 fn errors(app: &mut App, ui: &mut egui::Ui) {
-    let errors: Vec<(String, bool)> = [
-        (app.save_error(), false),
-        (app.watch_error.clone(), false),
-        (app.status_error.clone(), true),
+    let errors: Vec<(String, &str)> = [
+        (app.save_error(), "save_error"),
+        (app.watch_error.clone(), "watch_error"),
+        (app.status_error.clone(), DISMISSABLE),
     ]
     .into_iter()
-    .filter_map(|(e, dismissable)| Some((e?, dismissable)))
+    .filter_map(|(e, name)| Some((e?, name)))
     .collect();
     if errors.is_empty() {
         return;
@@ -92,14 +97,15 @@ fn errors(app: &mut App, ui: &mut egui::Ui) {
         .max_height(ui.ctx().content_rect().height() * 0.25)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            for (error, dismissable) in errors {
+            for (error, name) in errors {
                 ui.horizontal_top(|ui| {
                     ui.scope(|ui| {
                         ui.set_max_width(ui.available_width() - 32.0);
                         let text = RichText::new(error).color(ui.visuals().error_fg_color);
-                        ui.add(Label::new(text).wrap());
+                        let label = Label::new(text).wrap();
+                        announced(ui, name, Live::Assertive, |ui| ui.add(label));
                     });
-                    if dismissable {
+                    if name == DISMISSABLE {
                         let x = ui.button("×").on_hover_text("Dismiss");
                         ui.ctx()
                             .accesskit_node_builder(x.id, |n| n.set_label("Dismiss the error"));

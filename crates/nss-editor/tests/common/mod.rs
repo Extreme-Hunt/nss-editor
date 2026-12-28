@@ -7,7 +7,7 @@ pub mod raster;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui::accesskit::Role;
+use eframe::egui::accesskit::{Live, Role};
 use eframe::egui::{self, ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
@@ -468,6 +468,20 @@ pub fn status_text(harness: &H) -> String {
         })
         .collect::<Vec<_>>()
         .join(" | ")
+}
+
+/// The messages a screen reader says by itself, each with its node: it says one when that is new or
+/// has another text.
+pub fn live(h: &H) -> Vec<(String, Live, String)> {
+    let nodes = h.root().children_recursive();
+    let live = nodes.filter_map(|n| {
+        let n = n.accesskit_node();
+        let text = n.value().or_else(|| n.label()).unwrap_or_default();
+        // The runs of a label's text count as live with it.
+        (n.live() != Live::Off && n.role() != Role::TextRun)
+            .then(|| (format!("{:?}", n.id()), n.live(), text))
+    });
+    live.collect()
 }
 
 /// Writes `text` to `path` behind the editor's back and delivers the change
