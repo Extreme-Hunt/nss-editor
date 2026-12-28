@@ -318,7 +318,7 @@ fn explain_unknown_fn() {
     let inspector = harness.get_by_label("Details panel");
     assert!(
         inspector
-            .query_by_label_contains("where: can't evaluate")
+            .query_by_label_contains("Only when: can't evaluate")
             .is_some()
     );
 }
@@ -367,7 +367,7 @@ fn inspector_explains_applied_rule() {
     let rule = rule_node(&harness);
     select_node(&mut harness, &rule);
     assert!(inspector_has(&harness, "Changes now: Cut"));
-    assert!(found_by(&harness, "Changes now").contains("find: matched"));
+    assert!(found_by(&harness, "Changes now").contains("Finds entries named: matched"));
 }
 
 #[test]

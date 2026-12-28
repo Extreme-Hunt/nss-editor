@@ -7,7 +7,8 @@ use nss_model::project::Project;
 use nss_preview::columns::RowKey;
 use nss_preview::{
     Dragged, DropPlan, DropTarget, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, Wish,
-    build_menu_with_budget, describe, drop_edits, plan_drop, plan_rule, rule_files, shown_title,
+    build_menu_with_budget, describe, drop_edits, plan_drop, plan_rule, rule_files, rule_reach,
+    shown_title,
 };
 use std::path::Path;
 
@@ -665,4 +666,115 @@ fn a_plan_asks_windows_each_question_once() {
     once(asked(&|| {
         rule_files(&w.project, &tree, &w.env(), &key);
     }));
+}
+
+// ---- where a rule applies ----
+
+/// What the last rule of the entry `title` says of where it applies.
+fn reach_of(w: &World, title: &str) -> Option<nss_preview::places::Reach> {
+    let (tree, key) = (w.tree(), w.key(title));
+    rule_reach(
+        &w.project,
+        &tree,
+        &w.env(),
+        &key,
+        &tree.rules.last()?.source,
+    )
+}
+
+fn on(w: &World, type_text: Option<&str>) -> Wish {
+    Wish::On {
+        rule: w.tree().rules.last().unwrap().source.clone(),
+        on: type_text.map(str::to_string),
+    }
+}
+
+/// A rule changes the entry wherever it is, which is said; and it can be told to keep to the place
+/// that is looked at.
+#[test]
+fn a_rule_can_keep_to_one_place() {
+    for (scenario, name, here, only) in [
+        ("File", "Cut", "file", "only on files"),
+        ("Folder", "Cut", "dir", "only on folders"),
+        (
+            "Desktop",
+            "Refresh",
+            "desktop|back.desktop",
+            "only on the desktop",
+        ),
+        (
+            "Folder background",
+            "Refresh",
+            "back.dir",
+            "only on the background of folders",
+        ),
+    ] {
+        const EVERYWHERE: &str = "everywhere but on the taskbar";
+        let mut w = World::shell("item(title='a')\n");
+        w.scenario = World::with(w.project.clone(), scenario).scenario;
+        for wish in [Wish::Hide, title("Other")] {
+            let mut w = World {
+                _td: None,
+                project: w.done(name, wish).project,
+                scenario: w.scenario.clone(),
+                system: FakeSystem::new(),
+            };
+            let before = w.project.clone();
+            let all = reach_of(&w, name).unwrap();
+            assert_eq!(all.now, EVERYWHERE, "{scenario}");
+            assert_eq!(all.others, [(only.into(), Some(here.to_string()))]);
+            let done = w.done(name, on(&w, Some(here)));
+            assert!(
+                done.shell().contains(&format!("type='{here}'")),
+                "{}",
+                done.shell()
+            );
+            w.project = done.project;
+            let one = reach_of(&w, name).unwrap();
+            assert_eq!(
+                (&*one.now, one.others),
+                (only, vec![(EVERYWHERE.into(), None)])
+            );
+            // Back again it is as it was.
+            let shell = w.done(name, on(&w, None)).shell();
+            let file = before.root.join("shell.nss");
+            assert_eq!(shell, before.file(&file).unwrap().text.to_string());
+        }
+    }
+}
+
+/// What more than the `type` decides is not said to be everywhere.
+#[test]
+fn where_a_rule_applies_is_only_said_when_it_is_known() {
+    let known = |text: &str| reach_of(&World::shell(text), "Cut").map(|r| r.now);
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        known("modify(type='file|dir' find='\"cut\"' title='x')\n"),
+        some("only on files and folders")
+    );
+    assert_eq!(
+        known("modify(type='*' find='\"cut\"' title='x')\n"),
+        some("everywhere")
+    );
+    for text in [
+        "modify(mode=single find='\"cut\"' title='x')\n",
+        "menu(title='m' type='file'){ modify(find='\"cut\"' title='x') }\n",
+        // It finds more than this one.
+        "modify(find='cu' title='x')\n",
+    ] {
+        assert_eq!(known(text), None, "{text}");
+    }
+    // On the taskbar there is nothing to choose: a rule only applies there when it says so.
+    let mut w = World::shell("item(title='a')\n");
+    w.scenario = World::with(w.project.clone(), "Taskbar").scenario;
+    w.scenario.windows_build = 19045;
+    let tree = w.tree();
+    let shown = tree
+        .root
+        .iter()
+        .find(|n| n.origin.is_some() && n.kind == NodeKind::Item);
+    let name = plain(&shown.unwrap().title);
+    w.project = w.done(&name, Wish::Hide).project;
+    let reach = reach_of(&w, &name).unwrap();
+    assert_eq!((&*reach.now, reach.others), ("only on the taskbar", vec![]));
 }

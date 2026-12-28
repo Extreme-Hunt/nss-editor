@@ -525,6 +525,54 @@ pub fn and_list<S: AsRef<str>>(items: &[S]) -> String {
     out
 }
 
+// ---- where a rule applies ----
+
+/// Where a rule applies, and what its `type` has to be to apply elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reach {
+    /// As it follows "Applies": "everywhere but on the taskbar", "only on files".
+    pub now: String,
+    /// The other choices: each as `now` has it, and the `type` for it, `None` without one.
+    pub others: Vec<(String, Option<String>)>,
+}
+
+/// The reach of a rule whose `type` is `text` and which applies to `target`. It can go everywhere,
+/// or only to the place `target` is part of. `on` is what the rule's `type` comes to.
+pub(crate) fn reach(on: &TypeFilter, text: &str, target: Target) -> Reach {
+    let set = set_of(|t| on.matches(t));
+    let any = set_of(|t| TypeFilter::default().matches(t));
+    let this = set_of(|t| *t == target);
+    let places = Place::ALL.iter().map(|p| place_set(*p));
+    let here = places.into_iter().find(|p| p & this != 0).unwrap_or(this);
+    let mut others = Vec::new();
+    // Without a `type` it would no longer apply on the taskbar, which is looked at.
+    if set != any && any & this != 0 {
+        others.push((applies_on(any), None));
+    }
+    if set != here {
+        others.push((
+            applies_on(here),
+            Some(shortest_edit(text, here, set & !here)),
+        ));
+    }
+    Reach {
+        now: applies_on(set),
+        others,
+    }
+}
+
+/// `set` as it follows "applies".
+fn applies_on(set: Set) -> String {
+    let left_out = phrases(EVERYTHING & !set);
+    let places = phrases(set);
+    match (left_out.len(), places.len()) {
+        (0, _) => "everywhere".into(),
+        (1, _) => format!("everywhere but on {}", left_out[0]),
+        (_, 1..=MAX_NAMED) => format!("only on {}", and_list(&places)),
+        _ => "only on some kinds of things".into(),
+    }
+}
+
 // ---- changing one place ----
 
 /// The entry's `type` with `place` on or off. Everything else it matches stays, and so do the

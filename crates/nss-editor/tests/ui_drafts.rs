@@ -214,7 +214,7 @@ fn unfinished_text_never_reaches_another_entry() {
     select_at(&mut harness, &path, "item(title='b'");
     assert_eq!(value_of(&harness, "Only when value"), "x");
     assert_eq!(not_applied(&harness), None);
-    assert!(status_text(&harness).contains("where: unfinished text dropped: 'zz"));
+    assert!(status_text(&harness).contains("Only when: unfinished text dropped: 'zz"));
     assert_eq!(text_of(&harness, &path), TWO);
     // Deleting the entry puts the next one in its place, at the same offset.
     select_at(&mut harness, &path, "item(title='a'");
@@ -281,7 +281,7 @@ fn a_change_of_the_value_itself_wins_over_unfinished_text() {
     let now = TWO.replacen("where=x", "where=theirs", 1);
     change_on_disk(&mut harness, &path, &now);
     assert_eq!(value_of(&harness, "Only when value"), "theirs");
-    assert!(status_text(&harness).contains("where: unfinished text dropped: 'q"));
+    assert!(status_text(&harness).contains("Only when: unfinished text dropped: 'q"));
     assert_eq!(text_of(&harness, &path), now);
 }
 
@@ -307,7 +307,7 @@ fn a_broken_value_is_left_to_the_text() {
     row.get_by_label("Clear Only when").click();
     harness.run();
     assert_eq!(text_of(&harness, &shell(&td)), text);
-    assert!(status_text(&harness).contains("Could not change where"));
+    assert!(status_text(&harness).contains("Could not change Only when"));
 }
 
 fn save(harness: &mut H) {

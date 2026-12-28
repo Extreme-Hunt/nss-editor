@@ -640,5 +640,5 @@ fn a_broken_value_refuses_the_drop_with_its_reason() {
     std::fs::write(td.path().join("shell.nss"), text).unwrap();
     let w = World::new(td.path(), "File");
     let why = told(&w, "x", "Open with", "top").unwrap_err();
-    assert!(why.contains("pos="), "{why}");
+    assert!(why.contains("Place: "), "{why}");
 }

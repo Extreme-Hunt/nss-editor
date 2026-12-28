@@ -235,6 +235,52 @@ fn hide_writes_a_rule_and_the_entry_shows_as_hidden() {
     assert_eq!(e.text(), "item(title='a')\n");
 }
 
+/// Hiding is everywhere, which is said, and one more choice keeps it to the place looked at.
+#[test]
+fn a_rule_says_where_it_applies_and_can_keep_to_this_place() {
+    let mut e = entry("item(title='a')\n", "Cut, Windows");
+    let hidden = "Cut, Windows, not shown here";
+    let all = "item(title='a')\nmodify(where=this.id==id.cut vis=hidden)\n";
+    e.press("Hide it");
+    assert_eq!(e.text(), all);
+    assert!(e.says("A rule in shell.nss hides it everywhere but on the taskbar."));
+    assert!(e.says("Applies everywhere but on the taskbar"));
+    e.button("Only on files").focus();
+    e.key(Key::Enter);
+    settle(&mut e.h);
+    let here = "item(title='a')\nmodify(type='file' where=this.id==id.cut vis=hidden)\n";
+    let text = e.text();
+    let sorted = |s: &str| {
+        let mut words: Vec<_> = s.split([' ', '(', ')']).map(str::to_string).collect();
+        words.sort();
+        words
+    };
+    assert_eq!(sorted(&text), sorted(here), "{text}");
+    assert!(e.says("A rule in shell.nss hides it only on files."));
+    assert!(e.is_selected(hidden) && !e.has_button("Only on files"));
+    // The keyboard goes on with the way back.
+    assert!(e.has_focus("Everywhere but on the taskbar"));
+    // One step each.
+    e.undo();
+    assert_eq!(e.text(), all);
+    assert!(e.says("hides it everywhere but on the taskbar."));
+    e.undo();
+    assert_eq!(e.text(), "item(title='a')\n");
+
+    // The same of a new title and a new place.
+    e.rename("Snip");
+    assert!(e.says("Applies everywhere but on the taskbar"));
+    e.press("Only on files");
+    assert!(e.text().contains("type='file'") && e.text().contains("title='Snip'"));
+    assert!(e.says("Applies only on files"));
+    // The rule's own form says the same.
+    e.details().get_by_label("Rename to 'Snip'").click();
+    e.h.run();
+    settle(&mut e.h);
+    assert_eq!(e.h.state().tab(), Tab::Rules);
+    assert!(e.says("Applies on"));
+}
+
 #[test]
 fn what_hides_more_is_named_and_not_undone() {
     let hidden = "Cut, Windows, not shown here";

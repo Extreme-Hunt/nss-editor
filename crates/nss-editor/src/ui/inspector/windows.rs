@@ -8,8 +8,9 @@ use eframe::egui::{
     Align, Align2, Button, ComboBox, Id, Key, Modifiers, Popup, Rect, Response, RichText, TextEdit,
     Ui, UiBuilder, vec2,
 };
-use nss_preview::Wish;
 use nss_preview::columns::RowKey;
+use nss_preview::places::Reach;
+use nss_preview::{Wish, capitalised};
 
 use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
@@ -415,8 +416,11 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
         ui.add_space(GAP);
         ui.separator();
         ui.label(RichText::new("Rules that change it").small().weak());
-        for rule in &facts.rules {
+        for (i, rule) in facts.rules.iter().enumerate() {
             rule_link(app, ui, rule);
+            if let Some(reach) = &rule.reach {
+                rule_reach(app, ui, &facts.key, (i, rule), reach);
+            }
         }
     }
 }
@@ -430,7 +434,13 @@ fn about(facts: &Facts) -> String {
             "Windows puts this line here. No rule can change a line of Windows.".into()
         }
         (None, _) => format!("{HERE} You can hide, rename or move it with a rule in {file}."),
-        (Some(_), Some(Ok(()))) => format!("{HERE} A rule in {file} hides it."),
+        (Some(_), Some(Ok(()))) => {
+            let on = facts.hidden_on.as_ref().map(|on| format!(" {on}"));
+            format!(
+                "{HERE} A rule in {file} hides it{}.",
+                on.unwrap_or_default()
+            )
+        }
         (Some(_), _) => HERE.into(),
     }
 }
@@ -685,6 +695,39 @@ fn place_it(app: &mut App, key: &RowKey, asked: &Asked) -> bool {
         index,
     };
     change(app, key, &wish)
+}
+
+/// Where a rule applies, and a button for each of the others it could: most think of the place they
+/// look at. Its buttons keep their ids, and so the focus, when it changes.
+fn rule_reach(
+    app: &mut App,
+    ui: &mut Ui,
+    key: &RowKey,
+    (i, rule): (usize, &RuleLine),
+    reach: &Reach,
+) {
+    ui.label(format!("Applies {}", reach.now));
+    let place = UiBuilder::new().scope_id(Id::unique(("windows_rule_reach", i)));
+    ui.scope_builder(place, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            for (name, on) in &reach.others {
+                let name = capitalised(name);
+                let r = ui.button(&name);
+                ui.ctx().accesskit_node_builder(r.id, |n| {
+                    n.set_description(format!("Where the rule applies: {}", rule.does));
+                });
+                if r.clicked() {
+                    let wish = Wish::On {
+                        rule: rule.source.clone(),
+                        on: on.clone(),
+                    };
+                    change(app, key, &wish);
+                }
+            }
+        });
+    });
+    ui.add_space(GAP);
 }
 
 /// What a rule does; it opens the rule in the Rules tab.

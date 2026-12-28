@@ -111,6 +111,7 @@ impl<'a> Builder<'a> {
                 applied: Vec::new(),
                 idle: None,
                 evaluated: Vec::new(),
+                on: None,
             },
             has_find: false,
             has_where: false,
@@ -319,6 +320,9 @@ impl<'a> Builder<'a> {
             let why = format!("it {why}");
             self.rules[log].log.skipped = Some(why);
             return None;
+        }
+        if inherit.is_none() && mode.is_none() {
+            self.rules[log].log.on = Some(type_filter);
         }
         // Unlike a new entry, a rule without `mode` runs for any selection.
         if let Some(mode) = &mode

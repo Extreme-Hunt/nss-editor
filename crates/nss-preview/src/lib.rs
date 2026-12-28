@@ -30,7 +30,7 @@ pub use layout::{
 };
 pub use matchers::{FindPattern, TypeFilter, in_matches, mode_matches};
 pub use pipeline::{BUILD_BUDGET, PreviewEnv, build_menu, build_menu_with_budget, fixed_variables};
-pub use rule_plan::{Wish, plan_rule, rule_files, why_it_stays_hidden};
+pub use rule_plan::{Wish, plan_rule, rule_files, rule_reach, why_it_stays_hidden};
 pub use system_items::{SysItem, system_items};
 pub use theme::{
     Border, Gradient, GradientShape, Metrics, ResolvedTheme, SeparatorStyle, Shadow, Sides,

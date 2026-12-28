@@ -115,6 +115,8 @@ pub enum RuleChange {
         menu: Placement,
         pos: Placement,
     },
+    /// `type=`: where it applies. `None` takes it away.
+    On(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -970,6 +972,8 @@ fn change_text(change: &RuleChange) -> String {
     match change {
         RuleChange::Hide => "Set Visibility to hidden".to_string(),
         RuleChange::Show => "Remove Visibility".to_string(),
+        RuleChange::On(None) => format!("Remove {}", label_of("type")),
+        RuleChange::On(Some(on)) => format!("Set {} to '{on}'", label_of("type")),
         RuleChange::Title(title) => format!("Set Title to '{title}'"),
         RuleChange::Place { menu, pos } => placement_text(menu, pos),
     }

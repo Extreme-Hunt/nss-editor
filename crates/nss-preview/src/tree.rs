@@ -1,6 +1,7 @@
 //! The simulated menu: what [`crate::build_menu`] returns.
 
 use crate::columns::{Listing, RowKey};
+use crate::matchers::TypeFilter;
 use crate::pipeline::{
     GlobalDecl, Info, PreviewEnv, eval_field, eval_global_vars, eval_image_decl, this_item,
 };
@@ -148,6 +149,9 @@ pub struct RuleLog {
     pub evaluated: Vec<(String, String)>,
     /// Why it changed nothing, if so.
     pub idle: Option<Idle>,
+    /// Where it applies, of a rule that only its own `type` limits to places: neither a `mode` nor
+    /// a menu it is written in.
+    pub on: Option<TypeFilter>,
 }
 
 /// Why a rule changed nothing.

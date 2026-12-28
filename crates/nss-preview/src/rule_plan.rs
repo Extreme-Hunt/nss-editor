@@ -11,8 +11,11 @@ use crate::drop::{
 use crate::drop_check::{Expect, Verdict, check_rule};
 use crate::drop_edits::DropEdits;
 use crate::layout::{NodePath, shown_title};
-use crate::pipeline::PreviewEnv;
-use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, same_file};
+use crate::pipeline::{PreviewEnv, Prop, literal_text, prop_of};
+use crate::places::{Reach, reach};
+use crate::tree::{
+    Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry, same_file,
+};
 use nss_eval::MemoSystem;
 use nss_model::edit::map_range;
 use nss_model::form::{FieldState, field_state, fields_for};
@@ -33,6 +36,11 @@ pub enum Wish {
         parent: NodePath,
         index: usize,
     },
+    /// That `rule`, which changes it, applies where the `type` `on` says; see [`rule_reach`].
+    On {
+        rule: SourceRef,
+        on: Option<String>,
+    },
 }
 
 impl Wish {
@@ -42,6 +50,7 @@ impl Wish {
             Wish::Show => "Can't show it again: ",
             Wish::Title(_) => "Can't rename it: ",
             Wish::MoveTo { .. } => "Can't move it: ",
+            Wish::On { .. } => "Can't change where the rule applies: ",
         }
     }
 }
@@ -79,6 +88,18 @@ pub fn why_it_stays_hidden(
         Ok(())
     });
     hider.err()
+}
+
+/// Where `rule` changes the entry `item`, which it has to be only for. `None` when more than the
+/// `type` of the rule says that.
+pub fn rule_reach(
+    project: &Project,
+    tree: &MenuTree,
+    env: &PreviewEnv,
+    item: &RowKey,
+    rule: &SourceRef,
+) -> Option<Reach> {
+    Planner { project, tree, env }.reach(item, rule)
 }
 
 /// The files the rules for `item` would go in: more than one when that depends on what is asked.
@@ -185,6 +206,9 @@ impl<'a> Planner<'a> {
             let (item, hidden) = self.hidden(key)?;
             return self.show(&item, hidden);
         }
+        if let Wish::On { rule, on } = wish {
+            return self.set_reach(key, rule, on.as_ref());
+        }
         let (path, node) = self.shown(key).ok_or("it isn't in this menu")?;
         if node.kind == NodeKind::Separator {
             return Err("no rule can find a line".into());
@@ -218,6 +242,43 @@ impl<'a> Planner<'a> {
             }
             _ => self.first_right(&item, &path, "vis", RuleChange::Hide, Expect::Gone),
         }
+    }
+
+    fn set_reach(
+        &self,
+        key: &RowKey,
+        rule: &SourceRef,
+        on: Option<&String>,
+    ) -> Result<DropPlan, String> {
+        self.reach(key, rule)
+            .ok_or("it isn't only for this entry")?;
+        let plan = DropPlan::EditRule {
+            rule: rule.clone(),
+            change: RuleChange::On(on.cloned()),
+        };
+        match check_rule(self.project, self.env, self.tree, key, Expect::Same, &plan) {
+            Verdict::Right => Ok(plan),
+            Verdict::Unwritable(why) => Err(why),
+            Verdict::Wrong(..) => Err("this menu would change, too".into()),
+        }
+    }
+
+    fn reach(&self, key: &RowKey, rule: &SourceRef) -> Option<Reach> {
+        let item = match self.shown(key) {
+            Some((_, n)) => self.item(key, &n.title, &n.modified_by),
+            None => self.hidden(key).map(|(item, _)| item),
+        };
+        let item = item.ok()?;
+        let own = item.rules.iter().find(|(source, _)| *source == rule)?;
+        if !self.is_its_own(&item, own) {
+            return None;
+        }
+        let log = self.tree.rules.iter().find(|r| is_entry(&r.source, rule))?;
+        let text = match prop_of(&own.1, "type") {
+            Prop::Val(value) => literal_text(&value).unwrap_or_default(),
+            _ => String::new(),
+        };
+        Some(reach(log.on.as_ref()?, &text, self.env.scenario.target))
     }
 
     /// Where `key` shows.

@@ -134,6 +134,7 @@ fn change_edits(
         RuleChange::Place { menu, pos } => return placement_edits(root, start, menu, pos),
         RuleChange::Title(title) => ("title", Some(Literal::Text(title_text(title)))),
         RuleChange::Hide => ("vis", None),
+        RuleChange::On(on) => return type_edits(root, &rule, on.as_deref()),
         RuleChange::Show => {
             let does_more = |p: &Property| {
                 let name = p.canonical();
@@ -152,6 +153,19 @@ fn change_edits(
         _ => FieldState::Literal(choice_literal(root, Some(&rule), spec, HIDDEN)),
     };
     field_edits(root, &rule, spec, &new).map_err(|e| format!("{}: {e}", label_of(name)))
+}
+
+/// The edits that make the `type` of `rule` be `on`.
+fn type_edits(root: &Root, rule: &Entry, on: Option<&str>) -> Result<Vec<TextEdit>, String> {
+    let spec = field(rule.kind_name(), "type").ok_or(GONE)?;
+    let new = match on {
+        None => FieldState::Unset,
+        Some(text) => {
+            let quote = preferred_quote(root, spec.name);
+            FieldState::Expr(string_literal_styled(text, quote))
+        }
+    };
+    field_edits(root, rule, spec, &new).map_err(|e| format!("{}: {e}", label_of(spec.name)))
 }
 
 const HIDDEN: &str = "hidden";
@@ -317,7 +331,7 @@ pub(crate) fn new_modify_text(root: &Root, filter: &RuleFilter, change: &RuleCha
             parts.extend(choice("vis", &|s| choice_literal(root, None, s, HIDDEN)));
         }
         // Not something a new rule does.
-        RuleChange::Show => {}
+        RuleChange::Show | RuleChange::On(_) => {}
         RuleChange::Title(title) => {
             parts.push(format!("title={}", quoted(&title_text(title), "title")));
         }

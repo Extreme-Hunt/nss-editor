@@ -121,10 +121,13 @@ struct Draft {
 
 /// What the status bar says when the unapplied `draft` of `key` goes.
 fn dropped_note(key: &FieldKey, draft: &Draft) -> Option<String> {
-    draft
-        .unapplied
-        .is_some()
-        .then(|| format!("{}: unfinished text dropped: {}", key.name, draft.text))
+    draft.unapplied.is_some().then(|| {
+        format!(
+            "{}: unfinished text dropped: {}",
+            label_of(key.name),
+            draft.text
+        )
+    })
 }
 
 impl InspectorState {
@@ -264,7 +267,7 @@ fn settle_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, result: Result<(),
     let version = doc_version(app, &key.file);
     let Some(draft) = app.here.inspector.drafts.get_mut(key) else {
         if let Err(e) = result {
-            app.status_error = Some(format!("Could not change {}: {e}", key.name));
+            app.status_error = Some(format!("Could not change {}: {e}", label_of(key.name)));
         }
         return;
     };

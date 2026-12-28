@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use nss_model::locate::entry_starting_at;
 use nss_model::project::Project;
 use nss_preview::columns::RowKey;
+use nss_preview::places::Reach;
 use nss_preview::{
     DropPlan, MenuNode, MenuTree, NodeKind, NodePath, PreviewEnv, SourceRef, Wish, capitalised,
-    line_of, plan_rule, rule_files, shown_title, why_it_stays_hidden,
+    line_of, plan_rule, rule_files, rule_reach, shown_title, why_it_stays_hidden,
 };
 
 use crate::app::App;
@@ -30,6 +31,8 @@ pub(super) struct Facts {
     /// Whether that can be taken back, and if not why; `None` when no rule hides it. Until rules
     /// were tried, only what the text of the rule says.
     pub show_again: Option<Result<(), String>>,
+    /// Where the rule that hides it does so, as it follows "hides it".
+    pub hidden_on: Option<String>,
     /// The names of the files its rules go in, `modify.nss or shell.nss`: known once rules were
     /// tried.
     pub files: Option<String>,
@@ -47,6 +50,8 @@ pub(super) struct RuleLine {
     pub does: String,
     /// `imports/modify.nss:3`
     pub place: String,
+    /// Where it applies, when that is known, and where it could.
+    pub reach: Option<Reach>,
 }
 
 /// A menu it can go to.
@@ -110,15 +115,23 @@ pub(super) fn facts_of(app: &mut App, key: &RowKey) -> Option<Facts> {
         let rule = entry_starting_at(&file.text.root(), source.range.start());
         if let Some((rule, line)) = rule.zip(line_of(&project, &source)) {
             let place = format!("{}:{line}", relative(ws.root(), &source.file));
-            rules.push((source, rule, place));
+            let reach = app.preview.with_env(app.system.as_ref(), |env| {
+                rule_reach(&project, tree, env, key, &source)
+            });
+            rules.push((source, rule, place, reach));
         }
     }
+    let hider = by_rule.and_then(|h| rules.iter().find(|r| r.0 == h.source));
+    let hidden_on = hider.and_then(|r| Some(r.3.as_ref()?.now.clone()));
     let menus = menus(tree, key);
-    let rules = rules.into_iter().map(|(source, rule, place)| RuleLine {
-        does: app.says(&source.file, &rule, true).what,
-        source,
-        place,
-    });
+    let rules = rules
+        .into_iter()
+        .map(|(source, rule, place, reach)| RuleLine {
+            does: app.says(&source.file, &rule, true).what,
+            source,
+            place,
+            reach,
+        });
     let rules = rules.collect();
     let original = shown_title(&origin.title).trim().to_string();
     let title = row.title.trim().to_string();
@@ -135,6 +148,7 @@ pub(super) fn facts_of(app: &mut App, key: &RowKey) -> Option<Facts> {
         is_line,
         hidden: row.hidden,
         show_again,
+        hidden_on,
         files,
         tried: !is_open,
         menus,

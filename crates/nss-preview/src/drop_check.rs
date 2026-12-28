@@ -255,6 +255,8 @@ pub(crate) enum Expect<'a> {
     Gone,
     Back,
     Titled(&'a str),
+    /// Nothing changes in this menu.
+    Same,
 }
 
 /// What a plan for a rule does.
@@ -288,6 +290,10 @@ pub(crate) fn check_rule(
     let right = match expect {
         Expect::Gone => found.is_none() && same_menus(&without(&old), &new),
         Expect::Back => found.is_some() && same_menus(&old, &without(&new)),
+        Expect::Same => {
+            let all = |tree| rows(tree, &|_| false);
+            same_menus(&all(&tree.root), &all(&after.root))
+        }
         Expect::Titled(title) => {
             found.is_some_and(|r| shown_title(&r.node.title) == title) && same_menus(&old, &new)
         }
