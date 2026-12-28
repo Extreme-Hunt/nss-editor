@@ -14,7 +14,7 @@ use crate::app::{App, Tab};
 use crate::config::Look;
 use crate::install::Live;
 use crate::preview_state::NOT_SAVED;
-use crate::ui::direction::shown;
+use crate::ui::direction::{short, shown};
 use crate::ui::style::{self, subheading};
 use crate::ui::{apply, file_name, more_menu, problems, shown_path};
 
@@ -339,7 +339,8 @@ fn by_name(ui: &mut egui::Ui, name: impl Hash + Debug, part: impl FnOnce(&mut eg
 /// The project's name, which opens the page to open another one from, or closes it. Without a
 /// project that is what the window shows.
 fn project_button(app: &mut App, ui: &mut egui::Ui, name: &str) {
-    let mut button = flat(shown(ui, subheading(name))).truncate();
+    let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+    let mut button = flat(short(ui, subheading(name), room)).truncate();
     if app.ws.is_some() {
         button = button.selected(app.shows_start());
     }

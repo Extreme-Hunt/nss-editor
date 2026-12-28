@@ -12,11 +12,8 @@ use std::time::Instant;
 
 use eframe::egui::{
     self, Align, EventFilter, FontSelection, Id, Key, Label, Layout, Modifiers, Rangef, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo,
-    accesskit::Role,
-    pos2,
-    text::{LayoutJob, TextWrapping},
-    vec2,
+    RichText, ScrollArea, Sense, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo, accesskit::Role,
+    pos2, text::LayoutJob, vec2,
 };
 
 use nss_model::Root;
@@ -25,7 +22,7 @@ use nss_model::edit::{EditError, TextEdit, apply_edits};
 use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
 use crate::document::EditKind;
 use crate::ui::apply::ApplyPage;
-use crate::ui::direction::{by_direction, cut, line, shown};
+use crate::ui::direction::{cut, fit, line, shown};
 use crate::ui::image_picker::IconPage;
 use crate::ui::inspector::{AddPage, doc_version};
 use crate::ui::situation::{self, SituationPage};
@@ -755,10 +752,7 @@ pub(crate) fn row(
     let one_line = |text: &str, font: FontSelection, color| {
         LayoutJob::simple_singleline(text.into(), font.resolve(ui.style()), color)
     };
-    let fit = |mut job: LayoutJob| {
-        job.wrap = TextWrapping::truncate_at_width((right - inner.left()).max(0.0));
-        ui.painter().layout_job(by_direction(job))
-    };
+    let fit = |job: LayoutJob| fit(ui.ctx(), job, (right - inner.left()).max(0.0));
     let title = item.job.clone();
     let title = fit(title.unwrap_or_else(|| one_line(item.title, font, look.text)));
     let about = item

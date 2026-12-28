@@ -14,7 +14,7 @@ use nss_eval::{Named, Scenario, builtin_scenarios, scenario_named};
 
 use crate::app::App;
 use crate::preview_state::{PreviewState, set_path};
-use crate::ui::direction::{cut, in_field, shown};
+use crate::ui::direction::{cut, in_field, short, shown};
 use crate::ui::inspector::finish_title;
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Next, Over, TALL_ROW};
@@ -288,7 +288,9 @@ impl SituationPage {
             }
             if p.is_unsaved() {
                 let name = &p.scenarios[p.current].name;
-                let back = Button::new(shown(ui, format!("Return to '{name}'"))).truncate();
+                let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+                let back = short(ui, format!("Return to '{name}'"), room);
+                let back = Button::new(back).truncate();
                 if ui.add(back).clicked() {
                     self.typed_count = None;
                     app.preview.select_scenario(app.preview.current);

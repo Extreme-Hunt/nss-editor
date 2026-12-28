@@ -1791,6 +1791,57 @@ modify(where=this.id==id.cut title='גזור Paint')\nimport 'תיקיה Paint/�
     }
 }
 
+/// Names in two directions that are too long for where they stand.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn two_directions_cut_off() {
+    let hebrew = "פתיחת הקבצים האחרונים בעורך הטקסט של המחשב הזה ועוד הרבה מאוד מילים נוספות";
+    let arabic = "فتح الملفات الأخيرة في محرر النصوص على هذا الكمبيوتر وكلمات أخرى كثيرة جدا هنا";
+    let titles = [
+        hebrew.to_string(),
+        arabic.to_string(),
+        format!("Open {hebrew}"),
+        format!("פתח VS Code {arabic}"),
+        "Open the last files in the text editor of this computer and many more words".into(),
+    ];
+    let items = titles.map(|t| format!("menu(title='{t}') {{ item(title='{t}') }}\n"));
+    for (look, name) in LOOKS {
+        for size in [SIZES[0], ZOOMED, SMALLEST] {
+            let td = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+            let root = td.path().join(hebrew);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("shell.nss"), items.concat()).unwrap();
+            let mut h = harness_as_started(App::new(Some(root), None));
+            h.state_mut().set_look(look);
+            resize(&mut h, vec2(size.x, 1600.0));
+            settle(&mut h);
+            column_row(&h, hebrew).click();
+            h.run();
+            resize(&mut h, size);
+            settle(&mut h);
+            shot(&mut h, &format!("cut-menu-{}-{name}", size.x));
+            open_tab(&mut h, Tab::Files);
+            settle(&mut h);
+            shot(&mut h, &format!("cut-files-{}-{name}", size.x));
+            let root = h.state().workspace().unwrap().root().to_path_buf();
+            let mut h = harness_as_started(App::new(Some(root), None));
+            h.state_mut().set_look(look);
+            resize(&mut h, size);
+            in_high_window(&mut h, |h| {
+                column_row(h, "Cut, Windows").click();
+                h.run();
+                click_in_form(h, "Move it");
+                h.get_by_role_and_label(Role::ComboBox, "Submenu").click();
+                h.run();
+                h.get_by_role_and_label(Role::Button, hebrew).click();
+                h.run();
+            });
+            settle(&mut h);
+            shot(&mut h, &format!("cut-move-{}-{name}", size.x));
+        }
+    }
+}
+
 /// A number that can't be read.
 #[test]
 #[ignore = "writes pictures to look at"]

@@ -460,3 +460,75 @@ fn an_expression_has_a_letter_drawn_for_each_of_its_own() {
         .collect();
     assert_eq!(drawn, [expression.chars().count()]);
 }
+
+/// The names here are too long for where they stand: their beginning is there, and "…".
+#[test]
+fn a_name_that_is_cut_off_keeps_its_beginning() {
+    const LONG: [&str; 3] = [
+        "אבגדה פתיחת הקבצים האחרונים בעורך הטקסט של המחשב הזה ועוד הרבה מאוד מילים נוספות",
+        "ابتث فتح الملفات الأخيرة في محرر النصوص على هذا الكمبيوتر وكلمات أخرى كثيرة جدا هنا",
+        "Open אבגדה פתיחת הקבצים האחרונים בעורך הטקסט של המחשב הזה ועוד הרבה מאוד מילים",
+    ];
+    // The first letters, as they stand on the line: from the right.
+    const FIRST: [&str; 3] = ["הדגבא", "ثتبا", "הדגבא"];
+    let td = tempfile::tempdir().unwrap();
+    let root = td.path().join(LONG[0]);
+    std::fs::create_dir(&root).unwrap();
+    // Longer than the widest list, too.
+    let titles = LONG.map(|name| format!("{name} {name}"));
+    let items = titles
+        .iter()
+        .map(|name| format!("menu(title='{name}') {{ item(title='a') }}\n"));
+    let items: String = items.collect();
+    std::fs::write(root.join("shell.nss"), items).unwrap();
+    let mut h = harness_as_started(App::new(Some(root), None));
+    for size in [WIDE, NARROW, vec2(480.0, 320.0)] {
+        h.set_size(vec2(size.x, 1600.0));
+        h.run();
+        settle(&mut h);
+        let named = [LONG[0]].into_iter().zip([FIRST[0]]);
+        let titled = titles.iter().map(String::as_str).zip(FIRST);
+        for (name, first) in named.chain(titled) {
+            let output = h.output();
+            let drawn: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == name && t.galley.elided => {
+                        Some((s.clip_rect, t))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!drawn.is_empty(), "{name} at {size}: its text stays whole");
+            for (clip, text) in drawn {
+                let glyphs = text.galley.rows[0].glyphs.iter();
+                let line: String = glyphs
+                    .filter(|g| g.advance_width > 0.0)
+                    .map(|g| g.chr)
+                    .collect();
+                assert!(line.contains(first) && line.contains('…'), "{size}: {line}");
+                assert!(clip.x_range().contains(text.visual_bounding_rect().right()));
+            }
+        }
+    }
+
+    // The box of a list.
+    h.set_size(vec2(WIDE.x, 1600.0));
+    h.run();
+    click(&mut h, Role::ListBoxOption, "Cut, Windows");
+    click(&mut h, Role::Button, "Move it");
+    click(&mut h, Role::ComboBox, "Submenu");
+    click(&mut h, Role::Button, &titles[0]);
+    let list = h.get_by_role_and_label(Role::ComboBox, "Submenu");
+    assert_eq!(list.value().as_deref(), Some(titles[0].as_str()));
+    let place = list.rect();
+    let line = h.output().shapes.iter().find_map(|s| match &s.shape {
+        Shape::Text(t) if place.contains(t.pos) => {
+            Some(t.galley.rows[0].glyphs.iter().map(|g| g.chr).collect())
+        }
+        _ => None,
+    });
+    let line: String = line.unwrap();
+    assert!(line.contains(FIRST[0]) && line.contains('…'), "{line}");
+}
