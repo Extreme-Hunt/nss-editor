@@ -695,3 +695,24 @@ fn watcher_follows_a_linked_file() {
     std::fs::remove_file(&real).unwrap();
     assert_eq!(dirs_after(&ws, &dirs), dirs);
 }
+
+/// However many changes come before anybody looks, few are kept: that all is to be looked at.
+#[test]
+fn thousands_of_changes_become_one_look() {
+    let (td, ws) = fixture();
+    let sub = td.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let w = Watcher::new(&watch_dirs(&ws), || {}).unwrap();
+    for i in 0..3000 {
+        std::fs::write(sub.join(format!("{i}.txt")), "x").unwrap();
+    }
+    // The last of them has come in.
+    std::thread::sleep(Duration::from_millis(500));
+    let changes = w.poll();
+    assert_eq!(changes, [FsChange::Rescan], "{} changes", changes.len());
+    // And it goes on as before.
+    std::thread::sleep(Duration::from_millis(200));
+    w.poll();
+    std::fs::write(shell(&ws), "// changed\n").unwrap();
+    assert!(poll_until(&w, &FsChange::Modified(shell(&ws))));
+}

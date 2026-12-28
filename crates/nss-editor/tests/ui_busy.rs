@@ -493,3 +493,167 @@ fn starting_from_shell_can_be_left_and_can_fail() {
     assert!(why.contains("Could not copy Shell's current menu"), "{why}");
     assert_eq!((root(&s.h), count(&s.empty)), (s.first.clone(), 0));
 }
+
+/// Shell reads `file` in the folder "home", as the registry's `config` value says. It has private
+/// files beside it, and a file it imports with what that needs.
+fn with_config_value(file: &'static str) -> impl FnOnce(App, &Path) -> App {
+    move |app, td| {
+        let home = td.join("home");
+        for (name, text) in [
+            (
+                file,
+                "import 'menus/a.nss'\nitem(title='mine' image='pics/a.png' cmd='notes.txt')\n",
+            ),
+            (
+                "menus/a.nss",
+                "import 'b.nss'\nitem(title='more of mine' image='pics/none.png')\n",
+            ),
+            ("menus/b.nss", "item(title='most of mine')\n"),
+            ("menus/private.txt", "private"),
+            ("pics/a.png", "png"),
+            ("pics/private.png", "private"),
+            ("private.nss", "private"),
+        ] {
+            let path = home.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        std::fs::write(td.join("shell.dll"), "dll").unwrap();
+        app.with_install(Some(Install {
+            dir: td.to_path_buf(),
+            found_by: FoundBy::Registry,
+            config_override: Some(home.join(file)),
+        }))
+    }
+}
+
+/// Has Shell's current menu copied to the empty folder.
+fn start_from_shell(s: &mut Setup) {
+    open_more(&mut s.h, &["File", FROM_SHELL]);
+    s.answer.send(Ok(Some(s.empty.clone()))).unwrap();
+    wait(&mut s.h);
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(at) = dirs.pop() {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).unwrap();
+                found.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// What stands beside that file can be all of the user's documents.
+#[test]
+fn a_config_elsewhere_is_copied_with_only_what_it_reaches() {
+    for file in ["shell.nss", "work.nss"] {
+        let mut s = setup_with(with_config_value(file));
+        start_from_shell(&mut s);
+        assert_eq!(root(&s.h), s.empty, "{}", status_text(&s.h));
+        assert_eq!(
+            files_in(&s.empty),
+            ["menus/a.nss", "menus/b.nss", "pics/a.png", "shell.nss"]
+        );
+        for title in ["mine", "more of mine", "most of mine"] {
+            common::menu_row(&mut s.h, title);
+        }
+        let note = status_text(&s.h);
+        let config = s._td.path().join("home").join(file);
+        assert!(note.contains(&config.display().to_string()), "{note}");
+        assert!(!note.contains("Apply"), "{note}");
+        let not_all = "Only the files that the config names by a relative path were copied; \
+                       others it needs may be missing";
+        assert!(note.contains(not_all), "{note}");
+    }
+}
+
+#[test]
+fn a_config_elsewhere_that_can_not_be_a_project_is_refused_by_name() {
+    type Change = fn(&Path);
+    let cases: [(Change, &str); 4] = [
+        (
+            |home| std::fs::remove_file(home.join("work.nss")).unwrap(),
+            "is not there",
+        ),
+        (
+            |home| std::fs::write(home.join("work.nss"), b"\xff\xfe\xff").unwrap(),
+            "can't be read",
+        ),
+        // It would have to be the copy's shell.nss, too.
+        (
+            |home| {
+                std::fs::write(home.join("shell.nss"), "item(title='other')\n").unwrap();
+                std::fs::write(home.join("work.nss"), "import 'shell.nss'\n").unwrap();
+            },
+            "shell.nss",
+        ),
+        (
+            |home| {
+                std::fs::write(home.join("../common.nss"), "item(title='other')\n").unwrap();
+                std::fs::write(home.join("work.nss"), "import '../common.nss'\n").unwrap();
+            },
+            "../common.nss",
+        ),
+    ];
+    for (change, why) in cases {
+        let mut s = setup_with(with_config_value("work.nss"));
+        let home = s._td.path().join("home");
+        change(&home);
+        start_from_shell(&mut s);
+        assert_eq!((root(&s.h), count(&s.empty)), (s.first.clone(), 0));
+        let said = status_text(&s.h);
+        let config = home.join("work.nss").display().to_string();
+        assert!(said.contains(&config) && !said.contains(r"\\?\"), "{said}");
+        assert!(said.contains("config value"), "{said}");
+        assert!(said.replace(&config, "").contains(why), "{why}: {said}");
+    }
+}
+
+/// The note of an opened copy would be taken for the project that is still there.
+#[test]
+fn a_copy_of_shells_menu_that_is_not_opened_says_where_it_is() {
+    for fails in [false, true] {
+        let mut s = setup_with(with_shell);
+        if fails {
+            let shell = s._td.path().join("Shell").join("shell.nss");
+            std::fs::write(shell, b"\xff\xfe\xff").unwrap();
+        } else {
+            edit(&mut s.h);
+        }
+        start_from_shell(&mut s);
+        if !fails {
+            s.h.get_by_label("Cancel").click();
+            wait(&mut s.h);
+        }
+        assert_eq!(root(&s.h), s.first);
+        let said = status_text(&s.h);
+        let place = format!("copied to {}, which is not open", s.empty.display());
+        assert!(said.contains(&place), "{said}");
+        assert!(!said.contains("This is a copy"), "{said}");
+        assert_eq!(said.contains("Could not open"), fails, "{said}");
+    }
+}
+
+#[test]
+fn a_copy_of_shells_menu_names_folders_from_elsewhere() {
+    let mut s = setup_with(with_shell);
+    let other = s._td.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("x.nss"), "// x\n").unwrap();
+    let shell = s._td.path().join("Shell");
+    for link in [shell.join("themes"), shell.join("imports").join("x")] {
+        assert!(common::make_junction(&other, &link));
+    }
+    start_from_shell(&mut s);
+    let note = status_text(&s.h);
+    assert!(note.contains("these link to: imports\\x, themes"), "{note}");
+}

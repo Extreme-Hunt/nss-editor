@@ -4,8 +4,10 @@ NSS Editor
 An editor for the right-click menu of Nilesoft Shell (https://nilesoft.org).
 Needs Windows x64, and Nilesoft Shell to use the result.
 
-Start nss-editor.exe; nothing needs to be installed. Then open the
-"Active project", the config Shell uses now, or make a new project.
+Start nss-editor.exe; nothing needs to be installed. Then choose "Start from
+Shell's current menu..." to copy the menu you have now into a folder of your
+own: Shell keeps its files until you choose Apply. If Shell already uses a
+project of yours, open the "Active project" instead. Or make a new project.
 
 Windows SmartScreen may warn, because the app is not signed.
 

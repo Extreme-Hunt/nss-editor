@@ -33,6 +33,11 @@ a made-up Shell install where one is needed.
 - **Start from Shell's current menu…** copies the config from Shell's install folder: `shell.nss`, and the folders,
   `.nss` files, pictures and scripts beside it. Shell's own program files are left out; a note names what was. The
   install is only read. Files elsewhere that the config names by their whole path stay where they are.
+- When the registry's `config` value names another file, that one is copied as `shell.nss`, with only the files
+  that its imports, images and commands name by a relative path, and not the rest of its folder. Others it needs may be
+  missing in the copy: a path that is put together when Shell runs it, a file named inside another text such as `args`,
+  a file that a script needs. It is refused when it needs a file outside its folder, or, under another name, when it
+  imports itself or a `shell.nss`. Shell goes on reading the file the registry names, whatever Apply does.
 - When a project is linked already, open that one: it is the **Active project**.
 - Without Shell you can make a project and see its menu. To use it, install Shell, or choose its folder in
   **More > Shell > Install folder…**.
@@ -42,6 +47,8 @@ a made-up Shell install where one is needed.
 - Entries that other programs add to the menu can be missing.
 - On a slow network drive, reading a file, saving, and taking in up to 20 files changed by other programs can hold the
   window for as long as the drive takes. Opening, copying and searching a project for changes run beside it.
+- Apply refuses a project on the letter of a network drive, which the administrator doesn't see. Open it by its
+  `\\server\share` path.
 - Imports outside the project folder, or of files that are not `.nss`, are reported but not opened.
 - An entry dragged in the preview is only checked for the situation that shows.
 - Hiding one of Windows' entries is refused when that would shift another one; the message names it.

@@ -509,3 +509,27 @@ fn conflict_diff_is_tall_enough_to_read() {
         .count();
     assert!(shown >= 12, "{shown}");
 }
+
+/// While the window is minimised changes are taken in, too: nothing piles up until it comes back.
+#[test]
+fn changes_are_taken_in_while_minimised() {
+    let (td, mut h) = fixture();
+    common::wait(&mut h);
+    let file = develop(&td);
+    let sub = td.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    for i in 0..1000 {
+        std::fs::write(sub.join(format!("{i}.txt")), "x").unwrap();
+    }
+    std::fs::write(&file, "// theirs\n").unwrap();
+    let start = Instant::now();
+    let text = |h: &H| {
+        let ws = h.state().workspace().unwrap();
+        ws.doc(&file).unwrap().text().to_string()
+    };
+    while text(&h) != "// theirs\n" {
+        assert!(start.elapsed() < Duration::from_secs(20), "it was not seen");
+        common::tick_minimised(&mut h, Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

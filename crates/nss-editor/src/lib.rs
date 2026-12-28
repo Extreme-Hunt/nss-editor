@@ -1,6 +1,7 @@
 pub mod app;
 pub mod ask;
 pub mod config;
+pub mod config_file;
 pub mod crash;
 #[cfg(windows)]
 pub mod dll_search;

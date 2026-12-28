@@ -101,13 +101,6 @@ pub fn is_of_config(name: &str, dir: bool) -> bool {
     is_linkable(name, dir) || beside
 }
 
-/// The folder with the config Shell loads now: the install, unless its `config` names another one.
-/// The links in it are not followed.
-pub fn config_dir(install: &Install) -> &Path {
-    let elsewhere = install.config_override.as_deref();
-    elsewhere.and_then(Path::parent).unwrap_or(&install.dir)
-}
-
 /// Whether the install's entry `name` is a link that the app may make (see [`is_linkable`]). One
 /// that isn't is never removed: "Switch back" could not put it back.
 pub fn can_be_made_again(name: &str, state: &EntryState) -> bool {
@@ -184,8 +177,13 @@ fn active_with(install: &Install, state: &dyn Fn(&Path) -> EntryState) -> Option
     if let Some(file) = &install.config_override {
         return file.parent().map(Path::to_path_buf);
     }
-    match state(&install.dir.join("shell.nss")) {
-        EntryState::Link { target, .. } => project_of(&install.dir, &target),
+    linked_project(&install.dir, state)
+}
+
+/// The project that the `shell.nss` in the install folder `dir` is linked to.
+pub(crate) fn linked_project(dir: &Path, state: &dyn Fn(&Path) -> EntryState) -> Option<PathBuf> {
+    match state(&dir.join("shell.nss")) {
+        EntryState::Link { target, .. } => project_of(dir, &target),
         _ => None,
     }
 }

@@ -65,7 +65,7 @@ pub(crate) enum Pending {
     /// Closing the window.
     Close,
     /// Opening another project folder.
-    Open(PathBuf, Then),
+    Open(PathBuf, Box<Then>),
 }
 
 #[derive(Default)]
@@ -502,7 +502,7 @@ impl App {
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Pending::Open(root, then) => self.load(&root, then, false),
+            Pending::Open(root, then) => self.load(&root, *then, false),
         }
     }
 
@@ -512,6 +512,11 @@ impl App {
         // First: a finished one no longer keeps the window open.
         ui::apply::poll(self, ctx);
         self.poll_busy();
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            // No frame does it.
+            self.sync_external(ctx, Instant::now());
+            self.follow_reloads();
+        }
         self.handle_close_request(ctx);
         self.keep_unsaved(ctx, Instant::now());
     }

@@ -15,10 +15,14 @@ use nss_model::links::leads_to_share;
 use zip::write::SimpleFileOptions;
 
 use crate::install::state::{is_of_config, is_protected};
+use crate::install::{EntryState, entry_state, linked_project, links_to, shown};
 use crate::work::Progress;
 
 /// Folders that belong to tooling, not to the project: never copied or exported.
 const SKIPPED_NAMES: [&str; 2] = [".nss-editor", ".git"];
+
+/// The file Shell starts with.
+pub(crate) const CONFIG: &str = "shell.nss";
 
 const TEMPLATE: &str = "\
 settings
@@ -104,7 +108,6 @@ pub fn copy_project(src: &Path, dest: &Path, progress: &Progress) -> io::Result<
 /// and what stands beside it for it, but no program of Shell's. `src` is only read. Links there
 /// become real files, so what is in a project it was linked to is in the copy.
 pub fn copy_config(src: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
-    const CONFIG: &str = "shell.nss";
     let src = src.canonicalize()?;
     check_destination(&src, dest)?;
     let mut listing = Listing::default();
@@ -113,13 +116,13 @@ pub fn copy_config(src: &Path, dest: &Path, progress: &Progress) -> io::Result<C
     let mut ancestors = HashSet::from([src.clone()]);
     for entry in entries {
         let name = entry.file_name();
-        let shown = name.to_string_lossy();
+        let text = name.to_string_lossy();
         // Not one of its links is followed to another machine, also not to see what it is.
         let is_share = entry.file_type()?.is_symlink() && leads_to_share(Some(&src), &entry.path());
         let is_dir = !is_share && entry.path().is_dir();
-        if !is_share && !is_of_config(&shown, is_dir) {
-            if !is_protected(&shown) && !is_temp(&shown) {
-                listing.report.left_out.push(shown.into_owned());
+        if !is_share && !is_of_config(&text, is_dir) {
+            if !is_protected(&text) && !is_temp(&text) {
+                listing.report.left_out.push(text.into_owned());
             }
             continue;
         }
@@ -134,15 +137,41 @@ pub fn copy_config(src: &Path, dest: &Path, progress: &Progress) -> io::Result<C
     }
     let is_config = |file: &PathBuf| file.as_os_str().eq_ignore_ascii_case(CONFIG);
     if !listing.report.files.iter().any(is_config) {
-        let why = format!("{} has no {CONFIG} that can be read", src.display());
+        let why = format!("{} has no {CONFIG} that can be read", shown(&src).display());
         return Err(io::Error::new(io::ErrorKind::NotFound, why));
     }
+    leave_out_applied(&src, &mut listing.report.linked, &entry_state);
+    listing.is_writable = true;
     progress.expect(listing.report.files.len());
     write_copy(&src, dest, listing, progress)
 }
 
+/// Takes the links that Apply made out of `linked`, those in the install folder `src`: they all lead to
+/// one project, which is no news. Any other link is.
+fn leave_out_applied(src: &Path, linked: &mut Vec<PathBuf>, state: &dyn Fn(&Path) -> EntryState) {
+    let Some(project) = linked_project(src, state) else {
+        return;
+    };
+    linked.retain(|rel| {
+        let now = state(&src.join(rel));
+        let is_dir = matches!(now, EntryState::Link { dir: true, .. });
+        rel.components().count() > 1 || !links_to(src, &now, &project.join(rel), is_dir)
+    });
+}
+
+/// Copies the backup `src`, of entries of the install, as a project the user can edit. The backup
+/// itself keeps the permissions its entries had in the install, normally read-only for the user; a
+/// copy made here, not as administrator, takes the folder's.
+pub fn copy_backup(src: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
+    let src = src.canonicalize()?;
+    check_destination(&src, dest)?;
+    let mut listing = list(&src, progress)?;
+    listing.is_writable = true;
+    write_copy(&src, dest, listing, progress)
+}
+
 /// Copies what is listed; when that fails or is stopped, what it wrote is taken away again.
-fn write_copy(
+pub(crate) fn write_copy(
     src: &Path,
     dest: &Path,
     listing: Listing,
@@ -204,8 +233,15 @@ impl Made {
                 return Err(invalid(format!("{} is there already", to.display())));
             }
             self.files.push(to.clone());
+            let from = match &listing.config {
+                Some(config) if file == Path::new(CONFIG) => config,
+                _ => file,
+            };
             // `fs::copy` reads through a link and writes a regular file.
-            fs::copy(src.join(file), to)?;
+            fs::copy(src.join(from), &to)?;
+            if listing.is_writable {
+                clear_read_only(&to)?;
+            }
             progress.step();
         }
         progress.finish()
@@ -214,21 +250,25 @@ impl Made {
     /// Deletes them, but no folder that holds something else.
     pub(crate) fn take_away(self) {
         for file in &self.files {
-            // The read-only attribute is copied along, and keeps a file from being deleted.
-            if let Ok(meta) = fs::metadata(file)
-                && meta.permissions().readonly()
-            {
-                let mut permissions = meta.permissions();
-                #[allow(clippy::permissions_set_readonly_false)]
-                permissions.set_readonly(false);
-                let _ = fs::set_permissions(file, permissions);
-            }
+            // It keeps a file from being deleted.
+            let _ = clear_read_only(file);
             let _ = fs::remove_file(file);
         }
         for dir in self.dirs.iter().rev() {
             let _ = fs::remove_dir(dir);
         }
     }
+}
+
+/// The read-only attribute is copied along with a file.
+fn clear_read_only(file: &Path) -> io::Result<()> {
+    let mut permissions = fs::metadata(file)?.permissions();
+    if permissions.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(file, permissions)?;
+    }
+    Ok(())
 }
 
 /// The same file set as [`copy_project`], deflated into a zip with `/` separated paths. It is
@@ -333,9 +373,20 @@ fn resolve_future(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[derive(Default)]
-struct Listing {
-    dirs: Vec<PathBuf>,
-    report: CopyReport,
+pub(crate) struct Listing {
+    pub dirs: Vec<PathBuf>,
+    pub report: CopyReport,
+    /// The file that becomes `shell.nss`, when it has another name.
+    pub config: Option<PathBuf>,
+    /// The copy is to be edited, whatever the files are now.
+    pub is_writable: bool,
+}
+
+/// Whether `rel` is a link in `root` to somewhere else.
+pub(crate) fn leads_out(root: &Path, rel: &Path) -> bool {
+    let (full, real) = (root.join(rel), root.canonicalize());
+    let is_link = fs::symlink_metadata(&full).is_ok_and(|m| m.is_symlink());
+    is_link && !matches!((full.canonicalize(), real), (Ok(to), Ok(root)) if to.starts_with(&root))
 }
 
 /// Every folder and file under `src` (canonical), links followed.
@@ -415,4 +466,35 @@ fn add_entry(
         out.report.skipped.push(rel);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_links_that_apply_did_not_make_are_news() {
+        let td = tempfile::tempdir().unwrap();
+        let (install, project) = (td.path().join("Shell"), td.path().join("project"));
+        let other = td.path().join("other");
+        for dir in [&install, &project, &other] {
+            fs::create_dir(dir).unwrap();
+        }
+        let link = |target: PathBuf, dir| EntryState::Link { target, dir };
+        let state = |path: &Path| match path.file_name().unwrap().to_str().unwrap() {
+            "shell.nss" => link(project.join("shell.nss"), false),
+            "imports" => link(project.join("imports"), true),
+            "themes" => link(other.join("themes"), true),
+            "x" => link(project.join("x"), true),
+            _ => EntryState::Missing,
+        };
+        let all = ["imports", "imports/x", "shell.nss", "themes"].map(PathBuf::from);
+        let mut linked = all.to_vec();
+        leave_out_applied(&install, &mut linked, &state);
+        assert_eq!(linked, ["imports/x", "themes"].map(PathBuf::from));
+        // The shell.nss of the install is its own: Apply made none of them.
+        let mut linked = all.to_vec();
+        leave_out_applied(&install, &mut linked, &|_| EntryState::RealFile);
+        assert_eq!(linked, all);
+    }
 }
