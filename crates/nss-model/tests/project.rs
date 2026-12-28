@@ -92,6 +92,19 @@ fn invalid_utf8_is_error() {
 }
 
 #[test]
+fn utf16_be_is_refused() {
+    let td = tempfile::tempdir().unwrap();
+    let p = td.path().join("be.nss");
+    let units = std::iter::once(0xFEFF).chain("// a".encode_utf16());
+    let bytes: Vec<u8> = units.flat_map(u16::to_be_bytes).collect();
+    assert_eq!(bytes[..2], [0xFE, 0xFF]);
+    std::fs::write(&p, bytes).unwrap();
+    let e = SourceFile::load(&p).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(e.to_string(), "UTF-16BE is not supported");
+}
+
+#[test]
 fn missing_shell_nss_is_not_found() {
     let td = tempfile::tempdir().unwrap();
     write(td.path(), "a.nss", "");
