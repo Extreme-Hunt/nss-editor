@@ -761,29 +761,21 @@ pub(crate) struct Picture {
     font: FontFamily,
     /// The panel, its look and which row the entry is; `None` when it isn't in the menu.
     shown: Option<(Panel, ResolvedTheme, usize)>,
-    /// `shown` is the one before: the entry isn't in the menu now.
-    held: bool,
 }
 
 impl Picture {
-    /// Makes `picture` the one of `entry` with `icon`, when it isn't. `holds`: when the menu has no
-    /// such entry any more, the picture stays as it was.
+    /// Makes `picture` the one of `entry` with `icon`, when it isn't.
     pub(crate) fn update(
         picture: &mut Option<Picture>,
         app: &mut App,
         ctx: &Context,
         entry: &SourceRef,
         icon: PictureIcon,
-        holds: bool,
     ) {
         let font = resolve_fonts(ctx, &mut app.preview).text;
         let rebuilds = app.preview.rebuild_count();
         let same = |p: &Picture| {
-            p.entry == *entry
-                && p.icon == icon
-                && p.rebuilds == rebuilds
-                && p.font == font
-                && (holds || !p.held)
+            p.entry == *entry && p.icon == icon && p.rebuilds == rebuilds && p.font == font
         };
         if picture.as_ref().is_some_and(same) {
             return;
@@ -793,17 +785,13 @@ impl Picture {
             family: font.clone(),
         };
         let shown = menu_around(&app.preview, app.system.as_ref(), entry, &icon, &measure);
-        let before = picture.take().filter(|_| holds && shown.is_none());
-        let before = before.and_then(|p| p.shown);
-        let held = before.is_some();
         app.preview.pictures_made += 1;
         *picture = Some(Picture {
             entry: entry.clone(),
             icon,
             rebuilds,
             font,
-            shown: shown.or(before),
-            held,
+            shown,
         });
     }
 
