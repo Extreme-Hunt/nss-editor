@@ -154,6 +154,7 @@ impl InspectorState {
                 None => self.entry = (None, None),
             }
         }
+        self.windows.follow(file, edits);
         let mut note = None;
         for (key, draft) in std::mem::take(&mut self.drafts) {
             let old = key.clone();

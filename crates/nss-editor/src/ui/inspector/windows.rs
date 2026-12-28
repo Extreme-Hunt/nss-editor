@@ -1,6 +1,7 @@
 //! The details of one of Windows' own entries: what it is, hiding, renaming and moving it, and the
 //! rules that change it. A change is a rule in the user's files (see [`App::change_windows`]).
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -8,9 +9,10 @@ use eframe::egui::{
     Align, Align2, Button, ComboBox, FontSelection, Id, Key, Modifiers, Popup, Rect, Response,
     RichText, TextEdit, Ui, UiBuilder, vec2,
 };
+use nss_model::edit::{self, map_range};
 use nss_preview::columns::RowKey;
 use nss_preview::places::Reach;
-use nss_preview::{Wish, capitalised};
+use nss_preview::{SourceRef, Wish, capitalised};
 
 use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
@@ -43,6 +45,8 @@ pub(super) struct WindowsState {
     open: Option<Open>,
     /// Why the last change was not made, and the build that was said of.
     refused: Option<(String, u64)>,
+    /// That was just said: it is scrolled into view.
+    reveal_refused: bool,
     focus: Option<Focus>,
 }
 
@@ -140,6 +144,25 @@ impl WindowsState {
         if let Some(Open::Rename(r)) = &mut self.open {
             r.shown = false;
         }
+    }
+
+    /// `edits` changed `file`: the rules listed move with them, as what is clicked to leave the
+    /// title is one of these, and the title is written first.
+    pub(super) fn follow(&mut self, file: &Path, edits: &[edit::TextEdit]) {
+        let Some(facts) = &mut self.facts else { return };
+        for rule in &mut Arc::make_mut(facts).rules {
+            if rule.source.file == file {
+                // One that is gone is nowhere, and found nowhere.
+                let range = map_range(rule.source.range, edits);
+                rule.source.range = range.unwrap_or_default();
+            }
+        }
+    }
+
+    /// Where the rule at `i` of those listed is now.
+    fn rule_at(&self, i: usize) -> Option<SourceRef> {
+        let rule = self.facts.as_ref()?.rules.get(i)?;
+        Some(rule.source.clone())
     }
 
     fn take_title(&mut self) -> Option<(RowKey, String)> {
@@ -314,7 +337,9 @@ fn change(app: &mut App, key: &RowKey, wish: &Wish) -> bool {
 
 fn refuse(app: &mut App, why: Option<String>) {
     let build = app.preview.rebuild_count();
-    app.here.inspector.windows.refused = why.map(|why| (why, build));
+    let state = &mut app.here.inspector.windows;
+    state.reveal_refused = why.is_some();
+    state.refused = why.map(|why| (why, build));
 }
 
 /// Whether the last change was refused, and is as it was.
@@ -412,14 +437,17 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
         && let Some((why, _)) = app.here.inspector.windows.refused.clone()
     {
         ui.add_space(GAP);
-        page_error(ui, "windows_refused", &why);
+        let why = page_error(ui, "windows_refused", &why);
+        if std::mem::take(&mut app.here.inspector.windows.reveal_refused) {
+            reveal(ui, why.rect);
+        }
     }
     if !facts.rules.is_empty() {
         ui.add_space(GAP);
         ui.separator();
         ui.label(RichText::new("Rules that change it").small().weak());
         for (i, rule) in facts.rules.iter().enumerate() {
-            rule_link(app, ui, rule);
+            rule_link(app, ui, (i, rule));
             if let Some(reach) = &rule.reach {
                 rule_reach(app, ui, &facts.key, (i, rule), reach);
             }
@@ -524,7 +552,10 @@ fn rename(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Rename) {
         return;
     }
     let escape = take_escape(ui);
-    let by_key = escape || ui.input(|i| i.key_pressed(Key::Enter));
+    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    // What comes before the field stays where it is.
+    let tab = ui.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.shift);
+    let by_key = escape || enter;
     if !by_key && is_refused(app) {
         app.here.inspector.windows.open = Some(Open::Rename(open));
         return;
@@ -535,13 +566,18 @@ fn rename(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Rename) {
     };
     let state = &mut app.here.inspector.windows;
     if done {
-        state.focus = by_key.then_some(Focus::Rename);
+        // With Tab egui gave it to what came after the field, which is somewhere else now.
+        state.focus = (by_key || tab).then_some(Focus::Rename);
         ui.ctx().request_repaint();
         return;
     }
-    // It stays to be corrected, with the reason.
+    // It stays to be corrected, with the reason. After Tab, which gives the focus away in this
+    // frame, it takes it back in the next one.
+    open.is_new = tab;
     state.open = Some(Open::Rename(open));
-    if by_key {
+    if tab {
+        ui.ctx().request_repaint();
+    } else if by_key {
         r.request_focus();
     }
 }
@@ -724,12 +760,11 @@ fn rule_reach(
                 ui.ctx().accesskit_node_builder(r.id, |n| {
                     n.set_description(format!("Where the rule applies: {}", rule.does));
                 });
-                if r.clicked() {
-                    let wish = Wish::On {
-                        rule: rule.source.clone(),
-                        on: on.clone(),
-                    };
-                    change(app, key, &wish);
+                if r.clicked()
+                    && let Some(rule) = app.here.inspector.windows.rule_at(i)
+                {
+                    let on = on.clone();
+                    change(app, key, &Wish::On { rule, on });
                 }
             }
         });
@@ -738,12 +773,17 @@ fn rule_reach(
 }
 
 /// What a rule does; it opens the rule in the Rules tab.
-fn rule_link(app: &mut App, ui: &mut Ui, rule: &RuleLine) {
+fn rule_link(app: &mut App, ui: &mut Ui, (i, rule): (usize, &RuleLine)) {
     ui.add_space(2.0);
     let text = RichText::new(&rule.does);
     let link = link(ui, text).on_hover_text("Open the rule");
     ui.label(shown(ui, RichText::new(&rule.place).small().weak()));
     if link.clicked() {
-        app.click_shown(&rule.source);
+        // A title that was being typed is written since.
+        app.build_now();
+        let rule = app.here.inspector.windows.rule_at(i);
+        if let Some(rule) = rule.filter(|r| !r.range.is_empty()) {
+            app.click_shown(&rule);
+        }
     }
 }
