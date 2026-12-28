@@ -149,8 +149,7 @@ fn parse_error_keeps_last_good_preview() {
     harness.run();
     type_in_editor(&mut harness, "item(");
     assert!(active_text(&harness).ends_with("item("));
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
+    settle(&mut harness);
 
     let ws = harness.state().workspace().unwrap();
     assert_eq!(ws.stale_files(), vec![develop(&td)]);
@@ -587,8 +586,7 @@ fn stale_file_rows_do_not_select() {
     harness.state_mut().set_cursor_byte(len);
     harness.run();
     type_in_editor(&mut harness, "item(");
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
+    settle(&mut harness);
     assert_eq!(
         harness.state().workspace().unwrap().stale_files(),
         vec![develop(&td)]

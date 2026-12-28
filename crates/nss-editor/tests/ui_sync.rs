@@ -124,8 +124,7 @@ fn problem_click_jumps() {
     let now = Instant::now();
     doc.set_text(text.clone(), EditKind::Other, now);
     ws.edited(now);
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
+    settle(&mut harness);
 
     let row = "unknown property 'titel' (did you mean 'title'?)";
     let label = harness
@@ -348,8 +347,7 @@ fn edit_and_refresh(harness: &mut H, path: &std::path::Path, text: String) {
         .unwrap()
         .set_text(text, EditKind::Other, now);
     ws.edited(now);
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
+    settle(harness);
 }
 
 #[test]
@@ -376,8 +374,7 @@ fn a_column_stays_open_after_an_edit_above() {
     let app = harness.state_mut();
     app.edit_file(&develop(&td), EditKind::Other, |_| vec![above])
         .unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
+    settle(&mut harness);
     assert!(is_open(&harness));
 }
 
