@@ -440,20 +440,22 @@ pub fn duplicate_entry(e: &Entry, other_files: &[String]) -> Result<Action, Acti
     })
 }
 
-/// `src` without the blank lines around it, when it is a list of whole entries.
-fn whole_entries(src: &str) -> Result<(String, Root), ActionError> {
+/// `src` without the blank lines around it and with the line breaks `nl`, when it is a list of
+/// whole entries.
+fn whole_entries(src: &str, nl: &str) -> Result<(String, Root), ActionError> {
     let not = |why: &str| ActionError::NotEntries(why.to_string());
     let src = src.trim_start_matches('\u{FEFF}').trim_end();
     let first = src.len() - src.trim_start().len();
     let src = &src[line_start(src, first)..];
-    let (root, errors) = Root::parse(src);
+    let src = src.replace("\r\n", "\n").replace('\n', nl);
+    let (root, errors) = Root::parse(&src);
     if let Some(e) = errors.first() {
         return Err(not(&e.message));
     }
     if root.entries().next().is_none() {
         return Err(not("there is no entry in it"));
     }
-    Ok((src.to_string(), root))
+    Ok((src, root))
 }
 
 /// The indentation to take off `src`: that of its outermost entries. The first line may have lost
@@ -551,8 +553,8 @@ pub fn paste_entries(
     src: &str,
     other_files: &[String],
 ) -> Result<Action, ActionError> {
-    let (mut src, mut pasted) = whole_entries(src)?;
     let text = full_text(root.syntax());
+    let (mut src, mut pasted) = whole_entries(src, newline_style(&text))?;
     let (container, index, plan) = match at {
         Some(Entry::Menu(m)) if m.body().is_empty() => {
             let c = Container::Menu(m.clone());

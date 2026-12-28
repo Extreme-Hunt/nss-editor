@@ -387,6 +387,19 @@ fn a_submenu_without_a_list_is_whole() {
     assert_eq!(shift(&new, &selected, Direction::Up).unwrap().0, src);
 }
 
+#[test]
+fn a_line_break_in_a_string_is_pasted_into_any_file() {
+    for (from, to) in [("\n", "\r\n"), ("\r\n", "\n")] {
+        let clip = format!("item(title='a'{from}cmd='x{from}\ty')");
+        let file = format!("item(title='b'){to}");
+        let (new, _) = paste(&file, Some("item"), &clip).unwrap();
+        assert_eq!(
+            new,
+            format!("item(title='b'){to}item(title='a'{to}cmd='x{to}\ty'){to}")
+        );
+    }
+}
+
 /// Over every entry of real files: moving down and up again, and cutting what was duplicated,
 /// both restore the file.
 #[test]
