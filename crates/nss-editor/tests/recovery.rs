@@ -281,6 +281,25 @@ fn a_copy_that_cannot_be_read_is_said_once() {
     assert!(!status_text(&h).contains("1-1"));
 }
 
+/// The month it stays counts from then on, however old the copy is.
+#[test]
+fn an_old_damaged_copy_stays_for_a_month_too() {
+    let s = setup();
+    let dir = s.data.join("recovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("1-1.json");
+    std::fs::write(&copy, "{ half").unwrap();
+    let file = std::fs::File::options().write(true).open(&copy).unwrap();
+    let day = Duration::from_secs(24 * 3600);
+    file.set_modified(std::time::SystemTime::now() - day * 40)
+        .unwrap();
+    drop(file);
+    for _ in 0..2 {
+        drop(s.app(None));
+        assert!(dir.join("1-1.json.bad").exists());
+    }
+}
+
 /// The project opens after the app said what it found at the start.
 #[test]
 fn what_is_said_at_the_start_stays_when_the_project_opens() {

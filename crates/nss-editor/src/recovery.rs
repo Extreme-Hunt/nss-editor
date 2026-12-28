@@ -203,8 +203,15 @@ fn set_aside(file: &Path, why: &io::Error) -> PathBuf {
     if why.kind() != io::ErrorKind::InvalidData {
         return file.to_path_buf();
     }
-    let kept = move_aside(file).unwrap_or_else(|_| file.to_path_buf());
     let _ = std::fs::remove_file(file.with_extension("lock"));
+    let Ok(kept) = move_aside(file) else {
+        return file.to_path_buf();
+    };
+    // The time it is kept counts from now.
+    let _ = File::options()
+        .write(true)
+        .open(&kept)
+        .and_then(|f| f.set_modified(SystemTime::now()));
     kept
 }
 
