@@ -207,7 +207,8 @@ fn delete_key_after_a_row_click_deletes_the_entry() {
     harness.run();
     assert_eq!(text(&harness, &f), "item(title='b')\n");
 
-    // The same from the preview.
+    // The same from the preview, once it shows the new menu: that moves the row.
+    settle(&mut harness);
     region(&mut harness, "Menu preview")
         .get_by_label("b")
         .scroll_to_me();
