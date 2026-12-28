@@ -778,3 +778,35 @@ fn where_a_rule_applies_is_only_said_when_it_is_known() {
     let reach = reach_of(&w, &name).unwrap();
     assert_eq!((&*reach.now, reach.others), ("only on the taskbar", vec![]));
 }
+
+/// Shell ignores a `type` that is worked out, but someone wrote it: it is not written over.
+#[test]
+fn a_type_that_is_worked_out_is_left_alone() {
+    let w = World::shell("modify(type=if(1,'file','dir') find='\"cut\"' title='x')\n");
+    let reach = reach_of(&w, "Cut").unwrap();
+    assert_eq!(reach.others, vec![], "{}", reach.now);
+    for wanted in [Some("file"), None] {
+        assert_eq!(
+            w.refusal("Cut", on(&w, wanted)),
+            "Can't change where the rule applies: its `type` is an expression, which Shell \
+             ignores. Write plain text to choose places."
+        );
+    }
+}
+
+/// A range of the text as it was says nothing of the rule that is there now.
+#[test]
+fn a_rule_that_is_not_there_any_more_is_not_called_wrong() {
+    let w = World::shell("modify(find='\"cut\"' title='x')\n");
+    let Wish::On { mut rule, on } = on(&w, Some("file")) else {
+        unreachable!()
+    };
+    rule.range = rowan::TextRange::new(
+        rule.range.start(),
+        rule.range.end() - rowan::TextSize::of('x'),
+    );
+    assert_eq!(
+        w.refusal("Cut", Wish::On { rule, on }),
+        "Can't change where the rule applies: the file changed; try again"
+    );
+}
