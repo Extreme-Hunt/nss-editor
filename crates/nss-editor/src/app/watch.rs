@@ -16,9 +16,6 @@ use super::App;
 /// How long after a folder could not be watched it is tried again.
 pub(super) const WATCH_RETRY: Duration = Duration::from_secs(3);
 
-/// More changes at once than that are not looked at one by one, which would hold up the window.
-const AT_ONCE: usize = 20;
-
 /// What a look at the disk is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Reach {
@@ -67,9 +64,7 @@ impl App {
         let watcher = self.watcher.as_ref().filter(|_| !waits);
         let changes = watcher.map(Watcher::poll).unwrap_or_default();
         let changed = !changes.is_empty();
-        let mut whole = self.scanned_for.is_none()
-            || self.watch_retry.is_some_and(|at| now >= at)
-            || changes.len() > AT_ONCE;
+        let mut whole = self.scanned_for.is_none() || self.watch_retry.is_some_and(|at| now >= at);
         // A look at the whole folder finds the other changes, too.
         whole = whole || changes.into_iter().any(|c| ws.handle_fs_change(c));
         if !waits && ws.tick(now) {

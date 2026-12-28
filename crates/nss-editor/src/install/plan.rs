@@ -2,10 +2,11 @@
 //! read, and the rules both instances check before anything changes.
 
 use super::history::LinkSet;
+use super::state::shown;
 use super::{
     EntryState, Install, can_be_made_again, entry_state, is_linkable, is_protected, managed_names,
 };
-use nss_model::links::{is_elsewhere, leads_to_share, refused};
+use nss_model::links::{drive_type, is_elsewhere, leads_to_share, refused};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -102,6 +103,8 @@ pub enum PlanError {
     /// A link target that is not absolute or does not exist: (name, why).
     Target(String, String),
     BackupDir(String),
+    /// The project (first) is on a drive that is a share, whose path there is the second, if known.
+    MappedDrive(PathBuf, Option<PathBuf>),
     /// An unlink of an entry that is not a link.
     NotALink(String),
     /// A link Apply never makes: a file that is no `.nss`, or a `.local` folder.
@@ -119,6 +122,17 @@ impl fmt::Display for PlanError {
             Self::Protected(n) => write!(f, "{n} is never touched"),
             Self::Duplicate(n) => write!(f, "{n} appears twice"),
             Self::Target(n, why) => write!(f, "{n}: link target {why}"),
+            Self::MappedDrive(project, share) => {
+                let drive = project.display();
+                write!(
+                    f,
+                    "{drive} is on a network drive of yours, which the administrator doesn't see. "
+                )?;
+                match share {
+                    Some(share) => write!(f, "Open the project as {} instead", share.display()),
+                    None => f.write_str(r"Open the project by its \\server\share path instead"),
+                }
+            }
             Self::BackupDir(why) => write!(f, "backup folder: {why}"),
             Self::NotALink(n) => write!(f, "{n} can only be removed when it is a link"),
             Self::NotLinkable(n) => write!(f, "{n} is never made a link"),
@@ -185,6 +199,7 @@ pub fn build_plan(
     now: SystemTime,
     data_dir: &Path,
 ) -> Result<RelinkPlan, PlanError> {
+    on_shared_letter(project_root, &drive_type, &share_of)?;
     let names = managed_names(project_root, &install.dir);
     let mut steps = Vec::with_capacity(names.len());
     for name in &names {
@@ -226,10 +241,56 @@ pub fn build_plan(
     Ok(plan)
 }
 
+/// Refuses a `project` on a drive letter that stands for a share: the letters are the user's, and the
+/// links are made, and checked, by the administrator.
+fn on_shared_letter(
+    project: &Path,
+    drive_type: &dyn Fn(u8) -> u32,
+    share_of: &dyn Fn(u8) -> Option<PathBuf>,
+) -> Result<(), PlanError> {
+    use std::path::Prefix;
+    const DRIVE_REMOTE: u32 = 4;
+    let mut parts = project.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Ok(());
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)
+            if drive_type(letter) == DRIVE_REMOTE =>
+        {
+            let below: PathBuf = parts.filter(|p| *p != Component::RootDir).collect();
+            let share = share_of(letter).map(|share| share.join(below));
+            Err(PlanError::MappedDrive(shown(project).into(), share))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The share, as `\\server\share`, that the drive `letter` stands for.
+fn share_of(letter: u8) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+        let drive = [u16::from(letter), u16::from(b':'), 0];
+        let mut share = [0u16; 1024];
+        let mut length = share.len() as u32;
+        // SAFETY: a NUL-terminated name, and a buffer of the length that is passed.
+        let failed = unsafe { WNetGetConnectionW(drive.as_ptr(), share.as_mut_ptr(), &mut length) };
+        let end = share.iter().position(|c| *c == 0)?;
+        (failed == 0 && end > 0).then(|| std::ffi::OsString::from_wide(&share[..end]).into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = letter;
+        None
+    }
+}
+
 /// Whether an install entry in `state` is a link (of the kind `dir`) to `target`, the folders
 /// compared after resolving both: a relative target or another spelling still counts. The last
 /// name is not resolved, so a link to what `target` itself links to doesn't.
-pub(super) fn links_to(install_dir: &Path, state: &EntryState, target: &Path, dir: bool) -> bool {
+pub(crate) fn links_to(install_dir: &Path, state: &EntryState, target: &Path, dir: bool) -> bool {
     let EntryState::Link { target: t, dir: d } = state else {
         return false;
     };
@@ -721,6 +782,32 @@ mod tests {
         assert_ne!(v(r"C:\a"), v(r"D:\a"));
         assert_eq!(v(r"\\srv\share\a"), v(r"\\?\UNC\SRV\Share\b"));
         assert_ne!(v(r"\\srv\one\a"), v(r"\\srv\two\a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_project_on_a_drive_of_the_users_is_refused_with_its_other_path() {
+        let is_share = |letter: u8| if letter == b'Z' { 4 } else { 3 };
+        let share = |_| Some(PathBuf::from(r"\\nas\data"));
+        let refusal = |project: &str, share: &dyn Fn(u8) -> Option<PathBuf>| {
+            let result = on_shared_letter(Path::new(project), &is_share, share);
+            result.map_err(|e| e.to_string())
+        };
+        for project in [r"Z:\menus\mine", r"\\?\Z:\menus\mine"] {
+            let why = refusal(project, &share).unwrap_err();
+            assert!(
+                why.starts_with(r"Z:\menus\mine is on a network drive"),
+                "{why}"
+            );
+            assert!(why.ends_with(r"as \\nas\data\menus\mine instead"), "{why}");
+        }
+        let why = refusal(r"Z:\menus", &|_| None).unwrap_err();
+        assert!(why.contains(r"by its \\server\share path"), "{why}");
+        for project in [r"C:\menus", r"\\nas\data\menus"] {
+            assert_eq!(refusal(project, &share), Ok(()));
+        }
+        // A drive of this machine is no share.
+        assert_eq!(share_of(b'C'), None);
     }
 
     #[test]
