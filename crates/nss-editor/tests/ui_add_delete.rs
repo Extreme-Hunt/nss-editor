@@ -222,6 +222,33 @@ fn delete_key_after_a_row_click_deletes_the_entry() {
 }
 
 #[test]
+fn a_click_never_selects_the_row_that_comes_under_the_pointer() {
+    for late in [false, true] {
+        let text = b"item(title='a')\nitem(title='b')\nitem(title='c')\nitem(title='d')\n";
+        let (td, mut harness) = project(&[("shell.nss", text)]);
+        select_at(&mut harness, &shell(&td), "item(title='a')");
+        harness.state_mut().set_tab(Tab::Preview);
+        region(&mut harness, "Menu preview")
+            .get_by_label("c")
+            .scroll_to_me();
+        harness.run();
+        hold_refresh(&mut harness);
+        delete(&mut harness);
+        let c = region(&mut harness, "Menu preview").get_by_label("c");
+        let at = c.rect().center();
+        click_as_refresh_comes(&mut harness, at, late);
+        // The rows moved up. The click is refused, and says so; the next one is not.
+        assert_eq!(selected_text(&mut harness).unwrap(), "item(title='b')");
+        assert!(status_text(&harness).contains("The file changed; try again"));
+        region(&mut harness, "Menu preview")
+            .get_by_label("c")
+            .click();
+        harness.run();
+        assert_eq!(selected_text(&mut harness).unwrap(), "item(title='c')");
+    }
+}
+
+#[test]
 fn delete_key_in_text_editor_is_text_delete() {
     let (td, mut harness) = project(&[("shell.nss", TWO_ITEMS)]);
     let f = shell(&td);

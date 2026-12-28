@@ -354,6 +354,32 @@ fn type_grid_writes_list() {
 }
 
 #[test]
+fn a_new_build_moves_nothing_from_under_a_pointer_that_clicks() {
+    let (td, mut harness) = file_scenario();
+    let path = develop(&td);
+    let needle = "item(mode=\"single\" type='file|dir|back.dir|drive'";
+    select_at(&mut harness, &path, needle);
+    harness.get_by_label("Other places").click();
+    harness.run();
+    let file = |h: &H| {
+        let row = h.get_by_label("Details panel").get_by_label("type");
+        row.get_by_label("file").rect().left_top()
+    };
+    click_in_row(&mut harness, "type", "file");
+    let before = file(&harness);
+    let at = before + vec2(10.0, 10.0);
+    settle(&mut harness);
+    // The entry is out of the menu now. Its picture above the form goes when the pointer does.
+    assert_eq!(file(&harness), before);
+    click_as_refresh_comes(&mut harness, at, false);
+    assert!(text_of(&harness, &path).contains("type='dir|back.dir|drive'"));
+    assert_eq!(file(&harness), before);
+    harness.hover_at(at - vec2(300.0, 0.0));
+    harness.run();
+    assert!(file(&harness).y < before.y - 100.0);
+}
+
+#[test]
 fn where_shows_evaluated() {
     let (td, mut harness) = file_scenario();
     let path = file(&td, "file-manage.nss");

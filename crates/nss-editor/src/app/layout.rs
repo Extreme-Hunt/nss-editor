@@ -50,6 +50,16 @@ pub(super) struct KeptFocus {
     is_lost: bool,
 }
 
+/// Whether a click is being made. What the window shows is not read or built anew until it is done:
+/// the row that was pressed would be another one when it is let go of.
+pub(super) fn click_is_on(ctx: &egui::Context) -> bool {
+    let is_on = ctx.input(|i| i.pointer.could_any_button_be_click());
+    if is_on {
+        ctx.request_repaint();
+    }
+    is_on
+}
+
 impl App {
     /// Builds the preview when the text (a refresh) or the scenario changed since the last
     /// build, or when it was built before the font index was ready. With the real system the
@@ -66,7 +76,9 @@ impl App {
         self.preview
             .set_install_dir(self.install.as_ref().map(|i| i.dir.as_path()));
         self.warm_fonts(ctx);
-        self.build_preview();
+        if !click_is_on(ctx) {
+            self.build_preview();
+        }
     }
 
     /// Has the fonts of the machine listed in the background, once.

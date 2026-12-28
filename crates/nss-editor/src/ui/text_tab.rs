@@ -13,7 +13,7 @@ use super::over::{self, INSET, Item, MARGIN, Rows};
 use super::preview::{Picture, PictureIcon};
 use super::top_bar::flat;
 use super::{find, problems, style};
-use crate::app::App;
+use crate::app::{App, Selection};
 use crate::workspace::Workspace;
 
 const FILES: &str = "Project files";
@@ -58,6 +58,8 @@ pub(crate) struct TextState {
     /// The file whose entry at the caret the form was last asked for; `None` until that is known.
     file: Option<PathBuf>,
     picture: Option<Picture>,
+    /// The entry whose form was clicked, until the pointer leaves the form.
+    clicked: Option<Selection>,
 }
 
 /// The active file is another one: the form is of the entry at the caret there.
@@ -155,6 +157,7 @@ pub(crate) fn form(app: &mut App, ui: &mut egui::Ui) {
     // A panel gets as narrow as what is in it.
     ui.set_min_width(ui.available_width());
     ui.spacing_mut().item_spacing.y = 0.0;
+    follow_click(app, ui);
     picture(app, ui);
     let place = ui.available_rect_before_wrap();
     let margin = style::details_frame(ui.style()).inner_margin;
@@ -164,13 +167,29 @@ pub(crate) fn form(app: &mut App, ui: &mut egui::Ui) {
     ui.advance_cursor_after_rect(place);
 }
 
+/// Who clicked in the form is about to click again there: a type goes from included to excluded to
+/// off. Nothing moves away from under the pointer until it leaves the form.
+fn follow_click(app: &mut App, ui: &egui::Ui) {
+    let (pressed, at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.latest_pos()));
+    let is_on_form = at.is_some_and(|at| ui.max_rect().contains(at));
+    let entry = app.here.selection.as_ref();
+    if pressed {
+        app.text.clicked = entry.cloned();
+    }
+    app.text.clicked.take_if(|of| {
+        let same = entry.is_some_and(|e| e.file == of.file && e.range.start() == of.range.start());
+        !same || !is_on_form
+    });
+}
+
 fn picture(app: &mut App, ui: &mut egui::Ui) {
     let Some((file, entry)) = app.current_entry() else {
         return;
     };
     let ctx = ui.ctx();
     // Something is typed in the form.
-    let holds = ctx.text_edit_focused() && app.cursor_byte().is_none() && !find::field_focused(ctx);
+    let types = ctx.text_edit_focused() && app.cursor_byte().is_none() && !find::field_focused(ctx);
+    let holds = types || app.text.clicked.is_some();
     let mut picture = app.text.picture.take();
     if !holds || picture.as_ref().is_some_and(Picture::has_entry) {
         small_menu(app, ui, &file, &entry, holds, &mut picture);
@@ -198,7 +217,7 @@ pub(crate) fn small_menu(
             *picture = None;
             return;
         }
-        // While something is typed the last one stays.
+        // While something is typed or clicked the last one stays.
         InMenu::No | InMenu::Pending => {}
         InMenu::At(entry) => {
             Picture::update(picture, app, ui.ctx(), &entry, PictureIcon::Own, holds)
