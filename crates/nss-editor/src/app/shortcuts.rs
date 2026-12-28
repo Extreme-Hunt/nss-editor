@@ -68,7 +68,7 @@ impl App {
     pub(crate) fn modal_open(&self) -> bool {
         self.is_busy()
             || self.dialogs.unsaved.is_some()
-            || self.dialogs.recover.is_some()
+            || !self.dialogs.recover.is_empty()
             || self.dialogs.switch_back.is_some()
             || self.dialogs.reload
             || self.dialogs.install_folder.is_some()

@@ -201,7 +201,57 @@ fn a_project_that_is_gone_keeps_the_copy() {
     let mut h = s.app(None);
     h.get_by_label("Restore").click();
     common::wait(&mut h);
-    assert!(status_text(&h).contains("Could not open"));
+    let said = status_text(&h);
+    assert!(said.contains("Could not open"));
+    assert_eq!(s.left(), 1);
+    let (copy, _) = Recovery::new(&s.data).left_behind().0.remove(0);
+    let place = format!("The unsaved text is still in {}", copy.display());
+    assert!(said.contains(&place), "{said}");
+    assert!(
+        said.contains(&format!("back to {}", s.proj.display())),
+        "{said}"
+    );
+}
+
+/// Each is offered, also when the newest one can't be put back or is to wait.
+#[test]
+fn an_older_copy_is_not_hidden_behind_a_newer_one() {
+    for (answer, left) in [("Restore", 1), ("Not now", 1), ("Discard", 0)] {
+        let mut s = setup();
+        s.crash_with("// older\n");
+        std::thread::sleep(Duration::from_millis(1100));
+        let older = s.proj.clone();
+        s.proj = older.with_file_name("newer");
+        std::fs::create_dir(&s.proj).unwrap();
+        std::fs::write(s.shell(), "// two\n").unwrap();
+        s.crash_with("// newer\n");
+        std::fs::remove_dir_all(&s.proj).unwrap();
+        let mut h = s.app(None);
+        h.get_by_label_contains(&s.proj.display().to_string());
+        h.get_by_label(answer).click();
+        common::wait(&mut h);
+        h.get_by_label_contains(&older.display().to_string());
+        h.get_by_label("Restore").click();
+        common::wait(&mut h);
+        s.proj = older;
+        assert_eq!(shell_text(&h, &s), "// older\n", "{answer}");
+        assert!(h.query_by_label("Restore").is_none());
+        assert_eq!(s.left(), left, "{answer}");
+    }
+}
+
+/// The next one waits for the next start: opening its project would close this one.
+#[test]
+fn after_a_text_is_put_back_no_other_is_offered() {
+    let s = setup();
+    s.crash_with("// older\n");
+    std::thread::sleep(Duration::from_millis(1100));
+    s.crash_with("// newer\n");
+    let mut h = s.app(None);
+    h.get_by_label("Restore").click();
+    common::wait(&mut h);
+    assert_eq!(shell_text(&h, &s), "// newer\n");
+    assert!(h.query_by_label("Restore").is_none());
     assert_eq!(s.left(), 1);
 }
 
