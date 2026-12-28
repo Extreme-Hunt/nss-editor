@@ -2,8 +2,8 @@
 //! what a history entry recorded). It shows what was checked, what will happen to each install
 //! entry, and what comes after. The button runs exactly the plan that is shown, or asks again when
 //! the install or project changed since: it records the install's entries in the history, writes
-//! the plan, and runs it through the app's elevator on a background thread; the page polls for the
-//! result each frame and can't be left before (see `App::is_applying`).
+//! the plan, and runs it through the app's elevator on a background thread; the app polls for the
+//! result ([`poll`]), and the page can't be left before (see `App::is_applying`).
 
 use std::collections::BTreeSet;
 use std::io;
@@ -523,6 +523,14 @@ pub(crate) fn install_changed(app: &mut App) {
     }
 }
 
+/// Takes the result of a plan that ran, once it is there.
+pub(crate) fn poll(app: &mut App, ctx: &egui::Context) {
+    if let Some(Over::Apply(mut page)) = app.over.take_if(|page| page.is_busy()) {
+        page.poll(app, ctx);
+        app.over = Some(Over::Apply(page));
+    }
+}
+
 enum Act {
     Start,
     /// Out of the page.
@@ -544,7 +552,6 @@ const TEXT_WIDTH: f32 = 640.0;
 
 impl ApplyPage {
     pub(crate) fn show(mut self: Box<Self>, app: &mut App, ui: &mut egui::Ui) -> Next {
-        self.poll(app, ui.ctx());
         let act = match &self.phase {
             Phase::Confirm => self.confirm(app, ui),
             Phase::Running { .. } => {
@@ -647,8 +654,6 @@ impl ApplyPage {
         app.refresh_active();
         self.phase = Phase::Finished(outcome);
         self.focus = Some(Focus::Safe);
-        // The top bar was drawn before.
-        ctx.request_repaint();
     }
 
     /// Whether `focus` is next to get the keyboard focus. Not in the frame of a click on something

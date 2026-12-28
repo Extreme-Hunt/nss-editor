@@ -897,6 +897,23 @@ fn closing_the_window_asks_about_the_title() {
 }
 
 #[test]
+fn closing_the_minimised_window_asks_about_the_title() {
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.half_rename("Snip");
+    close_minimised(&mut e.h);
+    assert!(e.text().contains("title='Snip'"));
+    e.h.run();
+    e.h.get_by_label("Save before closing?");
+    // Refused, it stays to be corrected, and the window comes up to say so.
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.press("Rename it");
+    e.key(Key::Backspace);
+    close_minimised(&mut e.h);
+    e.h.run();
+    assert!(e.has_title_field() && e.says("a title can't be empty"));
+}
+
+#[test]
 fn opening_another_project_asks_about_the_title() {
     let other = tempfile::tempdir().unwrap();
     std::fs::write(other.path().join("shell.nss"), "").unwrap();

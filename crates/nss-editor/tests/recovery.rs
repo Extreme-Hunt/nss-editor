@@ -109,6 +109,20 @@ fn copy_is_written_soon_after_an_edit_and_removed_after_the_save() {
     );
 }
 
+/// eframe runs no more than `App::logic` for a minimised window.
+#[test]
+fn an_edit_right_before_the_window_is_minimised_is_kept() {
+    let s = setup();
+    let mut h = s.app(Some(s.proj.clone()));
+    type_in_editor(&mut h, "// mine");
+    let kept = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        tick_minimised(&mut h, Vec::new());
+        s.copies() == 1
+    });
+    assert!(kept, "no copy was written");
+}
+
 #[test]
 fn restore_brings_the_text_back_unsaved() {
     let s = setup();
@@ -224,4 +238,26 @@ fn a_panic_leaves_a_report() {
         assert!(log.contains(part), "{part} missing in {log}");
     }
     assert!(!log.contains("LOCALAPPDATA") && log.lines().count() > 5);
+}
+
+#[test]
+fn what_is_typed_in_the_frame_of_the_close_is_asked_about() {
+    let s = setup();
+    let mut h = s.app(Some(s.proj.clone()));
+    type_in_editor(&mut h, "y");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run();
+    assert!(
+        !h.state()
+            .workspace()
+            .unwrap()
+            .doc(&s.shell())
+            .unwrap()
+            .is_dirty()
+    );
+    h.event(eframe::egui::Event::Text("x".into()));
+    request_close(&mut h);
+    assert!(sent_commands(&h).contains(&eframe::egui::ViewportCommand::CancelClose));
+    h.run();
+    h.get_by_label("Save before closing?");
 }

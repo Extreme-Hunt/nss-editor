@@ -64,7 +64,11 @@ impl Window {
             ..RawInput::default()
         };
         let start = Instant::now();
-        let mut out = self.ctx.run_ui(input, |ui| self.app.show(ui));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = self.ctx.run_ui(input, |ui| {
+            eframe::App::logic(&mut self.app, ui.ctx(), &mut frame);
+            self.app.show(ui);
+        });
         let shapes = std::mem::take(&mut out.shapes);
         let drawn = start.elapsed();
         self.texts.clear();

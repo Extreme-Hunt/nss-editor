@@ -130,7 +130,6 @@ impl App {
         self.sync_external(&ctx, now);
         self.follow_reloads();
         ui::over::close_stale(self);
-        self.handle_close_request(&ctx);
         ui::reload::tick(self, &ctx);
         self.sync_selection();
         set_shell_font(&ctx, self.shell_font.as_ref());
@@ -183,6 +182,8 @@ impl App {
         }
         self.keep_focus(&ctx);
 
+        // What was typed in the same frame as Alt+F4 is asked about, too.
+        self.handle_close_request(&ctx);
         self.keep_unsaved(&ctx, now);
         if self.ws.as_ref().is_some_and(Workspace::refresh_pending) {
             ctx.request_repaint_after(REFRESH_DELAY);

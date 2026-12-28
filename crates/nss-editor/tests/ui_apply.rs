@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use common::{H, click_in_list, copy_dir, harness_for, list_rows, make_junction};
 use eframe::egui::accesskit::{Role, Toggled};
-use eframe::egui::{Key, Modifiers, ViewportCommand, vec2};
+use eframe::egui::{Key, Modifiers, ViewportCommand, ViewportEvent, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
 use nss_editor::install::{
@@ -418,6 +418,32 @@ fn closing_the_window_waits_for_a_running_apply() {
     s.h.run();
     common::request_close(&mut s.h);
     assert!(!common::sent_commands(&s.h).contains(&ViewportCommand::CancelClose));
+}
+
+/// eframe runs no more than `App::logic` then.
+#[test]
+fn closing_the_minimised_window_waits_for_a_running_apply() {
+    let mut s = setup(Options {
+        script: Script::Block,
+        ..Options::default()
+    });
+    open_apply(&mut s.h);
+    s.h.get_by_label("Apply (administrator)").click();
+    wait_for(&mut s.h, "Waiting for the administrator prompt");
+    common::close_minimised(&mut s.h);
+    s.h.step();
+    assert!(common::status_text(&s.h).contains("Apply is still running"));
+
+    // It finishes while the window is minimised: from then on it can be closed.
+    s.seen.lock().unwrap().release = true;
+    let close = |h: &mut H| common::tick_minimised(h, vec![ViewportEvent::Close]);
+    let closes = (0..500).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        !close(&mut s.h).contains(&ViewportCommand::CancelClose)
+    });
+    assert!(closes, "its result was never taken");
+    s.h.run();
+    s.h.get_by_label("Apply cancelled; the install was not changed");
 }
 
 #[test]

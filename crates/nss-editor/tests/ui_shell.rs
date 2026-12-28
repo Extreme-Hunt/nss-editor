@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{self, Key, Modifiers, ViewportCommand};
+use eframe::egui::{self, Key, Modifiers, ViewportCommand, ViewportEvent};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
 use nss_editor::install::history::{self, LinkSet};
@@ -176,6 +176,27 @@ fn other_project() -> tempfile::TempDir {
 
 fn root(harness: &H) -> PathBuf {
     harness.state().workspace().unwrap().root().to_path_buf()
+}
+
+/// eframe runs no more than `App::logic` for a minimised window: closed from the taskbar, it must
+/// ask all the same, and be seen to ask.
+#[test]
+fn closing_the_minimised_window_asks_once() {
+    let (_td, mut h) = fixture();
+    open_develop(&mut h);
+    type_in_editor(&mut h, "x");
+    close_minimised(&mut h);
+    h.run();
+    h.get_by_label("Save before closing?");
+    h.get_by_label("Cancel").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Save before closing?").is_none());
+    // Without changes it closes.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run();
+    let sent = tick_minimised(&mut h, vec![ViewportEvent::Close]);
+    assert!(!sent.contains(&ViewportCommand::CancelClose), "{sent:?}");
 }
 
 #[test]

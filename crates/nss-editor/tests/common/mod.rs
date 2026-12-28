@@ -231,7 +231,12 @@ fn build_harness(
             // Tooltips show at once, so a hover can be checked in one step.
             ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
         });
-    let mut harness = setup(builder).build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    let mut frame = eframe::Frame::_new_kittest();
+    let show = move |ui: &mut egui::Ui, app: &mut App| {
+        eframe::App::logic(app, ui.ctx(), &mut frame);
+        app.show(ui);
+    };
+    let mut harness = setup(builder).build_ui_state(show, app);
     harness.run();
     harness
 }
@@ -380,6 +385,38 @@ pub fn request_close(harness: &mut H) {
         .events
         .push(ViewportEvent::Close);
     harness.step();
+}
+
+/// One tick of the app while its window is minimised, as eframe runs it: only `App::logic`, and no
+/// pass. The commands it sends.
+pub fn tick_minimised(h: &mut H, events: Vec<ViewportEvent>) -> Vec<ViewportCommand> {
+    let window = egui::ViewportInfo {
+        minimized: Some(true),
+        events,
+        ..Default::default()
+    };
+    let mut input = egui::RawInput::default();
+    input.viewports.insert(ViewportId::ROOT, window);
+    let mut frame = eframe::Frame::_new_kittest();
+    let ctx = h.ctx.clone();
+    let mut out = ctx.run_logic(&input, |ctx| {
+        eframe::App::logic(h.state_mut(), ctx, &mut frame);
+    });
+    out.viewport_commands
+        .remove(&ViewportId::ROOT)
+        .unwrap_or_default()
+}
+
+/// Closes the minimised window: it has to stay, and to come up for what is asked or said.
+pub fn close_minimised(h: &mut H) {
+    let sent = tick_minimised(h, vec![ViewportEvent::Close]);
+    for command in [
+        ViewportCommand::CancelClose,
+        ViewportCommand::Minimized(false),
+        ViewportCommand::Focus,
+    ] {
+        assert!(sent.contains(&command), "no {command:?} in {sent:?}");
+    }
 }
 
 pub fn sent_commands(harness: &H) -> Vec<ViewportCommand> {

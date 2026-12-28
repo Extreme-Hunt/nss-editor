@@ -461,24 +461,44 @@ impl App {
         }
     }
 
+    /// What has to go on without a frame, too: closing the window, the copy of the unsaved texts
+    /// and what the administrator's part did.
+    fn go_on(&mut self, ctx: &egui::Context) {
+        // First: a finished one no longer keeps the window open.
+        ui::apply::poll(self, ctx);
+        self.handle_close_request(ctx);
+        self.keep_unsaved(ctx, Instant::now());
+    }
+
+    /// Lets the window close, or keeps it open and in sight for what is to be asked or said first.
     fn handle_close_request(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) || self.dialogs.closing {
+        let window = ctx.input(|i| i.viewport().clone());
+        if !window.close_requested() || self.dialogs.closing || self.can_close() {
             return;
         }
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if window.minimized == Some(true) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    /// Whether nothing is lost by closing now; if not, the window says why or asks.
+    fn can_close(&mut self) -> bool {
         // The elevated helper may be changing the install: its outcome must be seen.
         if self.is_applying() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.status_note = Some("Apply is still running; close once it has finished".into());
-            return;
+            return false;
         }
         if !ui::inspector::finish_title(self) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            return;
+            return false;
         }
         if self.dirty_count() > 0 {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialogs.unsaved = Some(Pending::Close);
+            return false;
         }
+        true
     }
 }
 
@@ -494,13 +514,18 @@ pub enum Placement {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    /// Before each frame; while the window is minimised this is all that runs.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(windows)]
         if self.owner_window.is_none() {
             self.owner_window = main_hwnd(frame);
         }
         #[cfg(not(windows))]
         let _ = frame;
+        self.go_on(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.show(ui)
     }
 }
