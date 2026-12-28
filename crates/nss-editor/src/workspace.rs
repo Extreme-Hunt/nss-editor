@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use nss_model::Root;
 use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
-use nss_model::links::is_folder;
+use nss_model::links::{is_folder, leads_to_share};
 use nss_model::outline::{ProjectOutline, project_outline};
 use nss_model::project::{Encoding, Project, SourceFile, read_files, remove_stale_temps};
 
@@ -583,7 +583,11 @@ impl Workspace {
             let is_nss = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("nss"));
-            if !is_nss || !path.starts_with(self.root()) || path.symlink_metadata().is_ok() {
+            if !is_nss
+                || !path.starts_with(self.root())
+                || leads_to_share(Some(self.root()), path)
+                || path.symlink_metadata().is_ok()
+            {
                 return false;
             }
             self.insert(SourceFile {
@@ -722,9 +726,13 @@ impl Workspace {
         if dirs.contains(dir) {
             return path.to_path_buf();
         }
-        let same = std::fs::canonicalize(dir).ok().and_then(|real| {
-            dirs.into_iter()
-                .find(|d| std::fs::canonicalize(d).is_ok_and(|r| r == real))
+        let real = |d: &Path| {
+            let is_here = !leads_to_share(Some(self.root()), d);
+            is_here.then(|| std::fs::canonicalize(d).ok()).flatten()
+        };
+        let same = real(dir).and_then(|here| {
+            let mut dirs = dirs.into_iter();
+            dirs.find(|d| real(d).as_ref() == Some(&here))
         });
         same.unwrap_or(dir).join(name)
     }

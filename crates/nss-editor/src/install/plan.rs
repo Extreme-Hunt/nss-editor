@@ -3,6 +3,7 @@
 
 use super::history::LinkSet;
 use super::{EntryState, Install, entry_state, is_linkable, is_protected, managed_names};
+use nss_model::links::{leads_to_share, refused};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -429,7 +430,10 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
             continue;
         };
         let kind = |d: bool| if d { "a folder" } else { "a file" };
-        let why = if !target.exists() {
+        // The way to its folder is one that the user chose, not the project.
+        let why = if leads_to_share(target.parent(), target) {
+            format!("{}: {}", target.display(), refused())
+        } else if !target.exists() {
             format!("{} does not exist", target.display())
         } else if target.is_dir() != *dir {
             format!(

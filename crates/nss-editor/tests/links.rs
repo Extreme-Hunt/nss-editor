@@ -8,7 +8,9 @@ mod common;
 use std::path::Path;
 
 use common::make_junction;
+use egui_kittest::kittest::Queryable;
 use nss_editor::icons::IconCache;
+use nss_editor::install::{FoundBy, Install, build_plan, managed_names, unlinkable_entries};
 use nss_editor::projects::{copy_project, export_zip};
 use nss_editor::real_system::RealSystem;
 use nss_editor::watcher::WatchDirs;
@@ -19,8 +21,36 @@ use nss_model::project::Project;
 
 const SHARE: &str = r"\\nss-editor-test.invalid\share";
 
-/// Turns the empty folder `dir` into a link to `target`, which `mklink` refuses for a share.
+/// Turns the empty folder `dir` into a link to the share `target`, which `mklink` refuses.
 fn link_to(dir: &Path, target: &str) {
+    let real = format!(r"\??\UNC\{}", target.trim_start_matches('\\'));
+    link_by(dir, &real, target);
+    assert_eq!(std::fs::read_link(dir).unwrap(), Path::new(target));
+}
+
+/// Turns `dir` into a link to the folder `target` by the name of its device. The app takes any
+/// device for another machine; this one can be read, so following the link shows.
+fn link_by_device(dir: &Path, target: &Path) {
+    let target = target.to_str().unwrap();
+    let (drive, rest) = target.split_at(2);
+    let drive: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+    let mut device = [0; 260];
+    // SAFETY: a NUL-terminated name, and a buffer of the length passed.
+    let length = unsafe {
+        windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(
+            drive.as_ptr(),
+            device.as_mut_ptr(),
+            device.len() as u32,
+        )
+    };
+    assert_ne!(length, 0);
+    let end = device.iter().position(|c| *c == 0).unwrap();
+    let device = String::from_utf16(&device[..end]).unwrap();
+    let real = format!(r"\??\GLOBALROOT{device}{rest}");
+    link_by(dir, &real, "");
+}
+
+fn link_by(dir: &Path, target: &str, shown: &str) {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -45,8 +75,7 @@ fn link_to(dir: &Path, target: &str) {
         let units = std::ffi::OsStr::new(s).encode_wide();
         units.flat_map(u16::to_le_bytes).collect()
     };
-    let real = wide(&format!(r"\??\UNC\{}", target.trim_start_matches('\\')));
-    let shown = wide(target);
+    let (real, shown) = (wide(target), wide(shown));
     let mut names = Vec::new();
     for n in [0, real.len(), real.len() + 2, shown.len()] {
         names.extend((n as u16).to_le_bytes());
@@ -75,7 +104,6 @@ fn link_to(dir: &Path, target: &str) {
         )
     };
     assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
-    assert_eq!(std::fs::read_link(dir).unwrap(), Path::new(target));
 }
 
 /// A project with a link to a share, one to a local folder outside of it, and one inside.
@@ -220,4 +248,84 @@ fn a_project_that_is_a_link_to_a_share_says_so() {
     link_to(&td.path().join("shell.nss"), SHARE);
     let e = Project::open(td.path()).unwrap_err();
     assert!(e.to_string().contains("network"), "{e}");
+}
+
+/// What Apply links and what it leaves out, and its plan, also in the administrator's part.
+#[test]
+fn apply_does_not_follow_one() {
+    let (td, outside) = project();
+    let install = tempfile::tempdir().unwrap();
+    std::fs::write(install.path().join("shell.dll"), "").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    link_by_device(&td.path().join("device"), outside.path());
+    assert!(
+        std::fs::read(td.path().join("device").join("own.nss")).is_ok(),
+        "following it works"
+    );
+    let names = managed_names(td.path(), install.path());
+    assert!(names.contains(&"near".to_string()), "{names:?}");
+    for far in ["far", "device"] {
+        assert!(!names.contains(&far.to_string()), "{names:?}");
+        assert!(unlinkable_entries(td.path()).contains(&far.to_string()));
+    }
+    // One of the names that Apply always links.
+    link_by_device(&td.path().join("scripts"), outside.path());
+    let install = Install {
+        dir: install.path().to_path_buf(),
+        found_by: FoundBy::Registry,
+        config_override: None,
+    };
+    let remove = Default::default();
+    let plan = |project: &Path| {
+        let now = std::time::SystemTime::now();
+        build_plan(&install, project, &remove, now, data.path())
+    };
+    let why = plan(td.path()).unwrap_err().to_string();
+    assert!(
+        why.contains("scripts") && why.contains("network folder"),
+        "{why}"
+    );
+    std::fs::remove_dir(td.path().join("scripts")).unwrap();
+    plan(td.path()).unwrap();
+    // The way to the project is the user's own.
+    let way = outside.path().join("way");
+    link_by_device(&way, td.path());
+    plan(&way).unwrap();
+}
+
+/// A folder of the open project that is replaced by one while it is open.
+#[test]
+fn what_becomes_one_while_the_project_is_open_is_not_followed() {
+    let (td, _outside) = project();
+    let imports = td.path().join("imports");
+    let file = imports.join("b.nss");
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("b.nss"), "// theirs\n").unwrap();
+    let app = nss_editor::app::App::new(Some(td.path().to_path_buf()), None);
+    let mut h = common::harness_for(app);
+    h.state_mut().open_file(&file);
+    h.run();
+    common::type_in_editor(&mut h, "x");
+    common::change_on_disk(&mut h, &file, "// b2\n");
+    h.get_by_label("View diff").click();
+    h.run();
+    assert!(h.query_by_label_contains("+// b2").is_some());
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_dir(&imports).unwrap();
+    link_by_device(&imports, elsewhere.path());
+    assert!(std::fs::read(&file).is_ok(), "following it works");
+    let ws = h.state().workspace().unwrap();
+    let dirs = format!("{:?}", WatchDirs::of(ws, &WatchDirs::default()));
+    let real = elsewhere.path().file_name().unwrap().to_str().unwrap();
+    assert!(!dirs.contains("imports"), "{dirs}");
+    assert!(!dirs.contains(&real.to_lowercase()), "{dirs}");
+    h.run();
+    assert!(h.query_by_label_contains("theirs").is_none());
+    let shown = h.query_all_by_label_contains("network folder");
+    let shown: Vec<String> = shown.map(|n| format!("{n:?}")).collect();
+    assert!(
+        shown.iter().any(|n| n.contains("Could not read")),
+        "{shown:?}"
+    );
 }

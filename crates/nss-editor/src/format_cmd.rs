@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use nss_model::edit::{EditError, TextEdit};
 use nss_model::format::{FormatError, FormatOptions, format};
+use nss_model::links::leads_to_share;
 use nss_model::project::{SourceFile, relative};
 
 use crate::app::App;
@@ -120,11 +121,11 @@ impl App {
             };
             let save = !doc.is_dirty();
             if save {
-                if !resolves_inside(real_root.as_deref(), &file) {
+                if !resolves_inside(&root, real_root.as_deref(), &file) {
                     skipped.push(format!("{name} (a link out of the project)"));
                     continue;
                 }
-                let on_disk = SourceFile::load(&file).ok().map(|sf| sf.text);
+                let on_disk = SourceFile::load_in(&root, &file).ok().map(|sf| sf.text);
                 if on_disk.as_deref() != doc.saved_text() {
                     skipped.push(format!("{name} (changed on disk)"));
                     continue;
@@ -191,8 +192,12 @@ impl App {
     }
 }
 
-/// Whether `file`, links resolved, lies inside the project folder `real_root` (also resolved).
-fn resolves_inside(real_root: Option<&Path>, file: &Path) -> bool {
+/// Whether `file`, links resolved, lies inside the project folder `root` (`real_root` when
+/// resolved).
+fn resolves_inside(root: &Path, real_root: Option<&Path>, file: &Path) -> bool {
+    if leads_to_share(Some(root), file) {
+        return false;
+    }
     match (real_root, std::fs::canonicalize(file)) {
         (Some(root), Ok(real)) => real.starts_with(root),
         _ => false,

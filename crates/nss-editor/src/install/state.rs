@@ -3,6 +3,7 @@
 use super::Install;
 use super::plan::{links_to, wanted_link};
 use crate::projects::same_folder;
+use nss_model::links::leads_to_share;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,18 @@ pub fn is_linkable(name: &str, dir: bool) -> bool {
         }
 }
 
+/// Whether Apply may link the project's entry `e` (see [`is_linkable`]). One that is a link to
+/// another machine is not followed to see what it is, and not linked.
+fn is_linkable_entry(project_root: &Path, e: &std::fs::DirEntry) -> bool {
+    let path = e.path();
+    let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
+    if is_link && leads_to_share(Some(project_root), &path) {
+        return false;
+    }
+    let dir = std::fs::metadata(&path).is_ok_and(|m| m.is_dir());
+    is_linkable(&e.file_name().to_string_lossy(), dir)
+}
+
 /// The install entries a project owns: the four standard names, every other linkable
 /// top-level entry of the project (see [`is_linkable`]), and every link in the install (even
 /// one the project lacks). Protected names are never listed. Sorted, without duplicates (names
@@ -103,10 +116,8 @@ pub fn managed_names(project_root: &Path, install: &Path) -> Vec<String> {
     }
     if let Ok(rd) = std::fs::read_dir(project_root) {
         for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
-            if is_linkable(&name, dir) {
-                add(name);
+            if is_linkable_entry(project_root, &e) {
+                add(e.file_name().to_string_lossy().into_owned());
             }
         }
     }
@@ -130,8 +141,7 @@ pub fn unlinkable_entries(project_root: &Path) -> Vec<String> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
-            (!name.starts_with('.') && !is_linkable(&name, dir)).then_some(name)
+            (!name.starts_with('.') && !is_linkable_entry(project_root, &e)).then_some(name)
         })
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
