@@ -43,6 +43,7 @@ use nss_model::Entry;
 use nss_model::outline::entry_label;
 use nss_model::templates::NewEntry;
 use nss_preview::DropTarget;
+use nss_preview::columns::RowKey;
 
 use crate::app::clipboard::{EntryAction, EntryBlocks};
 use crate::app::lists::RuleKind;
@@ -127,7 +128,55 @@ pub(crate) fn entry_action_buttons(
     chosen
 }
 
-/// The right-click menu of a row that stands for an entry, with what `entries` puts in it; that
+/// What a right-click menu is of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MenuOf {
+    Entry(RowKey),
+    /// A row of the Files tab, by an id of its file.
+    File(egui::Id),
+}
+
+/// The right-click menu of a row that was opened last. It is kept by what it is of, not by the
+/// widget: another row can have that one after a build.
+#[derive(Debug, Clone, Default)]
+struct RowMenus {
+    /// While it is open.
+    of: Option<MenuOf>,
+    /// How many were opened: each is a popup of its own.
+    opened: u64,
+    by_keyboard: bool,
+}
+
+impl RowMenus {
+    fn id() -> egui::Id {
+        egui::Id::unique("row-menus")
+    }
+
+    fn get(ctx: &egui::Context) -> RowMenus {
+        ctx.data(|d| d.get_temp(Self::id())).unwrap_or_default()
+    }
+
+    fn set(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Self::id(), self));
+    }
+}
+
+/// Whether the right-click menu of `of` is open.
+pub(crate) fn has_open_menu(ctx: &egui::Context, of: &MenuOf) -> bool {
+    RowMenus::get(ctx).of.as_ref() == Some(of)
+}
+
+/// Call after a build: the open menu stays with its entry, as `moved` has it now, and closes when
+/// that is gone.
+pub(crate) fn follow_row_menu(ctx: &egui::Context, moved: impl FnOnce(RowKey) -> Option<RowKey>) {
+    let mut menus = RowMenus::get(ctx);
+    if let Some(MenuOf::Entry(key)) = menus.of {
+        menus.of = moved(key).map(MenuOf::Entry);
+        menus.set(ctx);
+    }
+}
+
+/// The right-click menu of a row that stands for `of`, with what `entries` puts in it; that
 /// gets whether its first one is to have the focus.
 ///
 /// A right-click opens it, and so do Shift+F10 and the Menu key on the focused row: then its
@@ -135,11 +184,11 @@ pub(crate) fn entry_action_buttons(
 pub(crate) fn row_menu<A>(
     ui: &egui::Ui,
     row: &egui::Response,
+    of: MenuOf,
     entries: impl FnOnce(&mut egui::Ui, bool) -> Option<A>,
 ) -> RowMenu<A> {
     let ctx = ui.ctx();
-    let popup_id = egui::Popup::default_response_id(row);
-    let by_keyboard = popup_id.with("by_keyboard");
+    let mut menus = RowMenus::get(ctx);
     let mut out = RowMenu {
         opened: row.secondary_clicked(),
         action: None,
@@ -150,22 +199,32 @@ pub(crate) fn row_menu<A>(
         });
     if key {
         out.opened = true;
-        ctx.data_mut(|d| d.insert_temp(by_keyboard, true));
-    } else if row.secondary_clicked() {
-        ctx.data_mut(|d| d.remove::<bool>(by_keyboard));
     }
-    let keyboard = ctx.data(|d| d.get_temp(by_keyboard)).unwrap_or(false);
-    let popup = if keyboard {
+    if out.opened {
+        menus = RowMenus {
+            of: Some(of),
+            opened: menus.opened + 1,
+            by_keyboard: key,
+        };
+        menus.clone().set(ctx);
+    } else if menus.of.as_ref() != Some(&of) {
+        return out;
+    }
+    let popup_id = RowMenus::id().with(menus.opened);
+    let popup = if menus.by_keyboard {
         // Under the row: there may be no pointer to open at.
         egui::Popup::menu(row).open_memory(key.then_some(egui::SetOpenCommand::Bool(true)))
     } else {
         egui::Popup::context_menu(row)
     };
-    let popup = popup.style(style::menu);
+    let popup = popup.id(popup_id).style(style::menu);
     popup.show(|ui| out.action = entries(ui, key));
-    if keyboard && !egui::Popup::is_id_open(ctx, popup_id) {
-        ctx.data_mut(|d| d.remove::<bool>(by_keyboard));
-        row.request_focus();
+    if !egui::Popup::is_id_open(ctx, popup_id) {
+        if menus.by_keyboard {
+            row.request_focus();
+        }
+        menus.of = None;
+        menus.set(ctx);
     }
     out
 }

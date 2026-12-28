@@ -14,7 +14,8 @@ use nss_model::outline::{OutlineNode, as_label, project_outline};
 use nss_model::rule_text::{Says, Words, says};
 use nss_model::templates::{NewEntry, entry_template, rule_template};
 use nss_model::{Entry, Property, Root};
-use nss_preview::{FieldValue, RuleLog, fixed_variables, shown_title};
+use nss_preview::columns::RowKey;
+use nss_preview::{FieldValue, RuleLog, SourceRef, fixed_variables, shown_title};
 use rowan::TextRange;
 
 use crate::document::EditKind;
@@ -99,11 +100,19 @@ pub(crate) struct ListState {
     /// The row of the selection. After an edit it stays until the list has that edit.
     pub selected: Option<usize>,
     /// The row that was gone to last, when it can't be selected.
-    refused: Option<usize>,
+    pub(super) refused: Option<Refused>,
     /// Scroll to this row.
     pub reveal: Option<usize>,
     /// The kinds get the focus, which the list had.
     pub to_kinds: bool,
+}
+
+/// A row that couldn't be selected.
+pub(super) struct Refused {
+    /// Its entry, which moves along with the edits; `None` when they took it.
+    pub key: Option<RowKey>,
+    /// Its place in the rows.
+    row: usize,
 }
 
 /// A new rule: nothing is written before it is said what it finds.
@@ -124,7 +133,30 @@ impl ListState {
 
     /// The row Tab gets to.
     pub fn stop(&self) -> usize {
-        self.refused.or(self.selected).unwrap_or(0)
+        let refused = self.refused.as_ref().map(|r| r.row);
+        refused.or(self.selected).unwrap_or(0)
+    }
+
+    /// Which entry row `i` is, as the columns have it.
+    pub fn key(&self, i: usize) -> RowKey {
+        let sel = &self.rows[i].sel;
+        let same = |r: &&ListRow| r.sel.range == sel.range && r.sel.file == sel.file;
+        RowKey::Own {
+            source: SourceRef {
+                file: sel.file.clone(),
+                range: sel.range,
+            },
+            nth: self.rows[..i].iter().filter(same).count(),
+        }
+    }
+
+    fn find(&self, key: &RowKey) -> Option<usize> {
+        let RowKey::Own { source, nth } = key else {
+            return None;
+        };
+        let is_it = |r: &ListRow| r.sel.range == source.range && r.sel.file == source.file;
+        let mut rows = self.rows.iter().enumerate().filter(|(_, r)| is_it(r));
+        rows.nth(*nth).map(|(i, _)| i)
     }
 }
 
@@ -242,7 +274,7 @@ impl App {
         if self.list.built != Some(built) {
             self.build_list(of);
             self.list.built = Some(built);
-            self.select_refused_row(same);
+            self.select_refused_row(ctx, same);
         }
         if same && pending {
             return;
@@ -273,19 +305,29 @@ impl App {
         }
     }
 
-    /// Selects the row that couldn't be before the build, unless something else was since.
-    fn select_refused_row(&mut self, same: bool) {
-        let Some(i) = self.list.refused.take().filter(|_| same) else {
-            return;
-        };
-        let Some(row) = self.list.rows.get(i) else {
+    /// Selects the row that couldn't be before the build, where it is now, unless something else
+    /// was since. The keyboard focus goes along with it, never to the row in its place.
+    fn select_refused_row(&mut self, ctx: &egui::Context, same: bool) {
+        let Some(Refused { key, row }) = self.list.refused.take().filter(|_| same) else {
             return;
         };
         if self.here.selection.is_some() {
             return;
         }
-        if self.row_refusal(&row.sel.file, true).is_some() {
-            self.list.refused = Some(i);
+        let now = key.as_ref().and_then(|key| self.list.find(key));
+        let widget = |i| row_id(self.list.kind.name(), i);
+        if now != Some(row) && ctx.memory(|m| m.has_focus(widget(row))) {
+            ctx.memory_mut(|m| match now {
+                Some(i) => m.request_focus(widget(i)),
+                None => m.surrender_focus(widget(row)),
+            });
+        }
+        let Some(i) = now else { return };
+        if self
+            .row_refusal(&self.list.rows[i].sel.file, true)
+            .is_some()
+        {
+            self.list.refused = Some(Refused { key, row: i });
         } else {
             self.select_row_of_list(i);
         }
@@ -414,7 +456,10 @@ impl App {
             self.select_nothing();
         }
         self.list.selected = selected.then_some(i);
-        self.list.refused = (!selected).then_some(i);
+        self.list.refused = (!selected).then(|| Refused {
+            key: Some(self.list.key(i)),
+            row: i,
+        });
         self.list.reveal = Some(i);
         selected
     }
@@ -422,7 +467,7 @@ impl App {
     /// See [`Self::refused_note`].
     pub(super) fn refused_row_note(&self) -> Option<String> {
         self.list_kind()?;
-        let row = self.list.rows.get(self.list.refused?)?;
+        let row = self.list.rows.get(self.list.refused.as_ref()?.row)?;
         let here = self.here.selection.is_none();
         here.then(|| {
             let why = self.row_refusal(&row.sel.file, true);

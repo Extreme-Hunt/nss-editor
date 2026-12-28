@@ -46,8 +46,8 @@ use crate::ui::project_picture::ProjectMenu;
 use crate::ui::scenario_bar;
 use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
 use crate::ui::{
-    DropMark, RowAction, drag_payload, drop_feedback, file_name, focus_ring, row_menu,
-    row_menu_entries,
+    DropMark, MenuOf, RowAction, drag_payload, drop_feedback, file_name, focus_ring, has_open_menu,
+    row_menu, row_menu_entries,
 };
 
 /// Space around the root panel inside the preview area.
@@ -636,8 +636,9 @@ fn paint_menu(
             };
             let node = node_at(tree, &row.path);
             // Stable across frames: the row's context menu is remembered under it.
-            let id = match node.and_then(MenuNode::key) {
-                Some(key) => row_id(&key),
+            let key = node.and_then(MenuNode::key);
+            let id = match &key {
+                Some(key) => row_id(key),
                 None => Id::unique(("nss-preview-row", &row.path.0)),
             };
             let sense = if ok && !input.looks_only {
@@ -660,7 +661,9 @@ fn paint_menu(
             }
             // What has the focus or a menu may be scrolled away with it, and a screen reader can
             // click any row.
-            if !seen && !resp.has_focus() && !resp.context_menu_opened() && !resp.clicked() {
+            let menu_of = key.map(MenuOf::Entry);
+            let has_menu = menu_of.as_ref().is_some_and(|of| has_open_menu(&ctx, of));
+            if !seen && !resp.has_focus() && !has_menu && !resp.clicked() {
                 continue;
             }
             focus_ring(ui, &resp);
@@ -706,8 +709,11 @@ fn paint_menu(
                 });
             }
             // Only entries of the user's files; system rows have no menu.
-            if ok && let Some(src) = node.and_then(|n| n.source.as_ref()) {
-                let menu = row_menu(ui, &resp, |ui, focus| {
+            if ok
+                && let Some(src) = node.and_then(|n| n.source.as_ref())
+                && let Some(of) = menu_of
+            {
+                let menu = row_menu(ui, &resp, of, |ui, focus| {
                     row_menu_entries(ui, row.kind == NodeKind::Menu, focus)
                 });
                 if menu.opened {

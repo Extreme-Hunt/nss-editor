@@ -27,7 +27,7 @@ use super::over::{self, INSET, Item, Listed, MARGIN, Place, Rows, row_id};
 use super::rules::heading;
 use super::style::{self, palette, subheading};
 use super::top_bar::flat;
-use super::{file_name, problems, row_menu};
+use super::{MenuOf, file_name, problems, row_menu};
 use crate::app::columns::is_in;
 use crate::app::{App, Selection, Tab};
 use crate::import_places::{ImportAt, NoRow};
@@ -59,7 +59,7 @@ enum Step {
 }
 
 /// What is chosen: a file, there or not, or an import that is of none.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Chosen {
     File(PathBuf),
     /// By its file, its place among the imports there, and its path.
@@ -826,7 +826,12 @@ fn list_of(
         };
         let r = draw_file(app, ui, &place, row, is_chosen);
         if !row.imports.is_empty() {
-            let menu = row_menu(ui, &r, |ui, focus| go_to_buttons(ui, &row.imports, focus));
+            let menu = row_menu(
+                ui,
+                &r,
+                MenuOf::File(egui::Id::unique(("file", &row.chosen))),
+                |ui, focus| go_to_buttons(ui, &row.imports, focus),
+            );
             if let Some(at) = menu.action {
                 go_to = Some(at);
             }

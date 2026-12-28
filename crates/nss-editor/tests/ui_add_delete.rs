@@ -238,14 +238,9 @@ fn a_click_never_selects_the_row_that_comes_under_the_pointer() {
         let c = region(&mut harness, "Menu preview").get_by_label("c");
         let at = c.rect().center();
         click_as_refresh_comes(&mut harness, at, late);
-        // The rows moved up. The click is refused, and says so; the next one is not.
-        assert_eq!(selected_text(&mut harness).unwrap(), "item(title='b')");
-        assert!(status_text(&harness).contains("The file changed; try again"));
-        region(&mut harness, "Menu preview")
-            .get_by_label("c")
-            .click();
-        harness.run();
+        // The rows moved up. The one that was clicked is selected as soon as it can be.
         assert_eq!(selected_text(&mut harness).unwrap(), "item(title='c')");
+        assert!(!status_text(&harness).contains("The file changed; try again"));
     }
 }
 
@@ -509,15 +504,18 @@ fn stale_row_left_click_changes_nothing() {
     let mapped = harness.state().selection().cloned();
     assert_ne!(mapped, before, "the selection moved with the text");
     harness.step();
-    // In the columns the row gets the keyboard, so what was selected is not any more.
-    for (part, selected) in [("Menu preview", mapped), ("Columns", None)] {
+    // What was selected is not any more: no key acts on an entry that was left.
+    for part in ["Menu preview", "Columns"] {
         region(&mut harness, part).get_by_label("b").click();
         harness.step();
         harness.step();
         assert!(harness.state().workspace().unwrap().refresh_pending());
-        assert_eq!(harness.state().selection().cloned(), selected, "{part}");
+        assert_eq!(harness.state().selection(), None, "{part}");
         assert!(status_text(&harness).contains("The file changed"), "{part}");
     }
+    resume_refresh(&mut harness);
+    settle(&mut harness);
+    assert_eq!(selected_text(&mut harness).unwrap(), "item(title='b')");
 }
 
 #[test]

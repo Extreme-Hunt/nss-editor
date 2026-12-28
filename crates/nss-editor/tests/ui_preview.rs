@@ -593,13 +593,12 @@ fn stale_file_rows_do_not_select() {
         harness.state().workspace().unwrap().stale_files(),
         vec![develop(&td)]
     );
-    let before = harness.state().selection().cloned();
     reveal(&mut harness, "Develop");
     region(&mut harness, "Menu preview")
         .get_by_label("Develop")
         .click();
     harness.run();
-    assert_eq!(harness.state().selection().cloned(), before);
+    assert_eq!(harness.state().selection(), None);
     let status = status_text(&harness);
     assert!(
         status.contains("develop.nss has errors; the menu shows its last good version"),

@@ -16,6 +16,7 @@ use nss_preview::{NodeKind, SourceRef};
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::row_id;
+use crate::ui::follow_row_menu;
 use crate::workspace::Workspace;
 
 use super::tab::{Group, Tab};
@@ -237,6 +238,10 @@ impl App {
             };
             self.columns.selected = follow(selected);
             self.columns.refused = follow(refused);
+            if let Some(refused) = &mut self.list.refused {
+                refused.key = refused.key.take().and_then(|key| moved(key, &seen));
+            }
+            follow_row_menu(ctx, |key| moved(key, &seen));
         }
         // The other tabs have a selection of their own.
         let is_open = self.tab.group() == Group::Entry;
@@ -356,13 +361,9 @@ impl App {
         else {
             return;
         };
-        if self.held_row() == Some(&key) || self.select_shown(key.clone()) {
-            return;
+        if self.held_row() != Some(&key) {
+            self.select_shown(key);
         }
-        self.select_nothing();
-        self.columns.selected = None;
-        self.columns.refused = Some(key);
-        self.columns.synced = Some(self.chosen());
     }
 
     pub(crate) fn select_nothing(&mut self) {
@@ -536,11 +537,15 @@ impl App {
     }
 
     /// Selects what the menu in the preview shows as `key`; the columns follow. False as in
-    /// [`Self::select_row`], but what was selected stays so.
+    /// [`Self::select_row`].
     pub(crate) fn select_shown(&mut self, key: RowKey) -> bool {
         match &key {
             RowKey::Own { source, .. } => {
                 if !self.click_shown(source) {
+                    self.select_nothing();
+                    self.columns.selected = None;
+                    self.columns.refused = Some(key);
+                    self.columns.synced = Some(self.chosen());
                     return false;
                 }
             }
