@@ -15,7 +15,7 @@ use crate::pipeline::PreviewEnv;
 use crate::tree::{MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry, same_file};
 use nss_eval::{MemoSystem, Target};
 use nss_model::edit_entries::{Container, allowed_in};
-use nss_model::project::{Project, key_of};
+use nss_model::project::Project;
 use nss_model::{
     AstNode, Entry, Root, container_holding, entry_starting_at, plain_title, string_value,
     title_id, walk_entries,
@@ -225,14 +225,13 @@ pub(crate) fn clean_title(title: &str) -> String {
 
 /// The path `project` stores for `path`.
 fn stored_path(project: &Project, path: &Path) -> Option<PathBuf> {
-    let k = key_of(path);
-    project.files.keys().find(|p| key_of(p) == k).cloned()
+    project.file(path).map(|f| f.path.clone())
 }
 
 /// The entry starting where `src` starts, with its file's stored path.
 pub(crate) fn entry_of(project: &Project, src: &SourceRef) -> Option<(PathBuf, Entry)> {
     let file = project.file(&src.file)?;
-    let root = Root::parse(&file.text).0;
+    let root = file.text.root();
     let e = entry_starting_at(&root, src.range.start())?;
     Some((file.path.clone(), e))
 }
@@ -284,7 +283,7 @@ fn plan_outline(
     let Some(target) = project.file(file) else {
         return refuse("that file isn't part of the project");
     };
-    let root = Root::parse(&target.text).0;
+    let root = target.text.root();
     let container = match menu_start {
         None => Container::Root(root),
         Some(s) => match entry_starting_at(&root, s) {
@@ -909,7 +908,7 @@ fn slot_name(
     index: usize,
 ) -> String {
     let container = project.file(file).and_then(|f| {
-        let root = Root::parse(&f.text).0;
+        let root = f.text.root();
         match menu_start {
             None => Some(Container::Root(root)),
             Some(s) => match entry_starting_at(&root, s)? {
@@ -993,8 +992,7 @@ pub fn capitalised(s: &str) -> String {
 /// 1-based line of `src`'s start in its file.
 pub fn line_of(project: &Project, src: &SourceRef) -> Option<usize> {
     let text = &project.file(&src.file)?.text;
-    let at = usize::from(src.range.start());
-    Some(text.get(..at)?.matches('\n').count() + 1)
+    Some(text.line_number(src.range.start().into()))
 }
 
 /// One plain sentence for the drop tooltip, naming the file and what changes. `project` and

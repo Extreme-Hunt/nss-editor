@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use nss_model::Root;
 use nss_model::locate::entry_starting_at;
 use nss_model::project::Project;
 use nss_preview::columns::RowKey;
@@ -108,7 +107,7 @@ pub(super) fn facts_of(app: &mut App, key: &RowKey) -> Option<Facts> {
         let Some(file) = project.file(&source.file) else {
             continue;
         };
-        let rule = entry_starting_at(&Root::parse(&file.text).0, source.range.start());
+        let rule = entry_starting_at(&file.text.root(), source.range.start());
         if let Some((rule, line)) = rule.zip(line_of(&project, &source)) {
             let place = format!("{}:{line}", relative(ws.root(), &source.file));
             rules.push((source, rule, place));

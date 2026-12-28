@@ -428,12 +428,10 @@ impl<'a> Builder<'a> {
         let name = file
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().to_string());
-        let start = usize::from(range.start());
         let line = self
             .project
             .file(file)
-            .and_then(|f| f.text.get(..start))
-            .map_or(1, |head| head.matches('\n').count() + 1);
+            .map_or(1, |f| f.text.line_number(range.start().into()));
         format!("{name}:{line}")
     }
 

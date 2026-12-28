@@ -303,8 +303,7 @@ fn check_type_list(list: &str, range: TextRange, sink: &mut Sink) {
 pub fn check_project(project: &Project) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (path, sf) in &project.files {
-        let (root, errors) = Root::parse(&sf.text);
-        out.extend(check_file(path, &root, &errors));
+        out.extend(check_file(path, &sf.text.root(), sf.text.errors()));
     }
     for e in project.imports.iter().filter(|e| !e.exists) {
         let to = e.to.display();
@@ -390,9 +389,8 @@ fn check_sections(project: &Project) -> Vec<Diagnostic> {
             .collect();
         for (path, sf) in &project.files {
             if !reachable_keys.contains(&key_of(path)) {
-                let (root, _) = Root::parse(&sf.text);
                 assigns.extend(
-                    flatten(&root, section)
+                    flatten(&sf.text.root(), section)
                         .into_iter()
                         .map(|a| (path.clone(), a)),
                 );

@@ -169,3 +169,14 @@ fn an_import_is_removed_with_its_line() {
         "menu(title='m')\n{\n}\n"
     );
 }
+
+#[test]
+fn only_a_comment_that_may_be_an_import_is_parsed() {
+    let comments = "// a note that is none\n".repeat(50);
+    let text = format!("{comments}// IMPORT 'a.nss'\n// /* why */ import 'b.nss'\n");
+    let root = Root::parse(&text).0;
+    let before = nss_syntax::parsed_bytes();
+    let paths: Vec<String> = import_lines(&root).into_iter().map(|l| l.path).collect();
+    assert_eq!(paths, ["a.nss", "b.nss"]);
+    assert!(nss_syntax::parsed_bytes() - before < 50);
+}

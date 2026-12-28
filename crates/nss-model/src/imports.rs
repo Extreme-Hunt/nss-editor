@@ -99,6 +99,11 @@ pub fn import_lines(root: &Root) -> Vec<ImportLine> {
 /// The import a `//` comment hides, when its text is exactly one clean `import` entry.
 fn disabled_import(comment: &str) -> Option<Import> {
     let body = comment.strip_prefix("//")?.trim();
+    // Most comments are none, and parsing each one takes its time.
+    let import = |word: &[u8]| word.eq_ignore_ascii_case(b"import");
+    if !body.as_bytes().windows(6).any(import) {
+        return None;
+    }
     let (parsed, errors) = Root::parse(body);
     if !errors.is_empty() {
         return None;

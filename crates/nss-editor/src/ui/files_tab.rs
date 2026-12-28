@@ -5,7 +5,7 @@
 //! What is chosen is a file or, where there is none of the project, an import. The app's selection
 //! is the entry, and always one of the chosen file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -16,7 +16,9 @@ use eframe::egui::{
 };
 use nss_model::locate::entry_starting_at;
 use nss_model::outline::{OutlineKind, OutlineNode, file_outline};
+use nss_model::{AstNode, Entry};
 use nss_preview::shown_title;
+use rowan::TextSize;
 
 use super::columns::{back_button, named};
 use super::image_picker::{NEW_IMAGES_PER_FRAME, paint_budgeted};
@@ -419,6 +421,11 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
     let Some(root) = app.ws.as_mut().and_then(|ws| ws.parsed(file)) else {
         return Vec::new();
     };
+    // Of two that start at one place the inner one counts, as in `entry_starting_at`.
+    let entries = root.syntax().descendants().filter_map(Entry::cast);
+    let entries: HashMap<TextSize, Entry> = entries
+        .map(|e| (e.syntax().text_range().start(), e))
+        .collect();
     let mut out = Vec::new();
     let mut waiting: Vec<(OutlineNode, usize)> = Vec::new();
     let push = |waiting: &mut Vec<_>, nodes: Vec<OutlineNode>, depth: usize| {
@@ -426,7 +433,7 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
     };
     push(&mut waiting, file_outline(file, &root), 0);
     while let Some((node, depth)) = waiting.pop() {
-        let entry = entry_starting_at(&root, node.range.start());
+        let entry = entries.get(&node.range.start());
         let mut row = EntryRow {
             title: shown_title(&node.label),
             sel: Selection {
@@ -444,10 +451,10 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
             (OutlineKind::Separator, _) => row.title = "Separator".into(),
             (OutlineKind::Modify | OutlineKind::Remove, Some(rule)) => {
                 row.kind = "Rule";
-                row.title = app.says(file, &rule, false).title;
+                row.title = app.says(file, rule, false).title;
             }
             (OutlineKind::Variable, _) => row.kind = "Variable",
-            (OutlineKind::Image, Some(nss_model::Entry::ImageDecl(d))) => {
+            (OutlineKind::Image, Some(Entry::ImageDecl(d))) => {
                 row.kind = "Image";
                 row.image = d.names().first().cloned();
             }
@@ -458,7 +465,7 @@ fn entries_of(app: &mut App, file: &Path) -> Vec<EntryRow> {
                 }
             }
             (OutlineKind::Assign, Some(entry)) => {
-                if let Some((section, keys)) = inspector::keys_of(app, file, &entry) {
+                if let Some((section, keys)) = inspector::keys_of(app, file, entry) {
                     row.kind = if section == "theme" {
                         "Theme"
                     } else {

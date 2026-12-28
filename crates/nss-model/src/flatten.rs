@@ -2,10 +2,9 @@
 //! one file (`flatten`) or across a project's import graph (`flatten_project`).
 
 use crate::ast::{AstNode, Entry, Import, Root};
-use crate::project::{Project, key_of, resolve_import};
+use crate::project::{Project, key_of};
 use nss_syntax::SyntaxNode;
 use rowan::TextRange;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// One assignment under a section, with its path relative to the section.
@@ -166,7 +165,7 @@ pub fn walk_entries(project: &Project, visit: &mut dyn FnMut(&Path, &Entry, usiz
     let depth = std::cell::Cell::new(0usize);
     walk_tree(
         &shell.path,
-        &Root::parse(&shell.text).0,
+        &shell.text.root(),
         &mut project_resolver(project),
         &mut |file, entry, _| visit(file, entry, depth.get()),
         &mut |scope| match scope {
@@ -202,7 +201,7 @@ pub fn flatten_project(project: &Project, section: &str) -> Vec<ProjectAssign> {
     let mut out = Vec::new();
     walk_imports(
         &shell.path,
-        &Root::parse(&shell.text).0,
+        &shell.text.root(),
         &mut project_resolver(project),
         &mut |file, entry, prefix| {
             let mut flat = Vec::new();
@@ -216,19 +215,13 @@ pub fn flatten_project(project: &Project, section: &str) -> Vec<ProjectAssign> {
     out
 }
 
-/// Resolves imports against the project's in-memory files; a file is parsed once.
+/// Resolves imports against the project's in-memory files.
 pub(crate) fn project_resolver(
     project: &Project,
 ) -> impl FnMut(&Path, &Import) -> Option<(PathBuf, Root)> + '_ {
-    let mut parsed: HashMap<PathBuf, Root> = HashMap::new();
-    move |from, imp| {
-        let literal = imp.path_literal()?;
-        let to = resolve_import(from.parent()?, &literal)?;
-        let sf = project.file(&to)?;
-        let root = parsed
-            .entry(sf.path.clone())
-            .or_insert_with(|| Root::parse(&sf.text).0);
-        Some((sf.path.clone(), root.clone()))
+    |from, imp| {
+        let sf = project.imported(from, imp)?;
+        Some((sf.path.clone(), sf.text.root()))
     }
 }
 

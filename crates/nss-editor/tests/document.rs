@@ -2,6 +2,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use nss_editor::document::{DiskChange, Document, EditKind, keep_crlf};
+use nss_model::AstNode;
 use nss_model::edit::TextEdit;
 use nss_model::project::{Encoding, SourceFile};
 use rowan::TextRange;
@@ -14,7 +15,7 @@ fn doc(text: &str) -> Document {
 fn disk(text: &str) -> SourceFile {
     SourceFile {
         path: "x.nss".into(),
-        text: text.to_string(),
+        text: text.into(),
         encoding: Encoding::Utf8,
     }
 }
@@ -158,6 +159,125 @@ fn history_is_bounded() {
     }
     assert!(n <= 500, "{n}");
     assert!(n > 0);
+}
+
+/// The steps that can be undone, each checked with the text before it.
+fn undo_all(d: &mut Document, before: &[String]) -> usize {
+    let mut n = 0;
+    while d.undo() {
+        n += 1;
+        assert!(d.text() == before[before.len() - n], "step {n} back");
+    }
+    n
+}
+
+#[test]
+fn history_is_bounded_in_bytes() {
+    let t0 = Instant::now();
+    let mut texts = vec!["0".repeat(1 << 20)];
+    let mut d = doc(&texts[0]);
+    // Each step replaces the whole megabyte.
+    for i in 1..40 {
+        let new = char::from(b'0' + i).to_string().repeat(1 << 20);
+        d.set_text(new.clone(), EditKind::Other, t0);
+        texts.push(new);
+    }
+    texts.pop();
+    let n = undo_all(&mut d, &texts);
+    assert_eq!(n, 8, "16 MiB, and each step has the text before and after");
+    // What was undone all comes back.
+    for _ in 0..n {
+        assert!(d.redo());
+    }
+    assert!(!d.redo());
+    assert!(d.text().starts_with('W'), "{}", &d.text()[..1]);
+}
+
+#[test]
+fn a_step_larger_than_the_history_can_be_undone() {
+    let mut d = doc("old");
+    d.set_text("n".repeat(20 << 20), EditKind::Other, Instant::now());
+    assert!(d.undo());
+    assert_eq!(d.text(), "old");
+    assert!(d.redo());
+    assert_eq!(d.text().len(), 20 << 20);
+}
+
+#[test]
+fn small_steps_in_a_large_file_are_all_kept() {
+    let t0 = Instant::now();
+    let mut text = "é\r\n".repeat(1 << 14);
+    let mut d = doc(&text);
+    let mut texts = Vec::new();
+    for i in 0..400 {
+        texts.push(text.clone());
+        text.insert_str((i * 4) % 1000, "ü");
+        d.set_text(text.clone(), EditKind::Other, t0);
+    }
+    assert_eq!(undo_all(&mut d, &texts), 400);
+    while d.redo() {}
+    assert!(d.text() == text);
+}
+
+#[test]
+fn undo_restores_any_edit_byte_for_byte() {
+    // Edits that share a part of a character, repeat what is beside them or change several places.
+    let texts = [
+        "", "é", "è", "aa", "aaa", "aabaa", "aaaabaa", "x\r\ny", "x\ny", "€€", "€", "₭€", "", "z",
+    ];
+    let t0 = Instant::now();
+    let mut d = doc("start");
+    let mut before = vec!["start".to_string()];
+    for t in texts {
+        d.set_text(t.into(), EditKind::Other, t0);
+        before.push(t.into());
+    }
+    before.pop();
+    assert_eq!(undo_all(&mut d, &before), before.len());
+    for t in texts {
+        assert!(d.redo());
+        assert_eq!(d.text(), t);
+    }
+}
+
+#[test]
+fn typing_in_several_places_is_one_step() {
+    let t0 = Instant::now();
+    let mut d = doc("one two three");
+    d.set_text("One two three".into(), EditKind::Typing, ms(t0, 0));
+    d.set_text("One two Three".into(), EditKind::Typing, ms(t0, 100));
+    d.set_text("One Three".into(), EditKind::Typing, ms(t0, 200));
+    assert!(d.undo());
+    assert_eq!(d.text(), "one two three");
+    assert!(!d.undo());
+    assert!(d.redo());
+    assert_eq!(d.text(), "One Three");
+}
+
+#[test]
+fn the_parse_is_always_of_the_text_there_is() {
+    let t0 = Instant::now();
+    let mut d = doc("a = 1");
+    let check = |d: &mut Document| {
+        let text = d.text().to_string();
+        assert_eq!(d.parsed().root.syntax().to_string(), text);
+        assert_eq!(d.source().root().syntax().to_string(), text);
+    };
+    check(&mut d);
+    d.set_text("a = 12".into(), EditKind::Typing, t0);
+    check(&mut d);
+    let e = TextEdit {
+        range: TextRange::empty(0.into()),
+        insert: "b".into(),
+    };
+    d.apply(&[e], t0).unwrap();
+    check(&mut d);
+    d.undo();
+    check(&mut d);
+    d.redo();
+    check(&mut d);
+    d.on_disk_change(disk("c = 3"));
+    check(&mut d);
 }
 
 #[test]

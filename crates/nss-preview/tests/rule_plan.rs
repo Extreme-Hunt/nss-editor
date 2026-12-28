@@ -146,7 +146,7 @@ impl World {
 impl Done {
     fn text(&self, name: &str) -> String {
         let file = self.project.root.join(name);
-        self.project.file(&file).unwrap().text.clone()
+        self.project.file(&file).unwrap().text.to_string()
     }
 
     fn shell(&self) -> String {

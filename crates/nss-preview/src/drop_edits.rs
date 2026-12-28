@@ -33,7 +33,7 @@ pub struct DropEdits {
 pub fn drop_edits(project: &Project, plan: &DropPlan) -> Result<DropEdits, String> {
     let root = |file: &Path| {
         let f = project.file(file).ok_or(GONE)?;
-        Ok::<_, String>(Root::parse(&f.text).0)
+        Ok::<_, String>(f.text.root())
     };
     match plan {
         DropPlan::Move {

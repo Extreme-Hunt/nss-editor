@@ -346,7 +346,7 @@ impl App {
     pub(crate) fn built_root(&mut self, file: &Path) -> Option<Root> {
         let ws = self.ws.as_mut()?;
         match ws.stale_files().iter().any(|f| same_file(f, file)) {
-            true => Some(Root::parse(&ws.preview_project().file(file)?.text).0),
+            true => Some(ws.preview_project().file(file)?.text.root()),
             false => ws.parsed(file),
         }
     }
