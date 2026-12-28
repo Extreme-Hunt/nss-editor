@@ -19,7 +19,7 @@ use crate::app::App;
 use crate::app::lists::RuleKind;
 use crate::drop::{DragFrom, SlotPlace};
 
-const KINDS: &str = "Behind the menu";
+const KINDS: &str = "Rules and names";
 /// The share of the room that the kinds get, and its bounds.
 const KINDS_SHARE: f32 = 0.36;
 const KINDS_WIDTH: egui::Rangef = egui::Rangef {

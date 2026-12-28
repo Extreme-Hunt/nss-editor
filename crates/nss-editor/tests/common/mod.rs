@@ -162,7 +162,7 @@ pub fn reach_in_list(h: &mut H, list: &str, name: &str) {
 /// Shows the list of the `kind` (Rules, Variables, Images) in the Rules tab.
 pub fn open_kind(h: &mut H, kind: &str) {
     open_tab(h, Tab::Rules);
-    h.get_by_role_and_label(Role::ListBox, "Behind the menu")
+    h.get_by_role_and_label(Role::ListBox, "Rules and names")
         .get_by_role_and_label(Role::ListBoxOption, kind)
         .click();
     h.run();

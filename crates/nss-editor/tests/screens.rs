@@ -1330,8 +1330,8 @@ fn rules() {
                     h.get_by_label_contains("Back to ").click();
                     h.run();
                 }
-                if h.query_by_label("Back to Behind the menu").is_some() {
-                    h.get_by_label("Back to Behind the menu").click();
+                if h.query_by_label("Back to Rules and names").is_some() {
+                    h.get_by_label("Back to Rules and names").click();
                     h.run();
                 }
                 open_kind(&mut h, kind);

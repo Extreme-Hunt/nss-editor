@@ -204,7 +204,7 @@ fn the_numbers_match_the_lists() {
         ("Variables", "Names you can reuse"),
         ("Images", "Icons with a name"),
     ] {
-        let kinds = rows(&h, "Behind the menu");
+        let kinds = rows(&h, "Rules and names");
         let (_, said) = kinds.iter().find(|(n, _)| n == kind).unwrap();
         let count: usize = said
             .strip_prefix(about)
@@ -212,7 +212,7 @@ fn the_numbers_match_the_lists() {
             .trim_start_matches(", ")
             .parse()
             .unwrap();
-        list(&h, "Behind the menu").get_by_label(kind).click();
+        list(&h, "Rules and names").get_by_label(kind).click();
         h.run();
         // Each row once, with the keyboard: a long list draws only what is in sight.
         let first = names(&h, kind)[0].clone();
@@ -460,7 +460,7 @@ fn adding_and_deleting_in_each_list() {
         assert!(has(&h, "Add makes one"), "{kind}");
         assert!(h.state().selection().is_none(), "{kind}");
         assert!(
-            list(&h, "Behind the menu")
+            list(&h, "Rules and names")
                 .query_by_label(kind)
                 .unwrap()
                 .accesskit_node()
@@ -830,7 +830,7 @@ fn a_narrow_window_shows_one_column() {
     let shown = |h: &H| {
         let lists = |n| h.query_by_role_and_label(Role::ListBox, n).is_some();
         let form = h.query_by_label("Details panel").is_some();
-        (lists("Behind the menu"), lists("Rules"), form)
+        (lists("Rules and names"), lists("Rules"), form)
     };
     assert_eq!(shown(&h), (true, false, false));
     click_row(&mut h, "Rules");
@@ -846,7 +846,7 @@ fn a_narrow_window_shows_one_column() {
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(shown(&h), (false, false, true));
     button(&mut h, "Back to Rules");
-    button(&mut h, "Back to Behind the menu");
+    button(&mut h, "Back to Rules and names");
     assert_eq!(shown(&h), (true, false, false));
     assert_eq!(focused_field(&h).as_deref(), Some("Rules"));
     // What is asked for elsewhere shows at its row, and a new one its form.

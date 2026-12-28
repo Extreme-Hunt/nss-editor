@@ -575,13 +575,13 @@ fn no_key_reaches_an_entry_that_is_out_of_sight() {
         }),
         ("the kinds of rules", |h| {
             open_tab(h, Tab::Rules);
-            click_in_list(h, "Behind the menu", "Variables");
+            click_in_list(h, "Rules and names", "Variables");
             click_in_list(h, "Variables", "$own");
             for _ in 0..2 {
                 h.get_by_label_contains("Back to").click();
                 h.run();
             }
-            h.get_by_role_and_label(Role::ListBox, "Behind the menu");
+            h.get_by_role_and_label(Role::ListBox, "Rules and names");
         }),
         ("the groups of the theme", |h| {
             open_tab(h, Tab::Theme);

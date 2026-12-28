@@ -89,7 +89,7 @@ fn each_tab_has_its_parts() {
     for (tab, list, form) in [
         (Tab::Menu, "Columns", true),
         (Tab::Preview, "Menu preview", true),
-        (Tab::Rules, "Behind the menu", true),
+        (Tab::Rules, "Rules and names", true),
         (Tab::Files, "Project", false),
         (Tab::Text, "Project files", true),
     ] {
