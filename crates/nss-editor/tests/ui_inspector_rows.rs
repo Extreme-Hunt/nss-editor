@@ -227,7 +227,7 @@ fn a_number_is_typed_over_right_after_set() {
 #[test]
 fn a_type_list_starts_with_the_focus_on_a_type() {
     let mut f = item("modify(title='x' mode=single)\n", "modify(");
-    f.add("Type, Conditions", "");
+    f.add("Shows on, Conditions", "");
     assert_eq!(f.text(), "modify(title='x' mode=single type='file')\n");
     let focused = f.h.ctx.memory(|m| m.focused());
     assert!(focused.is_some());
@@ -237,14 +237,14 @@ fn a_type_list_starts_with_the_focus_on_a_type() {
 #[test]
 fn expression_only_fields_open_as_an_expression() {
     let mut f = item("modify(title='x' mode=single)\n", "modify(");
-    f.add("Where, Conditions", "sel.count>1");
+    f.add("Only when, Conditions", "sel.count>1");
     assert_eq!(f.focused(), "where value");
     assert_eq!(
         f.text(),
         "modify(title='x' mode=single where=sel.count>1)\n"
     );
     // It can't be anything else.
-    assert!(!f.has("Where as expression"));
+    assert!(!f.has("Only when as expression"));
 }
 
 #[test]

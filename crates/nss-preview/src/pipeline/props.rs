@@ -129,10 +129,10 @@ pub(super) fn parse_sep(v: &Value) -> Option<(bool, bool)> {
 
 pub(crate) fn parse_vis(v: &Value, source: &str) -> Vis {
     match v {
-        Value::Bool(false) => Vis::Hide(format!("vis: {source} is false")),
-        Value::Number(n) if *n == 0.0 => Vis::Hide(format!("vis: {source} is false")),
+        Value::Bool(false) => Vis::Hide(format!("Visibility: {source} is false")),
+        Value::Number(n) if *n == 0.0 => Vis::Hide(format!("Visibility: {source} is false")),
         Value::Str(s) => match s.trim().to_lowercase().as_str() {
-            "remove" | "hidden" => Vis::Hide(format!("vis is {}", s.trim().to_lowercase())),
+            "remove" | "hidden" => Vis::Hide(format!("Visibility is {}", s.trim().to_lowercase())),
             "disable" | "disabled" => Vis::Disabled,
             "static" | "label" => Vis::Label,
             _ => Vis::Normal,

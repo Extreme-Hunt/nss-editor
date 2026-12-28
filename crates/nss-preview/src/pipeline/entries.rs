@@ -184,7 +184,7 @@ impl<'a> Builder<'a> {
                 Cond::Yes => b.n.evaluated.push(("where".into(), "✓".into())),
                 Cond::No => {
                     b.n.evaluated.push(("where".into(), "✗".into()));
-                    let reason = format!("where: {} is false", raw(&w));
+                    let reason = format!("Only when: {} is false", raw(&w));
                     self.leave_out(entry, reason, &b.n, &info);
                     return;
                 }
@@ -310,9 +310,9 @@ impl<'a> Builder<'a> {
             Some(rule) => {
                 self.no_menu.insert(dest.to_string());
                 let label = self.label(&rule.file, rule.range);
-                format!("moved by modify ({label}) to '{dest}', which isn't in this menu")
+                format!("moved by a rule ({label}) to '{dest}', which isn't in this menu")
             }
-            None => format!("its menu= names '{dest}', which isn't in this menu"),
+            None => format!("its Parent menu names '{dest}', which isn't in this menu"),
         };
         let title = b.n.title.replace('&', "");
         self.notes.push(format!("'{title}' is not shown: {reason}"));

@@ -194,7 +194,7 @@ fn a_hidden_entry_keeps_its_place() {
     );
     assert_eq!(m.column(&[]), ["(z)", "b", "a", "(x)", "(y)"]);
     let why = m.row(&["y"]).hidden.unwrap();
-    assert_eq!(why, "where: false is false");
+    assert_eq!(why, "Only when: false is false");
 
     // First also means before Windows' entries.
     let m = drive("item(title='x' type='file')");
@@ -247,14 +247,17 @@ fn an_entry_moved_by_menu_is_listed_where_it_lands() {
     // At their place in the text among N's, which are b and then what was sent there.
     assert_eq!(m.column(&["M", "N"]), ["b", "a", "(off)"]);
     let why = m.row(&["lost"]).hidden.unwrap();
-    assert_eq!(why, "its menu= names 'Nowhere', which isn't in this menu");
+    assert_eq!(
+        why,
+        "its Parent menu names 'Nowhere', which isn't in this menu"
+    );
 
     // For Windows' entries the rule is named, as when one hides them.
     let m = drive("modify(find='eject' menu='Nowhere')");
     let why = m.row(&["Eject"]).hidden.unwrap();
     assert_eq!(
         why,
-        "moved by modify (shell.nss:1) to 'nowhere', which isn't in this menu"
+        "moved by a rule (shell.nss:1) to 'nowhere', which isn't in this menu"
     );
 
     // A rule moves Windows' entries, into and out of a submenu.
@@ -358,7 +361,7 @@ fn a_windows_entry_hidden_by_a_rule_stays_listed() {
     let open = m.row(&["Open"]);
     assert_eq!(
         open.hidden.as_deref(),
-        Some("removed by `remove` (shell.nss:1)")
+        Some("removed by a rule (shell.nss:1)")
     );
     let Some(RowKey::Windows { origin, .. }) = &open.key else {
         panic!("{open:?}")

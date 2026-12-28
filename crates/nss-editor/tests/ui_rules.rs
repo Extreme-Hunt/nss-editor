@@ -289,7 +289,7 @@ fn a_rule_that_does_nothing_here_says_so() {
         "{none}"
     );
     assert!(about(&h, "Rules", "copy").contains("Only applies on folders"));
-    assert!(about(&h, "Rules", "\"edit\", where false").contains("Left out by its where"));
+    assert!(about(&h, "Rules", "\"edit\", where false").contains("Left out by Only when"));
     // The form says it, too, or what it changes.
     click_row(&mut h, "\"cut\"");
     assert!(has(&h, "Changes now: Cut"));
@@ -322,6 +322,8 @@ fn the_form_of_a_rule() {
         "Move pin*, where 1",
         "Finds entries named",
         "To the submenu",
+        "Applies on",
+        "Only when",
         "Place",
         "Add property",
         "Move up",

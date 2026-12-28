@@ -218,7 +218,7 @@ fn hide_writes_a_rule_and_the_entry_shows_as_hidden() {
     );
     let hidden = "Cut, Windows, not shown here";
     assert!(e.is_selected(hidden));
-    assert!(e.says("Not shown here: hidden by modify (shell.nss:2)"));
+    assert!(e.says("Not shown here: hidden by a rule (shell.nss:2)"));
     assert!(e.says("Hide"));
     assert!(!e.has_button("Hide it"));
     for name in ["Rename it", "Move it"] {

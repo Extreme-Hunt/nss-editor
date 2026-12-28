@@ -111,7 +111,11 @@ fn new_items_follow_type_and_where() {
 
     let t = build("item(title='c' where=sel.count>5)", "File");
     assert!(user_titles(&t).is_empty());
-    assert!(t.hidden[0].reason.contains("where: sel.count>5 is false"));
+    assert!(
+        t.hidden[0]
+            .reason
+            .contains("Only when: sel.count>5 is false")
+    );
 }
 
 #[test]
@@ -152,7 +156,7 @@ fn remove_and_modify_rules() {
         .find(|h| h.title == "Cut")
         .expect("Cut hidden");
     assert!(
-        cut.reason.starts_with("removed by `remove` (shell.nss:1)"),
+        cut.reason.starts_with("removed by a rule (shell.nss:1)"),
         "{}",
         cut.reason
     );
@@ -166,7 +170,7 @@ fn modify_vis_variants() {
     );
     let h = t.hidden.iter().find(|h| h.title == "Delete").unwrap();
     assert!(
-        h.reason.starts_with("hidden by modify (shell.nss:1)"),
+        h.reason.starts_with("hidden by a rule (shell.nss:1)"),
         "{}",
         h.reason
     );
@@ -654,7 +658,7 @@ fn user_file_scenario() {
             .find(|h| h.sys_id.as_deref() == Some(id))
             .unwrap_or_else(|| panic!("{id} hidden"));
         assert!(
-            h.reason.starts_with("hidden by modify (modify.nss:"),
+            h.reason.starts_with("hidden by a rule (modify.nss:"),
             "{}",
             h.reason
         );
@@ -696,7 +700,7 @@ fn user_taskbar_scenario() {
         .expect("taskbar menu hidden without a key")
         .reason
         .clone();
-    assert_eq!(reason, "vis: key.shift() or key.lbutton() is false");
+    assert_eq!(reason, "Visibility: key.shift() or key.lbutton() is false");
     assert!(find(&t.root, "Shell").is_none());
     // terminal.nss and goto.nss use type='*' and a where that is true on the taskbar.
     let top = titles(&t.root);
@@ -1198,15 +1202,15 @@ fn type_and_mode_say_in_words_why_not() {
         ),
         (
             "menu(title='M' where=false) { item(title='x') }",
-            "the submenu 'M' is left out by its `where`",
+            "the submenu 'M' is left out by Only when",
         ),
         (
             "menu(title='M' vis=key.shift()) { item(title='x') }",
-            "the submenu 'M' is left out by its `vis`",
+            "the submenu 'M' is left out by Visibility",
         ),
         (
             "menu(title='M' menu='Nowhere') { item(title='x') }",
-            "the submenu 'M' isn't shown: its menu= names 'Nowhere', which isn't in this menu",
+            "the submenu 'M' isn't shown: its Parent menu names 'Nowhere', which isn't in this menu",
         ),
     ] {
         let t = build_with(text, &file);
@@ -1262,15 +1266,15 @@ fn an_idle_rule_says_why() {
         (
             "remove(find='\"cut\"' where=false)",
             Some((
-                "Left out by its where",
-                "It finds 1, but its where isn't met for any",
+                "Left out by Only when",
+                "It finds 1, but Only when isn't met for any",
             )),
         ),
         (
             "remove(where=this.title=='nothing')",
             Some((
                 "Changes nothing here",
-                "Its where isn't met for any entry of Windows in the right-click menu",
+                "Only when isn't met for any entry of Windows in the right-click menu",
             )),
         ),
         (
@@ -1279,13 +1283,13 @@ fn an_idle_rule_says_why() {
         ),
         (
             "remove(vis=remove)",
-            Some(("Has neither find nor where", "")),
+            Some(("Has neither Find nor Only when", "")),
         ),
         (
             "menu(title='M' where=false) { remove(find='cut') }",
             Some((
                 "Changes nothing here",
-                "The submenu 'M' is left out by its `where`",
+                "The submenu 'M' is left out by Only when",
             )),
         ),
     ] {
@@ -1322,7 +1326,7 @@ fn an_idle_rule_names_the_menu_its_entry_is_in() {
     );
     check_idle(
         "remove(find='bluetooth device')",
-        "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without in only finds \
+        "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without In only finds \
          entries of the right-click menu",
     );
 }
@@ -1375,19 +1379,19 @@ fn what_is_gone_is_gone_for_an_unknown_where_too() {
 #[test]
 fn the_reason_fits_where_the_entry_is() {
     const CHANGES: &str = "changes it";
-    const LEFT_OUT: &str = "It finds 1, but its where isn't met for any";
+    const LEFT_OUT: &str = "It finds 1, but Only when isn't met for any";
     const ELSEWHERE: &str = "Windows has 'Share' in the right-click menu, not in 'Elsewhere'";
     let moved = "An earlier rule (shell.nss:3) moved 'Share' to 'Mine'";
     let moved_unmet =
-        "Its where isn't met for 'Share', which an earlier rule (shell.nss:3) moved to 'Mine'";
+        "Only when isn't met for 'Share', which an earlier rule (shell.nss:3) moved to 'Mine'";
     let hidden = "An earlier rule (shell.nss:3) hides 'Share'";
-    let hidden_unmet = "Its where isn't met for 'Share', which an earlier rule (shell.nss:3) hides";
+    let hidden_unmet = "Only when isn't met for 'Share', which an earlier rule (shell.nss:3) hides";
     let nowhere = "An earlier rule (shell.nss:3) moved 'Share' to 'Nope', which isn't in this menu";
-    let nowhere_unmet = "Its where isn't met for 'Share', which an earlier rule (shell.nss:3) \
+    let nowhere_unmet = "Only when isn't met for 'Share', which an earlier rule (shell.nss:3) \
                          moved to 'Nope', which isn't in this menu";
     let renamed = "Another rule renames 'Share' to 'Pass on'; rules find it as 'Share'";
     let own = "'My tool' is an entry of your own; rules only change Windows' entries";
-    let deep = "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without in only \
+    let deep = "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without In only \
                 finds entries of the right-click menu";
     let deep_elsewhere =
         "Windows has 'Bluetooth device' in the submenu 'Send to', not in 'Elsewhere'";
@@ -1483,32 +1487,32 @@ fn a_rule_does_not_find_a_name_another_rule_gave() {
 fn an_idle_rule_says_that_its_where_was_not_met() {
     check_idle(
         "remove(where=this.title=='nothing')",
-        "Its where isn't met for any entry of Windows in the right-click menu",
+        "Only when isn't met for any entry of Windows in the right-click menu",
     );
     check_idle(
         "remove(where=false in='send to')",
-        "Its where isn't met for any entry of Windows in 'send to'",
+        "Only when isn't met for any entry of Windows in 'send to'",
     );
     check_idle(
         "remove(where=false in='*')",
-        "Its where isn't met for any entry of Windows",
+        "Only when isn't met for any entry of Windows",
     );
     let (short, why) = why_idle("remove(find='\"share\"' where=false)");
-    assert_eq!(short, "Left out by its where");
-    assert_eq!(why, "It finds 1, but its where isn't met for any");
+    assert_eq!(short, "Left out by Only when");
+    assert_eq!(why, "It finds 1, but Only when isn't met for any");
 }
 
 #[test]
 fn an_idle_rule_says_that_a_submenu_wants_a_find() {
     check_idle(
         "modify(where=true in='send to' menu='/')",
-        "In a submenu a rule that moves needs a find",
+        "In a submenu a rule that moves needs a Find",
     );
     // At the top level it was asked.
     check_idle(
         "modify(where=false in='*' menu='/')",
-        "Its where isn't met for any entry of Windows in the right-click menu, and in a submenu \
-         a rule that moves needs a find",
+        "Only when isn't met for any entry of Windows in the right-click menu, and in a submenu \
+         a rule that moves needs a Find",
     );
 }
 

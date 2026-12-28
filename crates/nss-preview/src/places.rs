@@ -438,13 +438,13 @@ pub fn inside_hidden(menu: &str, reason: &str) -> String {
     let rule = |start: &str| Some(reason.strip_prefix(start)?.trim_start());
     let why = if let Some(why) = reason.strip_prefix("it ") {
         why.to_string()
-    } else if reason.starts_with("where: ") {
-        "is left out by its `where`".into()
-    } else if reason.starts_with("vis: ") {
-        "is left out by its `vis`".into()
-    } else if let Some(place) = rule("removed by `remove`") {
+    } else if reason.starts_with("Only when: ") {
+        "is left out by Only when".into()
+    } else if reason.starts_with("Visibility: ") {
+        "is left out by Visibility".into()
+    } else if let Some(place) = rule("removed by a rule") {
         format!("isn't shown: a rule removes it {place}")
-    } else if let Some(place) = rule("hidden by modify") {
+    } else if let Some(place) = rule("hidden by a rule") {
         format!("isn't shown: a rule hides it {place}")
     } else {
         format!("isn't shown: {reason}")
