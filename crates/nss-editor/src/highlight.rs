@@ -11,6 +11,7 @@ use nss_model::{AstNode, Root};
 use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use rowan::TextRange;
 
+use crate::ui::direction::by_direction;
 use crate::ui::style::palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,7 +345,8 @@ pub fn layout_job(
     job
 }
 
-/// Caches the last layout job, keyed by the text, diagnostics, theme and font.
+/// Caches the last layout job, split where the direction of the text changes. It is keyed by the
+/// text, diagnostics, theme and font.
 /// Reparse + classify + layout run only when the key changes.
 #[derive(Default)]
 pub struct Highlighter {
@@ -392,7 +394,7 @@ impl Highlighter {
             return job.clone();
         }
         let (root, _) = Root::parse(text);
-        let job = layout_job(text, &classify(&root), diags, theme, font);
+        let job = by_direction(layout_job(text, &classify(&root), diags, theme, font));
         self.computations += 1;
         self.cache = Some((key, job.clone()));
         job

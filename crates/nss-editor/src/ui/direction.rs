@@ -27,8 +27,8 @@ pub(crate) fn by_direction(mut job: LayoutJob) -> LayoutJob {
     for section in std::mem::take(&mut job.sections) {
         let (start, end) = (section.byte_range.start.0, section.byte_range.end.0);
         let mut from = start;
-        let inside = cuts.iter().copied().filter(|c| *c > start && *c < end);
-        for (i, to) in inside.chain([end]).enumerate() {
+        let inside = within(&cuts, |c| *c, start, end);
+        for (i, to) in inside.iter().copied().chain([end]).enumerate() {
             sections.push(LayoutSection {
                 // Before the first part only.
                 leading_space: if i == 0 { section.leading_space } else { 0.0 },
@@ -40,6 +40,13 @@ pub(crate) fn by_direction(mut job: LayoutJob) -> LayoutJob {
     }
     job.sections = sections;
     job
+}
+
+/// Those of `cuts` between `start` and `end`. They are in order, so few are looked at.
+fn within<T>(cuts: &[T], at: impl Fn(&T) -> usize, start: usize, end: usize) -> &[T] {
+    let first = cuts.partition_point(|c| at(c) <= start);
+    let after = &cuts[first..];
+    &after[..after.partition_point(|c| at(c) < end)]
 }
 
 /// Where `text` runs from right to left: from the first to the last letter of such words, without
@@ -79,7 +86,32 @@ fn is_right_to_left(c: char) -> bool {
 
 /// Lays out a text whose letters are counted, for a caret or a mark: see [`letter_by_letter`].
 pub(crate) fn lay_out(ctx: &egui::Context, job: LayoutJob) -> Arc<Galley> {
-    letter_by_letter(ctx.fonts_mut(|f| f.layout_job(by_direction(job))))
+    lay_out_split(ctx, by_direction(job))
+}
+
+/// [`lay_out`] for a job that [`by_direction`] made.
+pub(crate) fn lay_out_split(ctx: &egui::Context, job: LayoutJob) -> Arc<Galley> {
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    if galley.text().is_ascii() {
+        return galley;
+    }
+    // egui gives the same one while nothing changed. It is kept, so no other gets its place.
+    let key = Arc::as_ptr(&galley) as u64;
+    let known = ctx.memory_mut(|m| m.caches.cache::<Kept<Letters>>().get(key));
+    let letters = known.unwrap_or_else(|| Letters {
+        by_letter: letter_by_letter(galley.clone()),
+        _of: galley,
+    });
+    let by_letter = letters.by_letter.clone();
+    ctx.memory_mut(|m| m.caches.cache::<Kept<Letters>>().now.insert(key, letters));
+    by_letter
+}
+
+/// What [`letter_by_letter`] made of a galley.
+#[derive(Clone)]
+struct Letters {
+    _of: Arc<Galley>,
+    by_letter: Arc<Galley>,
 }
 
 /// `galley`, whose lines aren't wrapped, with one glyph for each letter. After text that runs from
@@ -177,29 +209,38 @@ pub(crate) fn fit(ctx: &egui::Context, mut job: LayoutJob, width: f32) -> Arc<Ga
     // Other fonts give another width.
     let key = hash((&job, galley.size().x.to_bits()));
     job.wrap = TextWrapping::no_max_width();
-    let known = ctx.memory_mut(|m| m.caches.cache::<Cuts>().get(key));
+    let known = ctx.memory_mut(|m| m.caches.cache::<Kept<usize>>().get(key));
     let end = known.unwrap_or_else(|| place_of_cut(ctx, &job, &runs, width));
-    ctx.memory_mut(|m| m.caches.cache::<Cuts>().now.insert(key, end));
+    ctx.memory_mut(|m| m.caches.cache::<Kept<usize>>().now.insert(key, end));
     let cut = ctx.fonts_mut(|f| f.layout_job(shortened(&job, &runs, end)));
     let mut cut = Galley::clone(&cut);
     (cut.job, cut.elided) = (galley.job.clone(), true);
     Arc::new(cut)
 }
 
-/// The places of the cuts drawn in this frame and in the one before; the rest is forgotten.
-#[derive(Default)]
-struct Cuts {
-    now: HashMap<u64, usize>,
-    before: HashMap<u64, usize>,
+/// What was worked out for the texts drawn in this frame and in the one before; the rest is
+/// forgotten.
+struct Kept<T> {
+    now: HashMap<u64, T>,
+    before: HashMap<u64, T>,
 }
 
-impl Cuts {
-    fn get(&self, key: u64) -> Option<usize> {
-        self.now.get(&key).or(self.before.get(&key)).copied()
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Kept {
+            now: HashMap::new(),
+            before: HashMap::new(),
+        }
     }
 }
 
-impl CacheTrait for Cuts {
+impl<T: Clone> Kept<T> {
+    fn get(&self, key: u64) -> Option<T> {
+        self.now.get(&key).or(self.before.get(&key)).cloned()
+    }
+}
+
+impl<T: Send + Sync + 'static> CacheTrait for Kept<T> {
     fn update(&mut self) {
         self.before = std::mem::take(&mut self.now);
     }
@@ -346,6 +387,28 @@ mod tests {
         ] {
             assert_eq!(parts(text), wanted, "{text}");
         }
+    }
+
+    /// A large text has thousands of sections and as many cuts: each section looks at few of them.
+    #[test]
+    fn a_section_does_not_look_at_every_cut() {
+        const CUTS: usize = 10_000;
+        let looked_at = std::cell::Cell::new(0);
+        let cuts: Vec<usize> = (0..CUTS).map(|i| i * 10).collect();
+        let at = |c: &usize| {
+            looked_at.set(looked_at.get() + 1);
+            *c
+        };
+        for section in 0..CUTS {
+            let start = section * 10;
+            // At its ends there is nothing to split.
+            assert!(within(&cuts, at, start, start + 10).is_empty());
+            let inside = within(&cuts, at, start + 5, start + 25);
+            let wanted = section + 1..(section + 3).min(CUTS);
+            assert_eq!(inside, &cuts[wanted]);
+        }
+        let each = looked_at.get() / CUTS;
+        assert!(each < 100, "{each} for each section");
     }
 
     /// The letters as they stand on the line.

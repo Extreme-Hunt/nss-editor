@@ -408,10 +408,12 @@ fn large(times: usize) -> Vec<(&'static str, tempfile::TempDir)> {
     ]
 }
 
+const TABS: [Tab; 4] = [Tab::Menu, Tab::Preview, Tab::Files, Tab::Text];
+
 /// The longest frame after an edit, with and without its build.
-fn measure_edits(times: usize, rounds: usize) {
-    for (what, td) in large(times) {
-        for tab in [Tab::Menu, Tab::Preview, Tab::Files, Tab::Text] {
+fn measure_edits(projects: Vec<(&str, tempfile::TempDir)>, tabs: &[Tab], rounds: usize) {
+    for (what, td) in projects {
+        for &tab in tabs {
             let mut app = App::new(Some(td.path().to_path_buf()), None);
             app.set_system(Box::new(FakeSystem::new()));
             app.set_build_budget(None);
@@ -456,12 +458,29 @@ fn measure_edits(times: usize, rounds: usize) {
 #[test]
 #[ignore = "measures time; for a release build on a quiet machine"]
 fn edits_in_ten_times_the_largest_project() {
-    measure_edits(1, 20);
+    measure_edits(large(1), &TABS, 20);
 }
 
 /// Nothing may hang here; it need not be quick.
 #[test]
 #[ignore = "measures time; for a release build on a quiet machine"]
 fn edits_in_a_hundred_times_the_largest_project() {
-    measure_edits(10, 3);
+    measure_edits(large(10), &TABS, 3);
+}
+
+/// Text that runs from right to left takes more to lay out, but no more for each entry in a larger
+/// file.
+#[test]
+#[ignore = "measures time; for a release build on a quiet machine"]
+fn edits_in_text_from_right_to_left() {
+    let hebrew = |n| {
+        let all = entries(n, "").replace("Open entry", "פתח ערך");
+        in_a_submenu(&all.replace("with the editor", "בעורך"))
+    };
+    for (n, rounds) in [(1000, 20), (10_000, 3)] {
+        println!("{n} entries");
+        let latin = in_a_submenu(&entries(n, ""));
+        let both = vec![("Latin titles", latin), ("Hebrew titles", hebrew(n))];
+        measure_edits(both, &[Tab::Text], rounds);
+    }
 }
