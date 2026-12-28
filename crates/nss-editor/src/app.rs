@@ -512,6 +512,11 @@ impl App {
         // First: a finished one no longer keeps the window open.
         ui::apply::poll(self, ctx);
         self.poll_busy();
+        if ctx.input(|i| i.viewport().minimized) == Some(true) {
+            // No frame does it.
+            self.sync_external(ctx, Instant::now());
+            self.follow_reloads();
+        }
         self.handle_close_request(ctx);
         self.keep_unsaved(ctx, Instant::now());
     }

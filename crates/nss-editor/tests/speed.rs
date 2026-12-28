@@ -302,6 +302,51 @@ fn frames_beside_a_large_folder() {
     });
 }
 
+/// 20,000 files that another program writes into the open project's folder, in the window's sight and
+/// while it is minimised: the longest frame.
+#[test]
+#[ignore = "measures time; for a release build on a quiet machine"]
+fn frames_while_thousands_of_files_join() {
+    const FILES: usize = 20_000;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user");
+    for minimised in [false, true] {
+        let td = tempfile::tempdir().unwrap();
+        copy_dir(&fixture, td.path());
+        let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.finish_work();
+        app.set_system(Box::new(FakeSystem::new()));
+        let mut w = Window {
+            ctx: egui::Context::default(),
+            app,
+            time: 0.0,
+            height: HEIGHT,
+            texts: Vec::new(),
+        };
+        w.frames();
+        w.app.finish_work();
+        let dir = td.path().join("new");
+        std::fs::create_dir(&dir).unwrap();
+        let mut write = Some(std::thread::spawn(move || {
+            for i in 0..FILES {
+                std::fs::write(dir.join(format!("{i}.txt")), "x").unwrap();
+            }
+        }));
+        if minimised {
+            // No frame until it comes back.
+            write.take().unwrap().join().unwrap();
+        }
+        let (mut longest, mut quiet) = (Duration::ZERO, Instant::now());
+        while quiet.elapsed() < Duration::from_secs(1) {
+            longest = longest.max(w.frame(Vec::new()));
+            if write.as_ref().is_some_and(|w| !w.is_finished()) {
+                quiet = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!("  minimised: {minimised:5} longest frame {longest:?}");
+    }
+}
+
 /// `n` entries with all that one usually has: about 240 bytes each.
 fn entries(n: usize, more: &str) -> String {
     let entry = |i: usize| {
