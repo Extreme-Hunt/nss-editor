@@ -407,7 +407,38 @@ fn settings_that_cannot_be_read_are_not_saved_over() {
     std::fs::write(&file, &broken).unwrap();
     let mut app = App::new(None, Some(td.path().to_path_buf()));
     app.set_format_on_save(true);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    // Damaged, it is kept under another name, and what is chosen from then on is saved.
+    let kept = td.path().join("settings.json.bad");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), broken);
+    assert!(load_settings(td.path()).format_on_save);
+
+    // Damaged while the app runs, too.
+    std::fs::write(&file, "x").unwrap();
+    app.set_format_on_save(false);
+    let kept = td.path().join("settings.json.bad.1");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "x");
+    assert_eq!(load_settings(td.path()), Settings::default());
+}
+
+/// One that is only in use says nothing about what is in it.
+#[cfg(windows)]
+#[test]
+fn settings_in_use_are_left_alone() {
+    use nss_editor::app::App;
+    use std::os::windows::fs::OpenOptionsExt;
+    let td = tempfile::tempdir().unwrap();
+    let file = td.path().join("settings.json");
+    std::fs::write(&file, "{}").unwrap();
+    let lock = std::fs::File::options()
+        .write(true)
+        .share_mode(2 | 4)
+        .open(&file)
+        .unwrap();
+    let mut app = App::new(None, Some(td.path().to_path_buf()));
+    app.set_format_on_save(true);
+    drop(lock);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    assert!(!td.path().join("settings.json.bad").exists());
 }
 
 #[cfg(windows)]

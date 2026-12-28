@@ -8,6 +8,7 @@ pub mod conditions;
 pub mod diagnostics;
 pub mod edit;
 pub mod edit_entries;
+pub mod files;
 pub mod flatten;
 pub mod form;
 pub mod format;

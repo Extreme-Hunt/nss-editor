@@ -1,7 +1,8 @@
 //! Saved scenarios: `.nss-editor/scenarios.toml` under the project root.
 
 use crate::scenario::{Scenario, builtin_scenarios};
-use std::io::{self, Write};
+use nss_model::files::{move_aside, replace};
+use std::io;
 use std::ops::Range;
 use std::path::Path;
 use toml::de::{DeTable, DeValue};
@@ -130,7 +131,12 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
     let (mut text, mut table) = match read(&path)? {
         (text, Ok(table)) => (text, table),
         (_, Err(_)) => {
-            moved = Some(move_aside(&dir)?);
+            let to = move_aside(&path).map_err(|e| {
+                let why = format!("could not move the unreadable {FILE} aside: {e}");
+                io::Error::new(e.kind(), why)
+            })?;
+            let name = to.file_name().unwrap_or_default();
+            moved = Some(name.to_string_lossy().into_owned());
             (String::new(), Table::new())
         }
     };
@@ -200,7 +206,7 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
         }
     }
     std::fs::create_dir_all(&dir)?;
-    write(&dir, &path, &text)?;
+    replace(&path, text.as_bytes())?;
     Ok(moved)
 }
 
@@ -226,7 +232,7 @@ pub fn remove_scenario(project_root: &Path, name: &str) -> io::Result<()> {
     if !is_same(&text, table) {
         return Err(not_found());
     }
-    write(&dir, &path, &text)
+    replace(&path, text.as_bytes())
 }
 
 fn not_found() -> io::Error {
@@ -354,39 +360,4 @@ fn comma_after(text: &str, end: usize) -> Option<Range<usize>> {
         }
     }
     None
-}
-
-/// Moves the scenarios file to the first free `.bad` name (a rename would replace an earlier
-/// backup) and returns that name.
-fn move_aside(dir: &Path) -> io::Result<String> {
-    let backup = (0..1000)
-        .map(|n| match n {
-            0 => format!("{FILE}.bad"),
-            n => format!("{FILE}.bad.{n}"),
-        })
-        .find(|name| !dir.join(name).exists())
-        .ok_or_else(|| io::Error::other(format!("too many {FILE} backups")))?;
-    std::fs::rename(dir.join(FILE), dir.join(&backup)).map_err(|e| {
-        io::Error::new(
-            e.kind(),
-            format!("could not move the unreadable {FILE} aside: {e}"),
-        )
-    })?;
-    Ok(backup)
-}
-
-/// Replaces `path` in one step, with the new text on the disk before the old one goes.
-fn write(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
 }

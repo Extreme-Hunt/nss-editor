@@ -1,3 +1,4 @@
+use nss_model::files::remove_stale_temps;
 use nss_model::project::*;
 use std::path::{Path, PathBuf};
 

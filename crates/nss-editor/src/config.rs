@@ -1,5 +1,6 @@
 //! The recent-projects list and the settings, persisted as JSON in the app's config folder.
 
+use nss_model::files::{move_aside, replace};
 use nss_model::format::Indent;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -24,7 +25,7 @@ pub fn data_dir() -> Option<PathBuf> {
 
 /// Parses the JSON file `path`: `None` when there is none. A byte order mark, as some editors
 /// add, is skipped. Text that is not the JSON expected is `InvalidData`.
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -36,19 +37,13 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T
     Ok(Some(value))
 }
 
-/// Writes `value` as JSON next to `path` and renames it over, so a crash never leaves half a
-/// file.
-pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+/// Replaces `path` with `value` as JSON (see [`replace`]); its folder is made when missing.
+pub(crate) fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let json = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
-    let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
-    let result = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    replace(path, json.as_bytes())
 }
 
 /// The saved list, most recent first. A missing or unreadable file is an empty list.
@@ -182,6 +177,22 @@ pub struct Settings {
 /// is an error: saving over it would lose the settings in it.
 pub fn read_settings(dir: &Path) -> io::Result<Settings> {
     Ok(read_json(&dir.join(SETTINGS_FILE))?.unwrap_or_default())
+}
+
+/// [`read_settings`] for whoever saves them later: damaged ones are kept under another name, and
+/// what that says comes with the defaults.
+pub(crate) fn open_settings(dir: &Path) -> io::Result<(Settings, Option<String>)> {
+    let why = match read_settings(dir) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => e,
+        settings => return Ok((settings?, None)),
+    };
+    let file = dir.join(SETTINGS_FILE);
+    let kept = move_aside(&file)?;
+    let said = format!(
+        "The settings were damaged ({why}) and are back to the defaults; the old file is {}",
+        kept.display()
+    );
+    Ok((Settings::default(), Some(said)))
 }
 
 /// [`read_settings`], with the defaults for a file that can't be read.

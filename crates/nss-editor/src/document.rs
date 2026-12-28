@@ -103,6 +103,11 @@ impl Document {
         &self.path
     }
 
+    /// What it is saved in.
+    pub fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }

@@ -95,6 +95,12 @@ pub fn write_plan(data_dir: &Path, plan: &RelinkPlan, now: SystemTime) -> io::Re
     Err(io::Error::other("too many plan files for this second"))
 }
 
+/// Deletes the plan file that ran and its report: both were read.
+pub fn remove_plan(plan: &Path) {
+    let _ = std::fs::remove_file(plan);
+    let _ = std::fs::remove_file(result_path(plan));
+}
+
 /// A new file at `path`: fails when anything is there, and never follows a link planted there.
 fn create_new(path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();

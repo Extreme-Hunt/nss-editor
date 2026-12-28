@@ -1,13 +1,12 @@
 //! Encoding-preserving source files and the project import graph.
 
 use crate::ast::{AstNode, Import, Root};
+use crate::files::replace;
 use rowan::TextRange;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const UTF16LE_BOM: [u8; 2] = [0xFF, 0xFE];
@@ -71,87 +70,16 @@ impl SourceFile {
         }
     }
 
-    /// Writes a temp file next to the real target, then renames it over the
-    /// target. Symlinks are followed (never replaced) and the target's attributes
-    /// (hidden, system) are kept; its own access rules and hard links are not. A failing
-    /// rename (for example a read-only or locked target) is returned as-is.
+    /// Replaces the file (see [`replace`]). A link is followed, never replaced.
     pub fn save(&self) -> io::Result<()> {
-        use std::io::Write;
         let is_link = std::fs::symlink_metadata(&self.path)
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
-        let target = if is_link {
-            std::fs::canonicalize(&self.path)?
-        } else {
-            self.path.clone()
+        let target = match is_link {
+            true => std::fs::canonicalize(&self.path)?,
+            false => self.path.clone(),
         };
-        let dir = target
-            .parent()
-            .ok_or_else(|| invalid("path has no parent folder"))?;
-        let name = target
-            .file_name()
-            .ok_or_else(|| invalid("path has no file name"))?
-            .to_string_lossy();
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let tmp = dir.join(format!(
-            ".{name}.{}.{}.nss-tmp",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let result = (|| {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(windows)]
-            if let Ok(meta) = std::fs::metadata(&target) {
-                use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-                options.attributes(meta.file_attributes() & KEPT_ATTRIBUTES);
-            }
-            let mut f = options.open(&tmp)?;
-            f.write_all(&self.encode())?;
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, &target)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
-    }
-}
-
-/// `FILE_ATTRIBUTE_HIDDEN | SYSTEM | ARCHIVE | NOT_CONTENT_INDEXED`: what a save carries over.
-#[cfg(windows)]
-const KEPT_ATTRIBUTES: u32 = 0x2 | 0x4 | 0x20 | 0x2000;
-
-/// How old a save's temp file must be to count as left behind by a crash: a save takes
-/// moments, and another editor may be in the middle of one.
-const STALE_TEMP: Duration = Duration::from_secs(60);
-
-/// Whether `name` is one [`SourceFile::save`] gives its temp file: `.<name>.<pid>.<n>.nss-tmp`.
-pub fn is_save_temp(name: &str) -> bool {
-    let number =
-        |s: Option<&str>| s.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
-    let Some(rest) = name
-        .strip_prefix('.')
-        .and_then(|n| n.strip_suffix(".nss-tmp"))
-    else {
-        return false;
-    };
-    let mut parts = rest.rsplitn(3, '.');
-    number(parts.next()) && number(parts.next()) && parts.next().is_some_and(|n| !n.is_empty())
-}
-
-/// Deletes the temp files a crash during a save left in `dir`. What can't be read or deleted
-/// is left alone.
-pub fn remove_stale_temps(dir: &Path) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let stale = || {
-            let meta = entry.metadata().ok()?;
-            Some(meta.is_file() && meta.modified().ok()?.elapsed().ok()? > STALE_TEMP)
-        };
-        if is_save_temp(&entry.file_name().to_string_lossy()) && stale() == Some(true) {
-            let _ = std::fs::remove_file(entry.path());
-        }
+        replace(&target, &self.encode())
     }
 }
 

@@ -43,6 +43,8 @@ struct Seen {
     calls: usize,
     /// The number of history sets on disk at the moment of the call.
     history_at_call: Option<usize>,
+    /// The plan it was given was in the data folder.
+    plan_at_call: bool,
     /// The UAC prompt's owner window it was given.
     owner: Option<isize>,
     /// Lets a `Block` script finish.
@@ -62,6 +64,8 @@ impl Elevate for FakeElevate {
             seen.calls += 1;
             seen.history_at_call = Some(history::load(&self.data_dir).unwrap().len());
             seen.owner = owner;
+            seen.plan_at_call =
+                plan_path.is_file() && plan_path.starts_with(self.data_dir.join("plans"));
         }
         match self.script {
             Script::Cancel => Elevation::Cancelled,
@@ -353,6 +357,7 @@ fn apply_records_history_first() {
     let seen = s.seen.lock().unwrap();
     assert_eq!(seen.calls, 1);
     assert_eq!(seen.history_at_call, Some(1));
+    assert!(seen.plan_at_call);
     let sets = history::load(&s.data).unwrap();
     assert_eq!(sets.len(), 1);
     let set = &sets[0];
@@ -368,12 +373,12 @@ fn apply_records_history_first() {
     .map(|(n, t)| (n.to_string(), t))
     .collect();
     assert_eq!(set.links, expected);
-    // The failed step is named; the plan file was written under the data folder.
+    // The failed step is named; the plan is of no use any more.
     s.h.get_by_label_contains("shell.nss failed");
     assert_eq!(
         std::fs::read_dir(s.data.join("plans")).unwrap().count(),
-        1,
-        "one plan file"
+        0,
+        "the plan file"
     );
     assert_eq!(install_snapshot(&s.inst), before);
     // Not active: nothing changed.

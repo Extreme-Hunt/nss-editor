@@ -9,7 +9,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use nss_model::project::is_save_temp;
+use nss_model::files::is_temp;
 use zip::write::SimpleFileOptions;
 
 /// Folders that belong to tooling, not to the project: never copied or exported.
@@ -206,7 +206,7 @@ fn walk(
     for entry in entries {
         let name = entry.file_name();
         if SKIPPED_NAMES.iter().any(|s| name.eq_ignore_ascii_case(s))
-            || is_save_temp(&name.to_string_lossy())
+            || is_temp(&name.to_string_lossy())
         {
             continue;
         }

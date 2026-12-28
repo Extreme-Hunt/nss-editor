@@ -3,9 +3,11 @@
 //! restore any of them.
 
 use super::{Action, EntryState, Expect, RelinkPlan, entry_state, plan::is_timestamp, timestamp};
+use crate::config::write_json;
+use nss_model::files::move_aside;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -128,10 +130,11 @@ pub fn load(dir: &Path) -> io::Result<Vec<LinkSet>> {
 /// `.bad.1`, ... : never onto an earlier one), so it is never overwritten; its new path is
 /// returned. A file that cannot be read is left alone, and nothing is recorded.
 pub fn record(dir: &Path, set: LinkSet) -> io::Result<Option<PathBuf>> {
-    std::fs::create_dir_all(dir)?;
     let (mut sets, moved) = match load(dir) {
         Ok(sets) => (sets, None),
-        Err(e) if e.kind() == io::ErrorKind::InvalidData => (Vec::new(), Some(move_aside(dir)?)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            (Vec::new(), Some(move_aside(&path(dir))?))
+        }
         Err(e) => return Err(e),
     };
     if let Some(i) = sets.iter().rposition(|s| s.install_dir == set.install_dir)
@@ -143,27 +146,6 @@ pub fn record(dir: &Path, set: LinkSet) -> io::Result<Option<PathBuf>> {
     sets.push(set);
     let excess = sets.len().saturating_sub(KEEP);
     sets.drain(..excess);
-    let json = serde_json::to_string_pretty(&sets).map_err(io::Error::other)?;
-    // Written next to the file and flushed to disk, then renamed over it, so neither a crash nor
-    // a power loss leaves half a file.
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(json.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path(dir))?;
+    write_json(&path(dir), &sets)?;
     Ok(moved)
-}
-
-fn move_aside(dir: &Path) -> io::Result<PathBuf> {
-    let backup = (0..1000)
-        .map(|n| match n {
-            0 => format!("{FILE}.bad"),
-            n => format!("{FILE}.bad.{n}"),
-        })
-        .find(|name| std::fs::symlink_metadata(dir.join(name)).is_err())
-        .ok_or_else(|| io::Error::other(format!("too many {FILE} backups")))?;
-    let to = dir.join(backup);
-    std::fs::rename(path(dir), &to)?;
-    Ok(to)
 }

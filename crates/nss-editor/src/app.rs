@@ -34,7 +34,7 @@ use nss_eval::System;
 use nss_preview::columns::RowKey;
 use rowan::TextRange;
 
-use crate::config::{IndentSetting, Look, Settings, load_recent, read_settings};
+use crate::config::{IndentSetting, Look, Settings, load_recent, open_settings};
 use crate::fonts::ShellFont;
 use crate::highlight::Highlighter;
 use crate::icons::IconCache;
@@ -275,15 +275,14 @@ impl App {
     /// `None` keeps no list.
     pub fn new(project: Option<PathBuf>, config_dir: Option<PathBuf>) -> App {
         let recent = config_dir.as_deref().map(load_recent).unwrap_or_default();
-        let settings = config_dir
-            .as_deref()
-            .map(read_settings)
-            .unwrap_or(Ok(Settings::default()));
-        let settings_error = settings
-            .as_ref()
-            .err()
-            .map(|e| format!("Could not read the settings, using the defaults: {e}"));
-        let settings = settings.unwrap_or_default();
+        let settings = config_dir.as_deref().map(open_settings);
+        let (settings, settings_error) = match settings.transpose() {
+            Ok(settings) => settings.unwrap_or_default(),
+            Err(e) => {
+                let why = format!("Could not read the settings, using the defaults: {e}");
+                (Settings::default(), Some(why))
+            }
+        };
         let (system, real_system) = default_system();
         let mut app = App {
             tab: Tab::Menu,
@@ -366,10 +365,18 @@ impl App {
         if let Some(path) = project {
             app.open_argument(&path);
         }
-        if app.status_error.is_none() {
-            app.status_error = settings_error;
+        if let Some(why) = settings_error {
+            app.add_error(why);
         }
         app
+    }
+
+    /// Says `why` in the status bar, after what is said there already.
+    pub(crate) fn add_error(&mut self, why: String) {
+        self.status_error = Some(match self.status_error.take() {
+            Some(before) => format!("{before}; {why}"),
+            None => why,
+        });
     }
 
     /// The window title: project, `(active)` when Shell loads it, `•` when unsaved.

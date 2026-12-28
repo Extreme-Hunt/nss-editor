@@ -6,6 +6,7 @@ use std::time::Instant;
 use nss_model::edit::{EditError, TextEdit};
 use nss_model::edit_entries::{Container, insert_entry};
 use nss_model::imports::{ImportLine, import_lines, remove_import, set_import_enabled};
+use nss_model::project::Encoding;
 use nss_model::{Entry, Root};
 
 use super::{App, Selection};
@@ -133,7 +134,7 @@ impl App {
         let Some(ws) = self.ws.as_mut() else {
             return false;
         };
-        let made = ws.restore(path, "", None, Instant::now());
+        let made = ws.restore(path, "", None, Encoding::Utf8, Instant::now());
         if made {
             self.changed_in(vec![path.to_path_buf()]);
         }

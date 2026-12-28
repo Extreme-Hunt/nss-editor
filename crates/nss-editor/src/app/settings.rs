@@ -1,6 +1,6 @@
 //! What `settings.json` keeps, and changing it.
 
-use crate::config::{Backdrop, IndentSetting, Look, Settings, read_settings, save_settings};
+use crate::config::{Backdrop, IndentSetting, Look, Settings, open_settings, save_settings};
 
 use super::App;
 
@@ -51,20 +51,23 @@ impl App {
 
     /// Loads `settings.json`, applies `change` and saves it; returns the saved settings.
     /// `Ok(None)` without a config folder (nothing is saved). A `settings.json` that can't be read
-    /// is never saved over.
+    /// is never saved over; a damaged one is kept under another name first.
     pub(crate) fn update_settings(
-        &self,
+        &mut self,
         change: impl FnOnce(&mut Settings),
     ) -> Result<Option<Settings>, String> {
         let Some(dir) = &self.config_dir else {
             return Ok(None);
         };
-        let mut settings = read_settings(dir).map_err(|e| {
+        let (mut settings, damaged) = open_settings(dir).map_err(|e| {
             let file = dir.join("settings.json");
             format!("Settings not saved: could not read {}: {e}", file.display())
         })?;
         change(&mut settings);
         save_settings(dir, &settings).map_err(|e| format!("Could not save the settings: {e}"))?;
+        if let Some(why) = damaged {
+            self.add_error(why);
+        }
         Ok(Some(settings))
     }
 

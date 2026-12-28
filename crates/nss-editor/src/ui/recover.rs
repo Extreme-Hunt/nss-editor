@@ -83,7 +83,7 @@ fn restore_kept(app: &mut App, file: &Path) {
     let Some(ws) = app.ws.as_mut() else { return };
     let mut failed = Vec::new();
     for f in &kept.files {
-        if !ws.restore(&f.path, &f.text, f.base.as_deref(), now) {
+        if !ws.restore(&f.path, &f.text, f.base.as_deref(), f.encoding, now) {
             failed.push(f.path.display().to_string());
         }
     }

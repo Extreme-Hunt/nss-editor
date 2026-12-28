@@ -16,7 +16,8 @@ pub use detect::{
     detect_in,
 };
 pub use elevate::{
-    Elevate, Elevation, MAX_PLAN_BYTES, RealElevate, relink_helper, result_path, write_plan,
+    Elevate, Elevation, MAX_PLAN_BYTES, RealElevate, relink_helper, remove_plan, result_path,
+    write_plan,
 };
 #[cfg(windows)]
 pub use elevate::{run_elevated, start_elevated};

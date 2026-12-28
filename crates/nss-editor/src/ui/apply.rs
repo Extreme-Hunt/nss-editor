@@ -20,7 +20,8 @@ use crate::install::history::{self, LinkSet};
 use crate::install::state::shown;
 use crate::install::{
     Action, Elevation, EntryState, Expect, FoundBy, Install, PlanError, RelinkPlan, Step,
-    build_plan, build_restore_plan, entry_state, is_linkable, unlinkable_entries, write_plan,
+    build_plan, build_restore_plan, entry_state, is_linkable, remove_plan, unlinkable_entries,
+    write_plan,
 };
 use crate::projects::copy_project;
 use crate::ui::find::swallow_press;
@@ -1302,7 +1303,9 @@ impl ApplyPage {
         let owner = app.owner_window;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(elevator.relink(&plan_path, owner));
+            let result = elevator.relink(&plan_path, owner);
+            remove_plan(&plan_path);
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
         Ok(Phase::Running {

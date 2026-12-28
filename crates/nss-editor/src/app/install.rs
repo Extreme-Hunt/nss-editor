@@ -7,7 +7,7 @@ use crate::config::Settings;
 use crate::fonts::ShellFont;
 use crate::install::{Elevate, Install, Live, active_project, live};
 use crate::projects::same_folder;
-use crate::recovery::Recovery;
+use crate::recovery::{Recovery, remove_old_plans};
 use crate::ui;
 use crate::workspace::Workspace;
 
@@ -24,10 +24,14 @@ impl App {
     }
 
     /// Sets the folder for the link history, relink plans, backups and the recovery copy. Unsaved
-    /// changes an earlier session left there are offered.
+    /// changes an earlier session left there are offered, and what nobody needs of it is deleted.
     pub fn with_data_dir(mut self, dir: PathBuf) -> App {
         let recovery = Recovery::new(&dir);
-        self.dialogs.recover = recovery.left_behind().into_iter().next();
+        recovery.tidy();
+        remove_old_plans(&dir);
+        let (left, unreadable) = recovery.left_behind();
+        unreadable.into_iter().for_each(|why| self.add_error(why));
+        self.dialogs.recover = left.into_iter().next();
         self.recovery = Some(recovery);
         self.data_dir = Some(dir);
         self

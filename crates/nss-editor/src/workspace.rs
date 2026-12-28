@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use nss_model::Root;
 use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
+use nss_model::files::remove_stale_temps;
 use nss_model::outline::{ProjectOutline, project_outline};
-use nss_model::project::{Encoding, Project, SourceFile, read_files, remove_stale_temps};
+use nss_model::project::{Encoding, Project, SourceFile, read_files};
 
 use crate::document::{DiskChange, Document, EditKind, History, MoveHalf, next_version};
 use crate::import_places::ImportPlaces;
@@ -134,6 +135,7 @@ impl Workspace {
                     .parent()
                     .map(Path::to_path_buf)
             })
+            .chain([root.join(".nss-editor")])
             .collect();
         dirs.iter().for_each(|d| remove_stale_temps(d));
         let docs: BTreeMap<PathBuf, Document> = project
@@ -558,13 +560,14 @@ impl Workspace {
 
     /// Puts back `text`, an unsaved text of `path` kept from an earlier session, as an unsaved
     /// edit; nothing is written. `base` is what the disk held then: when it holds something
-    /// else now, the conflict prompt is queued. A file that is gone comes back unsaved. False
+    /// else now, the conflict prompt is queued. A file that is gone comes back unsaved, in `encoding`. False
     /// when the file can't take it (not in the project, or not readable).
     pub(crate) fn restore(
         &mut self,
         path: &Path,
         text: &str,
         base: Option<&str>,
+        encoding: Encoding,
         now: Instant,
     ) -> bool {
         if let Some(key) = self.key(path) {
@@ -586,7 +589,7 @@ impl Workspace {
             self.insert(SourceFile {
                 path: path.to_path_buf(),
                 text: text.to_string(),
-                encoding: Encoding::Utf8,
+                encoding,
             });
             if let Some(doc) = self.docs.get_mut(path) {
                 doc.acknowledge_disk(None);
