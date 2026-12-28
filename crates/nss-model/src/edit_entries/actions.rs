@@ -8,6 +8,7 @@
 use super::*;
 use crate::ast::{image_name, tokens};
 use crate::edit::{EditError, apply_edits};
+use crate::literal::string_value;
 use crate::locate::container_holding;
 use nss_syntax::SyntaxToken;
 
@@ -27,6 +28,8 @@ pub enum ActionError {
         entry: &'static str,
         container: &'static str,
     },
+    /// No other name was found for a copy of the variable or image of this name.
+    NoFreeName(String),
 }
 
 impl std::fmt::Display for ActionError {
@@ -46,6 +49,7 @@ impl std::fmt::Display for ActionError {
                 };
                 write!(f, "{article} {entry} cannot go in a {container}")
             }
+            ActionError::NoFreeName(name) => write!(f, "there is no free name for {name}"),
         }
     }
 }
@@ -371,7 +375,11 @@ impl Taken {
 
     /// The edits (against the entries' own text) giving each declaration among `entries` a free
     /// name where its own is taken: `x_2`, or `x_3` for `x_2`.
-    fn rename(&mut self, entries: &[Entry], renamed: &mut Vec<(String, String)>) -> Vec<TextEdit> {
+    fn rename(
+        &mut self,
+        entries: &[Entry],
+        renamed: &mut Vec<(String, String)>,
+    ) -> Result<Vec<TextEdit>, ActionError> {
         let mut edits = Vec::new();
         let declared = |e| {
             declared_by(e)
@@ -395,21 +403,47 @@ impl Taken {
                 let digits = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
                 digits && !stem.is_empty()
             };
+            let (inner, rest) = match quote {
+                "" => (inner, ""),
+                _ => inner.split_at(end_of_id(text)),
+            };
             let stem = inner.rsplit_once('_').filter(numbered);
             let stem = stem.map_or(inner, |(stem, _)| stem);
             let used = |n: &String| self.here.contains(n) || self.anywhere.contains(n);
             // Quoted, what is written is not the name it makes.
-            let (text, free) = (2..)
-                .map(|n| format!("{quote}{stem}_{n}{quote}"))
+            // Each number makes another name, so one of these is free.
+            let most = self.here.len() + self.anywhere.len() + 2;
+            let (text, free) = (2..=most)
+                .map(|n| format!("{quote}{stem}_{n}{rest}{quote}"))
                 .filter_map(|text| name_of(e, token.kind(), &text).map(|name| (text, name)))
                 .find(|(_, free)| !used(free))
-                .expect("unbounded range");
+                .ok_or_else(|| ActionError::NoFreeName(name.clone()))?;
             edits.push(edit(range_of(token.text_range()), text));
             renamed.push((name, free.clone()));
             self.here.push(free);
         }
-        edits
+        Ok(edits)
     }
+}
+
+/// Where in the content of the string literal `text` its id ends: before the tab with the keys it
+/// is chosen by, and before a comment there.
+fn end_of_id(text: &str) -> usize {
+    let (quote, inner) = (&text[..1], &text[1..text.len() - 1]);
+    let value = |part: &str| string_value(&format!("{quote}{part}{quote}"));
+    let whole = value(inner);
+    let starts = inner.match_indices(['\t', '\u{8}', '\\', '/']);
+    let mut starts = starts.map(|(at, _)| at);
+    let is_end = |at: &usize| {
+        let (head, tail) = inner.split_at(*at);
+        let (Some(head), Some(tail)) = (value(head), value(tail)) else {
+            return false;
+        };
+        // Not in the middle of an escape.
+        (tail.is_empty() || tail.starts_with(['\t', '\u{8}']))
+            && whole.as_deref() == Some(&*(head + &tail))
+    };
+    starts.find(is_end).unwrap_or(inner.len())
 }
 
 /// Puts a copy of `e` and its comments right after it. A variable or image gets a free name;
@@ -423,7 +457,8 @@ pub fn duplicate_entry(e: &Entry, other_files: &[String]) -> Result<Action, Acti
     let (from, to) = lines.unwrap_or_else(|| range_of(e.syntax().text_range()));
     let mut renamed = Vec::new();
     let mut body = text[from..to].to_string();
-    let renames = Taken::new(&container, other_files).rename(std::slice::from_ref(e), &mut renamed);
+    let renames =
+        Taken::new(&container, other_files).rename(std::slice::from_ref(e), &mut renamed)?;
     // From the back: the names' offsets stay right.
     for r in renames.iter().rev() {
         let (start, end) = range_of(r.range);
@@ -591,7 +626,7 @@ pub fn paste_entries(
         });
     }
     let mut renamed = Vec::new();
-    let renames = Taken::new(&container, other_files).rename(&entries, &mut renamed);
+    let renames = Taken::new(&container, other_files).rename(&entries, &mut renamed)?;
     if !renames.is_empty() {
         src = apply_edits(&src, &renames).map_err(|_| ActionError::Broken)?;
         pasted = Root::parse(&src).0;

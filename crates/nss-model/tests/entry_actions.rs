@@ -151,6 +151,31 @@ fn a_quoted_image_name_is_free_as_the_id_it_makes() {
     assert_eq!(apply(src, &pasted.edits), format!("{src}{line}"));
 }
 
+/// What is after a tab or in a comment is not in the id: a number there makes no other one.
+#[test]
+fn a_copied_image_name_is_numbered_where_that_counts() {
+    let cases = [
+        (r#""Cut\tCtrl+X""#, r#""Cut_2\tCtrl+X""#, "@cut_2"),
+        ("\"Cut\tCtrl+X\"", "\"Cut_2\tCtrl+X\"", "@cut_2"),
+        ("'Cut\tCtrl_7'", "'Cut_2\tCtrl_7'", "@cut_2"),
+        (r#""Cut_2\bx""#, r#""Cut_3\bx""#, "@cut_3"),
+        (r#""a\\tb""#, r#""a\\tb_2""#, "@a_tb_2"),
+        ("'Cut/* c'", "'Cut_2/* c'", "@cut_2"),
+        ("'\tx'", "'_2\tx'", "@_2"),
+    ];
+    for (name, written, id) in cases {
+        let src = format!("@{name} = 1\n");
+        let root = Root::parse(&src).0;
+        let copied = duplicate_entry(&find(&root, "@"), &[]).unwrap();
+        assert_eq!(copied.renamed[0].1, id, "{src}");
+        let both = format!("{src}@{written} = 1\n");
+        assert_eq!(apply(&src, &copied.edits), both);
+        let pasted = paste_entries(&root, None, &src, &[]).unwrap();
+        assert_eq!(pasted.renamed, copied.renamed);
+        assert_eq!(apply(&src, &pasted.edits), both);
+    }
+}
+
 #[test]
 fn copied_text_has_no_outer_indentation() {
     let src = "menu(title='o') {\r\n\t\t// c\r\n\t\tmenu(title='m') {\r\n\t\t\titem(title='ü\r\n\t\tb')\r\n\r\n\t\t}  // d\r\n}\r\n";
