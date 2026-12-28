@@ -11,7 +11,7 @@ use eframe::egui::ViewportCommand;
 use egui_kittest::kittest::Queryable;
 use nss_editor::config_file::copy_config_file;
 use nss_editor::install::{FoundBy, Install};
-use nss_editor::projects::{copy_config, copy_project, export_zip, new_project};
+use nss_editor::projects::{copy_backup, copy_config, copy_project, export_zip, new_project};
 use nss_editor::work::Progress;
 use nss_editor::workspace::Workspace;
 
@@ -615,4 +615,42 @@ fn a_name_that_ends_in_a_space_or_dot_does_not_stop_the_copy() {
     }
     let above = copied_with("item(image='./a/../c.png')", &files).unwrap();
     assert_eq!(above, ["c.png", "shell.nss"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_copy_that_fails_names_the_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let td = tempfile::tempdir().unwrap();
+    let src = td.path().join("src");
+    std::fs::create_dir_all(src.join("imports")).unwrap();
+    std::fs::write(src.join("shell.nss"), "import 'imports/a.nss'\n").unwrap();
+    std::fs::write(src.join("imports/a.nss"), "// a\n").unwrap();
+    let _held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(src.join("imports/a.nss"))
+        .unwrap();
+    let dest = td.path().join("dest");
+    let config = src.join("shell.nss");
+    let progress = Progress::default();
+    let results = [
+        copy_project(&src, &dest, &progress),
+        copy_backup(&src, &dest, &progress),
+        copy_config(&src, &dest, &progress),
+        copy_config_file(&config, &dest, &progress),
+        export_zip(&src, &td.path().join("a.zip"), &progress),
+    ];
+    for (i, result) in results.into_iter().enumerate() {
+        let why = result.err().unwrap().to_string();
+        assert!(why.contains("imports/a.nss: "), "{i}: {why}");
+        assert!(why.contains("used by another process"), "{i}: {why}");
+    }
+    assert!(!dest.exists());
+    // The project's folder was renamed meanwhile.
+    let gone = td.path().join("gone");
+    let why = copy_project(&gone, &dest, &progress)
+        .unwrap_err()
+        .to_string();
+    assert!(why.starts_with(&gone.display().to_string()), "{why}");
 }

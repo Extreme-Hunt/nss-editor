@@ -83,8 +83,9 @@ pub(crate) struct Dialogs {
     pub reload: bool,
     /// The Install folder dialog, while shown.
     pub install_folder: Option<ui::install_folder::InstallFolder>,
-    /// Unsaved changes an earlier session left behind, and the file they are in, while offered.
-    pub recover: Option<(PathBuf, crate::recovery::Kept)>,
+    /// Unsaved changes earlier sessions left behind, and the file they are in, while offered: the
+    /// first one, then the next.
+    pub recover: Vec<(PathBuf, crate::recovery::Kept)>,
 }
 
 /// Finds the Shell install for the given settings.

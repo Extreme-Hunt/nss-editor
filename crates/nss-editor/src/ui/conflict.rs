@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use eframe::egui;
 use nss_model::links::leads_to_share;
-use nss_model::project::SourceFile;
+use nss_model::project::{SourceFile, relative};
 
 use crate::app::{App, DiffView};
 use crate::ui::direction::shown;
@@ -123,7 +123,10 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         .as_ref()
         .filter(|d| d.path == path)
         .map(|d| d.text.as_str());
+    let ws = app.ws.as_ref();
+    let moved_to = ws.and_then(|ws| Some(relative(ws.root(), ws.moved_to(&path)?)));
     let heading = match kind {
+        ConflictKind::Deleted if moved_to.is_some() => format!("{name} was moved"),
         ConflictKind::Modified => format!("{name} changed on disk"),
         ConflictKind::Deleted => format!("{name} was deleted"),
     };
@@ -142,6 +145,11 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 ui.weak("Reload takes the disk version (Undo brings yours back). Keep mine keeps your text; saving then overwrites the disk version.");
             }
+            ConflictKind::Deleted if let Some(new) = &moved_to => {
+                let text = format!("{whole} has unsaved changes here, and is {new} now.");
+                ui.label(shown(ui, text));
+                ui.weak("Go on there takes your text along, still unsaved. Keep mine keeps it here; saving writes this file again beside the other one. Reload closes this file and discards your changes; this can't be undone.");
+            }
             ConflictKind::Deleted => {
                 ui.label(shown(
                     ui,
@@ -155,12 +163,20 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         dialog::footer(ui, |ui| {
             // The prompt comes unasked, maybe while typing: the focus starts on a button that
             // loses nothing when Enter or Space was meant for the text.
-            let keep = main_button(ui, "Keep mine", None);
+            let go_on = moved_to
+                .is_some()
+                .then(|| main_button(ui, "Go on there", None));
+            let keep = match &go_on {
+                Some(_) => ui.button("Keep mine"),
+                None => main_button(ui, "Keep mine", None),
+            };
             let reload = match kind {
                 ConflictKind::Modified => ui.button("Reload"),
                 ConflictKind::Deleted => dialog::danger(ui, "Reload"),
             };
-            if keep.clicked() {
+            if go_on.as_ref().is_some_and(|b| b.clicked()) {
+                choice = Some(Resolution::Move);
+            } else if keep.clicked() {
                 choice = Some(Resolution::KeepMine);
             } else if reload.clicked() {
                 choice = Some(Resolution::Reload);
@@ -170,7 +186,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                 dialog::focus_safe(ui, &view);
                 view_diff = view.clicked();
             } else {
-                dialog::focus_safe(ui, &keep);
+                dialog::focus_safe(ui, go_on.as_ref().unwrap_or(&keep));
             }
         });
     });

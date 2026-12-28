@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use nss_model::files::is_temp;
 use nss_model::links::leads_to_share;
+use nss_model::project::relative;
 use zip::write::SimpleFileOptions;
 
 use crate::install::state::{is_of_config, is_protected};
@@ -98,7 +99,7 @@ pub fn new_project(dest: &Path) -> io::Result<Made> {
 /// Copies every file under `src` (but not the temp files of unfinished saves) into `dest` as
 /// real files and folders. When it fails or is stopped, what it wrote is taken away again.
 pub fn copy_project(src: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
-    let src = src.canonicalize()?;
+    let src = real(src)?;
     check_destination(&src, dest)?;
     let listing = list(&src, progress)?;
     write_copy(&src, dest, listing, progress)
@@ -108,7 +109,7 @@ pub fn copy_project(src: &Path, dest: &Path, progress: &Progress) -> io::Result<
 /// and what stands beside it for it, but no program of Shell's. `src` is only read. Links there
 /// become real files, so what is in a project it was linked to is in the copy.
 pub fn copy_config(src: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
-    let src = src.canonicalize()?;
+    let src = real(src)?;
     check_destination(&src, dest)?;
     let mut listing = Listing::default();
     let mut entries: Vec<_> = fs::read_dir(&src)?.collect::<Result<_, _>>()?;
@@ -163,11 +164,27 @@ fn leave_out_applied(src: &Path, linked: &mut Vec<PathBuf>, state: &dyn Fn(&Path
 /// itself keeps the permissions its entries had in the install, normally read-only for the user; a
 /// copy made here, not as administrator, takes the folder's.
 pub fn copy_backup(src: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
-    let src = src.canonicalize()?;
+    let src = real(src)?;
     check_destination(&src, dest)?;
     let mut listing = list(&src, progress)?;
     listing.is_writable = true;
     write_copy(&src, dest, listing, progress)
+}
+
+/// The folder `src` to copy, by its real path.
+fn real(src: &Path) -> io::Result<PathBuf> {
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", src.display()));
+    src.canonicalize().map_err(named)
+}
+
+/// `e` with the name of the file or folder `rel` it is about, as the project has it.
+fn about(rel: &Path) -> impl Fn(io::Error) -> io::Error {
+    let name = relative(Path::new(""), rel);
+    move |e| match name.is_empty() {
+        // The folder that is copied, which the user has just chosen.
+        true => e,
+        false => io::Error::new(e.kind(), format!("{name}: {e}")),
+    }
 }
 
 /// Copies what is listed; when that fails or is stopped, what it wrote is taken away again.
@@ -221,9 +238,10 @@ impl Made {
         progress: &Progress,
     ) -> io::Result<()> {
         self.folder(dest)?;
-        for dir in listing.dirs.iter().map(|dir| dest.join(dir)) {
-            fs::create_dir(&dir)?;
-            self.dirs.push(dir);
+        for dir in &listing.dirs {
+            let to = dest.join(dir);
+            fs::create_dir(&to).map_err(about(dir))?;
+            self.dirs.push(to);
         }
         for file in &listing.report.files {
             progress.go_on()?;
@@ -238,9 +256,9 @@ impl Made {
                 _ => file,
             };
             // `fs::copy` reads through a link and writes a regular file.
-            fs::copy(src.join(from), &to)?;
+            fs::copy(src.join(from), &to).map_err(about(from))?;
             if listing.is_writable {
-                clear_read_only(&to)?;
+                clear_read_only(&to).map_err(about(file))?;
             }
             progress.step();
         }
@@ -275,7 +293,7 @@ fn clear_read_only(file: &Path) -> io::Result<()> {
 /// written beside `zip_path` and renamed at the end: when it fails or is stopped, an earlier zip
 /// stays as it was.
 pub fn export_zip(src: &Path, zip_path: &Path, progress: &Progress) -> io::Result<CopyReport> {
-    let src = src.canonicalize()?;
+    let src = real(src)?;
     if resolve_future(zip_path)?.starts_with(&src) {
         return Err(invalid("the zip would be inside the project"));
     }
@@ -306,8 +324,9 @@ fn write_zip(src: &Path, files: &[PathBuf], to: &Path, progress: &Progress) -> i
             .map(|c| c.as_os_str().to_string_lossy())
             .collect();
         zip.start_file(name.join("/"), options)
-            .map_err(io::Error::other)?;
-        zip.write_all(&fs::read(src.join(file))?)?;
+            .map_err(io::Error::other)
+            .map_err(about(file))?;
+        zip.write_all(&fs::read(src.join(file)).map_err(about(file))?)?;
         progress.step();
     }
     zip.finish().map_err(io::Error::other)?.sync_all()
@@ -406,7 +425,8 @@ fn walk(
     progress: &Progress,
 ) -> io::Result<()> {
     progress.go_on()?;
-    let mut entries: Vec<_> = fs::read_dir(root.join(rel))?.collect::<Result<_, _>>()?;
+    let entries = fs::read_dir(root.join(rel)).and_then(|entries| entries.collect());
+    let mut entries: Vec<_> = entries.map_err(about(rel))?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name();
@@ -430,7 +450,7 @@ fn add_entry(
     progress: &Progress,
 ) -> io::Result<()> {
     let full = root.join(&rel);
-    let is_link = entry.file_type()?.is_symlink();
+    let is_link = entry.file_type().map_err(about(&rel))?.is_symlink();
     if is_link && leads_to_share(Some(root), &full) {
         out.report.skipped.push(rel);
         return Ok(());

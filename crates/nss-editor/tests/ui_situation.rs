@@ -820,3 +820,31 @@ fn the_answers_are_in_sight_in_the_smallest_window() {
         assert!(r.max.y <= 288.0, "{name}: {r}");
     }
 }
+
+/// Else a folder with nothing but the situations would stand where the project was, and be taken for
+/// it.
+#[test]
+fn a_renamed_project_folder_is_not_made_anew() {
+    let (td, mut h) = wide();
+    let root = td.path().to_path_buf();
+    let away = root.with_extension("away");
+    click_in_list(&mut h, SAVED, "Old Windows");
+    std::fs::rename(&root, &away).unwrap();
+    let not_there = format!("the folder {} is not there", root.display());
+    h.get_by_role_and_label(Role::Button, "Delete").click();
+    h.run();
+    let deleted = (status_text(&h), root.exists());
+    click(&mut h, "Save as…");
+    write(&mut h, "Name", "New one");
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Save").click();
+    h.run();
+    let saved = (status_text(&h), root.exists());
+    // For the folder to be cleared away.
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::rename(&away, &root).unwrap();
+    for (said, exists) in [deleted, saved] {
+        assert!(said.contains(&not_there), "{said}");
+        assert!(!exists, "{said}");
+    }
+}

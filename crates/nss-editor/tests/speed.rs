@@ -465,3 +465,31 @@ fn edits_in_ten_times_the_largest_project() {
 fn edits_in_a_hundred_times_the_largest_project() {
     measure_edits(10, 3);
 }
+
+/// Taking in a look at 500 files in 50 folders when nothing changed, as every few seconds while a
+/// linked folder is gone: this is done in a frame.
+#[test]
+#[ignore = "measures time; for a release build on a quiet machine"]
+fn a_look_at_many_files() {
+    let td = tempfile::tempdir().unwrap();
+    for i in 0..50 {
+        let dir = td.path().join(format!("folder{i}"));
+        std::fs::create_dir(&dir).unwrap();
+        for j in 0..10 {
+            std::fs::write(dir.join(format!("{j}.nss")), "// x\n").unwrap();
+        }
+    }
+    std::fs::write(td.path().join("shell.nss"), "// x\n").unwrap();
+    let mut ws = nss_editor::workspace::Workspace::open(td.path()).unwrap();
+    let mut all: Vec<Duration> = (0..20)
+        .map(|_| {
+            ws.start_look();
+            let found = nss_model::project::read_files(ws.root());
+            let start = Instant::now();
+            ws.take_files(found);
+            start.elapsed()
+        })
+        .collect();
+    all.sort();
+    println!("  median {:?}, longest {:?}", all[10], all[19]);
+}

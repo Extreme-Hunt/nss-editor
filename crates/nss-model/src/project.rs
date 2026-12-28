@@ -208,6 +208,14 @@ pub(crate) fn resolve_import(importing_dir: &Path, literal: &str) -> Option<Path
 
 type WalkErrors = Vec<(PathBuf, io::Error)>;
 
+/// Says that the folder `dir` of a project is gone.
+pub fn not_there(dir: &Path) -> String {
+    format!(
+        "the folder {} is not there; it was renamed, moved or deleted",
+        dir.display()
+    )
+}
+
 /// `file` as the app names it: by its place in the project, written as in an import
 /// (`imports/theme.nss`). One outside of the project keeps its whole path.
 pub fn relative(root: &Path, file: &Path) -> String {

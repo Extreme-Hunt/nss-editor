@@ -146,6 +146,11 @@ impl Document {
         self.typing_pause = pause;
     }
 
+    /// The file is at `path` now, with the same content.
+    pub(crate) fn moved(&mut self, path: &Path) {
+        self.path = path.to_path_buf();
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
