@@ -56,7 +56,7 @@ pub fn entry_template(kind: NewEntry, root: &Root) -> String {
             .filter_map(|n| Entry::cast(n.clone()))
     };
     match kind {
-        NewEntry::Item => format!("item(title={})", s("New item")),
+        NewEntry::Item => format!("item(title={})", s("New entry")),
         NewEntry::Menu => format!("menu(title={}) {{}}", s("New menu")),
         NewEntry::Separator => "separator".to_string(),
         NewEntry::Modify | NewEntry::Remove => rule_template(kind, "", root),

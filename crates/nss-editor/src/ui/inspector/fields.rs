@@ -10,7 +10,7 @@ use nss_model::form::{
 };
 use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
-use nss_preview::FieldValue;
+use nss_preview::{FieldValue, ONLY_REAL};
 use nss_syntax::SyntaxNode;
 
 use super::add::{Trial, no_value};
@@ -77,6 +77,12 @@ fn is_always_shown(entry: &Entry, name: &str) -> bool {
     }
 }
 
+/// What the form of `entry` calls the property.
+pub(super) fn label(entry: &Entry, spec: &FieldSpec) -> &'static str {
+    let of_rule = rules::label(spec.name).filter(|_| !is_menu_entry(entry));
+    of_rule.unwrap_or(spec.label)
+}
+
 pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'static FieldSpec) {
     let key = cx.key(spec.name);
     let prop = cx.entry.prop(spec.name);
@@ -98,18 +104,12 @@ pub(super) fn field_row(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, spec: &'s
         Mode::Unset if always => first_way(spec.widget).to,
         mode => mode,
     };
-    let label = match spec.name {
-        "where" if is_menu_entry(&cx.entry) => ONLY_WHEN.name,
-        name => rules::label(name)
-            .filter(|_| !is_menu_entry(&cx.entry))
-            .unwrap_or(spec.label),
-    };
     // What an entry asks for, and what a rule finds, is said below.
     let shown = shown.filter(|_| !matches!(spec.name, "where" | "find"));
     let shown = unapplied(app, &key).or(shown);
     let row = Row {
         key: &key,
-        label,
+        label: label(&cx.entry, spec),
         caption: None,
         stacked: true,
         always,
@@ -434,7 +434,7 @@ pub(super) fn shown_text(v: &egui::Visuals, shown: Shown) -> (RichText, Option<S
             let text = format!("can't evaluate: {}", visible(&r));
             (colored(&text, v.warn_fg_color), Some(text))
         }
-        Shown::Value(FieldValue::SideEffect) => (RichText::new("side effect skipped").weak(), None),
+        Shown::Value(FieldValue::SideEffect) => (RichText::new(ONLY_REAL).weak(), None),
     }
 }
 

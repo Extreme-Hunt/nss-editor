@@ -26,7 +26,8 @@ use nss_model::outline::entry_label;
 use nss_preview::columns::RowKey;
 use nss_preview::{
     CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, MenuNode, NodeKind, NodePath,
-    PRect, Panel, Row, SUBMENU_OVERLAP, SourceRef, TextMeasure, VisState, layout_with_icons,
+    ONLY_REAL, PRect, Panel, Row, SUBMENU_OVERLAP, SourceRef, TextMeasure, VisState,
+    layout_with_icons,
 };
 use nss_preview::{Gradient, GradientShape, PreviewEnv, ResolvedTheme};
 
@@ -655,6 +656,13 @@ fn paint_menu(
             if !seen && !resp.has_focus() && !resp.context_menu_opened() && !resp.clicked() {
                 continue;
             }
+            if row.side_effect {
+                let fx = side_effect_rect(r);
+                let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
+                let resp = ui.interact(fx, id, Sense::hover());
+                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, ONLY_REAL));
+                resp.on_hover_text(ONLY_REAL);
+            }
             focus_ring(ui, &resp);
             let tip = node
                 .and_then(|n| n.tip.clone())
@@ -712,13 +720,6 @@ fn paint_menu(
                     };
                     out.action = Some((sel, action));
                 }
-            }
-            if row.side_effect {
-                let fx = side_effect_rect(r);
-                let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
-                let resp = ui.interact(fx, id, Sense::hover());
-                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "side effect skipped"));
-                resp.on_hover_text("side effect skipped");
             }
         }
     }

@@ -293,7 +293,7 @@ impl<'a> Builder<'a> {
         // A rule needs a `find` or a `where`; otherwise it would change every item.
         if find.is_none() && where_node.is_none() {
             self.notes.push(format!(
-                "`{kind}` at {label} was skipped: it has neither `find` nor `where`"
+                "`{kind}` at {label} was skipped: it has neither Find nor Only when"
             ));
             self.rules[log].log.skipped = Some("it has neither Find nor Only when".to_string());
             return None;
@@ -534,7 +534,7 @@ impl<'a> Builder<'a> {
                 }
                 Cond::Unknown(r) => {
                     self.rules[rule.log].where_counts[2] += 1;
-                    b.n.undetermined.push(format!("where: {r}"));
+                    b.n.undetermined.push(format!("Only when: {r}"));
                     return Applied::Stays;
                 }
                 Cond::SideEffect => {

@@ -38,6 +38,6 @@ pub use theme::{
     resolve_theme_with_budget,
 };
 pub use tree::{
-    Explain, FieldValue, Hidden, Idle, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef, SysOrigin,
-    VisState, explain, field_value,
+    Explain, FieldValue, Hidden, Idle, MenuNode, MenuTree, NodeKind, ONLY_REAL, RuleLog, SourceRef,
+    SysOrigin, VisState, explain, field_value,
 };

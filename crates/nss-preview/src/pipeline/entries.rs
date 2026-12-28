@@ -12,6 +12,7 @@ use super::{
     B, Builder, Cond, Decl, HiddenMenu, HiddenNew, Info, MovedNew, Prop, Saved, no_source,
     this_item,
 };
+use crate::tree::ONLY_REAL;
 
 /// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
 pub(super) fn menu_ids(dest: &str) -> Vec<String> {
@@ -191,11 +192,10 @@ impl<'a> Builder<'a> {
                 Cond::Unknown(r) => {
                     b.n.evaluated
                         .push(("where".into(), format!("can't evaluate: {r}")));
-                    b.n.undetermined.push(format!("where: {r}"));
+                    b.n.undetermined.push(format!("Only when: {r}"));
                 }
                 Cond::SideEffect => {
-                    b.n.evaluated
-                        .push(("where".into(), "side effect skipped".into()));
+                    b.n.evaluated.push(("where".into(), ONLY_REAL.into()));
                     b.n.side_effect = true;
                 }
             }

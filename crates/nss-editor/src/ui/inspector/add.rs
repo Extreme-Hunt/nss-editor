@@ -131,9 +131,12 @@ pub(super) fn no_value() -> EditError {
 impl AddPage {
     pub(super) fn new(to: AddTo, name: String) -> AddPage {
         let choices: Vec<Choice> = match &to {
-            AddTo::Entry(_, unset) => unset
+            AddTo::Entry(cx, unset) => unset
                 .iter()
-                .map(|spec| Choice::property(spec, section_name(spec.section)))
+                .map(|spec| {
+                    let label = fields::label(&cx.entry, spec);
+                    Choice::property(spec, label, section_name(spec.section))
+                })
                 .collect(),
             AddTo::Section(section, unset) => unset
                 .iter()

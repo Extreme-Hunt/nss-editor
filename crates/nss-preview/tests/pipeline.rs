@@ -135,10 +135,25 @@ fn undetermined_vis_shows_item_and_side_effects_never_hide() {
         "File",
     );
     let v = find(&t.root, "v").unwrap();
-    assert!(!v.undetermined.is_empty());
+    assert!(v.undetermined[0].starts_with("Visibility: "));
     assert_eq!(v.state, VisState::Normal);
     let s = find(&t.root, "s").expect("side effect does not hide");
     assert!(s.side_effect);
+}
+
+#[test]
+fn what_cant_be_told_is_said_in_the_words_of_the_form() {
+    let t = build(
+        "item(title='w' where=nope.fn())\nmodify(where=nope.fn() title='x')\nmodify(title='x')\n",
+        "File",
+    );
+    let w = find(&t.root, "w").unwrap();
+    assert!(w.undetermined[0].starts_with("Only when: "));
+    let cut = t.root.iter().find(|n| n.source.is_none()).unwrap();
+    assert!(cut.undetermined[0].starts_with("Only when: "));
+    let skipped = t.notes.iter().find(|n| n.contains("was skipped"));
+    let why = "it has neither Find nor Only when";
+    assert!(skipped.unwrap().ends_with(why), "{:?}", t.notes);
 }
 
 #[test]
@@ -815,7 +830,7 @@ fn find_on_new_items_without_selection_or_value() {
     let t = build("item(title='a' find=nope.fn())", "File");
     let a = t.root.iter().find(|n| n.title == "a").expect("a shown");
     assert!(
-        a.undetermined.iter().any(|r| r.starts_with("find")),
+        a.undetermined.iter().any(|r| r.starts_with("Find: ")),
         "{:?}",
         a.undetermined
     );

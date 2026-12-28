@@ -404,7 +404,7 @@ fn crlf_bom_actions_keep_encoding() {
     harness.state_mut().delete_selected();
     harness.run();
     settle(&mut harness);
-    // A move: drag p below q2 (the text is p, q2, New item, then the menu).
+    // A move: drag p below q2 (the text is p, q2, New entry, then the menu).
     let p = column_rect(&mut harness, "p");
     let q = column_rect(&mut harness, "q2");
     pointer_to(&mut harness, p.center());
@@ -421,7 +421,7 @@ fn crlf_bom_actions_keep_encoding() {
     let doc = text_of(&harness, &f);
     assert_eq!(
         doc,
-        "// import 'x.nss'\r\nitem(title='q2')\r\nitem(title='p')\r\nitem(title='New item')\r\nmenu(title='m') {\r\n    item(title='a')\r\n}\r\n"
+        "// import 'x.nss'\r\nitem(title='q2')\r\nitem(title='p')\r\nitem(title='New entry')\r\nmenu(title='m') {\r\n    item(title='a')\r\n}\r\n"
     );
     let errors = harness.state_mut().workspace_mut().unwrap().save_all();
     assert!(errors.is_empty(), "{errors:?}");

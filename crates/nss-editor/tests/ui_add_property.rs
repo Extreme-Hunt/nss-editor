@@ -988,7 +988,7 @@ fn the_buttons_stay_in_a_low_window() {
     let mut f = entry(RULE);
     f.h.set_size(NARROW);
     f.h.run();
-    choose_property(&mut f.h, "Shows on, Conditions");
+    choose_property(&mut f.h, "Applies on, Conditions");
     // The list of types is higher than the window.
     let bar = status_top(&f.h);
     for label in ["Add", "Cancel"] {

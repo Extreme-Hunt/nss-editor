@@ -269,7 +269,7 @@ fn a_windows_entry_is_hidden_for_files_only() {
     press(&mut h, Key::Enter);
     tab_to(&mut h, Role::TextInput, "Search properties");
     typed(&mut h, "type");
-    tab_to(&mut h, Role::ListBoxOption, "Shows on, Conditions");
+    tab_to(&mut h, Role::ListBoxOption, "Applies on, Conditions");
     press(&mut h, Key::Enter);
     // It starts with files.
     tab_to(&mut h, Role::Button, "Add");

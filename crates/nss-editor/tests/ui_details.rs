@@ -595,7 +595,7 @@ fn the_sentence_says_what_the_situation_gives() {
     assert!(d.says("Shows only when more than one is selected."));
     assert!(d.says("Not true for the current right-click."));
     assert!(d.says("The submenu 'Tools' shows only when Shift is held."));
-    assert!(d.says("The `find` of the submenu 'Tools' decides, too."));
+    assert!(d.says("The 'Find' of the submenu 'Tools' decides, too."));
 
     d.select("item(title='b'");
     assert!(d.says("Shows only when `sel.count==1` is true."));
@@ -603,9 +603,13 @@ fn the_sentence_says_what_the_situation_gives() {
     d.select("item(title='c'");
     assert!(d.says("Always, where it shows."), "{:?}", d.said());
     d.select("item(title='d'");
-    assert!(d.says("Its `vis` hides it everywhere."), "{:?}", d.said());
+    assert!(
+        d.says("Its Visibility hides it everywhere."),
+        "{:?}",
+        d.said()
+    );
     d.select("item(title='e'");
-    assert!(d.says("Its `find` decides."), "{:?}", d.said());
+    assert!(d.says("Its 'Find' decides."), "{:?}", d.said());
 }
 
 #[test]
@@ -653,7 +657,7 @@ fn many_conditions_are_joined_like_a_sentence() {
         "item",
     );
     assert!(
-        d.says("Its `find`, `mode` and `vis` decide."),
+        d.says("Its 'Find', 'Selection mode' and 'Visibility' decide."),
         "{:?}",
         d.said()
     );

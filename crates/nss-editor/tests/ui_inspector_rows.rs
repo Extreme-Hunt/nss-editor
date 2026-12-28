@@ -227,7 +227,7 @@ fn a_number_is_typed_over_right_after_set() {
 #[test]
 fn a_type_list_starts_with_the_focus_on_a_type() {
     let mut f = item("modify(title='x' mode=single)\n", "modify(");
-    f.add("Shows on, Conditions", "");
+    f.add("Applies on, Conditions", "");
     assert_eq!(f.text(), "modify(title='x' mode=single type='file')\n");
     let focused = f.h.ctx.memory(|m| m.focused());
     assert!(focused.is_some());

@@ -9,6 +9,7 @@ use nss_syntax::SyntaxNode;
 
 use super::decls::literal_text;
 use super::{B, Builder, Cond, Place, Pos, Vis};
+use crate::tree::ONLY_REAL;
 
 /// A property as written.
 pub(crate) enum Prop {
@@ -331,9 +332,9 @@ impl<'a> Builder<'a> {
             return None;
         };
         let seen = b.n.undetermined.len();
-        let Some(value) = self.value_of(&n, b, "find") else {
+        let Some(value) = self.value_of(&n, b, "Find") else {
             if let Some(r) = b.n.undetermined.get(seen) {
-                let r = r.strip_prefix("find: ").unwrap_or(r);
+                let r = r.strip_prefix("Find: ").unwrap_or(r);
                 let text = format!("can't evaluate: {r}");
                 b.n.evaluated.push(("find".into(), text));
             }
@@ -367,14 +368,13 @@ impl<'a> Builder<'a> {
         let out = self.ev.eval(&n);
         if out.side_effect {
             b.n.side_effect = true;
-            b.n.evaluated
-                .push(("vis".into(), "side effect skipped".into()));
+            b.n.evaluated.push(("vis".into(), ONLY_REAL.into()));
             return None;
         }
         if let Some(r) = out.undetermined {
             b.n.evaluated
                 .push(("vis".into(), format!("can't evaluate: {r}")));
-            b.n.undetermined.push(format!("vis: {r}"));
+            b.n.undetermined.push(format!("Visibility: {r}"));
             return None;
         }
         b.n.evaluated.push(("vis".into(), out.value.to_text()));

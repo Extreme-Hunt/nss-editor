@@ -971,11 +971,11 @@ fn placement_text(menu: &Placement, pos: &Placement) -> String {
     capitalised(&text)
 }
 
-/// What `change` does to a rule: `Set vis=hidden`.
+/// What `change` does to a rule: "Set Visibility to hidden".
 fn change_text(change: &RuleChange) -> String {
     match change {
-        RuleChange::Hide => "Set vis=hidden".to_string(),
-        RuleChange::Show => "Remove vis=".to_string(),
+        RuleChange::Hide => "Set Visibility to hidden".to_string(),
+        RuleChange::Show => "Remove Visibility".to_string(),
         RuleChange::Title(title) => format!("Set title='{title}'"),
         RuleChange::Place { menu, pos } => placement_text(menu, pos),
     }

@@ -109,18 +109,18 @@ fn each_row_of_the_marks_table() {
     }
     // ◐, for each condition, and never where the type leaves it out.
     for (props, why) in [
-        ("where=true", "its `where` decides"),
-        ("find='.txt'", "its `find` decides"),
-        ("mode='multi_unique'", "its `mode` decides"),
-        ("mode=none", "its `mode` decides"),
-        ("vis=if(key.shift(), 'hidden')", "its `vis` decides"),
+        ("where=true", "its 'Only when' decides"),
+        ("find='.txt'", "its 'Find' decides"),
+        ("mode='multi_unique'", "its 'Selection mode' decides"),
+        ("mode=none", "its 'Selection mode' decides"),
+        ("vis=if(key.shift(), 'hidden')", "its 'Visibility' decides"),
         (
             "find='.txt' where=true",
-            "its `where` and its `find` decide",
+            "its 'Only when' and its 'Find' decide",
         ),
         (
             "vis=key.shift() mode=none where=1",
-            "its `where`, its `mode` and its `vis` decide",
+            "its 'Only when', its 'Selection mode' and its 'Visibility' decide",
         ),
     ] {
         let it = item(&format!("type='file' {props}"));
@@ -128,7 +128,7 @@ fn each_row_of_the_marks_table() {
         assert_eq!(shows(&it, Place::Folder), no(Cause::Type, None), "{props}");
     }
     let menu = chain("menu(title='&Tools' type='*' where=1) { item(title='a' find='b') }");
-    let why = "the `where` of the submenu 'Tools' and its `find` decide";
+    let why = "the 'Only when' of the submenu 'Tools' and its 'Find' decide";
     assert_eq!(shows(&menu, Place::File), sometimes(why));
     // –
     assert_eq!(
@@ -165,7 +165,7 @@ fn some_kinds_of_a_place_are_named() {
         );
     }
     let both = item("type='usb' where=1");
-    let why = "only on USB drives, and its `where` decides";
+    let why = "only on USB drives, and its 'Only when' decides";
     assert_eq!(shows(&both, Place::Drive), sometimes(why));
     let menu = chain("menu(title='T' type='usb') { item(title='a' type='drive') }");
     let why = "only on USB drives, because of the submenu 'T'";
@@ -314,13 +314,19 @@ fn vis_hidden_is_no_everywhere_and_refused() {
         let it = item(&format!("type='file' vis={vis}"));
         for place in Place::ALL {
             assert_eq!(shows(&it, place), no(Cause::Vis, None), "{vis}");
-            assert_eq!(refused(&it, place, true), "Its `vis` hides it everywhere.");
+            assert_eq!(
+                refused(&it, place, true),
+                "Its Visibility hides it everywhere."
+            );
         }
     }
     let it = chain("menu(title='T' vis=hidden) { item(title='a' type='*') }");
     assert_eq!(shows(&it, Place::File), no(Cause::Vis, Some("T")));
     let why = refused(&it, Place::File, false);
-    assert_eq!(why, "The `vis` of the submenu 'T' hides it everywhere.");
+    assert_eq!(
+        why,
+        "The Visibility of the submenu 'T' hides it everywhere."
+    );
 }
 
 #[test]
@@ -332,7 +338,7 @@ fn a_moved_entry_is_limited_by_both_places() {
     assert_eq!(shows(&it, Place::Drive), no(Cause::Type, Some("From")));
     assert_eq!(
         shows(&it, Place::Folder),
-        sometimes("the `where` of the submenu 'To' decides")
+        sometimes("the 'Only when' of the submenu 'To' decides")
     );
     // Without a type, what counts is where it is written, not where it lands.
     let it = moved("item(title='a' menu='To')", "menu(title='To' type='*') {}");
@@ -371,7 +377,7 @@ fn a_submenu_it_is_written_in_and_lands_in_counts_once() {
     let to = entries("menu(title='To' type='*') {}").remove(0);
     let lands_in = Some(vec![to, it.written_in[0].clone()]);
     let it = Chain { lands_in, ..it };
-    let why = "the `where` of the submenu 'M' decides";
+    let why = "the 'Only when' of the submenu 'M' decides";
     assert_eq!(shows(&it, Place::File), sometimes(why));
 }
 

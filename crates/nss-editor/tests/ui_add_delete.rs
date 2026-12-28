@@ -76,11 +76,11 @@ fn add_item_after_selection() {
     add(&mut harness, NewEntry::Item);
     assert_eq!(
         text(&harness, &f),
-        "item(title='a')\nitem(title='New item')\nitem(title='b')\n"
+        "item(title='a')\nitem(title='New entry')\nitem(title='b')\n"
     );
     assert_eq!(
         selected_text(&mut harness).as_deref(),
-        Some("item(title='New item')")
+        Some("item(title='New entry')")
     );
     undo(&mut harness);
     assert_eq!(text(&harness, &f), String::from_utf8_lossy(TWO_ITEMS));
@@ -94,11 +94,11 @@ fn add_into_menu() {
     add(&mut harness, NewEntry::Item);
     assert_eq!(
         text(&harness, &f),
-        "menu(title='m') {\n    item(title='a')\n    item(title='New item')\n}\n"
+        "menu(title='m') {\n    item(title='a')\n    item(title='New entry')\n}\n"
     );
     assert_eq!(
         selected_text(&mut harness).as_deref(),
-        Some("item(title='New item')")
+        Some("item(title='New entry')")
     );
 }
 
@@ -145,7 +145,7 @@ fn add_goes_to_the_active_tab_without_selection() {
     let x = td.path().join("imports/x.nss");
     assert_eq!(
         text(&harness, &x),
-        "item(title='x')\nitem(title='New item')\n"
+        "item(title='x')\nitem(title='New entry')\n"
     );
     assert_eq!(
         text(&harness, &shell(&td)),
