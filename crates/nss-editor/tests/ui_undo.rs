@@ -831,3 +831,21 @@ fn a_title_being_typed_is_written_before_a_drag() {
         assert_eq!(p.text("shell.nss"), shell, "{from}");
     }
 }
+
+/// Outside Text the open file is out of sight: Format is for the file that Save is for.
+#[test]
+fn format_is_for_the_file_save_is_for() {
+    let (kind, a, b) = LISTS[0];
+    let (a, b) = (format!("   {a}"), format!("   {b}"));
+    let mut p = two_lists(kind, &a, &b);
+    open_in_tree(&mut p.h, "a.nss");
+    open_tab(&mut p.h, Tab::Rules);
+    p.list_row(kind, 1);
+    p.press(Modifiers::ALT | Modifiers::SHIFT, Key::F);
+    assert_eq!((p.text("a.nss"), p.text("b.nss")), (a, LISTS[0].2.into()));
+    p.list_row(kind, 0);
+    open_more(&mut p.h, &["Edit", "Format a.nss"]);
+    assert_eq!(p.text("a.nss"), LISTS[0].1);
+    open_tab(&mut p.h, Tab::Text);
+    open_more(&mut p.h, &["Edit", "Format document"]);
+}

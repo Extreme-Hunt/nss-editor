@@ -8,7 +8,7 @@ use nss_model::edit::{EditError, TextEdit};
 use nss_model::format::{FormatError, FormatOptions, format};
 use nss_model::project::SourceFile;
 
-use crate::app::App;
+use crate::app::{App, Tab};
 
 /// Why a file was not formatted.
 enum NotFormatted {
@@ -76,18 +76,36 @@ impl App {
         }
     }
 
-    /// Edit → Format document: formats the active file as one undo step. A file that cannot be
-    /// formatted (parse errors) is left as it is; the status bar says why.
+    /// What Edit → Format document formats: the open text; in the other tabs, where that is out of
+    /// sight, what Save is for.
+    pub(crate) fn to_format(&self) -> Vec<PathBuf> {
+        match self.tab() {
+            Tab::Text => self.active.iter().cloned().collect(),
+            _ => self.acts_on(),
+        }
+    }
+
+    /// Edit → Format document (see [`Self::to_format`]), one undo step for each file.
     pub fn format_document(&mut self) {
-        let Some(path) = self.active.clone() else {
-            return;
-        };
-        self.format_note = match self.format_file(&path, Instant::now()) {
+        self.format_files(&self.to_format());
+    }
+
+    /// Formats `files`. One that cannot be formatted (parse errors) is left as it is; the status bar
+    /// says why.
+    pub(crate) fn format_files(&mut self, files: &[PathBuf]) {
+        let mut notes: Vec<String> = files.iter().filter_map(|f| self.format_one(f)).collect();
+        notes.dedup();
+        self.format_note = (!notes.is_empty()).then(|| notes.join("; "));
+    }
+
+    /// Formats `file` as one undo step; what there is to say of it.
+    fn format_one(&mut self, file: &Path) -> Option<String> {
+        match self.format_file(file, Instant::now()) {
             Ok(true) => None,
             Ok(false) => Some("Already formatted".into()),
             Err(NotFormatted::Refused(e)) => Some(e.to_string()),
             Err(e) => Some(format!("Not formatted: {}", e.why())),
-        };
+        }
     }
 
     /// Edit → Format all project files: every file the workspace holds, each as one undo step.

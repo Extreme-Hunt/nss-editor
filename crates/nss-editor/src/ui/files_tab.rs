@@ -1265,7 +1265,7 @@ fn buttons(app: &mut App, ui: &mut egui::Ui, row: &FileRow, shell: &str) {
         .clicked()
     {
         app.open_file(path);
-        app.format_document();
+        app.format_files(&[path.to_path_buf()]);
     }
 }
 

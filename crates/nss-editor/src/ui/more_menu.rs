@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use eframe::egui;
 
-use crate::app::App;
 use crate::app::busy::Ask;
+use crate::app::{App, Tab};
 use crate::config::{IndentSetting, Look};
 use crate::document::History;
 use crate::install::active_project;
@@ -114,6 +114,12 @@ pub(crate) fn open_active(app: &mut App) {
     }
 }
 
+/// "a.nss and b.nss".
+fn names(files: &[PathBuf]) -> String {
+    let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
+    names.join(" and ")
+}
+
 fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     let has_project = app.ws.is_some();
     let open = egui::Button::new("Open project…");
@@ -162,8 +168,7 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.separator();
     let files = app.acts_on();
-    let names: Vec<String> = files.iter().map(|f| file_name(f)).collect();
-    let save = format!("Save {}", names.join(" and "));
+    let save = format!("Save {}", names(&files));
     let save = egui::Button::new(save.trim_end()).shortcut_text("Ctrl+S");
     if ui.add_enabled(!files.is_empty(), save).clicked() {
         ui.close();
@@ -205,8 +210,14 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
         app.open_project_search(ui.ctx());
     }
     ui.separator();
-    let format = egui::Button::new("Format document").shortcut_text("Shift+Alt+F");
-    if ui.add_enabled(has_doc, format).clicked() {
+    let files = app.to_format();
+    // Elsewhere it is not in sight which file is meant.
+    let format = match app.tab() == Tab::Text || files.is_empty() {
+        true => "Format document".into(),
+        false => format!("Format {}", names(&files)),
+    };
+    let format = egui::Button::new(format).shortcut_text("Shift+Alt+F");
+    if ui.add_enabled(!files.is_empty(), format).clicked() {
         ui.close();
         app.format_document();
     }
