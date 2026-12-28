@@ -20,6 +20,7 @@ pub mod real_system;
 pub mod recovery;
 mod search;
 pub mod shell_font;
+pub mod start;
 mod svg;
 #[cfg(windows)]
 pub mod svg_process;
