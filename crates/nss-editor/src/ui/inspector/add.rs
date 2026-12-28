@@ -1,6 +1,6 @@
 //! "Add property": a page (see `ui::over`) with what a form does not show, by group or by a
 //! search, and the value the chosen one is to get. The form's own code plans what is written, on a
-//! copy of the text (see [`trial`]), so the page shows it before "Add" writes it.
+//! copy of the text (see [`AddPage::trial`]), so the page shows it before "Add" writes it.
 
 use std::path::Path;
 

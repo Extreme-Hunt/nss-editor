@@ -4,6 +4,7 @@
 use eframe::egui;
 
 use crate::app::{App, Pending};
+use crate::ui::direction::shown;
 use crate::ui::over::main_button;
 use crate::ui::{dialog, page_error, shown_path};
 use nss_model::project::relative;
@@ -74,10 +75,11 @@ fn about(app: &App, pending: &Pending, ui: &mut egui::Ui) {
         n => format!("{n} files have unsaved changes:"),
     });
     for file in &files {
-        ui.monospace(file);
+        ui.label(shown(ui, egui::RichText::new(file).monospace()));
     }
-    ui.label(match pending {
+    let ask = match pending {
         Pending::Open(root, _) => format!("Save before opening {}?", shown_path(root)),
         Pending::Close => "Save before closing?".to_string(),
-    });
+    };
+    ui.label(shown(ui, ask));
 }

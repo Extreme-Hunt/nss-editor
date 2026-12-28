@@ -336,6 +336,23 @@ fn no_name_is_mirrored_on_the_pages_and_dialogs() {
         h.get_by_label_contains("Live, except");
         seen.look_closely(&mut h, &format!("Live, {at}"));
 
+        // What isn't saved, before another project opens.
+        let other = stage.at(&format!("אחר Paint {at}"));
+        write(&other);
+        nss_editor::config::push_recent(&stage.at("cfg"), &other).unwrap();
+        let mut h = stage.open(WIDE);
+        insert_at_start(&mut h, &stage.root.join("תיקיה Paint/כלים Paint.nss"), "//");
+        h.get_by_label("Project פרויקט Paint").click();
+        h.run();
+        let name = other.file_name().unwrap().to_str().unwrap();
+        click(&mut h, Role::ListBoxOption, name);
+        h.get_by_role_and_label(Role::Button, "Open").click();
+        wait(&mut h);
+        h.set_size(size);
+        h.run();
+        h.get_by_label("Unsaved changes");
+        seen.look(&h, &format!("Unsaved changes, {at}"));
+
         // A situation with a name of its own, that isn't saved.
         let mut h = stage.open(size);
         h.get_by_label_contains("Right-click on: ").click();
