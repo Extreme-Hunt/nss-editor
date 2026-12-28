@@ -111,17 +111,34 @@ Then:
 the app sends nothing by itself. Say what you did, what happened and the version, which is at the end of **More**. Your
 config and the logs can hold private paths and names: read them before you add them.
 
-`%LOCALAPPDATA%\nss-editor` holds the app's own data:
+The app keeps its own data in two folders. `%LOCALAPPDATA%\nss-editor` has:
 
-- `crash.log`: the report of a crash; add it to yours. `recovery\` has the unsaved text.
+- `crash.log`: the report of a crash; add it to yours.
+- `recovery\`: text that wasn't saved yet. Without it, the app can't offer that text after a crash.
 - `backups\`: the real files and folders that Apply moved out of Shell's install folder, such as the config you had
   before. **Switch back** can put them back. Delete one only when you will never want that config again.
+- `link-history.json`: what Shell's install folder pointed to before each Apply, with the paths of your projects. Without
+  it, **Switch back** has nothing to go back to.
+
+`%APPDATA%\nss-editor` has:
+
+- `settings.json`: your settings. Without it, the app starts with the defaults.
+- `recent.json`: the paths of the projects you opened last. Without it, that list is empty.
 
 ## Build
 
-You need [Rust](https://rustup.rs) (`rust-toolchain.toml` picks the version, with the GNU toolchain) and MinGW-w64, with
-its `bin` folder on PATH: every build uses its `dlltool`, `windres` and `ar`. [MSYS2](https://www.msys2.org) has it:
-`pacman -S mingw-w64-x86_64-gcc`, then add `C:\msys64\mingw64\bin` to PATH.
+You need [Rust](https://rustup.rs) and MinGW-w64, with its `bin` folder on PATH: every build uses its `dlltool`,
+`windres` and `ar`. [MSYS2](https://www.msys2.org) has it: `pacman -S mingw-w64-x86_64-gcc`, then add
+`C:\msys64\mingw64\bin` to PATH.
+
+First install the toolchain that `rust-toolchain.toml` names, in PowerShell in this folder. rustup doesn't do it by
+itself, because the name includes the platform:
+
+```powershell
+rustup toolchain install (Select-String '^channel = "(.+)"' rust-toolchain.toml).Matches.Groups[1].Value --component clippy,rustfmt
+```
+
+Then:
 
 ```
 cargo run --release -p nss-editor -- <project folder or .nss file>

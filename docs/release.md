@@ -14,7 +14,13 @@ Windows x64 only: the project builds with the GNU toolchain for it.
 
 ## What you need
 
-- Rust from [rustup](https://rustup.rs); `rust-toolchain.toml` names the exact version, and rustup installs it.
+- Rust from [rustup](https://rustup.rs), with the toolchain that `rust-toolchain.toml` names. rustup doesn't install it by
+  itself, because the name includes the platform:
+
+  ```powershell
+  rustup toolchain install (Select-String '^channel = "(.+)"' rust-toolchain.toml).Matches.Groups[1].Value --component clippy,rustfmt
+  ```
+
 - MinGW-w64 with its `bin` folder on PATH, for `dlltool` (every build needs it), `windres`, `ar` and `objcopy`. With
   [MSYS2](https://www.msys2.org): `pacman -S mingw-w64-x86_64-gcc`, then add `C:\msys64\mingw64\bin` to PATH.
 - PowerShell 7, the .NET SDK 8 and WiX 5.0.2 with two extensions:
@@ -30,7 +36,8 @@ Windows x64 only: the project builds with the GNU toolchain for it.
 ## Steps for a release
 
 1. Raise the Rust version: put the current stable one (`rustup check`) in `rust-toolchain.toml`, the only place that
-   names it. Dependabot doesn't do this. Do it before each release, and when Rust fixes a security problem.
+   names it. Dependabot doesn't do this. Then install it with the command above. Do it before each release, and when
+   Rust fixes a security problem.
 2. Set `version` under `[workspace.package]` in `Cargo.toml` (`X.Y.Z` or `X.Y.Z-pre`), and run `cargo check` to update
    `Cargo.lock`. The exe, `nss-editor --version`, the installer and the file names all take it from there.
 3. After a change in dependencies: `cargo xtask notices` (needs `cargo install cargo-about`), and read what changed.

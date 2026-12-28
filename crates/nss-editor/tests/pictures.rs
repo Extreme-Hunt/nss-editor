@@ -322,6 +322,24 @@ fn a_slow_picture_does_not_hold_the_window() {
     assert!(matches!(icons.look(&ctx, &src, 32), Look::Ready(_)));
 }
 
+/// What there is of `src` in the end. On a busy machine the process may get too little time to say
+/// anything of a picture; the app then tries it again, and so does this.
+fn final_look(icons: &mut IconCache, ctx: &egui::Context, src: &IconSource) -> Look {
+    let before = icons.raster_attempts();
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut look = icons.look(ctx, src, 16);
+    let mut tried_again = false;
+    while matches!(&look, Look::Failed(why) if why.contains("tried again soon")) {
+        assert!(Instant::now() < end, "no answer but {look:?}");
+        std::thread::sleep(Duration::from_millis(50));
+        look = icons.look(ctx, src, 16);
+        tried_again = true;
+    }
+    let tries = icons.raster_attempts() - before;
+    assert!(tried_again || tries == 1, "{tries} tries for {look:?}");
+    look
+}
+
 /// Memory, stack and time each end only the process that draws, which a new one replaces.
 #[test]
 fn a_picture_that_takes_too_much_is_given_up() {
@@ -345,16 +363,22 @@ fn a_picture_that_takes_too_much_is_given_up() {
         ("time", format!("<g{attributes}/>")),
     ] {
         let good = IconSource::Svg(svg(&format!("<g id='{what}'/>{RECT}")).into());
-        assert!(icons.get(&ctx, &good, 16).is_some(), "before {what}");
+        let look = final_look(&mut icons, &ctx, &good);
+        assert!(matches!(look, Look::Ready(_)), "before {what}: {look:?}");
         ids.push(icons.svg_process().expect("one is kept"));
         let hostile = IconSource::Svg(svg(&body).into());
-        let attempts = icons.raster_attempts() + 1;
-        for _ in 0..2 {
-            let look = icons.look(&ctx, &hostile, 16);
+        // Counted with those tries that the machine was too busy for.
+        let look = final_look(&mut icons, &ctx, &hostile);
+        let attempts = icons.raster_attempts();
+        for look in [look, icons.look(&ctx, &hostile, 16)] {
             let is_final = matches!(&look, Look::Failed(why) if why == "too complex to draw");
             assert!(is_final, "{what}: {look:?}");
         }
-        assert_eq!(icons.raster_attempts(), attempts, "{what} is tried once");
+        assert_eq!(
+            icons.raster_attempts(),
+            attempts,
+            "{what} is not tried again"
+        );
         assert_eq!(icons.svg_process(), None, "{what} ends it");
     }
     ids.sort();

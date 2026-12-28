@@ -53,7 +53,7 @@ function Test-MsiValidation([string] $Msi, [string] $Arch) {
     if ($ok) { $known++; if ($severity -eq 'error') { $knownErrors++ } } else { $unexpected += $line }
   }
   if ($unexpected.Count) { throw "ICE validation of $Arch found:`n$($unexpected -join "`n")" }
-  # wix exits non-zero for an ICE error, also a known one (ICE03 above). Known warnings alone never
+  # wix exits non-zero for an ICE error, also a known one. Known warnings alone never
   # explain a failing exit (a crash after them must fail), so a non-zero exit needs a known error.
   if ($exit -ne 0 -and $knownErrors -eq 0) { throw "wix msi validate failed for $Arch (exit $exit):`n$($output -join "`n")" }
   Write-Output "PASS $Arch ICE validation ($known known message(s), each explained in test-install-policy.ps1)."

@@ -501,14 +501,34 @@ impl App {
     }
 
     /// Waits until nothing runs beside the window, as a user would (tests). Whether something did.
+    ///
+    /// # Panics
+    /// When it takes longer than a minute, saying what still runs.
     pub fn finish_work(&mut self) -> bool {
+        self.finish_work_within(Duration::from_secs(60))
+    }
+
+    fn finish_work_within(&mut self, limit: Duration) -> bool {
+        let started = Instant::now();
         let runs = self.is_busy() || self.is_scanning();
         while self.is_busy() || self.is_scanning() {
+            let still = started.elapsed() < limit;
+            assert!(still, "after {limit:?} this still runs: {}", self.running());
             self.poll_busy();
             self.poll_scan();
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
         }
         runs
+    }
+
+    fn running(&self) -> String {
+        let task = self.busy.as_ref().map(|busy| match &busy.task {
+            Task::Asking { what, .. } => format!("asking for {what:?}"),
+            Task::Opening { root, .. } => format!("opening {}", root.display()),
+            Task::Copying { what, to, .. } => format!("copying ({what:?}) to {}", to.display()),
+        });
+        let scan = self.is_scanning().then(|| "looking at the files".into());
+        task.into_iter().chain(scan).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -635,6 +655,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             Ok(None)
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "this still runs: asking for OpenFolder")]
+    fn waiting_for_what_never_ends_says_what_it_is() {
+        let mut app = App::new(None, None).with_ask(Box::new(Hangs));
+        app.ask(Ask::OpenFolder);
+        app.finish_work_within(Duration::from_millis(50));
     }
 
     #[cfg(windows)]

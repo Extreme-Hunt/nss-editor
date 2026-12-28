@@ -338,3 +338,54 @@ fn draw_all(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
         to.flush()?;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+        QueryInformationJobObject,
+    };
+
+    use super::*;
+
+    /// What Windows says of `job`, as the struct that goes with `class`.
+    fn read<T: Default>(job: &OwnedHandle, class: i32) -> T {
+        let mut info = T::default();
+        // SAFETY: the handle is open, and `info` is of the size named and the kind `class` fills.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                class,
+                (&raw mut info).cast(),
+                size_of::<T>() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        info
+    }
+
+    /// The time limit would end a picture that fills the memory too, only later.
+    #[test]
+    fn the_process_gets_at_most_512_mb() {
+        // Waits for input that never comes.
+        let mut child = Command::new("cmd.exe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let job = limit(&child).unwrap();
+        let limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION =
+            read(&job, JobObjectExtendedLimitInformation);
+        let flags = limits.BasicLimitInformation.LimitFlags;
+        assert_ne!(flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY, 0);
+        assert_eq!(limits.ProcessMemoryLimit, 512 * 1024 * 1024);
+        let inside: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
+            read(&job, JobObjectBasicAccountingInformation);
+        assert_eq!(inside.ActiveProcesses, 1, "it is in the job");
+        // Closing the job ends it.
+        drop(job);
+        child.wait().unwrap();
+    }
+}

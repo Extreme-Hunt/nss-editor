@@ -120,7 +120,7 @@ impl<'a> Builder<'a> {
         if let Some(n) = &written_title {
             b.n.title = literal_text(n).unwrap_or_else(|| raw(n));
         }
-        // See `add_top_level`: the top level holds the Windows items while its entries are
+        // See `top_level_entries`: the top level holds the Windows items while its entries are
         // evaluated; a new menu holds the entries added to it so far.
         let (pos, count) = if level == 0 {
             (self.top_at + out.len(), self.top_count)

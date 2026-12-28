@@ -6,8 +6,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 use eframe::egui;
-use nss_editor::app::App;
-use nss_editor::config;
+use nss_editor::config::{self, Settings};
 use nss_editor::install::Install;
 
 /// The linker puts this symbol in the exe's load configuration; `pe-checks.ps1` checks it is there.
@@ -17,16 +16,15 @@ use nss_editor::install::Install;
 #[allow(non_upper_case_globals)]
 static _load_config_used: nss_editor::dll_search::LoadConfig = nss_editor::dll_search::LOAD_CONFIG;
 
-/// The Shell install: found once at start-up, read only.
-fn detect_install(config_dir: Option<&std::path::Path>) -> Option<Install> {
+/// The Shell install, read only.
+fn detect_install(settings: &Settings) -> Option<Install> {
     #[cfg(windows)]
     {
-        let settings = config_dir.map(config::load_settings).unwrap_or_default();
-        nss_editor::install::detect(&settings, &nss_editor::install::RealReg)
+        nss_editor::install::detect(settings, &nss_editor::install::RealReg)
     }
     #[cfg(not(windows))]
     {
-        let _ = config_dir;
+        let _ = settings;
         None
     }
 }
@@ -116,9 +114,6 @@ fn main() -> std::process::ExitCode {
     // Not for the helper above: as administrator it must not write to a folder the user can
     // redirect.
     let data_dir = config::data_dir();
-    if let Some(dir) = &data_dir {
-        nss_editor::crash::install_hook(dir.clone());
-    }
     let run = std::panic::AssertUnwindSafe(|| run(&args, data_dir.clone()));
     match std::panic::catch_unwind(run) {
         Ok(Ok(())) => return std::process::ExitCode::SUCCESS,
@@ -141,6 +136,14 @@ fn main() -> std::process::ExitCode {
 fn run(args: &[std::ffi::OsString], data_dir: Option<PathBuf>) -> eframe::Result {
     // The optional first argument is a project folder to open, or a file in one.
     let project = args.first().map(PathBuf::from);
+    // First: it also has crashes reported from here on.
+    let app = nss_editor::start::app(
+        config::config_dir(),
+        data_dir,
+        project,
+        detect_install,
+        detect_for_helper,
+    );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("NSS Editor")
@@ -152,29 +155,9 @@ fn run(args: &[std::ffi::OsString], data_dir: Option<PathBuf>) -> eframe::Result
             .with_min_inner_size([480.0, 320.0]),
         ..Default::default()
     };
-    let config_dir = config::config_dir();
-    let install = detect_install(config_dir.as_deref());
     eframe::run_native(
         "NSS Editor",
         options,
-        Box::new(|cc| {
-            let mut app = App::new(None, config_dir)
-                .with_context(cc.egui_ctx.clone())
-                .with_helper_detector(detect_for_helper)
-                .with_install(install);
-            #[cfg(windows)]
-            {
-                app = app.with_detector(|settings| {
-                    nss_editor::install::detect(settings, &nss_editor::install::RealReg)
-                });
-            }
-            if let Some(dir) = data_dir {
-                app = app.with_data_dir(dir);
-            }
-            if let Some(project) = project {
-                app.open_argument(&project);
-            }
-            Ok(Box::new(app))
-        }),
+        Box::new(|cc| Ok(Box::new(app(cc.egui_ctx.clone())))),
     )
 }
