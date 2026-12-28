@@ -20,7 +20,10 @@ a made-up Shell install where one is needed.
 - **UTF-8 and UTF-16LE**, which Shell's own files use, are read and written back as they were. A UTF-16BE file is
   refused with a message.
 - **Right-to-left text** mixed with left-to-right text can show in the wrong order, in the text editor and the preview.
-- **Links to other computers** in a project are not followed, except on the share the project itself is on.
+- **Links to other computers** in a project are not followed, except on the share the project itself is on, and Apply
+  leaves them out.
+- **SVG icons** are drawn by a second NSS Editor process with at most 512 MB of memory and 3 seconds for each, so the
+  Task Manager can list two. An icon that needs more is not drawn.
 - The preview is close to Shell's menu, not the same to the pixel. It takes Shell for version 1.9.18.
 
 ## Known gaps

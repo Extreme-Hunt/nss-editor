@@ -36,16 +36,26 @@ Windows x64 only: the project builds with the GNU toolchain for it.
 3. After a change in dependencies: `cargo xtask notices` (needs `cargo install cargo-about`), and read what changed.
    `package.ps1` stops when you forgot.
 4. In `CHANGELOG.md`, put the date after the version (`## 0.1.0 (2027-01-31)`), and bring `docs/status.md` up to date.
-5. `cargo test --workspace`, then `pwsh packaging/windows/package.ps1`.
-6. Run the checks below, and look into the zip: `README.txt` is all that its users get to read.
-7. Merge to `main`, wait for the tests on GitHub, and tag that commit:
+5. `cargo test --workspace`, merge to `main`, and wait until the tests on GitHub pass.
+6. Build from that commit, not from the branch, with nothing changed in the folder:
+
+   ```powershell
+   git switch main
+   git pull
+   git status --short   # says nothing
+   pwsh packaging/windows/package.ps1
+   ```
+
+7. Run the checks below on those files, and look into the zip: `README.txt` is all that its users get to read. What
+   you fix now goes back to step 5.
+8. Tag the commit that you built from, which is still the open one:
 
    ```powershell
    git tag vX.Y.Z
    git push origin vX.Y.Z
    ```
 
-8. Publish. `notes.md` holds the version's part of `CHANGELOG.md`:
+9. Publish. `notes.md` holds the version's part of `CHANGELOG.md`:
 
    ```powershell
    gh release create vX.Y.Z --verify-tag --prerelease --title "NSS Editor X.Y.Z" --notes-file notes.md `
@@ -55,7 +65,7 @@ Windows x64 only: the project builds with the GNU toolchain for it.
    ```
 
    Leave out `--prerelease` only when the checks in a VM below are done.
-9. Download the files from the release and compare them with `SHA256SUMS.txt`, as the README tells users to.
+10. Download the files from the release and compare them with `SHA256SUMS.txt`, as the README tells users to.
 
 ## Checks
 
