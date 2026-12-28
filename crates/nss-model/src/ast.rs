@@ -163,6 +163,15 @@ pub fn title_id(title: &str) -> String {
     out
 }
 
+/// The name an image is looked up by that is declared as the token `text`.
+pub(crate) fn image_name(kind: SyntaxKind, text: &str) -> Option<String> {
+    match kind {
+        SyntaxKind::IDENT => Some(text.to_lowercase()),
+        SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => string_value(text).map(|s| title_id(&s)),
+        _ => None,
+    }
+}
+
 /// The text of the whole tree `node` is in.
 pub(crate) fn full_text(node: &SyntaxNode) -> String {
     node.ancestors()
@@ -417,13 +426,7 @@ impl ImageDecl {
         names
             .children_with_tokens()
             .filter_map(|e| e.into_token())
-            .filter_map(|t| match t.kind() {
-                SyntaxKind::IDENT => Some(t.text().to_lowercase()),
-                SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => {
-                    string_value(t.text()).map(|s| title_id(&s))
-                }
-                _ => None,
-            })
+            .filter_map(|t| image_name(t.kind(), t.text()))
             .collect()
     }
 

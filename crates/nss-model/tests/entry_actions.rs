@@ -135,6 +135,23 @@ fn duplicated_declarations_get_a_free_name() {
 }
 
 #[test]
+fn a_quoted_image_name_is_free_as_the_id_it_makes() {
+    let src = "@'size-16' = 1\n@size_16_2 = 2\n";
+    let root = Root::parse(src).0;
+    let copied = duplicate_entry(&find(&root, "@'size"), &[]).unwrap();
+    let pasted = paste_entries(&root, None, "@'size-16' = 1\n", &[]).unwrap();
+    let renamed = [("@size_16".to_string(), "@size_16_3".to_string())];
+    assert_eq!(copied.renamed, renamed);
+    assert_eq!(pasted.renamed, renamed);
+    let line = "@'size-16_3' = 1\n";
+    assert_eq!(
+        apply(src, &copied.edits),
+        format!("@'size-16' = 1\n{line}@size_16_2 = 2\n")
+    );
+    assert_eq!(apply(src, &pasted.edits), format!("{src}{line}"));
+}
+
+#[test]
 fn copied_text_has_no_outer_indentation() {
     let src = "menu(title='o') {\r\n\t\t// c\r\n\t\tmenu(title='m') {\r\n\t\t\titem(title='ü\r\n\t\tb')\r\n\r\n\t\t}  // d\r\n}\r\n";
     let root = Root::parse(src).0;

@@ -6,7 +6,7 @@
 //! otherwise be swallowed by, or swallow, its neighbour.
 
 use super::*;
-use crate::ast::tokens;
+use crate::ast::{image_name, tokens};
 use crate::edit::{EditError, apply_edits};
 use crate::locate::container_holding;
 use nss_syntax::SyntaxToken;
@@ -308,24 +308,32 @@ fn declared_by(e: &Entry) -> Vec<(SyntaxToken, String)> {
             .filter(|t| t.kind() == SyntaxKind::IDENT || is_string(t.kind()))
             .collect()
     };
+    let with_name = |t: SyntaxToken| {
+        let name = name_of(e, t.kind(), t.text())?;
+        Some((t, name))
+    };
     match e {
         Entry::VarDecl(v) => name_tokens(v.syntax())
             .into_iter()
             .take(1)
-            .map(|t| {
-                let key = format!("${}", t.text().to_lowercase());
-                (t, key)
-            })
+            .filter_map(with_name)
             .collect(),
         Entry::ImageDecl(i) => i
             .syntax()
             .children()
             .filter(|c| c.kind() == SyntaxKind::IMAGE_NAMES)
             .flat_map(|c| name_tokens(&c))
-            .zip(i.names())
-            .map(|(t, name)| (t, format!("@{name}")))
+            .filter_map(with_name)
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The name, with its sigil, that the declaration `e` gives with the name token `text`.
+fn name_of(e: &Entry, kind: SyntaxKind, text: &str) -> Option<String> {
+    match e {
+        Entry::ImageDecl(_) => image_name(kind, text).map(|name| format!("@{name}")),
+        _ => Some(format!("${}", text.to_lowercase())),
     }
 }
 
@@ -365,7 +373,12 @@ impl Taken {
     /// name where its own is taken: `x_2`, or `x_3` for `x_2`.
     fn rename(&mut self, entries: &[Entry], renamed: &mut Vec<(String, String)>) -> Vec<TextEdit> {
         let mut edits = Vec::new();
-        for (token, name) in entries.iter().flat_map(declared_by) {
+        let declared = |e| {
+            declared_by(e)
+                .into_iter()
+                .map(move |(t, name)| (e, t, name))
+        };
+        for (e, token, name) in entries.iter().flat_map(declared) {
             if !self.here.contains(&name) {
                 self.here.push(name);
                 continue;
@@ -378,22 +391,20 @@ impl Taken {
                 ""
             };
             let inner = &text[quote.len()..text.len() - quote.len()];
-            let numbered = |s: &str| {
-                let (stem, n) = s.rsplit_once('_')?;
+            let numbered = |(stem, n): &(&str, &str)| {
                 let digits = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-                (digits && !stem.is_empty()).then_some(stem.len())
+                digits && !stem.is_empty()
             };
-            let stem = &inner[..numbered(inner).unwrap_or(inner.len())];
-            let name_stem = &name[..numbered(&name).unwrap_or(name.len())];
+            let stem = inner.rsplit_once('_').filter(numbered);
+            let stem = stem.map_or(inner, |(stem, _)| stem);
             let used = |n: &String| self.here.contains(n) || self.anywhere.contains(n);
-            let (n, free) = (2..)
-                .map(|n| (n, format!("{name_stem}_{n}")))
+            // Quoted, what is written is not the name it makes.
+            let (text, free) = (2..)
+                .map(|n| format!("{quote}{stem}_{n}{quote}"))
+                .filter_map(|text| name_of(e, token.kind(), &text).map(|name| (text, name)))
                 .find(|(_, free)| !used(free))
                 .expect("unbounded range");
-            edits.push(edit(
-                range_of(token.text_range()),
-                format!("{quote}{stem}_{n}{quote}"),
-            ));
+            edits.push(edit(range_of(token.text_range()), text));
             renamed.push((name, free.clone()));
             self.here.push(free);
         }
