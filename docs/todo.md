@@ -10,6 +10,8 @@ Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
   - [x] Stage 2: columns, details, Windows' entries, Preview tab (tasks 3-8)
   - [x] Stage 3: the other tabs and pages (tasks 9-14)
   - [x] Stage 4: check everything, README (task 15)
+  - [x] The review with the list of concerns, until nothing important was left
+  - [ ] The file dialogs, the kit and the installer by hand
 
 **Before that:** [menu first](plans/2026-12-24-menu-first.md) ([design](superpowers/specs/2026-12-24-menu-first-design.md)), built; the columns replaced its window.
   - [x] The preview fills the middle; the text opens with Show text, Ctrl+E, or when something asks for it.
@@ -717,6 +719,16 @@ another file or select or type in one; the status bar names the file when it isn
 
 **Tests under load:** the preview tests that failed now and then had the theme's time limit of half a second run out,
 so the menu had other sizes. Without a limit for the build there is none for its theme now: 160 runs, 16 at once, passed.
+
+**The review before 0.1.0:** the whole project against a list of concerns (correctness, files, security, speed, structure,
+docs, ease of use), three times over with other reviewers each time, then one last look. Important findings: about twenty
+in the first round (one of them critical: closing the minimised window asked nothing), eight in the second, four in the
+third, none in the last look. All of them are fixed. What is known and left is in the [status](status.md).
+
+- New on the way: Start from Shell's current menu, "Only on ..." for a rule on Windows' entries, windows down to 480x320,
+  SVG icons drawn in a process of their own, own file dialogs, folders that are renamed while the project is open.
+- Slow work runs beside the window; a change in the largest fixture takes about 8 ms, ten times that size stays under 60.
+- Still to do by hand: the three file dialogs, the test kit and the installer in a virtual machine.
 
 **Checked:** 1743 tests pass (35 ignored: links, pictures and measurements), clippy and fmt are clean. Every tab, page and dialog was looked at in pictures drawn off-screen: at
 1280x800 light and dark, and at 900x700, 640x400 at 200 % and 1920x1080 in one look or the other.
