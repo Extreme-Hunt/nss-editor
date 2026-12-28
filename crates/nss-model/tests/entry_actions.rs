@@ -360,6 +360,33 @@ fn broken_entries_are_refused() {
     );
 }
 
+/// A submenu may do without `( )`. At the top level it would be a settings section, so the text of
+/// its own gets them; in place nothing is added.
+#[test]
+fn a_submenu_without_a_list_is_whole() {
+    let src =
+        "menu(title='o') {\n\t// c\n\tmenu {\n\t\titem(title='a')\n\t}\n\titem { cmd='x' }\n}\n";
+    let sub = "menu {\n";
+    let root = Root::parse(src).0;
+    assert_eq!(
+        entry_text(&find(&root, sub)).unwrap(),
+        "// c\nmenu() {\n\titem(title='a')\n}"
+    );
+    assert_eq!(
+        entry_text(&find(&root, "item {")).unwrap(),
+        "item() { cmd='x' }"
+    );
+    let own = "\t// c\n\tmenu {\n\t\titem(title='a')\n\t}\n";
+    let (new, _) = duplicate(src, sub).unwrap();
+    assert_eq!(new, src.replacen(own, &own.repeat(2), 1));
+    let (new, selected) = shift(src, sub, Direction::Down).unwrap();
+    assert_eq!(
+        new,
+        "menu(title='o') {\n\titem { cmd='x' }\n\t// c\n\tmenu {\n\t\titem(title='a')\n\t}\n}\n"
+    );
+    assert_eq!(shift(&new, &selected, Direction::Up).unwrap().0, src);
+}
+
 /// Over every entry of real files: moving down and up again, and cutting what was duplicated,
 /// both restore the file.
 #[test]

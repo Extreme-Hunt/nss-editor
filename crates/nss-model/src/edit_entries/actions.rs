@@ -101,9 +101,16 @@ fn slot_of(e: &Entry) -> Result<(Container, usize), ActionError> {
 /// that is not can't be duplicated, copied, cut or moved.
 pub fn check_whole(e: &Entry) -> Result<(), ActionError> {
     slot_of(e)?;
-    let (root, errors) = Root::parse(&e.syntax().text().to_string());
+    let mut text = e.syntax().text().to_string();
+    let mut own = shape(e);
+    if let Some(at) = missing_list(e) {
+        text.insert_str(at - range_of(e.syntax().text_range()).0, "()");
+        let list = [(SyntaxKind::L_PAREN, "("), (SyntaxKind::R_PAREN, ")")];
+        own.1.splice(1..1, list.map(|(k, t)| (k, t.to_string())));
+    }
+    let (root, errors) = Root::parse(&text);
     let alone: Vec<Entry> = root.entries().collect();
-    let whole = errors.is_empty() && shapes(&alone) == [shape(e)];
+    let whole = errors.is_empty() && shapes(&alone) == [own];
     whole.then_some(()).ok_or(ActionError::Broken)
 }
 
@@ -209,13 +216,14 @@ fn plan_after(e: &Entry, text: &str) -> InsertPlan {
 }
 
 /// `e` as text of its own, for the clipboard: with the comments that belong to it, without the
-/// indentation of its first line, in the file's newline style.
+/// indentation of its first line, in the file's newline style. A submenu gets its `( )`: without
+/// them the text would be a settings section.
 pub fn entry_text(e: &Entry) -> Result<String, ActionError> {
     check_whole(e)?;
     let text = full_text(e.syntax());
     let (start, end) = range_of(e.syntax().text_range());
     let (from, to) = own_lines(e, &text).unwrap_or((start, end));
-    let body = reindented(e, &text, from, "", newline_style(&text));
+    let body = reindented(e, &text, from, "", newline_style(&text), true);
     Ok(format!("{body}{}", text[end..to].trim_end()))
 }
 
@@ -413,9 +421,13 @@ pub fn duplicate_entry(e: &Entry, other_files: &[String]) -> Result<Action, Acti
     if lines.is_none() && !plan.inline {
         body.insert_str(0, &plan.indent);
     }
-    let copy: Vec<Entry> = Root::parse(&body).0.entries().collect();
+    let copy = if renames.is_empty() {
+        vec![shape(e)]
+    } else {
+        shapes(&Root::parse(&body).0.entries().collect::<Vec<_>>())
+    };
     let mut expected = shapes(&container.entries());
-    expected.splice(index + 1..index + 1, shapes(&copy));
+    expected.splice(index + 1..index + 1, copy);
     let edits = vec![edit(
         plan.range,
         format!("{}{body}{}", plan.lead, plan.trail),

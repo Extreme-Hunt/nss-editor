@@ -233,6 +233,44 @@ fn move_into_submenu_reindents() {
     );
 }
 
+/// At the top level `menu {` is a settings section, so a submenu gets its `( )` on the way there.
+#[test]
+fn a_submenu_without_a_list_gets_one_at_the_top_level() {
+    let src = "menu(title='o') {\n\t// c\n\tmenu {\n\t\titem(title='a')\n\t}\n\tseparator\n}\n";
+    let root = Root::parse(src).0;
+    let Some(Entry::Menu(outer)) = root.entries().next() else {
+        panic!()
+    };
+    let sub = outer.body().remove(0);
+    let moved = "// c\nmenu() {\n\titem(title='a')\n}\n";
+    let left = "menu(title='o') {\n\tseparator\n}\n";
+    let edits = move_entry(&sub, &Container::Root(root.clone()), 1).unwrap();
+    let new = apply_edits(src, &edits).unwrap();
+    assert_eq!(new, format!("{left}{moved}"));
+    assert_eq!(Root::parse(&new).1, []);
+
+    let other = Root::parse("// other\r\n").0;
+    let mv = move_entry_between(&sub, &Container::Root(other), 0).unwrap();
+    assert_eq!(apply_edits(src, &mv.source).unwrap(), left);
+    assert_eq!(
+        apply_edits("// other\r\n", &mv.target).unwrap(),
+        format!("// other\n{moved}").replace('\n', "\r\n")
+    );
+
+    // Into another menu it stays as it is.
+    let src = "menu(title='o') {\n\tmenu {}\n}\nmenu(title='p') {\n}\n";
+    let root = Root::parse(src).0;
+    let menus: Vec<Entry> = root.entries().collect();
+    let [Entry::Menu(o), Entry::Menu(p)] = &menus[..] else {
+        panic!()
+    };
+    let edits = move_entry(&o.body()[0], &Container::Menu(p.clone()), 0).unwrap();
+    assert_eq!(
+        apply_edits(src, &edits).unwrap(),
+        "menu(title='o') {\n}\nmenu(title='p') {\n\tmenu {}\n}\n"
+    );
+}
+
 #[test]
 fn move_leaves_multiline_string_content_untouched() {
     let src = "\titem(title='x' image='<svg>\n  <path/>\n</svg>')\nmenu(title='m'){\n\titem(title='a')\n}\n";

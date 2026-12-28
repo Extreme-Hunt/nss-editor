@@ -4,8 +4,8 @@
 //! that never overlap; when they would start at the same offset they are merged
 //! into one replacement, so `apply_edits` ordering never matters.
 
-use crate::ast::{AstNode, Entry, Menu, Root, Section, full_text};
-use crate::edit::{EditError, TextEdit};
+use crate::ast::{AstNode, Entry, Menu, Root, Section, child_of_kind, full_text};
+use crate::edit::{EditError, TextEdit, needs_list};
 use nss_syntax::{SyntaxKind, SyntaxNode};
 use rowan::{TextRange, TextSize};
 
@@ -467,13 +467,30 @@ pub fn delete_entry(e: &Entry) -> Vec<TextEdit> {
     vec![edit(plan.range, String::new())]
 }
 
+/// Where `e` lacks the `( )` it must have at the top level of a file (see [`needs_list`]).
+fn missing_list(e: &Entry) -> Option<usize> {
+    let node = e.syntax();
+    let lacks = needs_list(node) && child_of_kind(node, SyntaxKind::PROP_LIST).is_none();
+    let keyword = node.first_token().filter(|_| lacks)?;
+    Some(range_of(keyword.text_range()).1)
+}
+
 /// Text from `from` to the end of the entry, re-indented for `indent`. Lines
 /// starting inside a string literal are copied verbatim since changing them
 /// changes the string value. Line breaks are rewritten to `nl`, except those
 /// inside a string literal, which are part of its value. When `from` is before
 /// the entry's first token it is a line start and that first line is
-/// re-indented like the others.
-fn reindented(e: &Entry, text: &str, from: usize, indent: &str, nl: &str) -> String {
+/// re-indented like the others. For the `top_level` of a file the entry gets the `( )` it may
+/// do without in a menu.
+fn reindented(
+    e: &Entry,
+    text: &str,
+    from: usize,
+    indent: &str,
+    nl: &str,
+    top_level: bool,
+) -> String {
+    let list_at = missing_list(e).filter(|_| top_level);
     let (s, end) = range_of(e.syntax().text_range());
     let strings = string_ranges(e.syntax());
     let old_indent = if is_line_leading(text, s) {
@@ -504,6 +521,10 @@ fn reindented(e: &Entry, text: &str, from: usize, indent: &str, nl: &str) -> Str
             }
             out.push_str(stripped);
         }
+        let content_end = start + content.len();
+        if let Some(at) = list_at.filter(|at| (start..=content_end).contains(at)) {
+            out.insert_str(out.len() - (content_end - at), "()");
+        }
         out.push_str(if brk.is_empty() || starts_in_string(&strings, offset) {
             brk
         } else {
@@ -518,18 +539,21 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 }
 
 /// The text to insert at `plan` for `e` (read from `src`, the text of `e`'s
-/// tree) when the deletion `del` removes `e`. `target_text` is the file the plan
-/// was made for; its line ending is used for a split-off comment.
+/// tree) when the deletion `del` removes `e`. `target_text` is the file `target` is
+/// in, where the plan was made for; its line ending is used for a split-off comment.
 fn moved_text(
     e: &Entry,
     src: &str,
     del: &DeletePlan,
     plan: &InsertPlan,
+    target: &Container,
     target_text: &str,
 ) -> String {
     let s = range_of(e.syntax().text_range()).0;
     let from = if del.whole_line { del.range.0 } else { s };
-    let mut body = reindented(e, src, from, &plan.indent, newline_style(target_text));
+    let nl = newline_style(target_text);
+    let top_level = matches!(target, Container::Root(_));
+    let mut body = reindented(e, src, from, &plan.indent, nl, top_level);
     let mut trail = plan.trail.clone();
     if let Some(comment) = &del.comment {
         body.push(' ');
@@ -537,11 +561,7 @@ fn moved_text(
     }
     if plan.inline && (del.comment.is_some() || from < line_start(src, s)) {
         // A `//` comment must not swallow what follows on the line.
-        trail = format!(
-            "{}{}",
-            newline_style(target_text),
-            line_indent(target_text, plan.range.0)
-        );
+        trail = format!("{nl}{}", line_indent(target_text, plan.range.0));
     }
     format!("{}{body}{trail}", plan.lead)
 }
@@ -583,7 +603,7 @@ pub fn move_entry(e: &Entry, target: &Container, index: usize) -> Result<Vec<Tex
         return Ok(Vec::new());
     };
     for del in delete_plans(e, &text, true) {
-        let insert = moved_text(e, &text, &del, &plan, &text);
+        let insert = moved_text(e, &text, &del, &plan, target, &text);
         if plan.range.0 == plan.range.1 && plan.range.0 == del.range.0 {
             // Same start: one replacement keeps the result order-independent.
             return Ok(vec![edit(del.range, insert)]);
@@ -631,7 +651,7 @@ pub fn move_entry_between(
         });
     };
     let del = delete_plans(e, &src, true).remove(0);
-    let insert = moved_text(e, &src, &del, &plan, &target_text);
+    let insert = moved_text(e, &src, &del, &plan, target, &target_text);
     Ok(FileMove {
         source: vec![edit(del.range, String::new())],
         target: vec![edit(plan.range, insert)],
