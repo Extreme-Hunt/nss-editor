@@ -20,7 +20,7 @@ use nss_preview::shown_title;
 
 use super::columns::{back_button, named};
 use super::image_picker::{NEW_IMAGES_PER_FRAME, paint_budgeted};
-use super::inspector::{self, relative, text_line};
+use super::inspector::{self, text_line};
 use super::over::{self, INSET, Item, Listed, MARGIN, Place, Rows, row_id};
 use super::rules::heading;
 use super::style::{self, palette, subheading};
@@ -30,6 +30,7 @@ use crate::app::columns::is_in;
 use crate::app::{App, Selection, Tab};
 use crate::import_places::{ImportAt, NoRow};
 use crate::workspace::{Workspace, norm};
+use nss_model::project::relative;
 
 const PROJECT: &str = "Project";
 const FOLDER: &str = "Files in folder";

@@ -41,6 +41,7 @@ use eframe::egui::{self, Key, Modifiers};
 
 use nss_model::Entry;
 use nss_model::outline::entry_label;
+use nss_model::project::relative;
 use nss_model::templates::NewEntry;
 use nss_preview::DropTarget;
 
@@ -240,10 +241,9 @@ impl App {
         let ws = self.ws.as_ref()?;
         let stale = ws.stale_files();
         stale.iter().find(|f| key_of(f) == key_of(file))?;
-        let shown = file.strip_prefix(ws.root()).unwrap_or(file);
         Some(format!(
             "{} has errors; the menu shows its last good version",
-            shown.display()
+            relative(ws.root(), file)
         ))
     }
 
@@ -456,7 +456,8 @@ impl egui::Widget for WholeNumber<'_> {
     }
 }
 
-/// A path as the user reads it: one kind of separator (`root.join("imports/x.nss")` has two).
+/// A whole path as the user reads it: one kind of separator (`root.join("imports/x.nss")` has two).
+/// A file of the project is named by [`relative`].
 pub(crate) fn shown_path(path: &Path) -> String {
     let shown = path.display().to_string();
     if cfg!(windows) {

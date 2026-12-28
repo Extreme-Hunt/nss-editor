@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use nss_model::edit::{EditError, TextEdit};
 use nss_model::format::{FormatError, FormatOptions, format};
-use nss_model::project::SourceFile;
+use nss_model::project::{SourceFile, relative};
 
 use crate::app::App;
 
@@ -106,11 +106,7 @@ impl App {
         let (mut changed, mut skipped) = (Vec::new(), Vec::new());
         let mut wrote = false;
         for file in files {
-            let name = file
-                .strip_prefix(&root)
-                .unwrap_or(&file)
-                .display()
-                .to_string();
+            let name = relative(&root, &file);
             let edits = match self.format_edits(&file) {
                 Ok(edits) if edits.is_empty() => continue,
                 Ok(edits) => edits,
@@ -180,10 +176,7 @@ impl App {
             }
         }
         let root = self.ws.as_ref().map(|ws| ws.root().to_path_buf());
-        let name = |f: &Path| {
-            let rel = root.as_deref().and_then(|r| f.strip_prefix(r).ok());
-            rel.unwrap_or(f).display().to_string()
-        };
+        let name = |f: &Path| relative(root.as_deref().unwrap_or(Path::new("")), f);
         self.format_note = match refused.as_slice() {
             [] => None,
             [(_, e)] if files.len() == 1 => Some(format!("Not formatted: {}", e.why())),

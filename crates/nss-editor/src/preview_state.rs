@@ -12,6 +12,7 @@ use nss_eval::{MemoSystem, Scenario, System, load_scenarios, remove_scenario, sa
 use nss_model::Entry;
 use nss_model::ast::PropValue;
 use nss_model::outline::as_label;
+use nss_model::project::relative;
 use nss_preview::columns::{Columns, Nesting, Row, RowKey};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
@@ -589,10 +590,9 @@ impl PreviewState {
             notes.push(format!("saved situations: {e}"));
         }
         for path in ws.stale_files() {
-            let shown = path.strip_prefix(ws.root()).unwrap_or(&path);
             notes.push(format!(
                 "showing last good version of {} (it has parse errors)",
-                shown.display()
+                relative(ws.root(), &path)
             ));
         }
         notes.extend(theme.notes.iter().cloned());

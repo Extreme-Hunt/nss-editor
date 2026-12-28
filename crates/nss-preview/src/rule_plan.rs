@@ -6,7 +6,7 @@ use crate::columns::RowKey;
 use crate::drop::{
     DropPlan, FENCED, RuleAt, RuleChange, Slot, SystemItem, chain, clean_title, entry_of,
     filter_for, is_moved_out, is_only_for, line_of, no_way, path_to, plan_preview_system,
-    rule_places, shown_path,
+    rule_places,
 };
 use crate::drop_check::{Expect, Verdict, check_rule};
 use crate::drop_edits::DropEdits;
@@ -16,7 +16,7 @@ use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, sa
 use nss_eval::MemoSystem;
 use nss_model::edit::map_range;
 use nss_model::form::{FieldState, field_state, fields_for};
-use nss_model::project::Project;
+use nss_model::project::{Project, relative};
 use nss_model::{Entry, PropValue, literal_value};
 use std::path::PathBuf;
 
@@ -336,7 +336,7 @@ impl<'a> Planner<'a> {
     }
 
     fn line(&self, line: usize, at: &SourceRef) -> String {
-        format!("line {line} in {}", shown_path(self.project, &at.file))
+        format!("line {line} in {}", relative(&self.project.root, &at.file))
     }
 
     /// What stands in the way of `expect` when `drop` gives the menu `after`: an entry whose place

@@ -47,8 +47,8 @@ use fields::{Mode, Shown, value_id};
 pub(crate) use icon::IconFor;
 pub(crate) use keys::{
     KeyList, KeyRow, add_page, field as key_field, focus_editor, form as key_form, keys_of,
-    list as key_list, relative, section_of, selected_statement, statement_at, target_picker,
-    text_line, winner,
+    list as key_list, section_of, selected_statement, statement_at, target_picker, text_line,
+    winner,
 };
 pub(crate) use windows::{
     WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,

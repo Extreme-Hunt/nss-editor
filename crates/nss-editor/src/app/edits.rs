@@ -11,8 +11,8 @@ use nss_model::locate::entry_at;
 
 use crate::document::{EditKind, History};
 use crate::ui::file_name;
-use crate::ui::inspector::relative;
 use crate::workspace::Workspace;
+use nss_model::project::relative;
 
 use super::{App, Selection, Tab};
 

@@ -13,7 +13,7 @@ use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::import_places::ImportAt;
 use crate::ui::file_name;
-use crate::ui::inspector::relative;
+use nss_model::project::relative;
 
 /// `path`, relative to `shell.nss`, as an import line has it. A string in `"` takes `@` and `'` as
 /// they are.

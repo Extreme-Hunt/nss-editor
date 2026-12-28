@@ -6,6 +6,7 @@ use eframe::egui;
 use crate::app::{App, Pending};
 use crate::ui::over::main_button;
 use crate::ui::{dialog, shown_path};
+use nss_model::project::relative;
 
 enum Choice {
     Save,
@@ -64,8 +65,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
 fn about(app: &App, pending: &Pending, ui: &mut egui::Ui) {
     let files: Vec<String> = app.ws.as_ref().map_or_else(Vec::new, |ws| {
         let dirty = ws.dirty_files();
-        let relative = dirty.iter().map(|f| f.strip_prefix(ws.root()).unwrap_or(f));
-        relative.map(shown_path).collect()
+        dirty.iter().map(|f| relative(ws.root(), f)).collect()
     });
     // First, so it shows without scrolling.
     if let Some(e) = app.save_error() {

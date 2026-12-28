@@ -8,13 +8,14 @@ use nss_model::Entry;
 
 use super::columns::{back_button, named};
 use super::files_tab::project_files;
-use super::inspector::{self, InMenu, relative};
+use super::inspector::{self, InMenu};
 use super::over::{self, INSET, Item, MARGIN, Rows};
 use super::preview::{Picture, PictureIcon};
 use super::top_bar::flat;
 use super::{find, problems, style};
 use crate::app::App;
 use crate::workspace::Workspace;
+use nss_model::project::relative;
 
 const FILES: &str = "Project files";
 /// The height of the picture, its largest share of the column, and the least worth showing.

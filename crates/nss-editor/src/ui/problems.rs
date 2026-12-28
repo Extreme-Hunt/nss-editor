@@ -6,6 +6,7 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use eframe::egui::{self, Align, Layout, Link, Rect, RichText, Sense, Stroke, pos2, vec2};
 use nss_model::diagnostics::{DiagCode, Diagnostic, Severity};
 use nss_model::edit::TextEdit;
+use nss_model::project::relative;
 use rowan::{TextRange, TextSize};
 
 use crate::app::{App, Selection, Tab};
@@ -133,7 +134,7 @@ fn in_project(message: &str, root: &Path) -> String {
 
 fn diagnostic_row(app: &App, d: &Diagnostic) -> Row {
     let root = app.ws.as_ref().map(|ws| ws.root()).unwrap_or(Path::new(""));
-    let rel = display(d.file.strip_prefix(root).unwrap_or(&d.file));
+    let rel = relative(root, &d.file);
     // Counted in the text the diagnostics were computed on.
     let text = app.ws.as_ref().and_then(|ws| ws.refreshed_text(&d.file));
     let (line, col) = text.map_or((0, 0), |text| line_col(text, d.range.start().into()));
@@ -173,7 +174,7 @@ fn other_rows(app: &App) -> Vec<Row> {
     let mut rows: Vec<Row> = lines.collect();
     let Some(ws) = &app.ws else { return rows };
     rows.extend(ws.unreadable().iter().map(|(path, u)| {
-        let rel = display(path.strip_prefix(ws.root()).unwrap_or(path));
+        let rel = relative(ws.root(), path);
         let shown = match ws.doc(path) {
             Some(_) => " (the editor still shows the text it had before)",
             None => "",
@@ -220,7 +221,7 @@ pub(crate) fn link(app: &mut App, ui: &mut egui::Ui, file: &Path) {
     let Some(ws) = app.ws.as_ref().filter(|_| count > 0) else {
         return;
     };
-    let rel = display(file.strip_prefix(ws.root()).unwrap_or(file));
+    let rel = relative(ws.root(), file);
     let mut of_file = ws.diagnostics().iter().filter(|d| d.file == file);
     let first = of_file.next().map(|d| d.range);
     let color = ui.visuals().warn_fg_color;
@@ -452,10 +453,6 @@ fn mark(ui: &egui::Ui, row: Rect, severity: Severity) {
         p.line_segment([middle - vec2(0.0, 3.0), middle + vec2(0.0, 0.5)], stroke);
         p.circle_filled(middle + vec2(0.0, 3.0), 1.0, color);
     }
-}
-
-fn display(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }
 
 #[cfg(test)]

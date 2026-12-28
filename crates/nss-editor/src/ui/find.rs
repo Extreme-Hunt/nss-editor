@@ -23,6 +23,7 @@ use nss_model::form::fields_for;
 use nss_model::literal::{LiteralValue, literal_value};
 use nss_model::locate::entry_at;
 use nss_model::outline::{as_label, entry_label};
+use nss_model::project::relative;
 use nss_preview::shown_title;
 use rowan::TextSize;
 
@@ -708,10 +709,9 @@ fn refresh_results(app: &mut App) {
                 counted = m.bytes.start;
                 hit(text, m.bytes, line)
             });
-            let rel = path.strip_prefix(ws.root()).unwrap_or(path);
             files.push(FileHits {
                 path: path.to_path_buf(),
-                name: rel.to_string_lossy().replace('\\', "/"),
+                name: relative(ws.root(), path),
                 hits: hits.collect(),
             });
         }

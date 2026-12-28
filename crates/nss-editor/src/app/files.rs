@@ -11,6 +11,7 @@ use crate::preview_state::PreviewState;
 use crate::recovery::{self};
 use crate::ui;
 use crate::workspace::Workspace;
+use nss_model::project::relative;
 
 use super::columns::ColumnsState;
 use super::{App, Pending, SaveError, Tab, TabState};
@@ -199,7 +200,7 @@ impl App {
     /// Records that saving `path` failed; it shows until the file is saved.
     pub(crate) fn save_failed(&mut self, path: &Path, why: &io::Error) {
         let Some(ws) = &self.ws else { return };
-        let shown = ui::shown_path(path.strip_prefix(ws.root()).unwrap_or(path));
+        let shown = relative(ws.root(), path);
         let doc = ws.doc(path);
         let file = doc.map_or(path, |d| d.path()).to_path_buf();
         let version = doc.map(|d| d.version());

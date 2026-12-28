@@ -12,13 +12,13 @@ use rowan::TextRange;
 
 use super::fields::field_row;
 use super::icon::IconFor;
-use super::keys::relative;
 use super::{FormCx, add_property, places, preview_section, read_only_value, rules, when};
 use crate::app::clipboard::EntryAction;
 use crate::app::{App, Placement, Selection, Tab};
 use crate::ui::columns::KINDS;
 use crate::ui::top_bar::flat;
 use crate::ui::{add_kind_buttons, link, style};
+use nss_model::project::relative;
 
 /// Between two fields.
 pub(super) const GAP: f32 = 9.0;
