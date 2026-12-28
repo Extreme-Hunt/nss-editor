@@ -421,3 +421,29 @@ fn set_decl_name_replaces_only_the_name() {
     }
     assert!(named(1, "x,").is_err());
 }
+
+/// Without the list in between, the words of two entries would be one.
+#[test]
+fn removing_the_only_property_leaves_two_entries_two() {
+    for (src, prop, expected) in [
+        (
+            "remove(find='b')change(find='c')",
+            "find",
+            "remove change(find='c')",
+        ),
+        (
+            "separator(menu='x')item(title='a')",
+            "menu",
+            "separator item(title='a')",
+        ),
+        ("separator (menu='x')\nitem()", "menu", "separator\nitem()"),
+    ] {
+        let edits = match Root::parse(src).0.entries().next() {
+            Some(Entry::Remove(e)) => remove_property(&e, prop),
+            Some(Entry::Separator(e)) => remove_property(&e, prop),
+            _ => panic!("{src:?}"),
+        };
+        let new = apply_edits(src, &edits).unwrap();
+        assert_eq!(new, expected);
+    }
+}

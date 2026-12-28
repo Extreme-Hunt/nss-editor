@@ -532,7 +532,11 @@ pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> 
             start = p.text_range().start();
             prev = p.prev_sibling_or_token();
         }
-        return vec![TextEdit::new(start, list.text_range().end(), "")];
+        let end = list.text_range().end();
+        // The word of this entry and that of the next one stay two.
+        let joins = src[..usize::from(start)].ends_with(is_word)
+            && src[usize::from(end)..].starts_with(is_word);
+        return vec![TextEdit::new(start, end, if joins { " " } else { "" })];
     }
 
     let mut ranges: Vec<(usize, usize)> = matched
