@@ -29,10 +29,9 @@ fn ago(time: u64) -> String {
 }
 
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
-    let Some((file, kept)) = &app.dialogs.recover else {
+    let Some((_, kept)) = app.dialogs.recover.first() else {
         return;
     };
-    let file = file.clone();
     let ((restore, later, discard), dismissed) = dialog::show(
         ctx,
         "recover_prompt",
@@ -65,22 +64,31 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
             })
         },
     );
-    if restore && let Some((file, kept)) = app.dialogs.recover.take() {
+    if !(restore || discard || later || dismissed) {
+        return;
+    }
+    // When it was not restored, the next one is offered.
+    let (file, kept) = app.dialogs.recover.remove(0);
+    if restore {
         let root = kept.root.clone();
+        let unopened = format!(
+            "The unsaved text is still in {}, and is offered again at the next start. If the \
+             project's folder was renamed or moved, put it back to {} first",
+            file.display(),
+            root.display()
+        );
         let restore = Some((file, kept));
         // When that fails, the copy stays for the next start.
         app.open_and(
             &root,
             Then {
                 restore,
+                unopened: Some(unopened),
                 ..Then::default()
             },
         );
     } else if discard {
         recovery::discard(&file);
-    }
-    if restore || discard || later || dismissed {
-        app.dialogs.recover = None;
     }
 }
 

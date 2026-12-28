@@ -15,8 +15,9 @@ a made-up Shell install where one is needed.
 
 ## Limits
 
-- **Windows x64 only**, and the interface is in **English** only.
-- **Not signed:** Windows SmartScreen warns about a downloaded copy.
+- **Windows 10 (1809 or later) or 11, x64 only**, and the interface is in **English** only.
+- **Not signed:** Windows SmartScreen warns about a downloaded copy, and Smart App Control, where it is on, blocks the app
+  without a way on.
 - **UTF-8 and UTF-16LE**, which Shell's own files use, are read and written back as they were. A UTF-16BE file is
   refused with a message.
 - **Right-to-left text**: each word reads right, but in a line that also has left-to-right text the words stand in the
@@ -41,6 +42,15 @@ a made-up Shell install where one is needed.
 - When a project is linked already, open that one: it is the **Active project**.
 - Without Shell you can make a project and see its menu. To use it, install Shell, or choose its folder in
   **More > Shell > Install folder…**.
+
+## Folders that are renamed
+
+- When the project's folder, or one that a link in it leads to, is renamed or moved, its files stay open, the window
+  says so, and Save is refused until the folder is back. Without another change this is noticed when the window gets
+  the focus.
+- When only a file is a link and the folder of its target is renamed, the file is closed if it has no unsaved changes,
+  until the target is back.
+- When a folder in the project is renamed, its files go along. One with unsaved changes asks first.
 
 ## Known gaps
 

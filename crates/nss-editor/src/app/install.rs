@@ -31,7 +31,7 @@ impl App {
         remove_old_plans(&dir);
         let (left, unreadable) = recovery.left_behind();
         unreadable.into_iter().for_each(|why| self.add_error(why));
-        self.dialogs.recover = left.into_iter().next();
+        self.dialogs.recover = left;
         self.recovery = Some(recovery);
         self.data_dir = Some(dir);
         self

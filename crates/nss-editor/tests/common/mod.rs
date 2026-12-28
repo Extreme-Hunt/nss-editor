@@ -670,10 +670,24 @@ pub fn make_link(target: &Path, link: &Path, dir: bool) {
     }
 }
 
-/// Waits out the workspace refresh debounce (and the preview rebuild after it).
-pub fn settle(harness: &mut H) {
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    harness.run();
+/// Has the refresh that an edit is owed run now, and the preview built after it. After
+/// [`hold_refresh`] none runs, however long one waits.
+pub fn settle(h: &mut H) {
+    use std::time::Duration;
+    let set = |h: &mut H, delay| {
+        if let Some(ws) = h.state_mut().workspace_mut() {
+            ws.set_refresh_delay(delay);
+        }
+    };
+    let delay = h.state().workspace().map(Workspace::refresh_delay);
+    let delay = delay.filter(|delay| *delay != Duration::MAX);
+    if delay.is_some() {
+        set(h, Duration::ZERO);
+    }
+    h.run();
+    if let Some(delay) = delay {
+        set(h, delay);
+    }
 }
 
 /// No refresh runs from now on: what an edit leaves out of date stays so.

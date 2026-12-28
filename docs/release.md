@@ -35,13 +35,13 @@ Windows x64 only: the project builds with the GNU toolchain for it.
 
 ## Steps for a release
 
-1. Raise the Rust version: put the current stable one (`rustup check`) in `rust-toolchain.toml`, the only place that
-   names it. Dependabot doesn't do this. Then install it with the command above. Do it before each release, and when
-   Rust fixes a security problem.
+1. Raise the Rust version to the current stable one (`rustup check`), unless that is younger than two weeks and fixes no
+   security problem: put it in `rust-toolchain.toml`, the only place that names it, and install it with the command
+   above. Dependabot doesn't do this. Do it also when Rust fixes a security problem between two releases.
 2. Set `version` under `[workspace.package]` in `Cargo.toml` (`X.Y.Z` or `X.Y.Z-pre`), and run `cargo check` to update
    `Cargo.lock`. The exe, `nss-editor --version`, the installer and the file names all take it from there.
 3. After a change in dependencies: `cargo xtask notices` (needs `cargo install cargo-about`), and read what changed.
-   `package.ps1` stops when you forgot.
+   `package.ps1` stops when a crate is missing there or isn't used any more.
 4. In `CHANGELOG.md`, put the date after the version (`## 0.1.0 (2027-01-31)`), and bring `docs/status.md` up to date.
 5. `cargo test --workspace`, merge to `main`, and wait until the tests on GitHub pass.
 6. Build from that commit, not from the branch, with nothing changed in the folder:

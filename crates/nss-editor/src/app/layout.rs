@@ -225,7 +225,7 @@ impl App {
             ui::busy::show(self, &ctx);
         } else if self.dialogs.unsaved.is_some() {
             ui::unsaved::show(self, &ctx);
-        } else if self.dialogs.recover.is_some() {
+        } else if !self.dialogs.recover.is_empty() {
             ui::recover::show(self, &ctx);
         } else if self.dialogs.switch_back.is_some() {
             ui::switch_back::show(self, &ctx);

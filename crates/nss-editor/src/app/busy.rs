@@ -388,10 +388,17 @@ impl App {
                         self.dialogs.unsaved = Some(Pending::Open(root, Box::new(then)))
                     }
                     Ok(Found::Read(read)) => self.opened(Workspace::new(*read), then),
-                    Err(why) => {
-                        self.add_error(why);
-                        self.not_opened(then);
-                    }
+                    Err(why) => match then.unopened {
+                        // Not as a note, which is cut off at the end of its line.
+                        Some(more) => {
+                            let why = why.trim_end_matches('.');
+                            self.add_error(format!("{why}. {more}"));
+                        }
+                        None => {
+                            self.add_error(why);
+                            self.not_opened(then);
+                        }
+                    },
                 }
             }
             Task::Copying {

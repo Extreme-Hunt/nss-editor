@@ -3,6 +3,7 @@
 use crate::scenario::{Scenario, builtin_scenarios};
 use nss_model::files::{move_aside, replace};
 use nss_model::links::{leads_to_share, refused};
+use nss_model::project::not_there;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
@@ -37,6 +38,15 @@ fn read(root: &Path, path: &Path) -> io::Result<(String, Result<Table, String>)>
     };
     let table = parse(&text);
     Ok((text, table))
+}
+
+/// Refuses when the project's folder is gone: one with only this file would be made where it was, and
+/// be taken for the project.
+fn require(root: &Path) -> io::Result<()> {
+    match root.is_dir() {
+        true => Ok(()),
+        false => Err(io::Error::new(io::ErrorKind::NotFound, not_there(root))),
+    }
 }
 
 fn parse(text: &str) -> Result<Table, String> {
@@ -130,6 +140,7 @@ pub fn scenario_named(project_root: &Path, name: &str) -> io::Result<Option<Name
 /// A file that is not valid TOML is first moved to `scenarios.toml.bad` (or `.bad.1`, …), never
 /// overwritten; that name is returned.
 pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Option<String>> {
+    require(project_root)?;
     let dir = project_root.join(DIR);
     let path = dir.join(FILE);
     let mut moved = None;
@@ -210,7 +221,10 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
             };
         }
     }
-    std::fs::create_dir_all(&dir)?;
+    // Only this one: the project's folder can be gone by now.
+    if !dir.is_dir() {
+        std::fs::create_dir(&dir)?;
+    }
     replace(&path, text.as_bytes())?;
     Ok(moved)
 }
@@ -218,8 +232,8 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
 /// Takes the scenario of that name out of the file as it is now; the rest of the text stays as it
 /// is. A file that can't be read is an error and stays as it is.
 pub fn remove_scenario(project_root: &Path, name: &str) -> io::Result<()> {
-    let dir = project_root.join(DIR);
-    let path = dir.join(FILE);
+    require(project_root)?;
+    let path = project_root.join(DIR).join(FILE);
     let (mut text, table) = read(project_root, &path)?;
     let mut table = table.map_err(io::Error::other)?;
     let Some(Value::Array(entries)) = table.get_mut(LIST) else {

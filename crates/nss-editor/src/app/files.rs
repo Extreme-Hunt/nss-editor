@@ -113,6 +113,8 @@ impl App {
         }
         if let Some((from, kept)) = then.restore {
             ui::recover::put_back(self, &from, &kept);
+            // To restore another one would close this: the next start offers it.
+            self.dialogs.recover.clear();
         }
         if let Some(file) = then.file {
             self.open_file(&file);

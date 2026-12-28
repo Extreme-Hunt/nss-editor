@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -23,6 +24,9 @@ const AT_ONCE: usize = 20;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WatchDirs {
     root: PathBuf,
+    /// When the root was made; `None` when it isn't there. A watch stays with the folder it was set up
+    /// for, also after that got another name.
+    made: Option<Option<SystemTime>>,
     /// Folders watched with everything below them: the root and the linked ones.
     trees: BTreeSet<PathBuf>,
     /// The folders linked files are in, watched for those files only.
@@ -38,6 +42,7 @@ impl WatchDirs {
         let mut out = WatchDirs {
             trees: BTreeSet::from([root.to_path_buf()]),
             root: root.to_path_buf(),
+            made: root.metadata().ok().map(|m| m.created().ok()),
             ..WatchDirs::default()
         };
         let mut checked = BTreeSet::new();
@@ -232,6 +237,7 @@ mod tests {
         let real = PathBuf::from("/dots/real.nss");
         let dirs = WatchDirs {
             root: root.clone(),
+            made: None,
             trees: BTreeSet::from([root.clone()]),
             folders: BTreeSet::from([PathBuf::from("/dots")]),
             links: BTreeMap::from([(key_of(&real), BTreeSet::from([link.clone()]))]),
