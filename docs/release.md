@@ -71,7 +71,8 @@ Windows x64 only: the project builds with the GNU toolchain for it.
      dist/release/SHA256SUMS.txt
    ```
 
-   Leave out `--prerelease` only when the checks in a VM below are done.
+   Leave out `--prerelease` when the checks in a VM below are done, or when the owner decides so; the notes then name
+   what is untested.
 10. Download the files from the release and compare them with `SHA256SUMS.txt`, as the README tells users to.
 
 ## Checks
@@ -87,7 +88,7 @@ System32, or contains the builder's user folder; and when the MSI breaks its ins
 | `install-msi-smoke.ps1 -Msi <msi> -Version <v> -AllowInstall` | Install, run and uninstall for the current user | **Yes**: use a test VM |
 
 Not covered by a script: an update over an older version, an install for everyone, and "Open with" in Explorer. Try
-those in a VM. Until then a release is a pre-release.
+those in a VM. Until then a release is a pre-release, unless the owner decides otherwise (0.1.0).
 
 ## The installer
 

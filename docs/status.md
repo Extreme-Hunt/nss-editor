@@ -1,10 +1,12 @@
 # Status and known gaps
 
-NSS Editor 0.1.0 is the first version, a pre-release. What it does is in the [README](../README.md). It is covered by
-automatic tests, with a made-up Shell install where one is needed.
+NSS Editor 0.1.0 is the first version. What it does is in the [README](../README.md). It is covered by automatic
+tests, with a made-up Shell install where one is needed.
 
 ## Never tried on a real machine
 
+- The file dialogs of Windows that the new window opens: **Open folder…**, **Export to zip…** and **Browse** for an icon.
+  Tests answer in their place.
 - A real **Apply**, **Switch back** or restart of Explorer. Tests run them on folders that stand in for the install.
 - The installer: install, update, uninstall, and "Open with" in Explorer. The file itself passes Windows Installer's
   checks.
