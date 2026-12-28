@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -14,6 +14,10 @@ use nss_model::links::{Known, leads_to_share};
 use nss_model::project::key_of;
 
 use crate::workspace::FsChange;
+
+/// More changes at once than that are not told one by one, which would hold up the window: then all
+/// files are to be looked at.
+const AT_ONCE: usize = 20;
 
 /// What to watch for a project.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,9 +103,28 @@ fn is_dangling(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) && !path.exists()
 }
 
+/// The changes nobody has asked for yet: never many, however long that takes.
+#[derive(Default)]
+struct Pending(Vec<FsChange>);
+
+impl Pending {
+    fn add(&mut self, change: FsChange) {
+        if self.0 == [FsChange::Rescan] || self.0.contains(&change) {
+            return;
+        }
+        // A look at everything finds the others, too.
+        if change == FsChange::Rescan || self.0.len() == AT_ONCE {
+            self.0.clear();
+            self.0.push(FsChange::Rescan);
+        } else {
+            self.0.push(change);
+        }
+    }
+}
+
 pub struct Watcher {
     _watcher: RecommendedWatcher,
-    rx: Receiver<FsChange>,
+    pending: Arc<Mutex<Pending>>,
     failed: Vec<(PathBuf, notify::Error)>,
 }
 
@@ -157,7 +180,8 @@ impl Watcher {
         dirs: &WatchDirs,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> notify::Result<Watcher> {
-        let (tx, rx) = channel();
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let adds = pending.clone();
         let known = dirs.clone();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             // After an error a watch may be dead and events lost.
@@ -165,9 +189,9 @@ impl Watcher {
             if changes.is_empty() {
                 return;
             }
-            for c in changes {
-                let _ = tx.send(c);
-            }
+            let mut pending = adds.lock().unwrap_or_else(PoisonError::into_inner);
+            changes.into_iter().for_each(|change| pending.add(change));
+            drop(pending);
             wake();
         })?;
         let mut failed = Vec::new();
@@ -178,7 +202,7 @@ impl Watcher {
         }
         Ok(Watcher {
             _watcher: watcher,
-            rx,
+            pending,
             failed,
         })
     }
@@ -188,15 +212,11 @@ impl Watcher {
         &self.failed
     }
 
-    /// Everything received since the last call, without duplicates, in order.
+    /// Everything received since the last call, without duplicates, in order; only `Rescan` when that
+    /// is a lot.
     pub fn poll(&self) -> Vec<FsChange> {
-        let mut out: Vec<FsChange> = Vec::new();
-        while let Ok(c) = self.rx.try_recv() {
-            if !out.contains(&c) {
-                out.push(c);
-            }
-        }
-        out
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut pending.0)
     }
 }
 

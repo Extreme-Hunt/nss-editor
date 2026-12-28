@@ -35,15 +35,11 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
             }
         })
     });
-    let after = match &pending {
-        Pending::Open(_, then) => then.note.clone(),
-        Pending::Close => None,
-    };
     match choice {
         Some(Choice::Save) => {
             if app.save_all() {
                 app.dialogs.unsaved = None;
-                app.proceed(ctx, pending);
+                return app.proceed(ctx, pending);
             } else if app.ws.as_ref().is_some_and(|w| !w.conflicts().is_empty()) {
                 // A file changed on disk too: its own prompt comes first, and says so.
                 app.dialogs.unsaved = None;
@@ -51,14 +47,16 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         }
         Some(Choice::Discard) => {
             app.dialogs.unsaved = None;
-            app.proceed(ctx, pending);
+            return app.proceed(ctx, pending);
         }
         Some(Choice::Cancel) => app.dialogs.unsaved = None,
         None if dismissed => app.dialogs.unsaved = None,
         None => {}
     }
-    if app.dialogs.unsaved.is_none() && after.is_some() {
-        app.status_note = after;
+    if app.dialogs.unsaved.is_none()
+        && let Pending::Open(_, then) = pending
+    {
+        app.not_opened(*then);
     }
 }
 

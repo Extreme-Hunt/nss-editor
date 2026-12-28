@@ -25,14 +25,12 @@ use crate::install::{
     build_plan, build_restore_plan, can_be_made_again, entry_state, is_linkable, remove_plan,
     unlinkable_entries, write_plan,
 };
-use crate::projects::{CopyReport, copy_project};
 use crate::ui::direction::shown;
 use crate::ui::find::swallow_press;
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over};
 use crate::ui::style::palette;
 use crate::ui::top_bar::flat;
 use crate::ui::{announced, inspector, page_error, problems, reload, switch_back};
-use crate::work::Progress;
 
 /// What the page changes the install to.
 enum Source {
@@ -1379,28 +1377,6 @@ fn kept_in_backup(plan: &RelinkPlan) -> String {
     )
 }
 
-/// Copies the backup to `dest` (empty, or not there yet) as a project the user can edit. The
-/// backup itself keeps the permissions its entries had in the install, normally read-only for
-/// the user; a copy made here, not as administrator, takes the folder's.
-pub(crate) fn copy_backup(
-    backup: &Path,
-    dest: &Path,
-    progress: &Progress,
-) -> io::Result<CopyReport> {
-    let report = copy_project(backup, dest, progress)?;
-    for file in &report.files {
-        let file = dest.join(file);
-        let mut permissions = std::fs::metadata(&file)?.permissions();
-        if permissions.readonly() {
-            // The read-only attribute is copied along.
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-            std::fs::set_permissions(&file, permissions)?;
-        }
-    }
-    Ok(report)
-}
-
 /// What the entry becomes, as the page says it.
 fn after_text(plan: &RelinkPlan, step: &Step) -> String {
     match &step.action {
@@ -1483,6 +1459,8 @@ fn outcome(noun: &str, e: Elevation, plan: &RelinkPlan) -> Outcome {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::projects::copy_backup;
+    use crate::work::Progress;
 
     fn icacls(path: &Path, args: &[&str]) {
         let out = std::process::Command::new("icacls")
