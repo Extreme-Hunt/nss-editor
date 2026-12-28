@@ -14,6 +14,11 @@ It contains the parts below, unmodified, under their own licences. The texts are
 | egui's icon glyphs, from emoji-icon-font | MIT | `emoji-icon-font.txt` |
 | The installer's dialogs and helper (WiX Toolset 5) | MS-RL | `wix.txt` |
 
+The source code also holds files of others for its tests, which are not in the app, each with its licence beside it. In
+`crates/nss-syntax/tests/fixtures`, `upstream` is the config that comes with Nilesoft Shell (MIT, Copyright (c) 2024
+Nilesoft), and parts of `user` are derived from it. The themes in `user/themes` are changed copies of
+[Catppuccin for Nilesoft Shell](https://github.com/catppuccin/nilesoft-shell) (MIT, Copyright (c) 2021 Catppuccin).
+
 The packaging in `packaging/windows` and `xtask` is adapted from ReasonCraft, and parts of that from WordCraft
 (<https://github.com/storytold/wordcraft>), used under MIT OR Apache-2.0; each file says so. WordCraft's NOTICE reads:
 
