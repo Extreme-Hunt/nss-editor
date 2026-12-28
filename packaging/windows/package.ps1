@@ -11,7 +11,8 @@
     nss-editor-<version>-windows-x64.msi            installer (WiX 5), one dual-scope package: for
                                                     the current user by default (no admin rights),
                                                     "Everyone" per machine on request
-    nss-editor-<version>-windows-x64-portable.zip   nss-editor.exe, README, licences, notices
+    nss-editor-<version>-windows-x64-portable.zip   nss-editor.exe, README.txt, licences, notices
+    SHA256SUMS.txt                                  the SHA-256 of both, for the releases page
 
   Installs nothing. The exe is built in target\package, apart from everyday builds, with the paths
   of this machine replaced; pe-checks.ps1 refuses an exe that is not fit to ship. Signing is
@@ -20,7 +21,7 @@
   Environment: NSS_EDITOR_VERSION (default: [workspace.package] version in Cargo.toml), DIST,
   CARGO_BUILD_JOBS (default 4).
 
-  Needs: Rust, windres, ar and objcopy from MinGW-w64, the Windows SDK only for signing, and WiX 5.0.2 with
+  Needs: Rust, dlltool, windres, ar and objcopy from MinGW-w64, the Windows SDK only for signing, and WiX 5.0.2 with
   its UI and Util extensions:
     dotnet tool install --global wix --version 5.0.2
     wix extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
@@ -39,6 +40,10 @@ function Invoke-Native([string] $What, [scriptblock] $Block) {
   & $Block
   if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
 }
+
+# Before a build of minutes. dlltool is for rustc, windres for the exe's resources.
+$missing = @('cargo', 'dlltool', 'windres', 'ar', 'objcopy', 'wix' | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+if ($missing) { throw "Not on PATH: $($missing -join ', '). docs/release.md, 'What you need', says where they come from." }
 
 # The version lives in one place: [workspace.package] version in the root Cargo.toml.
 $Version = $env:NSS_EDITOR_VERSION
@@ -129,11 +134,15 @@ try {
   # ---- portable zip ----------------------------------------------------------------------------
   $Portable = Join-Path $Work "nss-editor-$Version-windows-x64-portable"
   New-Item -ItemType Directory -Force -Path $Portable | Out-Null
-  Copy-Item (Join-Path $Work 'nss-editor.exe'), 'README.md' $Portable
+  Copy-Item (Join-Path $Work 'nss-editor.exe'), (Join-Path $PSScriptRoot 'README.txt') $Portable
   Copy-Item -Recurse (Join-Path $Notices '*') $Portable
   $Zip = Join-Path $Dist "nss-editor-$Version-windows-x64-portable.zip"
   Remove-Item -Force $Zip -ErrorAction SilentlyContinue
   Compress-Archive -Path $Portable -DestinationPath $Zip
+  # In the form that sha256sum -c reads.
+  $sums = Get-FileHash -Algorithm SHA256 -LiteralPath $Msi, $Zip |
+    ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)" }
+  Set-Content -LiteralPath (Join-Path $Dist 'SHA256SUMS.txt') -Value $sums
   Get-Item $Msi, $Zip | Format-Table Name, Length
 } finally {
   Pop-Location

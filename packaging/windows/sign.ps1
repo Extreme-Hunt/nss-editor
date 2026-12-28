@@ -26,7 +26,7 @@
   information" link, signtool /du; none by default).
 
 .EXAMPLE
-  pwsh packaging/windows/sign.ps1 target/windows-package/x64/nss-editor.exe dist/release/nss-editor-0.1.0-windows-x64.msi
+  pwsh packaging/windows/sign.ps1 target/package/windows/nss-editor.exe dist/release/nss-editor-0.1.0-windows-x64.msi
 #>
 param(
   [Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)]
