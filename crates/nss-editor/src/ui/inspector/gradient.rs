@@ -28,6 +28,8 @@ use crate::ui::style::{add_slider, palette};
 
 const BAR_HEIGHT: f32 = 22.0;
 const HANDLE: Vec2 = Vec2::new(12.0, 14.0);
+/// How large a handle is to the pointer, where the next one leaves it the room.
+const TARGET: f32 = 24.0;
 /// Where Add puts a stop, as a fraction of the bar.
 const NEW_STOP_AT: f64 = 0.5;
 
@@ -179,11 +181,16 @@ fn handles(
     select: &mut usize,
 ) -> Option<Change> {
     let mut change = None;
+    let x_of = |stop: &Stop| bar.min.x + position(stop.offset) as f32 * bar.width();
     for (i, stop) in stops.iter().enumerate() {
-        let x = bar.min.x + position(stop.offset) as f32 * bar.width();
+        let x = x_of(stop);
         let rect = Rect::from_center_size(Pos2::new(x, strip.center().y), HANDLE);
         let id = value_id(key).with(("gradient handle", i));
-        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let mut response = ui.interact(
+            target(rect, stops.iter().map(x_of)),
+            id,
+            Sense::click_and_drag(),
+        );
         let name = format!("gradient stop {}", i + 1);
         let percent = position(stop.offset) * 100.0;
         focus_editor(app, ui, key, &response);
@@ -223,7 +230,14 @@ fn handles(
         if response.dragged()
             && let Some(p) = response.interact_pointer_pos()
         {
-            let pos = f64::from(((p.x - bar.min.x) / bar.width().max(1.0)).clamp(0.0, 1.0));
+            // It moves with the pointer from where it was taken.
+            let grip = id.with("grip");
+            if response.drag_started() {
+                let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                ui.data_mut(|d| d.insert_temp(grip, from.x - x));
+            }
+            let grip = ui.data(|d| d.get_temp::<f32>(grip)).unwrap_or(0.0);
+            let pos = f64::from(((p.x - grip - bar.min.x) / bar.width().max(1.0)).clamp(0.0, 1.0));
             let offset = offset_at(stop, pos);
             if offset != stop.offset {
                 let mut new = stops.to_vec();
@@ -243,9 +257,31 @@ fn handles(
         } else {
             painter.rect_stroke(rect, 2.0, ui.visuals().widgets.inactive.bg_stroke, inside);
         }
+        response.rect = rect;
         focus_ring(ui, &response);
     }
     change
+}
+
+/// Where the pointer takes the handle drawn at `rect`: up to the middle between it and the ones
+/// beside it, `all` by their places, and up into the bar rather than down to the next row.
+fn target(rect: Rect, all: impl Iterator<Item = f32>) -> Rect {
+    let x = rect.center().x;
+    let (mut left, mut right) = (TARGET / 2.0, TARGET / 2.0);
+    for other in all {
+        let half = (other - x).abs() / 2.0;
+        if other < x {
+            left = left.min(half);
+        } else if other > x {
+            right = right.min(half);
+        }
+    }
+    // What is drawn can always be taken.
+    let (left, right) = (left.max(HANDLE.x / 2.0), right.max(HANDLE.x / 2.0));
+    Rect::from_min_max(
+        Pos2::new(x - left, rect.max.y - TARGET),
+        Pos2::new(x + right, rect.max.y),
+    )
 }
 
 /// The selected stop: its colour, its opacity (a box to set it, then 0 to 100).

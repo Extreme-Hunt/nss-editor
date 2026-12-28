@@ -814,6 +814,62 @@ fn gradient_last_handle_can_be_dragged() {
     assert!(!doc.can_undo());
 }
 
+/// A handle is drawn small, but is as large to the pointer as any other target. Two that stand
+/// close share what is between them.
+#[test]
+fn gradient_handles_are_easy_to_hit() {
+    let close = "theme{\n\tbackground.gradient.stop = [[0.5, #ff0000], [0.56, #0000ff]]\n}\n";
+    let handle = |h: &H, name: &str| h.get_by_label("Details panel").get_by_label(name).rect();
+    let is_selected = |h: &H, name: &str| {
+        let node = h.get_by_label("Details panel").get_by_label(name);
+        node.accesskit_node().is_selected()
+    };
+    let (td, mut harness) = gradient_project(GRADIENT);
+    let path = td.path().join("shell.nss");
+    harness.get_by_label("gradient stop 2").scroll_to_me();
+    harness.run();
+    let target = handle(&harness, "gradient stop 2");
+    assert!(
+        target.width() >= 24.0 && target.height() >= 24.0,
+        "{target}"
+    );
+    // Pressing beside the drawn handle takes it along; it does not jump to the pointer.
+    let beside = target.center() + egui::vec2(-10.0, 0.0);
+    harness.drag_at(beside);
+    harness.step();
+    harness.hover_at(beside + egui::vec2(-1.0, 0.0));
+    harness.step();
+    harness.hover_at(beside + egui::vec2(-20.0, 0.0));
+    harness.step();
+    harness.drop_at(beside + egui::vec2(-20.0, 0.0));
+    harness.run();
+    assert_eq!(is_selected(&harness, "gradient stop 2"), Some(true));
+    let moved = target.center().x - handle(&harness, "gradient stop 2").center().x;
+    assert!(
+        (moved - 20.0).abs() < 2.0,
+        "{moved}: {}",
+        text_of(&harness, &path)
+    );
+
+    let (_td, mut harness) = gradient_project(close);
+    harness.get_by_label("gradient stop 2").scroll_to_me();
+    harness.run();
+    let (one, two) = (
+        handle(&harness, "gradient stop 1"),
+        handle(&harness, "gradient stop 2"),
+    );
+    assert!(one.right() <= two.left(), "{one} {two}");
+    for (name, at) in [
+        ("gradient stop 2", two.right_center() - egui::vec2(1.0, 0.0)),
+        ("gradient stop 1", one.left_center() + egui::vec2(1.0, 0.0)),
+    ] {
+        harness.drag_at(at);
+        harness.drop_at(at);
+        harness.run();
+        assert_eq!(is_selected(&harness, name), Some(true), "{name}");
+    }
+}
+
 #[test]
 fn gradient_stop_moves_with_the_arrow_keys() {
     let (td, mut harness) = gradient_project(GRADIENT);
@@ -855,7 +911,11 @@ fn the_selected_gradient_stop_stands_out() {
         let of = |h: &H, name: &str| {
             let row = h.get_by_label("Details panel");
             let row = row.get_by_label("background.gradient.stop");
-            outlines(h, row.get_by_label(name).rect())
+            // It is drawn at the bottom of what the pointer takes it by.
+            let mut drawn = row.get_by_label(name).rect();
+            drawn = drawn.shrink2(egui::vec2((drawn.width() - 12.0) / 2.0, 0.0));
+            drawn.min.y = drawn.max.y - 14.0;
+            outlines(h, drawn)
         };
         // The first is selected until another one is.
         // The gap shows the ring on a stop of its own colour.
