@@ -9,7 +9,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ask::{AskPath, Question};
-use crate::projects::{CopyReport, copy_project, export_zip, new_project, same_folder};
+use crate::install::state::config_dir;
+use crate::projects::{
+    CopyReport, copy_config, copy_project, export_zip, new_project, same_folder,
+};
 use crate::recovery::Kept;
 use crate::ui::apply::copy_backup;
 use crate::ui::image_picker::FILE_TYPES;
@@ -27,6 +30,8 @@ pub(crate) enum Ask {
     OpenFolder,
     NewProject,
     CopyProject,
+    /// Where Shell's config is copied to.
+    ShellConfig,
     ExportFolder,
     ExportZip,
     /// The backup folder that is copied to a new project.
@@ -89,6 +94,8 @@ enum Copy {
     Project,
     /// The same, of a backup of the install's.
     Backup,
+    /// The same, of the config Shell loads now.
+    Config,
     Folder,
     Zip,
 }
@@ -151,6 +158,7 @@ impl Busy {
                 heading: match what {
                     Copy::Project => "Copying the project",
                     Copy::Backup => "Copying the backup",
+                    Copy::Config => "Copying Shell's current menu",
                     Copy::Folder | Copy::Zip => "Exporting the project",
                 },
                 path: to.clone(),
@@ -257,6 +265,7 @@ impl App {
         let work = Work::start(&self.ctx, move |progress| match what {
             Copy::Project | Copy::Folder => copy_project(&from, &dest, progress),
             Copy::Backup => copy_backup(&from, &dest, progress),
+            Copy::Config => copy_config(&from, &dest, progress),
             Copy::Zip => export_zip(&from, &dest, progress),
         });
         let unsaved = self.dirty_count() > 0;
@@ -347,6 +356,12 @@ impl App {
                 },
             ),
             Ask::CopyProject => self.copy_and_open(path),
+            Ask::ShellConfig => {
+                let from = self.install.as_ref().map(|i| config_dir(i).to_path_buf());
+                if from.is_some() {
+                    self.copy(Copy::Config, from, path);
+                }
+            }
             Ask::ExportFolder => self.copy(Copy::Folder, None, path),
             Ask::ExportZip => self.copy(Copy::Zip, None, path),
             Ask::CopyBackup(backup) => self.copy(Copy::Backup, Some(backup), path),
@@ -364,6 +379,7 @@ impl App {
         let what = match what {
             Copy::Project => "copy the project",
             Copy::Backup => "copy the backup",
+            Copy::Config => "copy Shell's current menu",
             Copy::Folder | Copy::Zip => "export",
         };
         let why = format!("Could not {what}: {why}");
@@ -378,6 +394,16 @@ impl App {
         let (verb, place) = match what {
             Copy::Project => ("Copied", "to the new project"),
             Copy::Backup => return self.open_project(to),
+            Copy::Config => {
+                let note = Some(config_note(report));
+                return self.open_and(
+                    to,
+                    Then {
+                        note,
+                        ..Then::default()
+                    },
+                );
+            }
             Copy::Folder => ("Exported", "to a folder"),
             Copy::Zip => ("Exported", "to a zip"),
         };
@@ -406,6 +432,27 @@ impl App {
         }
         runs
     }
+}
+
+/// The status note for the copy of Shell's config: that Shell doesn't use it yet, and what isn't in
+/// it.
+fn config_note(report: &CopyReport) -> String {
+    let mut note =
+        "This is a copy of Shell's menu. Shell uses it once you choose Apply".to_string();
+    if !report.skipped.is_empty() {
+        let skipped = few_names(&report.skipped);
+        note.push_str(&format!(
+            ". Not copied, as these links lead back or can't be read: {skipped}"
+        ));
+    }
+    if !report.left_out.is_empty() {
+        let left_out: Vec<_> = report.left_out.iter().map(PathBuf::from).collect();
+        note.push_str(&format!(
+            ". Left out, as they are no part of the menu: {}",
+            few_names(&left_out)
+        ));
+    }
+    note
 }
 
 /// The status note for a finished copy or export: what was done, what was left out, and what came

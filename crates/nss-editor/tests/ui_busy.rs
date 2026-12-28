@@ -3,9 +3,11 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use common::{
     H, close_minimised, harness_for, open_more, open_project, request_close, sent_commands,
@@ -16,6 +18,7 @@ use egui_kittest::kittest::Queryable;
 use nss_editor::app::App;
 use nss_editor::ask::{AskPath, Question};
 use nss_editor::document::EditKind;
+use nss_editor::install::{FoundBy, Install, build_plan};
 use nss_editor::workspace::{FsChange, Workspace};
 
 /// Waits for its answer, as Windows' window does for the user.
@@ -43,6 +46,11 @@ struct Setup {
 }
 
 fn setup() -> Setup {
+    setup_with(|app, _| app)
+}
+
+/// `change` gets the folder all is in.
+fn setup_with(change: impl FnOnce(App, &Path) -> App) -> Setup {
     let td = tempfile::tempdir().unwrap();
     let folder = |name: &str| {
         let dir = td.path().join(name);
@@ -60,6 +68,7 @@ fn setup() -> Setup {
         asked: Arc::clone(&asked),
     };
     let app = App::new(Some(first.clone()), None).with_ask(Box::new(ask));
+    let app = change(app, td.path());
     Setup {
         h: harness_for(app),
         answer,
@@ -281,4 +290,78 @@ fn a_change_during_a_look_is_not_missed() {
     std::fs::write(&shell, "// theirs\n").unwrap();
     ws.take_files(nss_model::project::read_files(td.path()));
     assert_eq!(ws.doc(&shell).unwrap().text(), "// theirs\n");
+}
+
+/// Shell's folder as its installer leaves it, never linked to a project.
+fn with_shell(app: App, td: &Path) -> App {
+    let dir = td.join("Shell");
+    std::fs::create_dir_all(dir.join("imports")).unwrap();
+    for (name, text) in [
+        ("shell.nss", "import 'imports/a.nss'\nitem(title='mine')\n"),
+        ("imports/a.nss", "item(title='more of mine')\n"),
+        ("shell.dll", "dll"),
+        ("notes.md", "notes"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    app.with_install(Some(Install {
+        dir,
+        found_by: FoundBy::Manual,
+        config_override: None,
+    }))
+}
+
+const FROM_SHELL: &str = "Start from Shell's current menu…";
+
+#[test]
+fn shells_current_menu_becomes_a_project() {
+    let mut s = setup_with(with_shell);
+    let shell = s._td.path().join("Shell");
+    open_more(&mut s.h, &["File", FROM_SHELL]);
+    s.answer.send(Some(s.empty.clone())).unwrap();
+    wait(&mut s.h);
+    assert_eq!(*s.asked.lock().unwrap(), [Question::Folder]);
+    assert_eq!(root(&s.h), s.empty);
+    common::menu_row(&mut s.h, "mine");
+    common::menu_row(&mut s.h, "more of mine");
+    assert_eq!(count(&s.empty), 2);
+    let note = status_text(&s.h);
+    assert!(
+        note.contains("Shell uses it once you choose Apply"),
+        "{note}"
+    );
+    assert!(note.contains("no part of the menu: notes.md"), "{note}");
+    // Shell's own folder is as it was, and still is what Shell loads.
+    assert_eq!(count(&shell), 4);
+    assert!(!s.h.state().window_title().contains("(active)"));
+    // What Apply links is all that Shell has now.
+    let install = s.h.state().install().unwrap().clone();
+    let plan = build_plan(
+        &install,
+        &s.empty,
+        &BTreeSet::new(),
+        SystemTime::now(),
+        s._td.path(),
+    )
+    .unwrap();
+    for step in plan.steps {
+        let there = |dir: &Path| dir.join(&step.name).exists();
+        assert_eq!(there(&install.dir), there(&s.empty), "{}", step.name);
+    }
+}
+
+#[test]
+fn starting_from_shell_can_be_left_and_can_fail() {
+    let mut s = setup_with(with_shell);
+    open_more(&mut s.h, &["File", FROM_SHELL]);
+    s.answer.send(None).unwrap();
+    wait(&mut s.h);
+    assert_eq!((root(&s.h), count(&s.empty)), (s.first.clone(), 0));
+    std::fs::remove_file(s._td.path().join("Shell/shell.nss")).unwrap();
+    open_more(&mut s.h, &["File", FROM_SHELL]);
+    s.answer.send(Some(s.empty.clone())).unwrap();
+    wait(&mut s.h);
+    let why = status_text(&s.h);
+    assert!(why.contains("Could not copy Shell's current menu"), "{why}");
+    assert_eq!((root(&s.h), count(&s.empty)), (s.first.clone(), 0));
 }

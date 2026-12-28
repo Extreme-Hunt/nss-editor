@@ -546,3 +546,35 @@ fn without_an_install_the_active_project_is_off_and_everything_fits() {
         assert!(row.min.x > 0.0 && row.max.x < beside.min.x, "{row:?}");
     }
 }
+
+/// Whoever has Shell but no project begins with the menu Shell shows; without Shell it is said how
+/// to get there.
+#[test]
+fn the_first_way_is_the_menu_one_has() {
+    let td = tempfile::tempdir().unwrap();
+    let inst = folder(&td, "inst");
+    let name = "Start from Shell's current menu…";
+    let with = |cfg: &str, found: Option<Install>| {
+        let app = App::new(None, Some(td.path().join(cfg))).with_install(found);
+        harness_as_started(app)
+    };
+    // The first start.
+    let h = with("new", Some(install(&inst, None)));
+
+    let above = |h: &H, a: &str, b: &str| {
+        let y = |name: &str| h.get_by_role_and_label(Role::Button, name).rect().min;
+        (y(a).y, y(a).x) < (y(b).y, y(b).x)
+    };
+    assert!(above(&h, name, "Open folder…"));
+    h.get_by_label_contains("Shell keeps its own until you choose Apply");
+    let h = with("new", None);
+    assert!(h.query_by_role_and_label(Role::Button, name).is_none());
+    h.get_by_label_contains("Install Nilesoft Shell, or choose its folder in More > Shell");
+    // With projects from before.
+    push_recent(&td.path().join("used"), &folder(&td, "one")).unwrap();
+    let h = with("used", Some(install(&inst, None)));
+    assert!(above(&h, name, "Open folder…"));
+    // Shell loads a project: that is there to be opened.
+    let h = with("used", Some(install(&inst, Some(&folder(&td, "live")))));
+    assert!(h.query_by_role_and_label(Role::Button, name).is_none());
+}

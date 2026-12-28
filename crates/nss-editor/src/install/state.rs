@@ -88,6 +88,26 @@ pub fn is_linkable(name: &str, dir: bool) -> bool {
         }
 }
 
+/// The files beside a config that it can use, by their endings: pictures and scripts.
+const BESIDE_CONFIG: [&str; 11] = [
+    ".ico", ".png", ".svg", ".jpg", ".jpeg", ".bmp", ".ps1", ".cmd", ".bat", ".vbs", ".js",
+];
+
+/// Whether an entry of the install of this name is of the config: what Apply would link, and what
+/// it leaves there that the config can use. The rest is Shell's own.
+pub fn is_of_config(name: &str, dir: bool) -> bool {
+    let n = name.to_ascii_lowercase();
+    let beside = !dir && !n.starts_with('.') && BESIDE_CONFIG.iter().any(|end| n.ends_with(end));
+    is_linkable(name, dir) || beside
+}
+
+/// The folder with the config Shell loads now: the install, unless its `config` names another one.
+/// The links in it are not followed.
+pub fn config_dir(install: &Install) -> &Path {
+    let elsewhere = install.config_override.as_deref();
+    elsewhere.and_then(Path::parent).unwrap_or(&install.dir)
+}
+
 /// Whether Apply may link the project's entry `e` (see [`is_linkable`]). One that is a link to
 /// another machine is not followed to see what it is, and not linked.
 fn is_linkable_entry(project_root: &Path, e: &std::fs::DirEntry) -> bool {

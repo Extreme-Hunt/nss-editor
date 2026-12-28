@@ -19,6 +19,12 @@ use crate::ui::{
     apply, entry_action_buttons, file_name, install_folder, reload, style, switch_back,
 };
 
+/// Making a project of the menu Shell shows now.
+pub(crate) const START_FROM_SHELL: &str = "Start from Shell's current menu…";
+/// What to do without an install.
+pub(crate) const NO_INSTALL: &str = "No Shell install was found. Install Nilesoft Shell, or choose \
+                                     its folder in More > Shell > Install folder…";
+
 /// What a menu leaves of the window's height: the top bar and a margin.
 const ABOVE_AND_BELOW: f32 = 80.0;
 /// The width of a project's path in a menu.
@@ -131,11 +137,11 @@ pub(crate) fn open_active(app: &mut App) {
     match app.install.as_ref().and_then(active_project) {
         Some(dir) => app.open_project(&dir),
         None if app.install.is_none() => {
-            app.status_note = Some("No Shell install was found".into());
+            app.status_note = Some(NO_INSTALL.into());
         }
         None => {
             app.status_note =
-                Some("The install holds real files; Apply a project to make one active".into());
+                Some("Shell uses its own files now. To edit them, choose File > Start from Shell's current menu…".into());
         }
     }
 }
@@ -171,6 +177,12 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     if ui.button("New project…").clicked() {
         ui.close();
         app.ask(Ask::NewProject);
+    }
+    let start = egui::Button::new(START_FROM_SHELL);
+    let start = ui.add_enabled(app.install.is_some(), start);
+    if start.on_disabled_hover_text(NO_INSTALL).clicked() {
+        ui.close();
+        app.ask(Ask::ShellConfig);
     }
     let copy = egui::Button::new("Copy project…");
     if ui.add_enabled(has_project, copy).clicked() {

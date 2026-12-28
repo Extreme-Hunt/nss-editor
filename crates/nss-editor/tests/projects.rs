@@ -10,7 +10,7 @@ use common::{copy_dir, harness};
 use eframe::egui::ViewportCommand;
 use egui_kittest::kittest::Queryable;
 use nss_editor::install::{FoundBy, Install};
-use nss_editor::projects::{copy_project, export_zip, new_project};
+use nss_editor::projects::{copy_config, copy_project, export_zip, new_project};
 use nss_editor::work::Progress;
 use nss_editor::workspace::Workspace;
 
@@ -385,4 +385,90 @@ fn a_copy_that_fails_leaves_nothing_behind() {
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&read_only, permissions).unwrap();
+}
+
+// Shell's own config ----------------------------------------------------------------------
+
+/// What an installer leaves, but for `imports`, which is a link into a project from before.
+fn shells_folder(td: &Path) -> PathBuf {
+    let (dir, old) = (td.join("Nilesoft Shell"), td.join("old").join("imports"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("file.nss"), "// file\n").unwrap();
+    for (name, text) in [
+        ("shell.nss", "import 'imports/file.nss'\n"),
+        ("extra.nss", "// extra\n"),
+        ("menu.ico", "icon"),
+        ("themes/dark.nss", "// dark\n"),
+        ("scripts/run.ps1", "# run\n"),
+        // A tool of a script is the script's.
+        ("scripts/tool.exe", "tool"),
+        ("shell.exe", "exe"),
+        ("shell.dll", "dll"),
+        ("shell.exe.manifest", "manifest"),
+        ("shell.log", "log"),
+        ("LICENSE", "license"),
+        ("notes.md", "notes"),
+        (".vscode/settings.json", "{}"),
+    ] {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    assert!(common::make_junction(&old, &dir.join("imports")));
+    dir
+}
+
+#[test]
+fn shells_config_becomes_a_project_of_its_own() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = shells_folder(td.path());
+    let dest = td.path().join("mine");
+    let report = copy_config(&dir, &dest, &Progress::default()).unwrap();
+    let files: Vec<String> = report
+        .files
+        .iter()
+        .map(|f| f.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "extra.nss",
+            "imports/file.nss",
+            "menu.ico",
+            "scripts/run.ps1",
+            "scripts/tool.exe",
+            "shell.nss",
+            "themes/dark.nss",
+        ]
+    );
+    for file in &files {
+        let (copy, own) = (dest.join(file), dir.join(file));
+        assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(own).unwrap());
+    }
+    // Shell's programs go without saying; the rest that isn't there is told.
+    assert_eq!(
+        report.left_out,
+        [".vscode", "notes.md", "shell.exe.manifest"]
+    );
+    assert_eq!(report.skipped, Vec::<PathBuf>::new());
+    // A folder of its own: nothing leads back.
+    let imports = std::fs::symlink_metadata(dest.join("imports")).unwrap();
+    assert!(imports.is_dir() && !imports.is_symlink());
+}
+
+#[test]
+fn a_folder_without_a_config_is_not_copied() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = shells_folder(td.path());
+    std::fs::remove_file(dir.join("shell.nss")).unwrap();
+    let dest = td.path().join("mine");
+    let why = copy_config(&dir, &dest, &Progress::default()).unwrap_err();
+    assert!(why.to_string().contains("no shell.nss"), "{why}");
+    assert!(!dest.exists());
+    // Nor into Shell's folder itself, or one with something in it.
+    std::fs::write(dir.join("shell.nss"), "").unwrap();
+    for dest in [dir.join("mine"), td.path().to_path_buf()] {
+        copy_config(&dir, &dest, &Progress::default()).unwrap_err();
+    }
+    assert!(!dir.join("mine").exists());
 }

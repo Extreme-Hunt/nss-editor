@@ -14,6 +14,7 @@ use eframe::egui::{
 use crate::app::App;
 use crate::app::busy::{Ask, Then};
 use crate::config::remove_recent;
+use crate::ui::more_menu::{NO_INSTALL, START_FROM_SHELL};
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over, TALL_ROW};
 use crate::ui::project_picture::{ProjectMenu, ProjectPicture};
 use crate::ui::status::shorten_path;
@@ -25,8 +26,8 @@ pub(crate) const PAGE: &str = "Projects";
 const WAYS: &str = "Open a project";
 const RECENT: &str = "Recent";
 const ACTIVE: &str = "Active project";
-const NO_INSTALL: &str = "No Shell install was found";
-const OWN_FILES: &str = "Shell loads its own files now";
+const OWN_FILES: &str = "Shell uses its own files now. Start from its current menu to edit a copy of \
+                         them. Shell keeps its own until you choose Apply.";
 
 /// The picture's share of the last column, its most, and the least that is worth drawing.
 const PICTURE_SHARE: f32 = 0.55;
@@ -217,19 +218,28 @@ fn welcome(app: &mut App, ui: &mut egui::Ui) {
     ui.add(Label::new("A project is a folder with a shell.nss file.").wrap());
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
-        let folder = ui.scope(|ui| {
-            style::primary(ui.style_mut());
-            ui.button("Open folder…")
-        });
-        let step = app.start.step;
-        if takes_focus(&mut app.start, ui, step, false) {
-            folder.inner.request_focus();
-        }
-        if folder.inner.clicked() {
-            app.ask(Ask::OpenFolder);
-        }
-        if ui.button("New project…").clicked() {
-            app.ask(Ask::NewProject);
+        let shell = app
+            .install
+            .is_some()
+            .then_some((START_FROM_SHELL, Ask::ShellConfig));
+        let others = [
+            ("Open folder…", Ask::OpenFolder),
+            ("New project…", Ask::NewProject),
+        ];
+        for (i, (name, ask)) in shell.into_iter().chain(others).enumerate() {
+            let button = ui.scope(|ui| {
+                if i == 0 {
+                    style::primary(ui.style_mut());
+                }
+                ui.button(name)
+            });
+            let step = app.start.step;
+            if i == 0 && takes_focus(&mut app.start, ui, step, false) {
+                button.inner.request_focus();
+            }
+            if button.inner.clicked() {
+                app.ask(ask);
+            }
         }
     });
     ui.add_space(12.0);
@@ -251,7 +261,8 @@ fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
     over::column_heading(ui, WAYS);
     let about_active = match app.active_project {
         Some(_) => "The project Shell loads now",
-        None => no_active(app),
+        None if app.install.is_some() => "Shell loads its own files now",
+        None => "No Shell install was found",
     };
     let rows = [
         (From::Recent, RECENT, "Projects you opened before"),
@@ -285,6 +296,12 @@ fn ways(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
     }
 
     let mut ui = ui.new_child(UiBuilder::new().max_rect(bottom.shrink2(vec2(INSET, 0.0))));
+    if app.install.is_some()
+        && app.active_project.is_none()
+        && way(&mut ui, START_FROM_SHELL, "A copy of it, in a new folder")
+    {
+        app.ask(Ask::ShellConfig);
+    }
     if way(&mut ui, "Open folder…", "A folder with a shell.nss file") {
         app.ask(Ask::OpenFolder);
     }

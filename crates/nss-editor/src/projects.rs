@@ -13,6 +13,7 @@ use nss_model::files::is_temp;
 use nss_model::links::leads_to_share;
 use zip::write::SimpleFileOptions;
 
+use crate::install::state::{is_of_config, is_protected};
 use crate::work::Progress;
 
 /// Folders that belong to tooling, not to the project: never copied or exported.
@@ -39,6 +40,8 @@ pub struct CopyReport {
     /// Links whose content comes from outside of the project (relative to its root). What they lead
     /// to is in the copy like everything else.
     pub linked: Vec<PathBuf>,
+    /// What [`copy_config`] found that is neither of the config nor one of Shell's programs.
+    pub left_out: Vec<String>,
 }
 
 fn invalid(msg: impl Into<String>) -> io::Error {
@@ -88,8 +91,59 @@ pub fn copy_project(src: &Path, dest: &Path, progress: &Progress) -> io::Result<
     let src = src.canonicalize()?;
     check_destination(&src, dest)?;
     let listing = list(&src, progress)?;
+    write_copy(&src, dest, listing, progress)
+}
+
+/// Copies the config in Shell's folder `src` into `dest`, to be a project of its own: `shell.nss`
+/// and what stands beside it for it, but no program of Shell's. `src` is only read. Links there
+/// become real files, so what is in a project it was linked to is in the copy.
+pub fn copy_config(src: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
+    const CONFIG: &str = "shell.nss";
+    let src = src.canonicalize()?;
+    check_destination(&src, dest)?;
+    let mut listing = Listing::default();
+    let mut entries: Vec<_> = fs::read_dir(&src)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    let mut ancestors = HashSet::from([src.clone()]);
+    for entry in entries {
+        let name = entry.file_name();
+        let shown = name.to_string_lossy();
+        // Not one of its links is followed to another machine, also not to see what it is.
+        let is_share = entry.file_type()?.is_symlink() && leads_to_share(Some(&src), &entry.path());
+        let is_dir = !is_share && entry.path().is_dir();
+        if !is_share && !is_of_config(&shown, is_dir) {
+            if !is_protected(&shown) && !is_temp(&shown) {
+                listing.report.left_out.push(shown.into_owned());
+            }
+            continue;
+        }
+        add_entry(
+            &src,
+            name.into(),
+            &entry,
+            &mut ancestors,
+            &mut listing,
+            progress,
+        )?;
+    }
+    let is_config = |file: &PathBuf| file.as_os_str().eq_ignore_ascii_case(CONFIG);
+    if !listing.report.files.iter().any(is_config) {
+        let why = format!("{} has no {CONFIG} that can be read", src.display());
+        return Err(io::Error::new(io::ErrorKind::NotFound, why));
+    }
+    progress.expect(listing.report.files.len());
+    write_copy(&src, dest, listing, progress)
+}
+
+/// Copies what is listed; when that fails or is stopped, what it wrote is taken away again.
+fn write_copy(
+    src: &Path,
+    dest: &Path,
+    listing: Listing,
+    progress: &Progress,
+) -> io::Result<CopyReport> {
     let mut made = Made::default();
-    let result = made.copy_of(&src, dest, &listing, progress);
+    let result = made.copy_of(src, dest, &listing, progress);
     if result.is_err() {
         made.take_away();
     }
@@ -209,13 +263,17 @@ fn check_destination(src: &Path, dest: &Path) -> io::Result<()> {
     require_empty(dest)?;
     let dest = resolve_future(dest)?;
     if dest == src {
-        return Err(invalid("the destination is the project itself"));
+        return Err(invalid("the destination is the folder that is copied"));
     }
     if dest.starts_with(src) {
-        return Err(invalid("the destination is inside the project"));
+        return Err(invalid(
+            "the destination is inside the folder that is copied",
+        ));
     }
     if src.starts_with(&dest) {
-        return Err(invalid("the project is inside the destination"));
+        return Err(invalid(
+            "the folder that is copied is inside the destination",
+        ));
     }
     Ok(())
 }
@@ -244,6 +302,7 @@ fn resolve_future(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+#[derive(Default)]
 struct Listing {
     dirs: Vec<PathBuf>,
     report: CopyReport,
@@ -251,10 +310,7 @@ struct Listing {
 
 /// Every folder and file under `src` (canonical), links followed.
 fn list(src: &Path, progress: &Progress) -> io::Result<Listing> {
-    let mut listing = Listing {
-        dirs: Vec::new(),
-        report: CopyReport::default(),
-    };
+    let mut listing = Listing::default();
     let mut ancestors = HashSet::from([src.to_path_buf()]);
     walk(src, Path::new(""), &mut ancestors, &mut listing, progress)?;
     progress.expect(listing.report.files.len());
@@ -278,43 +334,55 @@ fn walk(
         {
             continue;
         }
-        let rel = rel.join(&name);
-        let full = root.join(&rel);
-        let is_link = entry.file_type()?.is_symlink();
-        if is_link && leads_to_share(Some(root), &full) {
+        add_entry(root, rel.join(&name), &entry, ancestors, out, progress)?;
+    }
+    Ok(())
+}
+
+/// Lists the file or folder `entry`, which is at `rel` in `root`, with all that is in it.
+fn add_entry(
+    root: &Path,
+    rel: PathBuf,
+    entry: &fs::DirEntry,
+    ancestors: &mut HashSet<PathBuf>,
+    out: &mut Listing,
+    progress: &Progress,
+) -> io::Result<()> {
+    let full = root.join(&rel);
+    let is_link = entry.file_type()?.is_symlink();
+    if is_link && leads_to_share(Some(root), &full) {
+        out.report.skipped.push(rel);
+        return Ok(());
+    }
+    // `metadata` follows links; a broken one cannot be read, so it is left out.
+    let Ok(meta) = fs::metadata(&full) else {
+        out.report.skipped.push(rel);
+        return Ok(());
+    };
+    if meta.is_dir() {
+        let Ok(real) = full.canonicalize() else {
             out.report.skipped.push(rel);
-            continue;
-        }
-        // `metadata` follows links; a broken one cannot be read, so it is left out.
-        let Ok(meta) = fs::metadata(&full) else {
-            out.report.skipped.push(rel);
-            continue;
+            return Ok(());
         };
-        if meta.is_dir() {
-            let Ok(real) = full.canonicalize() else {
-                out.report.skipped.push(rel);
-                continue;
-            };
-            // A folder that resolves to one we are already inside is a cycle, and so is one
-            // that holds the whole project (a link to a parent of it).
-            if root.starts_with(&real) || !ancestors.insert(real.clone()) {
-                out.report.skipped.push(rel);
-                continue;
-            }
-            if is_link && !real.starts_with(root) {
-                out.report.linked.push(rel.clone());
-            }
-            out.dirs.push(rel.clone());
-            walk(root, &rel, ancestors, out, progress)?;
-            ancestors.remove(&real);
-        } else if meta.is_file() {
-            if is_link && !full.canonicalize().is_ok_and(|real| real.starts_with(root)) {
-                out.report.linked.push(rel.clone());
-            }
-            out.report.files.push(rel);
-        } else {
+        // A folder that resolves to one we are already inside is a cycle, and so is one
+        // that holds the whole project (a link to a parent of it).
+        if root.starts_with(&real) || !ancestors.insert(real.clone()) {
             out.report.skipped.push(rel);
+            return Ok(());
         }
+        if is_link && !real.starts_with(root) {
+            out.report.linked.push(rel.clone());
+        }
+        out.dirs.push(rel.clone());
+        walk(root, &rel, ancestors, out, progress)?;
+        ancestors.remove(&real);
+    } else if meta.is_file() {
+        if is_link && !full.canonicalize().is_ok_and(|real| real.starts_with(root)) {
+            out.report.linked.push(rel.clone());
+        }
+        out.report.files.push(rel);
+    } else {
+        out.report.skipped.push(rel);
     }
     Ok(())
 }
