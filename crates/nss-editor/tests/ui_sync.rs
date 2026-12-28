@@ -631,6 +631,19 @@ fn saving_into_a_renamed_project_folder_makes_no_new_one() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "// mine\n// a\n");
 }
 
+/// With nothing unsaved there is nothing to refuse: only the folder is said to be gone.
+#[test]
+fn saving_nothing_while_the_project_folder_is_gone_is_no_error() {
+    let mut m = Movable::new();
+    std::fs::rename(&m.root, m.away()).unwrap();
+    m.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    m.until("said", Movable::says_it);
+    let said = status_text(&m.h);
+    assert!(!said.contains("Could not save"), "{said}");
+    std::fs::rename(m.away(), &m.root).unwrap();
+    m.until("no longer said", |m| !status_text(&m.h).contains(NOT_THERE));
+}
+
 /// The folder a link in the project leads to is as good as the project's.
 #[cfg(windows)]
 #[test]

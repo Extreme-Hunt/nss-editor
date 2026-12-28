@@ -500,6 +500,9 @@ impl Workspace {
                 if let Some(dir) = self.missing_folder(key) {
                     let why = format!("{}. It can be saved once that is back", not_there(&dir));
                     self.missing = Some(dir);
+                    if !self.docs.get(key).is_some_and(Document::is_dirty) {
+                        return Ok(());
+                    }
                     return refused(&why);
                 }
                 let knows = conflict.is_some()
