@@ -1706,7 +1706,12 @@ fn starting_from_shell() {
                 settle(&mut h);
                 shot(&mut h, &format!("from-shell-{what}-{}-{name}", size.x));
                 if what == "first" {
-                    open_more(&mut h, &["File"]);
+                    open_more(&mut h, &[]);
+                    // "Files" can be there, too.
+                    h.get_by_role_and_label(Role::Button, "File").scroll_to_me();
+                    h.run();
+                    h.get_by_role_and_label(Role::Button, "File").click();
+                    h.run();
                     shot(&mut h, &format!("from-shell-menu-{}-{name}", size.x));
                 }
             }

@@ -349,3 +349,28 @@ fn the_smallest_window_can_be_zoomed() {
         h.run();
     }
 }
+
+/// In the smallest window More and its submenus scroll to each entry.
+#[test]
+fn more_is_reached_in_the_smallest_window() {
+    let (_td, mut h) = fixture();
+    h.set_size(vec2(480.0, 320.0));
+    h.run();
+    h.get_by_label("Top bar").get_by_label("More").click();
+    h.run();
+    for name in ["File", "Export to zip…"] {
+        let entry = |h: &H, act: &dyn Fn(&egui_kittest::Node)| {
+            act(&h.get_by_role_and_label(Role::Button, name));
+        };
+        entry(&h, &|n| n.scroll_to_me());
+        h.run();
+        entry(&h, &|n| {
+            let r = n.rect();
+            assert!(h.ctx.content_rect().contains_rect(r), "{name}: {r}");
+        });
+        if name == "File" {
+            entry(&h, &|n| n.click());
+            h.run();
+        }
+    }
+}
