@@ -248,15 +248,35 @@ fn build_harness(
     };
     let mut harness = setup(builder).build_ui_state(show, app);
     wait(&mut harness);
+    join_typing(&mut harness);
     harness
+}
+
+/// What is typed is one undo step however long the frames between the letters take.
+fn join_typing(h: &mut H) {
+    if let Some(ws) = h.state_mut().workspace_mut() {
+        ws.set_typing_pause(std::time::Duration::MAX);
+    }
 }
 
 /// Runs frames until nothing runs beside the window either: what opens or is copied is there, and
 /// the files on disk were looked at.
 pub fn wait(h: &mut H) {
-    h.run();
+    run_long(h);
     while h.state_mut().finish_work() {
-        h.run();
+        run_long(h);
+    }
+}
+
+/// `h.run()` for as many frames as it takes: each thread beside the window asks for one when it is
+/// done, and on a busy machine they come one after another.
+fn run_long(h: &mut H) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.run_ok().is_none() {
+        if std::time::Instant::now() > end {
+            // Says what keeps asking for frames.
+            h.run();
+        }
     }
 }
 
@@ -264,6 +284,7 @@ pub fn wait(h: &mut H) {
 pub fn open_project(h: &mut H, root: &Path) {
     h.state_mut().open_project(root);
     wait(h);
+    join_typing(h);
 }
 
 /// Has `ws` take in every file as it is on disk now.

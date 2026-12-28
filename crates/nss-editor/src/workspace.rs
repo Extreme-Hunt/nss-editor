@@ -14,7 +14,9 @@ use nss_model::outline::{ProjectOutline, project_outline};
 use nss_model::project::{Encoding, Project, SourceFile};
 use nss_model::{Root, SourceText};
 
-use crate::document::{DiskChange, Document, EditKind, History, MoveHalf, next_version};
+use crate::document::{
+    DiskChange, Document, EditKind, History, MoveHalf, TYPING_PAUSE, next_version,
+};
 use crate::import_places::ImportPlaces;
 
 /// Quiet time after the last edit before diagnostics and outline are recomputed.
@@ -95,6 +97,7 @@ pub struct Workspace {
     /// Time of the last edit, while a refresh is owed.
     pending: Option<Instant>,
     refresh_delay: Duration,
+    typing_pause: Duration,
     conflicts: Vec<(PathBuf, ConflictKind)>,
     /// Parses of the project's text, made on demand and dropped when it changes.
     parsed: BTreeMap<PathBuf, Root>,
@@ -175,6 +178,7 @@ impl Workspace {
             imports: ImportPlaces::default(),
             pending: None,
             refresh_delay: REFRESH_DELAY,
+            typing_pause: TYPING_PAUSE,
             conflicts: Vec::new(),
             parsed: BTreeMap::new(),
             last_good: BTreeMap::new(),
@@ -297,6 +301,15 @@ impl Workspace {
     /// must not depend on the machine's speed).
     pub fn set_refresh_delay(&mut self, delay: Duration) {
         self.refresh_delay = delay;
+    }
+
+    /// Ends an undo step of typing after `pause` instead of `TYPING_PAUSE`, in every file (tests:
+    /// what is one step must not depend on the machine's speed).
+    pub fn set_typing_pause(&mut self, pause: Duration) {
+        self.typing_pause = pause;
+        for doc in self.docs.values_mut() {
+            doc.set_typing_pause(pause);
+        }
     }
 
     pub fn refresh_delay(&self) -> Duration {
@@ -673,7 +686,8 @@ impl Workspace {
     }
 
     fn insert(&mut self, sf: SourceFile) {
-        let doc = Document::from_source(&sf);
+        let mut doc = Document::from_source(&sf);
+        doc.set_typing_pause(self.typing_pause);
         self.synced.insert(sf.path.clone(), doc.version());
         self.docs.insert(sf.path.clone(), doc);
         self.unreadable.remove(&sf.path);

@@ -27,7 +27,7 @@ const MAX_HISTORY: usize = 500;
 /// oldest are dropped. The last step stays, however large it is.
 const MAX_HISTORY_BYTES: usize = 16 << 20;
 /// Typing edits closer together than this share one undo step.
-const COALESCE_WINDOW: Duration = Duration::from_millis(1000);
+pub const TYPING_PAUSE: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditKind {
@@ -119,6 +119,7 @@ pub struct Document {
     redo: Vec<Step>,
     /// Time of the last `Typing` edit, while it can still absorb the next one.
     last_typing: Option<Instant>,
+    typing_pause: Duration,
     version: u64,
     parsed: Option<Parsed>,
 }
@@ -133,9 +134,16 @@ impl Document {
             undo: VecDeque::new(),
             redo: Vec::new(),
             last_typing: None,
+            typing_pause: TYPING_PAUSE,
             version: next_version(),
             parsed: None,
         }
+    }
+
+    /// Ends an undo step of typing after `pause` instead of [`TYPING_PAUSE`]; see
+    /// `Workspace::set_typing_pause`.
+    pub(crate) fn set_typing_pause(&mut self, pause: Duration) {
+        self.typing_pause = pause;
     }
 
     pub fn path(&self) -> &Path {
@@ -179,7 +187,7 @@ impl Document {
         let coalesce = kind == EditKind::Typing
             && self
                 .last_typing
-                .is_some_and(|t| now.saturating_duration_since(t) < COALESCE_WINDOW);
+                .is_some_and(|t| now.saturating_duration_since(t) < self.typing_pause);
         // The step this typing belongs to starts where the last one did.
         let last = coalesce.then(|| self.undo.pop_back()).flatten();
         let step = match last {
