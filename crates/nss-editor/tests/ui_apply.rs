@@ -15,9 +15,9 @@ use eframe::egui::{Key, Modifiers, ViewportCommand, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
 use nss_editor::install::{
-    Elevate, Elevation, ExecReport, FakeLinks, FoundBy, Install, RealLinks, RelinkPlan, build_plan,
-    build_restore_plan, entry_state, execute, history, relink_helper, result_path,
-    write_plan as write_plan_file,
+    Elevate, Elevation, ExecReport, FakeLinks, FoundBy, Install, LinkOps, PlanFile, RealLinks,
+    RelinkPlan, build_plan, build_restore_plan, entry_state, execute, history, plan_hash,
+    relink_helper, result_path, write_plan as write_plan_file,
 };
 use nss_model::diagnostics::Severity;
 
@@ -56,7 +56,7 @@ struct FakeElevate {
 }
 
 impl Elevate for FakeElevate {
-    fn relink(&self, plan_path: &Path, owner: Option<isize>) -> Elevation {
+    fn relink(&self, plan: &PlanFile, owner: Option<isize>) -> Elevation {
         {
             let mut seen = self.seen.lock().unwrap();
             seen.calls += 1;
@@ -67,7 +67,7 @@ impl Elevate for FakeElevate {
             Script::Cancel => Elevation::Cancelled,
             Script::NoReport => Elevation::Applied,
             Script::DieMidway => {
-                let text = std::fs::read_to_string(plan_path).unwrap();
+                let text = std::fs::read_to_string(&plan.path).unwrap();
                 let plan: RelinkPlan = serde_json::from_str(&text).unwrap();
                 std::fs::create_dir_all(&plan.backup_dir).unwrap();
                 std::fs::rename(
@@ -87,7 +87,7 @@ impl Elevate for FakeElevate {
                 Elevation::Cancelled
             }
             Script::FailSecondChange => {
-                let text = std::fs::read_to_string(plan_path).unwrap();
+                let text = std::fs::read_to_string(&plan.path).unwrap();
                 let plan: RelinkPlan = serde_json::from_str(&text).unwrap();
                 // The fake install mirrors the real tempdir install, which stays untouched.
                 let fake = FakeLinks::new();
@@ -590,6 +590,19 @@ fn write_plan(root: &Path, plan: &RelinkPlan) -> PathBuf {
     p
 }
 
+/// [`relink_helper`] with the hash of the plan as it is.
+fn run_helper(
+    plan_path: &Path,
+    detect: impl FnOnce() -> Option<Install>,
+    ops: &dyn LinkOps,
+) -> i32 {
+    relink_helper(plan_path, &hash_of(plan_path), detect, ops)
+}
+
+fn hash_of(plan_path: &Path) -> String {
+    plan_hash(&std::fs::read(plan_path).unwrap()).unwrap()
+}
+
 fn read_result(plan_path: &Path) -> ExecReport {
     serde_json::from_str(&std::fs::read_to_string(result_path(plan_path)).unwrap()).unwrap()
 }
@@ -607,6 +620,7 @@ fn run_cli(plan_path: &Path) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_nss-editor"))
         .arg("--relink")
         .arg(plan_path)
+        .arg(hash_of(plan_path))
         .output()
         .unwrap()
 }
@@ -655,12 +669,52 @@ fn relink_cli_rejects_invalid() {
     );
 }
 
+/// Any program of the user's can change the file while the administrator prompt is up.
+#[test]
+fn helper_refuses_a_plan_that_was_swapped() {
+    let td = tempfile::tempdir().unwrap();
+    let (install, plan) = keep_only_plan(td.path());
+    let data = td.path().join("data");
+    let written = write_plan_file(&data, &plan, SystemTime::now()).unwrap();
+    assert_eq!(written.hash, hash_of(&written.path));
+    let mut other = plan.clone();
+    other.backup_dir = data.join("backups").join("another");
+    std::fs::write(&written.path, serde_json::to_string(&other).unwrap()).unwrap();
+    let detect = || -> Option<Install> { panic!("the plan is refused before") };
+    for hash in [written.hash.as_str(), ""] {
+        let _ = std::fs::remove_file(result_path(&written.path));
+        let code = relink_helper(&written.path, hash, detect, &RealLinks);
+        assert_eq!(code, 2);
+        let why = refusal(&written.path);
+        assert_eq!(why, "the plan is not the one that was confirmed");
+    }
+    // The other one is fine in itself.
+    std::fs::remove_file(result_path(&written.path)).unwrap();
+    assert_eq!(run_helper(&written.path, || Some(install), &RealLinks), 0);
+}
+
+/// As an earlier version was started: without a hash nothing is even read.
+#[test]
+fn relink_cli_needs_the_hash() {
+    let td = tempfile::tempdir().unwrap();
+    let (_, mut plan) = keep_only_plan(td.path());
+    plan.version = 2;
+    let plan_path = write_plan(td.path(), &plan);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_nss-editor"))
+        .arg("--relink")
+        .arg(&plan_path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!result_path(&plan_path).exists());
+}
+
 #[test]
 fn helper_runs_a_valid_plan() {
     let td = tempfile::tempdir().unwrap();
     let (install, plan) = keep_only_plan(td.path());
     let plan_path = write_plan(td.path(), &plan);
-    let code = relink_helper(&plan_path, || Some(install.clone()), &RealLinks);
+    let code = run_helper(&plan_path, || Some(install.clone()), &RealLinks);
     assert_eq!(code, 0);
     assert!(read_result(&plan_path).ok);
 }
@@ -679,7 +733,7 @@ fn helper_refuses_another_install() {
         config_override: None,
     };
     assert_eq!(
-        relink_helper(&plan_path, || Some(detected.clone()), &RealLinks),
+        run_helper(&plan_path, || Some(detected.clone()), &RealLinks),
         2
     );
     let why = refusal(&plan_path);
@@ -691,7 +745,7 @@ fn helper_refuses_another_install() {
 
     // No install found at all.
     std::fs::remove_file(result_path(&plan_path)).unwrap();
-    assert_eq!(relink_helper(&plan_path, || None, &RealLinks), 2);
+    assert_eq!(run_helper(&plan_path, || None, &RealLinks), 2);
     let why = refusal(&plan_path);
     assert!(why.starts_with("no Shell install was found"), "{why}");
 }
@@ -717,7 +771,7 @@ fn helper_refuses_a_backup_outside_the_data_folder() {
         let plan_path = write_plan(td.path(), &plan);
         let _ = std::fs::remove_file(result_path(&plan_path));
         assert_eq!(
-            relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+            run_helper(&plan_path, || Some(install.clone()), &RealLinks),
             2,
             "{backup:?}"
         );
@@ -739,7 +793,7 @@ fn helper_refuses_a_backup_outside_the_data_folder() {
     let plan_path = write_plan(td.path(), &plan);
     let _ = std::fs::remove_file(result_path(&plan_path));
     assert_eq!(
-        relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+        run_helper(&plan_path, || Some(install.clone()), &RealLinks),
         0
     );
 }
@@ -755,7 +809,7 @@ fn helper_refuses_links_on_the_way_to_the_backup_or_install() {
     plan.backup_dir = linked_data.join("backups").join("20261209-000000");
     let plan_path = write_plan(td.path(), &plan);
     assert_eq!(
-        relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+        run_helper(&plan_path, || Some(install.clone()), &RealLinks),
         2
     );
     let why = refusal(&plan_path);
@@ -773,7 +827,7 @@ fn helper_refuses_links_on_the_way_to_the_backup_or_install() {
     std::fs::remove_file(result_path(&plan_path)).unwrap();
     let plan_path = write_plan(td.path(), &plan);
     assert_eq!(
-        relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+        run_helper(&plan_path, || Some(install.clone()), &RealLinks),
         2
     );
     let why = refusal(&plan_path);
@@ -793,7 +847,7 @@ fn helper_refuses_a_plan_reached_through_a_link() {
     let linked = td.path().join("linked-plans");
     assert!(make_junction(&real_plans, &linked));
     let via = linked.join("data").join("plans").join("plan.json");
-    assert_eq!(relink_helper(&via, || Some(install.clone()), &RealLinks), 2);
+    assert_eq!(run_helper(&via, || Some(install.clone()), &RealLinks), 2);
     // Refused, and no result written through the junction either.
     assert!(!result_path(&plan_path).exists());
 }
@@ -807,7 +861,7 @@ fn helper_refuses_an_oversized_plan() {
     let plan_path = td.path().join("big.json");
     std::fs::write(&plan_path, json).unwrap();
     assert_eq!(
-        relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+        run_helper(&plan_path, || Some(install.clone()), &RealLinks),
         2
     );
     let why = refusal(&plan_path);
@@ -827,7 +881,7 @@ fn helper_never_writes_through_a_planted_result_link() {
     assert!(make_junction(&elsewhere, &result_path(&plan_path)));
     // The result can't be written, but the exit code still says how it went.
     assert_eq!(
-        relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+        run_helper(&plan_path, || Some(install.clone()), &RealLinks),
         0
     );
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
@@ -994,9 +1048,11 @@ fn a_dead_helper_leaves_a_named_backup() {
 
     let install = s.h.state().install().unwrap().clone();
     let plan = build_restore_plan(&install, &sets[0], SystemTime::now(), &s.data).unwrap();
-    let plan_path = write_plan_file(&s.data, &plan, SystemTime::now()).unwrap();
+    let plan_path = write_plan_file(&s.data, &plan, SystemTime::now())
+        .unwrap()
+        .path;
     assert_eq!(
-        relink_helper(&plan_path, || Some(install.clone()), &RealLinks),
+        run_helper(&plan_path, || Some(install.clone()), &RealLinks),
         0
     );
     assert_eq!(std::fs::read(s.inst.join("shell.nss")).unwrap(), b"real");
@@ -1570,8 +1626,8 @@ fn symlink_round_trip_on_disk() {
     let run = |plan: &RelinkPlan| {
         let set = history::LinkSet::before(plan, now);
         history::record(&data, set).unwrap();
-        let path = write_plan_file(&data, plan, now).unwrap();
-        let code = relink_helper(&path, || Some(install.clone()), &RealLinks);
+        let path = write_plan_file(&data, plan, now).unwrap().path;
+        let code = run_helper(&path, || Some(install.clone()), &RealLinks);
         assert_eq!(code, 0, "{:?}", read_result(&path));
     };
     run(&build_plan(&install, &project, &BTreeSet::new(), now, &data).unwrap());

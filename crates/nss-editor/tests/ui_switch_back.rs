@@ -18,9 +18,9 @@ use nss_editor::app::App;
 use nss_editor::config::{Settings, load_settings, save_settings};
 use nss_editor::install::history::{self, LinkSet};
 use nss_editor::install::{
-    Elevate, Elevation, EntryState, FoundBy, Install, LinkOps, Live, PlanError, RealLinks,
-    RelinkPlan, build_plan, build_restore_plan, entry_state, execute, relink_helper, result_path,
-    write_plan,
+    Elevate, Elevation, EntryState, FoundBy, Install, LinkOps, Live, PlanError, PlanFile,
+    RealLinks, RelinkPlan, build_plan, build_restore_plan, entry_state, execute, relink_helper,
+    result_path, write_plan,
 };
 
 // The fake elevator ------------------------------------------------------------------------
@@ -39,14 +39,14 @@ struct Seen {
 struct FakeElevate(Arc<Mutex<Seen>>);
 
 impl Elevate for FakeElevate {
-    fn relink(&self, plan_path: &Path, _: Option<isize>) -> Elevation {
+    fn relink(&self, plan: &PlanFile, _: Option<isize>) -> Elevation {
         let mut seen = self.0.lock().unwrap();
         seen.relinks += 1;
         if let Some(end) = seen.ends.take() {
             return end;
         }
         let plan: RelinkPlan =
-            serde_json::from_str(&std::fs::read_to_string(plan_path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&plan.path).unwrap()).unwrap();
         Elevation::Done(execute(&plan, &JunctionLinks))
     }
 
@@ -181,8 +181,8 @@ fn apply(s: &Setup, project: &Path) {
     )
     .unwrap();
     history::record(&s.data, LinkSet::before(&plan, now)).unwrap();
-    let path = write_plan(&s.data, &plan, now).unwrap();
-    match s.elevator.relink(&path, None) {
+    let written = write_plan(&s.data, &plan, now).unwrap();
+    match s.elevator.relink(&written, None) {
         Elevation::Done(r) => assert!(r.ok, "{r:?}"),
         other => panic!("{other:?}"),
     }
@@ -851,9 +851,17 @@ fn plain_install(s: &Setup) {
 /// Runs `plan` through the elevated helper's own code, as the app does: history first.
 fn run_helper(s: &Setup, plan: &RelinkPlan, now: SystemTime) -> (i32, String) {
     history::record(&s.data, LinkSet::before(plan, now)).unwrap();
-    let path = write_plan(&s.data, plan, now).unwrap();
-    let code = relink_helper(&path, || Some(install_at(&s.inst)), &JunctionLinks);
-    (code, std::fs::read_to_string(result_path(&path)).unwrap())
+    let written = write_plan(&s.data, plan, now).unwrap();
+    let code = relink_helper(
+        &written.path,
+        &written.hash,
+        || Some(install_at(&s.inst)),
+        &JunctionLinks,
+    );
+    (
+        code,
+        std::fs::read_to_string(result_path(&written.path)).unwrap(),
+    )
 }
 
 /// Apply moves the real folders to the backup and links the project; restoring the entry

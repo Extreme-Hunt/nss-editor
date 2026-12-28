@@ -408,7 +408,7 @@ fn escape_leads_back_from_menus() {
 struct Never;
 
 impl Elevate for Never {
-    fn relink(&self, _: &Path, _: Option<isize>) -> Elevation {
+    fn relink(&self, _: &nss_editor::install::PlanFile, _: Option<isize>) -> Elevation {
         panic!("applied")
     }
 

@@ -1290,14 +1290,14 @@ impl ApplyPage {
         // The way back is recorded before anything changes.
         let kept_history = history::record(&data_dir, LinkSet::before(&plan, self.now))
             .map_err(|e| format!("Could not record the link history: {e}{UNCHANGED}"))?;
-        let plan_path = write_plan(&data_dir, &plan, self.now)
+        let plan_file = write_plan(&data_dir, &plan, self.now)
             .map_err(|e| format!("Could not write the plan: {e}{UNCHANGED}"))?;
         let (tx, rx) = mpsc::channel();
         let elevator = Arc::clone(&app.elevator);
         let owner = app.owner_window;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(elevator.relink(&plan_path, owner));
+            let _ = tx.send(elevator.relink(&plan_file, owner));
             ctx.request_repaint();
         });
         Ok(Phase::Running {

@@ -15,7 +15,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Selection, Tab};
 use nss_editor::config::Look;
 use nss_editor::install::history::LinkSet;
-use nss_editor::install::{Elevate, Elevation, ExecReport, FoundBy, Install, RelinkPlan};
+use nss_editor::install::{Elevate, Elevation, ExecReport, FoundBy, Install, PlanFile, RelinkPlan};
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
@@ -400,10 +400,10 @@ fn the_start() {
 struct Told(Mutex<Receiver<Elevation>>);
 
 impl Elevate for Told {
-    fn relink(&self, plan: &Path, _: Option<isize>) -> Elevation {
+    fn relink(&self, plan: &PlanFile, _: Option<isize>) -> Elevation {
         // The real file is in the backup, however it ends.
         let plan: RelinkPlan =
-            serde_json::from_str(&std::fs::read_to_string(plan).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&plan.path).unwrap()).unwrap();
         std::fs::create_dir_all(&plan.backup_dir).unwrap();
         std::fs::write(plan.backup_dir.join("shell.nss"), "// x\n").unwrap();
         let told = self.0.lock().unwrap().recv();
