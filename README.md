@@ -71,7 +71,8 @@ You need Windows x64, and Nilesoft Shell to use the result. Download one of thes
 - `nss-editor-<version>-windows-x64-portable.zip` is the same app to unpack anywhere, without installing.
 
 The files are not signed, so Windows SmartScreen warns when you start them: **More info > Run anyway**. Check first that
-the file is the published one. This prints its SHA-256, which must be in `SHA256SUMS.txt` on the releases page:
+the file is the published one. This prints its SHA-256, which must be in `SHA256SUMS.txt` on the releases page, where it
+is in small letters:
 
 ```powershell
 Get-FileHash .\nss-editor-<version>-windows-x64.msi
