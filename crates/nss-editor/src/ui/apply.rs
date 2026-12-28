@@ -232,8 +232,9 @@ impl ApplyPage {
                 self.notes.push(Note {
                     title: "Files that are not linked".into(),
                     text: format!(
-                        "Not linked: {}. Apply links only .nss files and folders, so a config \
-                         that uses these through @app.dir won't find them in the install.",
+                        "Not linked: {}. Apply links only .nss files and folders, and none \
+                         that lead to another computer, so a config that uses these through \
+                         @app.dir won't find them in the install.",
                         unlinked.join(", ")
                     ),
                     warns: false,
