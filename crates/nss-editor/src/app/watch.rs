@@ -8,7 +8,6 @@ use nss_model::edit::{TextEdit, diff_edit, map_range};
 use crate::watcher::{WatchDirs, Watcher};
 
 use super::App;
-use super::layout::click_is_on;
 
 /// How long after a folder could not be watched it is tried again.
 pub(super) const WATCH_RETRY: Duration = Duration::from_secs(3);
@@ -37,7 +36,7 @@ impl App {
         };
         let mut changed = false;
         let mut again = self.watched.is_none() || self.watch_retry.is_some_and(|at| now >= at);
-        let waits = click_is_on(ctx);
+        let waits = self.press.is_on();
         if let Some(w) = self.watcher.as_ref().filter(|_| !waits) {
             for c in w.poll() {
                 changed = true;

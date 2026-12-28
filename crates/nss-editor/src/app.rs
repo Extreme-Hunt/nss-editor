@@ -252,6 +252,7 @@ pub struct App {
     focus_before_dialog: Option<egui::Id>,
     restore_focus: bool,
     kept_focus: layout::KeptFocus,
+    press: layout::Press,
     /// The button of the open tab gets the keyboard focus.
     pub(crate) focus_tab: bool,
     /// What has the focus then went with a page, so it does not keep it (`return_focus`).
@@ -360,6 +361,7 @@ impl App {
             focus_before_dialog: None,
             restore_focus: false,
             kept_focus: Default::default(),
+            press: Default::default(),
             focus_tab: false,
             focus_is_gone: false,
         };
