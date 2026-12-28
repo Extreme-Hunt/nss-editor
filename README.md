@@ -99,6 +99,9 @@ For an installer (MSI) and a portable zip, see [Building a release](docs/release
 
 ## Develop
 
+Every change is tested on GitHub (`.github/workflows/ci.yml`). Small updates of the libraries come from Dependabot each
+month and merge by themselves once the tests pass.
+
 ```
 cargo test --workspace
 cargo clippy --workspace --all-targets

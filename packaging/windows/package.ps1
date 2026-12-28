@@ -69,6 +69,8 @@ if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '4' }
 Write-Output "NSS Editor $Version for Windows x64"
 Push-Location $Root
 try {
+  # First, since it is quick: the licence texts are for the versions that ship.
+  Invoke-Native 'cargo xtask check-notices' { cargo xtask check-notices }
   $LicenseRtf = Join-Path $TargetDir 'licence.rtf'
   $Exe = Join-Path $TargetDir 'nss-editor.exe'
   if (-not $SkipBuild) {

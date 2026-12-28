@@ -1,0 +1,64 @@
+# The checks for every change. Only Windows: the editor runs nowhere else.
+# Actions are pinned to commits; the tag they had is in the comment.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # Keeps the cache small.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+      # The one in rust-toolchain.toml. Without its name rustup refuses it, because of the "gnu".
+      - run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+
+  # Lets the small updates of Dependabot merge by themselves. It only starts when
+  # the tests have passed. Everything else waits for a person: big steps, egui,
+  # GitHub's build steps, and an update that brings in a new library.
+  merge:
+    needs: test
+    # The groups in .github/dependabot.yml.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      (startsWith(github.head_ref, 'dependabot/cargo/small-') ||
+      startsWith(github.head_ref, 'dependabot/cargo/security-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.html_url }}
+      TESTED: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - run: |
+          gh pr diff "$PR" > changes
+          if new="$(grep '^+name = ' changes)"; then
+              echo "::notice::Not by itself, because of new libraries: $(echo $new)"
+          else
+              gh pr merge "$PR" --rebase --match-head-commit "$TESTED"
+          fi
