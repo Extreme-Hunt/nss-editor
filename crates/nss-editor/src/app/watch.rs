@@ -9,7 +9,7 @@ use nss_model::project::read_files;
 
 use crate::watcher::{WatchDirs, Watcher};
 use crate::work::Work;
-use crate::workspace::Files;
+use crate::workspace::{Files, Workspace};
 
 use super::App;
 
@@ -50,6 +50,28 @@ impl App {
         }
     }
 
+    /// What is about a file whose folder was renamed goes on with it: its tab, the selection and the
+    /// failed save.
+    fn follow_moves(&mut self) {
+        let moves = self.ws.as_mut().map(Workspace::take_moves);
+        for (old, new) in moves.unwrap_or_default() {
+            let follow = |file: &mut PathBuf| {
+                if *file == old {
+                    file.clone_from(&new);
+                }
+            };
+            let files = self.tabs.iter_mut().chain(&mut self.active);
+            files.chain(&mut self.changed).for_each(follow);
+            for state in std::iter::once(&mut self.here).chain(self.away.values_mut()) {
+                state.follow(follow);
+            }
+            let places = [&mut self.cursor, &mut self.caret, &mut self.synced_cursor];
+            let places = places.into_iter().flatten();
+            places.for_each(|(file, _)| follow(file));
+            self.save_errors.retain(|e| e.file != old);
+        }
+    }
+
     /// Applies file-system events and the debounced refresh, keeps the watcher
     /// covering every project folder, and drops tabs of files that left. While a press of a button may
     /// still be a click nothing changes, so that it is for the row that was pressed.
@@ -72,9 +94,12 @@ impl App {
             // (undo, reload, forward delete): derive the selection again.
             self.synced_cursor = None;
         }
+        // Its files say nothing until it is back: that is looked for every few seconds.
+        whole = whole || (ws.missing().is_some() && self.watch_error.is_none());
         let new_files = self.scanned_for.is_some_and(|f| f != ws.file_set());
         let focused = ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true)));
-        if whole || changed || new_files {
+        // The renaming of the project folder itself is reported by nobody.
+        if whole || changed || new_files || focused {
             let reach = if whole { Reach::Files } else { Reach::Links };
             self.scan_due = self.scan_due.max(Some(reach));
         }
@@ -86,6 +111,7 @@ impl App {
         if whole || new_files || focused {
             self.refresh_active();
         }
+        self.follow_moves();
         let Some(ws) = &self.ws else { return };
         self.tabs.retain(|t| ws.doc(t).is_some());
         if let Some(active) = &self.active
@@ -105,6 +131,11 @@ impl App {
     /// happened before the watches were up is found so.
     fn start_scan(&mut self, reach: Reach) {
         let Some(ws) = &mut self.ws else { return };
+        // What went wrong before is over only when all of it goes well.
+        let reach = match &self.watch_error {
+            Some(_) => Reach::Files,
+            None => reach,
+        };
         ws.start_look();
         self.scanned_for = Some(ws.file_set());
         self.watch_retry = None;
@@ -136,6 +167,7 @@ impl App {
         let Some(scan) = self.scan.take_if(|scan| scan.is_done()) else {
             return;
         };
+        let unseen = |why: String| format!("Changes by other programs may go unnoticed: {why}");
         let failure = match scan.result() {
             Ok(None) => return,
             Ok(Some(found)) => {
@@ -148,15 +180,15 @@ impl App {
                 };
                 self.watched = found.dirs;
                 self.watcher = found.watcher.ok();
-                if let Some(ws) = &mut self.ws {
+                let missing = self.ws.as_mut().and_then(|ws| {
                     ws.take_files(found.files);
-                }
-                failure
+                    ws.missing()
+                });
+                missing.or(failure.map(unseen))
             }
-            Err(e) => Some(e.to_string()),
+            Err(e) => Some(unseen(e.to_string())),
         };
         self.watch_retry = failure.is_some().then(|| Instant::now() + WATCH_RETRY);
-        self.watch_error =
-            failure.map(|why| format!("Changes by other programs may go unnoticed: {why}"));
+        self.watch_error = failure;
     }
 }

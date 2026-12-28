@@ -533,3 +533,167 @@ fn changes_are_taken_in_while_minimised() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// A project in a folder that can be renamed, opened with the text of `a.nss` in sight.
+struct Movable {
+    td: tempfile::TempDir,
+    root: std::path::PathBuf,
+    h: H,
+}
+
+const NOT_THERE: &str = "is not there";
+
+impl Movable {
+    fn new() -> Movable {
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path().join("menus");
+        std::fs::create_dir_all(root.join("imports")).unwrap();
+        std::fs::write(root.join("shell.nss"), "import 'imports/a.nss'\n").unwrap();
+        std::fs::write(root.join("imports").join("a.nss"), "// a\n").unwrap();
+        let mut h = harness(&root);
+        h.state_mut().open_file(&root.join("imports").join("a.nss"));
+        common::wait(&mut h);
+        Movable { td, root, h }
+    }
+
+    fn away(&self) -> std::path::PathBuf {
+        self.td.path().join("elsewhere")
+    }
+
+    fn text(&self, file: &str) -> Option<String> {
+        let ws = self.h.state().workspace().unwrap();
+        ws.doc(&self.root.join(file)).map(|d| d.text().to_string())
+    }
+
+    /// Frames until `is_so`, as they come while the window is in sight.
+    fn until(&mut self, what: &str, is_so: impl Fn(&Movable) -> bool) {
+        let start = Instant::now();
+        while !is_so(self) {
+            let said = status_text(&self.h);
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}: {said}");
+            std::thread::sleep(Duration::from_millis(20));
+            self.h.step();
+        }
+    }
+
+    fn says_it(&self) -> bool {
+        let said = status_text(&self.h);
+        said.contains(NOT_THERE) && said.contains(&self.root.display().to_string())
+    }
+}
+
+#[test]
+fn a_renamed_project_folder_keeps_its_files_open_until_it_is_back() {
+    let mut m = Movable::new();
+    std::fs::rename(&m.root, m.away()).unwrap();
+    std::fs::write(m.away().join("shell.nss"), "// theirs\n").unwrap();
+    m.until("said", Movable::says_it);
+    assert_eq!(m.text("shell.nss").unwrap(), "import 'imports/a.nss'\n");
+    assert_eq!(m.text("imports/a.nss").unwrap(), "// a\n");
+    std::fs::rename(m.away(), &m.root).unwrap();
+    m.until("taken in", |m| {
+        m.text("shell.nss").unwrap() == "// theirs\n"
+    });
+    m.until("no longer said", |m| !status_text(&m.h).contains(NOT_THERE));
+    // And it is watched again.
+    std::fs::write(m.root.join("shell.nss"), "// later\n").unwrap();
+    m.until("watched", |m| m.text("shell.nss").unwrap() == "// later\n");
+}
+
+/// Windows says nothing of the renaming itself: coming back to the window shows it.
+#[test]
+fn a_renamed_project_folder_is_noticed_when_the_window_gets_the_focus() {
+    let mut m = Movable::new();
+    std::fs::rename(&m.root, m.away()).unwrap();
+    m.h.event(egui::Event::WindowFocused(true));
+    m.until("said", Movable::says_it);
+}
+
+#[test]
+fn saving_into_a_renamed_project_folder_makes_no_new_one() {
+    let mut m = Movable::new();
+    let file = m.root.join("imports").join("a.nss");
+    insert_at_start(&mut m.h, &file, "// mine\n");
+    m.h.run();
+    std::fs::rename(&m.root, m.away()).unwrap();
+    for _ in 0..2 {
+        m.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        m.h.step();
+        let said = status_text(&m.h);
+        assert!(said.contains("Could not save imports/a.nss"), "{said}");
+        assert!(m.says_it(), "{said}");
+        assert!(m.h.query_by_label("Keep mine").is_none());
+        assert!(!m.root.exists());
+    }
+    std::fs::rename(m.away(), &m.root).unwrap();
+    m.until("back", |m| {
+        !m.h.state().workspace().unwrap().dirty_files().is_empty()
+    });
+    m.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    m.until("saved", |m| !status_text(&m.h).contains("Could not save"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "// mine\n// a\n");
+}
+
+/// The folder a link in the project leads to is as good as the project's.
+#[cfg(windows)]
+#[test]
+fn files_behind_a_link_stay_open_while_its_folder_is_renamed() {
+    let mut m = Movable::new();
+    let (real, link) = (m.td.path().join("dots"), m.root.join("more"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("b.nss"), "// b\n").unwrap();
+    assert!(make_junction(&real, &link));
+    m.until("joined", |m| m.text("more/b.nss").is_some());
+    common::wait(&mut m.h);
+    std::fs::rename(&real, m.away()).unwrap();
+    std::fs::write(m.away().join("b.nss"), "// theirs\n").unwrap();
+    m.until("said", |m| {
+        status_text(&m.h).contains(&link.display().to_string())
+    });
+    assert_eq!(m.text("more/b.nss").unwrap(), "// b\n");
+    std::fs::rename(m.away(), &real).unwrap();
+    m.until("back", |m| m.text("more/b.nss").unwrap() == "// theirs\n");
+    m.until("no longer said", |m| !status_text(&m.h).contains(NOT_THERE));
+}
+
+#[test]
+fn a_file_moves_along_when_its_folder_is_renamed() {
+    let mut m = Movable::new();
+    let file = m.root.join("imports").join("a.nss");
+    insert_at_start(&mut m.h, &file, "// mine\n");
+    m.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    m.h.run();
+    let new = m.root.join("imports2");
+    std::fs::rename(m.root.join("imports"), &new).unwrap();
+    m.until("moved", |m| m.text("imports2/a.nss").is_some());
+    assert_eq!(m.text("imports/a.nss"), None);
+    assert_eq!(m.h.state().active(), Some(new.join("a.nss").as_path()));
+    // With what can be undone.
+    let ws = m.h.state_mut().workspace_mut().unwrap();
+    assert!(ws.doc_mut(&new.join("a.nss")).unwrap().undo());
+    assert_eq!(m.text("imports2/a.nss").unwrap(), "// a\n");
+}
+
+#[test]
+fn unsaved_text_can_go_along_when_its_folder_is_renamed() {
+    let mut m = Movable::new();
+    let file = m.root.join("imports").join("a.nss");
+    insert_at_start(&mut m.h, &file, "// mine\n");
+    m.h.run();
+    let new = m.root.join("imports2").join("a.nss");
+    std::fs::rename(m.root.join("imports"), m.root.join("imports2")).unwrap();
+    const GO_ON: &str = "Go on there";
+    m.until("asked", |m| m.h.query_by_label(GO_ON).is_some());
+    m.h.get_by_label("Keep mine");
+    m.h.get_by_label_contains("is imports2/a.nss now");
+    m.h.get_by_label(GO_ON).click();
+    m.until("moved", |m| m.text("imports/a.nss").is_none());
+    m.h.run();
+    assert_eq!(m.text("imports2/a.nss").unwrap(), "// mine\n// a\n");
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "// a\n");
+    assert_eq!(m.h.state().active(), Some(new.as_path()));
+    m.h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    m.h.run();
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "// mine\n// a\n");
+    assert!(!m.root.join("imports").exists());
+}

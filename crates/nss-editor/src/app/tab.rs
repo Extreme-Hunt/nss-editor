@@ -108,6 +108,19 @@ pub(crate) struct TabState {
     pub(super) caret: Option<(PathBuf, usize)>,
 }
 
+impl TabState {
+    /// Has `change` look at each file it is about.
+    pub(super) fn follow(&mut self, change: impl Fn(&mut PathBuf)) {
+        let selected = self.selection.as_mut().map(|s| &mut s.file);
+        let caret = self.caret.as_mut().map(|(file, _)| file);
+        selected
+            .into_iter()
+            .chain(&mut self.active)
+            .chain(caret)
+            .for_each(change);
+    }
+}
+
 fn holds(nodes: &[OutlineNode], sel: &Selection) -> bool {
     nodes
         .iter()
