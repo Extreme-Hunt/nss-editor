@@ -290,7 +290,7 @@ fn clicked(app: &mut App, path: &NodePath) {
     let selected = key.is_some_and(|key| app.select_shown(key));
     if app.tab() == Tab::Preview {
         // Only a narrow window looks at it.
-        app.columns.details = selected;
+        app.columns.open_details(selected, false);
     }
 }
 

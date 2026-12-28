@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Rect, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Tab;
 use nss_editor::document::EditKind;
@@ -245,8 +245,12 @@ fn try_one(place: Place, gesture: Gesture, seed: u64) -> Result<bool, String> {
             let expected = (!is_gone).then_some(name);
             let now = selected(&mut h);
             // These only say that nothing was selected.
-            let stays = matches!(place, Files | Problems) && is_refused;
-            if now != if stays { before } else { expected } {
+            let expected = match place {
+                Files if is_refused => None,
+                Problems if is_refused => before,
+                _ => expected,
+            };
+            if now != expected {
                 return wrong(format!("selected {now:?}"));
             }
             Ok(true)
@@ -406,4 +410,88 @@ fn a_held_button_does_not_stop_the_refresh() {
     steps.step(&mut h, Some(button(at, primary, false)));
     h.run();
     assert_eq!(selected(&mut h), Some("qd"));
+}
+
+/// In a narrow window a click asks for the details. They come with the selection when that has to
+/// wait for the new menu.
+#[test]
+fn a_late_selection_opens_the_details_that_were_asked_for() {
+    for place in [Menu, Preview, Rules] {
+        for by_key in [false, true] {
+            let (td, mut h) = place.open();
+            h.set_size(vec2(640.0, 480.0));
+            h.run();
+            hold_refresh(&mut h);
+            edit(&mut h, &shell(&td), &place.entry("qa"), None);
+            h.step();
+            let at = place.rows(&h)[1].1.center();
+            h.hover_at(at);
+            h.event(button(at, PointerButton::Primary, true));
+            h.event(button(at, PointerButton::Primary, false));
+            h.run();
+            if by_key {
+                h.key_press(Key::Enter);
+                h.run();
+            }
+            let has_details = |h: &H| h.query_by_label("Details panel").is_some();
+            assert!(!has_details(&h), "{place:?}");
+            assert_eq!(selected(&mut h), None);
+            let_refresh_come(&mut h);
+            h.run();
+            assert_eq!(selected(&mut h), Some("qb"), "{place:?}");
+            assert!(has_details(&h), "{place:?} {by_key}");
+            if by_key && place != Preview {
+                let mut all = h.root().children_recursive();
+                let field = all.find(|n| n.is_focused()).expect("a field");
+                assert_eq!(field.accesskit_node().role(), Role::TextInput);
+            }
+        }
+    }
+}
+
+/// A right-click asks for no details.
+#[test]
+fn a_late_selection_of_a_right_click_opens_no_details() {
+    for place in [Menu, Preview, Rules] {
+        let (td, mut h) = place.open();
+        h.set_size(vec2(640.0, 480.0));
+        h.run();
+        hold_refresh(&mut h);
+        edit(&mut h, &shell(&td), &place.entry("qa"), None);
+        h.step();
+        for (row, which) in [(2, PointerButton::Primary), (1, PointerButton::Secondary)] {
+            let at = place.rows(&h)[row].1.center();
+            h.hover_at(at);
+            h.event(button(at, which, true));
+            h.event(button(at, which, false));
+            h.run();
+        }
+        let_refresh_come(&mut h);
+        h.run();
+        assert_eq!(selected(&mut h), Some("qb"), "{place:?}");
+        assert!(h.query_by_label("Details panel").is_none(), "{place:?}");
+    }
+}
+
+/// The row of an entry that was deleted is there, and looks chosen, until the refresh.
+#[test]
+fn a_click_on_a_deleted_row_in_files_does_not_leave_its_neighbour_selected() {
+    let (_td, mut h) = Files.open();
+    let click = |h: &mut H| {
+        // The form comes beside the list.
+        let at = Files.rows(h)[1].1.center();
+        h.hover_at(at);
+        h.event(button(at, PointerButton::Primary, true));
+        h.event(button(at, PointerButton::Primary, false));
+        h.run();
+    };
+    click(&mut h);
+    assert_eq!(selected(&mut h), Some("qb"));
+    hold_refresh(&mut h);
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(selected(&mut h), Some("qc"));
+    click(&mut h);
+    assert_eq!(selected(&mut h), None);
+    assert!(status_text(&h).contains("The file changed; try again"));
 }

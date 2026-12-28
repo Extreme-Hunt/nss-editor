@@ -150,8 +150,11 @@ fn run(app: &mut App, ctx: &egui::Context, act: Act) {
             let list = app.column_path[..depth.min(app.column_path.len())].to_vec();
             // The keyboard goes on over rows that can't be selected, too.
             let selected = app.select_row(&list, &row, open);
-            app.columns.details = selected && details;
-            app.columns.to_fields = selected && title;
+            if details {
+                app.columns.open_details(selected, title);
+            } else {
+                (app.columns.details, app.columns.to_fields) = (false, false);
+            }
             if let Some(key) = row.key.as_ref().filter(|_| focus) {
                 ctx.memory_mut(|m| m.request_focus(row_id(key)));
             }

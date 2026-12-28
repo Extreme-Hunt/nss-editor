@@ -173,14 +173,15 @@ pub(crate) fn form(app: &mut App, ui: &mut egui::Ui) {
 /// off. Nothing moves away from under the pointer until it leaves the form.
 fn follow_click(app: &mut App, ui: &egui::Ui) {
     let (pressed, at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.latest_pos()));
-    let is_on_form = at.is_some_and(|at| ui.max_rect().contains(at));
+    // After a tap there is none, and the next one is in the same place.
+    let has_left = at.is_some_and(|at| !ui.max_rect().contains(at));
     let entry = app.here.selection.as_ref();
     if pressed {
         app.text.clicked = entry.cloned();
     }
     app.text.clicked.take_if(|of| {
         let same = entry.is_some_and(|e| e.file == of.file && e.range.start() == of.range.start());
-        !same || !is_on_form
+        !same || has_left
     });
 }
 

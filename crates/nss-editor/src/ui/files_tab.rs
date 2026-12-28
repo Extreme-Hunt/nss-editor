@@ -572,17 +572,20 @@ fn choose_folder(app: &mut App, name: &str) {
     (files.chosen, files.new_file) = (None, None);
 }
 
-fn choose_entry(app: &mut App, i: usize) {
+/// `again`: also when it seems chosen. After a deletion the next one is, not the one still seen.
+fn choose_entry(app: &mut App, i: usize, again: bool) {
     let Some((_, _, rows)) = app.here.files.entries.clone() else {
         return;
     };
-    if app.here.files.entry == Some(i) && app.here.selection.is_some() {
+    if !again && app.here.files.entry == Some(i) && app.here.selection.is_some() {
         return;
     }
-    if let Some(row) = rows.get(i)
-        && app.click_row(row.sel.clone(), false)
-    {
+    let Some(row) = rows.get(i) else { return };
+    if app.click_row(row.sel.clone(), false) {
         app.here.files.entry = Some(i);
+    } else {
+        // No key acts on an entry that was left.
+        app.select_nothing();
     }
 }
 
@@ -591,7 +594,7 @@ pub(crate) fn choose_focused(app: &mut App, focused: Id) {
     if app.tab() == Tab::Files
         && let Some(i) = entry_with(app, focused)
     {
-        choose_entry(app, i);
+        choose_entry(app, i, false);
     }
 }
 
@@ -1351,7 +1354,7 @@ fn in_this_file(app: &mut App, ui: &mut egui::Ui) {
         ui.ctx().request_repaint();
     }
     if let Some(i) = did.chosen.or(first) {
-        choose_entry(app, i);
+        choose_entry(app, i, did.click);
         ui.ctx().request_repaint();
     }
     if (did.click || did.enter) && app.here.selection.is_some() {

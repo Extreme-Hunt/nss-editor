@@ -763,6 +763,27 @@ fn a_file_with_errors_refuses() {
     assert!(status_text(&h).contains(note));
 }
 
+/// The row that was clicked before is not selected any more once it can be.
+#[test]
+fn a_new_rule_stays_when_the_file_has_no_errors_any_more() {
+    let (td, mut h) = one(THREE);
+    let file = td.path().join("shell.nss");
+    let broken = THREE.replace("remove(find='cut')", "remove(find='cut'");
+    change_on_disk(&mut h, &file, &broken);
+    settle(&mut h);
+    click_row(&mut h, "pin*");
+    button(&mut h, "Add to Rules");
+    type_text(&mut h, "send");
+    change_on_disk(&mut h, &file, THREE);
+    settle(&mut h);
+    assert_eq!(focused_field(&h).as_deref(), Some("Finds entries named"));
+    let field = h.get_by_role_and_label(Role::TextInput, "Finds entries named");
+    assert_eq!(field.value().as_deref(), Some("send"));
+    assert!(h.state().selection().is_none());
+    type_text(&mut h, " to");
+    assert!(text(&h).contains("find='send to'"), "{}", text(&h));
+}
+
 #[test]
 fn enter_goes_to_the_fields_and_escape_back() {
     let (_td, mut h) = one(THREE);

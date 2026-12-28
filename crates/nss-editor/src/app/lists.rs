@@ -316,7 +316,8 @@ impl App {
         }
         let now = key.as_ref().and_then(|key| self.list.find(key));
         let widget = |i| row_id(self.list.kind.name(), i);
-        if now != Some(row) && ctx.memory(|m| m.has_focus(widget(row))) {
+        let has_focus = ctx.memory(|m| m.has_focus(widget(row)));
+        if now != Some(row) && has_focus {
             ctx.memory_mut(|m| match now {
                 Some(i) => m.request_focus(widget(i)),
                 None => m.surrender_focus(widget(row)),
@@ -329,7 +330,10 @@ impl App {
         {
             self.list.refused = Some(Refused { key, row: i });
         } else {
-            self.select_row_of_list(i);
+            let late = self.columns.late.take();
+            if self.select_row_of_list(i) {
+                self.columns.open_late(late, has_focus);
+            }
         }
     }
 
@@ -455,6 +459,7 @@ impl App {
         if !selected {
             self.select_nothing();
         }
+        self.columns.late = None;
         self.list.selected = selected.then_some(i);
         self.list.refused = (!selected).then(|| Refused {
             key: Some(self.list.key(i)),
@@ -529,6 +534,8 @@ impl App {
     }
 
     pub(crate) fn start_new_rule(&mut self, kind: NewEntry) {
+        // Else its row would be selected while something is typed here.
+        self.list.refused = None;
         self.here.new_rule = Some(NewRule {
             kind,
             find: String::new(),

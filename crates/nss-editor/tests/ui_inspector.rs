@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
-use eframe::egui::{Key, Modifiers, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_model::ast::{HasProps, PropValue};
@@ -376,6 +376,49 @@ fn a_new_build_moves_nothing_from_under_a_pointer_that_clicks() {
     assert_eq!(file(&harness), before);
     harness.hover_at(at - vec2(300.0, 0.0));
     harness.run();
+    assert!(file(&harness).y < before.y - 100.0);
+}
+
+/// After a tap there is no pointer until the next one.
+#[test]
+fn a_new_build_moves_nothing_between_two_taps() {
+    let (td, mut harness) = file_scenario();
+    let path = develop(&td);
+    let needle = "item(mode=\"single\" type='file|dir|back.dir|drive'";
+    select_at(&mut harness, &path, needle);
+    harness.get_by_label("Other places").click();
+    harness.run();
+    let file = |h: &H| {
+        let row = h.get_by_label("Details panel").get_by_label("type");
+        row.get_by_label("file").rect().left_top()
+    };
+    let tap = |h: &mut H, at| {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.event(Event::PointerMoved(at));
+        h.event(button(true));
+        h.step();
+        h.event(button(false));
+        h.event(Event::PointerGone);
+        h.run();
+    };
+    let before = file(&harness);
+    let at = before + vec2(10.0, 10.0);
+    tap(&mut harness, at);
+    assert!(text_of(&harness, &path).contains("type='~file|dir|back.dir|drive'"));
+    settle(&mut harness);
+    assert_eq!(file(&harness), before);
+    tap(&mut harness, at);
+    assert!(text_of(&harness, &path).contains("type='dir|back.dir|drive'"));
+    assert_eq!(file(&harness), before);
+    // A tap beside the form.
+    let beside = eframe::egui::pos2(500.0, status_top(&harness) + 8.0);
+    tap(&mut harness, beside);
+    settle(&mut harness);
     assert!(file(&harness).y < before.y - 100.0);
 }
 
