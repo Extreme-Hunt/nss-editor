@@ -33,6 +33,10 @@ a made-up Shell install where one is needed.
 - **Start from Shell's current menu…** copies the config from Shell's install folder: `shell.nss`, and the folders,
   `.nss` files, pictures and scripts beside it. Shell's own program files are left out; a note names what was. The
   install is only read. Files elsewhere that the config names by their whole path stay where they are.
+- When the registry's `config` value names another file, that one is copied as `shell.nss`, with only the files it
+  reaches by a relative path written out in it, and not the rest of its folder. A path that is put together when Shell
+  runs it is not followed. It is refused when it needs a file outside its folder, or, under another name, when
+  its own name or `shell.nss` is named in it. Shell goes on reading the file the registry names, whatever Apply does.
 - When a project is linked already, open that one: it is the **Active project**.
 - Without Shell you can make a project and see its menu. To use it, install Shell, or choose its folder in
   **More > Shell > Install folder…**.

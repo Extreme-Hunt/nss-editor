@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ask::{self, AskPath, Question};
-use crate::install::state::config_dir;
+use crate::config_file::copy_config_file;
 use crate::projects::{
-    CopyReport, copy_config, copy_project, export_zip, new_project, require_empty, same_folder,
+    CopyReport, copy_backup, copy_config, copy_project, export_zip, new_project, require_empty,
+    same_folder,
 };
 use crate::recovery::Kept;
-use crate::ui::apply::copy_backup;
 use crate::ui::image_picker::FILE_TYPES;
 use crate::ui::over::Over;
 use crate::ui::project_picture::why_unreadable;
@@ -81,8 +81,9 @@ pub(crate) struct Then {
     pub file: Option<PathBuf>,
     /// The unsaved texts to put back, and the file they are kept in.
     pub restore: Option<(PathBuf, Kept)>,
-    /// What to say.
+    /// What to say once it is open, and what when it isn't after all.
     pub note: Option<String>,
+    pub unopened: Option<String>,
 }
 
 /// What became of opening a project.
@@ -101,8 +102,10 @@ enum Copy {
     Project,
     /// The same, of a backup of the install's.
     Backup,
-    /// The same, of the config Shell loads now.
+    /// The same, of the config in Shell's folder.
     Config,
+    /// The same, of the file that the registry says Shell loads.
+    ConfigFile,
     Folder,
     Zip,
 }
@@ -184,7 +187,7 @@ impl Busy {
                 heading: match what {
                     Copy::Project => "Copying the project",
                     Copy::Backup => "Copying the backup",
-                    Copy::Config => "Copying Shell's current menu",
+                    Copy::Config | Copy::ConfigFile => "Copying Shell's current menu",
                     Copy::Folder | Copy::Zip => "Exporting the project",
                 },
                 what: What::Copying(to.clone(), work.progress().so_far()),
@@ -237,7 +240,7 @@ impl App {
     pub(crate) fn open_and(&mut self, root: &Path, then: Then) {
         // Nothing in the window asks for it while it is applying or busy.
         if self.is_applying() || self.is_busy() || !crate::ui::inspector::finish_title(self) {
-            return;
+            return self.not_opened(then);
         }
         let asks = self.dirty_count() > 0;
         self.load(root, then, asks);
@@ -278,6 +281,7 @@ impl App {
             Copy::Project | Copy::Folder => copy_project(&from, &dest, progress),
             Copy::Backup => copy_backup(&from, &dest, progress),
             Copy::Config => copy_config(&from, &dest, progress),
+            Copy::ConfigFile => copy_config_file(&from, &dest, progress),
             Copy::Zip => export_zip(&from, &dest, progress),
         });
         let unsaved = self.dirty_count() > 0;
@@ -311,14 +315,25 @@ impl App {
     fn give_up(&mut self) {
         match self.busy.take().map(|busy| busy.task) {
             Some(Task::Copying { work, .. }) => self.cancelled.add(work),
-            Some(Task::Opening { work, then, .. }) if then.is_new => self.cancelled.add(work),
+            Some(Task::Opening { work, then, .. }) => {
+                if then.is_new {
+                    self.cancelled.add(work);
+                }
+                self.not_opened(then);
+            }
             Some(Task::Asking { answer, .. }) => {
                 answer.progress().stop();
                 ask::let_go(self.owner_window);
                 self.late.push(answer);
             }
-            Some(Task::Opening { .. }) | None => {}
+            None => {}
         }
+    }
+
+    /// Says what is so without the project that was to be opened.
+    pub(crate) fn not_opened(&mut self, then: Then) {
+        let note = then.unopened.or(then.note);
+        self.status_note = note.or(self.status_note.take());
     }
 
     /// Keeps Windows from taking the window's input away for a dialog that isn't there: one that is
@@ -369,11 +384,13 @@ impl App {
                 let died = |e| format!("Could not open {}: {e}", root.display());
                 match work.result().map_err(died).and_then(|found| found) {
                     Ok(Found::IsOpen) => self.close_over(),
-                    Ok(Found::Asks) => self.dialogs.unsaved = Some(Pending::Open(root, then)),
+                    Ok(Found::Asks) => {
+                        self.dialogs.unsaved = Some(Pending::Open(root, Box::new(then)))
+                    }
                     Ok(Found::Read(read)) => self.opened(Workspace::new(*read), then),
                     Err(why) => {
                         self.add_error(why);
-                        self.status_note = then.note.or(self.status_note.take());
+                        self.not_opened(then);
                     }
                 }
             }
@@ -401,10 +418,13 @@ impl App {
             ),
             Ask::CopyProject => self.copy_and_open(path),
             Ask::ShellConfig => {
-                let from = self.install.as_ref().map(|i| config_dir(i).to_path_buf());
-                if from.is_some() {
-                    self.copy(Copy::Config, from, path);
-                }
+                let Some(install) = &self.install else { return };
+                let (what, from) = match &install.config_override {
+                    Some(file) => (Copy::ConfigFile, file),
+                    None => (Copy::Config, &install.dir),
+                };
+                let from = from.clone();
+                self.copy(what, Some(from), path);
             }
             Ask::ExportFolder => self.copy(Copy::Folder, None, path),
             Ask::ExportZip => self.copy(Copy::Zip, None, path),
@@ -433,7 +453,7 @@ impl App {
         let what = match what {
             Copy::Project => "copy the project",
             Copy::Backup => "copy the backup",
-            Copy::Config => "copy Shell's current menu",
+            Copy::Config | Copy::ConfigFile => "copy Shell's current menu",
             Copy::Folder | Copy::Zip => "export",
         };
         let why = format!("Could not {what}: {why}");
@@ -447,33 +467,37 @@ impl App {
         self.succeeded();
         let (verb, place) = match what {
             Copy::Project => ("Copied", "to the new project"),
-            Copy::Backup => return self.open_project(to),
-            Copy::Config => {
-                let note = Some(config_note(report));
-                return self.open_and(
-                    to,
-                    Then {
-                        note,
-                        ..Then::default()
-                    },
-                );
+            Copy::Backup => return self.open_copy(to, None, "The backup was copied"),
+            Copy::Config | Copy::ConfigFile => {
+                let install = self.install.as_ref();
+                let file = install.and_then(|install| install.config_override.as_deref());
+                let note = config_note(report, file);
+                return self.open_copy(to, Some(note), "Shell's menu was copied");
             }
             Copy::Folder => ("Exported", "to a folder"),
             Copy::Zip => ("Exported", "to a zip"),
         };
-        let note = Some(report_note(verb, place, report, unsaved));
+        let note = report_note(verb, place, report, unsaved);
         if what != Copy::Project {
-            self.status_note = note;
+            self.status_note = Some(note);
         } else {
-            // Said once the copy is open.
-            self.open_and(
-                to,
-                Then {
-                    note,
-                    ..Then::default()
-                },
-            );
+            let copied = note.clone();
+            self.open_copy(to, Some(note), &copied);
         }
+    }
+
+    /// Opens the copy in `to`, and says `note` then. When it isn't opened after all, `copied` is said
+    /// with where it is: `note` would be taken for the project that stays open.
+    fn open_copy(&mut self, to: &Path, note: Option<String>, copied: &str) {
+        let unopened = format!("{copied} to {}, which is not open", to.display());
+        self.open_and(
+            to,
+            Then {
+                note,
+                unopened: Some(unopened),
+                ..Then::default()
+            },
+        );
     }
 
     /// Waits until nothing runs beside the window, as a user would (tests). Whether something did.
@@ -488,11 +512,23 @@ impl App {
     }
 }
 
-/// The status note for the copy of Shell's config: that Shell doesn't use it yet, and what isn't in
-/// it.
-fn config_note(report: &CopyReport) -> String {
-    let mut note =
-        "This is a copy of Shell's menu. Shell uses it once you choose Apply".to_string();
+/// The status note for the copy of Shell's config: that Shell doesn't use it yet, what isn't in it,
+/// and what came from elsewhere. With a `file` that the registry names Apply changes nothing.
+fn config_note(report: &CopyReport, file: Option<&Path>) -> String {
+    let mut note = match file {
+        None => "This is a copy of Shell's menu. Shell uses it once you choose Apply".to_string(),
+        Some(file) => format!(
+            "This is a copy of Shell's menu. Shell goes on reading {}, as the config value in the \
+             registry says",
+            file.display()
+        ),
+    };
+    if !report.linked.is_empty() {
+        let linked = few_names(&report.linked);
+        note.push_str(&format!(
+            ". It holds files from elsewhere, which these link to: {linked}"
+        ));
+    }
     if !report.skipped.is_empty() {
         let skipped = few_names(&report.skipped);
         note.push_str(&format!(

@@ -65,7 +65,7 @@ pub(crate) enum Pending {
     /// Closing the window.
     Close,
     /// Opening another project folder.
-    Open(PathBuf, Then),
+    Open(PathBuf, Box<Then>),
 }
 
 #[derive(Default)]
@@ -502,7 +502,7 @@ impl App {
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Pending::Open(root, then) => self.load(&root, then, false),
+            Pending::Open(root, then) => self.load(&root, *then, false),
         }
     }
 

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use common::{copy_dir, harness};
 use eframe::egui::ViewportCommand;
 use egui_kittest::kittest::Queryable;
+use nss_editor::config_file::copy_config_file;
 use nss_editor::install::{FoundBy, Install};
 use nss_editor::projects::{copy_config, copy_project, export_zip, new_project};
 use nss_editor::work::Progress;
@@ -488,4 +489,75 @@ fn a_folder_without_a_config_is_not_copied() {
         copy_config(&dir, &dest, &Progress::default()).unwrap_err();
     }
     assert!(!dir.join("mine").exists());
+}
+
+/// The copy is the user's own: it can be saved.
+#[test]
+fn a_read_only_config_becomes_a_project_that_can_be_saved() {
+    let td = tempfile::tempdir().unwrap();
+    let dir = shells_folder(td.path());
+    let shell = dir.join("shell.nss");
+    let set = |on: bool| {
+        let mut attributes = std::fs::metadata(&shell).unwrap().permissions();
+        attributes.set_readonly(on);
+        std::fs::set_permissions(&shell, attributes).unwrap();
+    };
+    set(true);
+    let dest = td.path().join("mine");
+    copy_config(&dir, &dest, &Progress::default()).unwrap();
+    assert!(std::fs::metadata(&shell).unwrap().permissions().readonly());
+    set(false);
+    nss_model::files::replace(&dest.join("shell.nss"), b"// mine").unwrap();
+}
+
+/// The files `text` leads to as the config `work.nss`, beside which there is all of `files`.
+fn copied_with(text: &str, files: &[&str]) -> Result<Vec<String>, String> {
+    let td = tempfile::tempdir().unwrap();
+    let home = td.path().join("home");
+    for file in files {
+        let path = home.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    std::fs::write(home.join("work.nss"), text).unwrap();
+    // Also a folder in that of the config can take the copy.
+    let dest = home.join("mine");
+    let config = home.join("work.nss");
+    let report = copy_config_file(&config, &dest, &Progress::default()).map_err(|e| {
+        assert!(!dest.exists(), "{e}");
+        e.to_string()
+    })?;
+    assert_eq!(
+        std::fs::read_to_string(dest.join("shell.nss")).unwrap(),
+        text
+    );
+    let name = |f: &std::path::PathBuf| f.to_string_lossy().replace('\\', "/");
+    Ok(report.files.iter().map(name).collect())
+}
+
+#[test]
+fn a_config_elsewhere_takes_along_only_files_it_names() {
+    let files = ["a/b.nss", "a/c.png", "tool.ps1", "secret.txt"];
+    for (text, expected) in [
+        ("import 'a/b.nss'", vec!["a/b.nss", "shell.nss"]),
+        // The same file twice, however it is written; and a folder is not taken for being named.
+        (
+            r#"import 'A\B.NSS' import './a/../a/b.nss' item(title='a')"#,
+            vec!["A/B.NSS", "shell.nss"],
+        ),
+        (
+            "item(image=\"a\\\\c.png\" cmd='tool.ps1')",
+            vec!["a/c.png", "shell.nss", "tool.ps1"],
+        ),
+        // What only Shell can tell, or is no file of its own.
+        (
+            "item(title='@secret.txt' cmd='%HOME%/secret.txt') // 'secret.txt'",
+            vec!["shell.nss"],
+        ),
+        ("import 'none.nss' import '../none.nss'", vec!["shell.nss"]),
+    ] {
+        assert_eq!(copied_with(text, &files).unwrap(), expected, "{text}");
+    }
+    let itself = copied_with("item(cmd='notepad' args='work.nss')", &files);
+    assert!(itself.unwrap_err().contains("work.nss is named"));
 }
