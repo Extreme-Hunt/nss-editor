@@ -13,7 +13,7 @@ use nss_model::form::{FieldState, Literal, Widget};
 use nss_preview::FieldValue;
 
 use super::fields::{Mode, Shown, shown_text, value_id};
-use super::widgets::{Numbers, choice_words};
+use super::widgets::{Numbers, choice_words, select_all};
 use super::{FieldKey, InspectorState};
 use crate::app::App;
 use crate::ui::direction::{self, cut};
@@ -449,6 +449,9 @@ pub(super) fn focus_editor(app: &mut App, ui: &egui::Ui, key: &FieldKey, editor:
     }
     if app.here.inspector.take_focus(ui, key, Some(Part::Editor)) {
         editor.request_focus();
+        if std::mem::take(&mut app.here.inspector.name_it) {
+            select_all(ui.ctx(), editor.id);
+        }
     }
 }
 

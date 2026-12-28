@@ -70,6 +70,8 @@ pub(crate) struct InspectorState {
     expr_mode: HashSet<FieldKey>,
     /// What gets the focus once it is drawn, after a change of the way it is written or "×".
     focus_next: Option<(FieldKey, rows::Part)>,
+    /// All of that field's text is selected then.
+    name_it: bool,
     /// The control of a field's editor that has the focus, as last drawn.
     editing: Option<egui::Id>,
     /// The submenus around the entry, as of the last build that saw it.
@@ -459,6 +461,7 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
             name: details::first_field(entry),
         };
         app.here.inspector.focus_next = Some((key, rows::Part::Editor));
+        app.here.inspector.name_it = std::mem::take(&mut app.columns.name_it);
         ui.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id);

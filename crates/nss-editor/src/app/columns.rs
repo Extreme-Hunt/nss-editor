@@ -56,6 +56,13 @@ pub(crate) struct ColumnsState {
     pub(crate) details: bool,
     /// Enter was pressed on a row: its first field gets the focus.
     pub(crate) to_fields: bool,
+    /// All of that field's text is selected then: the title of a new entry is there to be typed
+    /// over.
+    pub(crate) name_it: bool,
+    /// The keyboard focus goes to the chosen row once the menu has it (see [`App::focus_rows`]).
+    pub(super) to_row: bool,
+    /// What adds an entry gets the focus: there is no row.
+    pub(crate) to_add: bool,
     /// The Details button of the open column gets the focus: the details it opened are closed.
     pub(crate) to_details_button: bool,
     /// How often rules were tried for what is said of one of Windows' entries.
@@ -630,11 +637,53 @@ impl App {
                 let (file, at) = add.entry;
                 self.select_after_edit(&file, at);
                 self.status_note = add.note.or(self.status_note.take());
-                // There is only its title to give. A submenu's own column is what matters.
-                self.columns.details = kind != NewEntry::Menu;
+                self.go_to_added(kind);
             }
             Err(e) => self.status_error = Some(format!("Could not add the entry: {e}")),
         }
+    }
+
+    /// An entry of `kind` was added and is selected: the keyboard goes where its title is to be typed,
+    /// or to its row when it has none.
+    pub(super) fn go_to_added(&mut self, kind: NewEntry) {
+        let has_name = match kind {
+            NewEntry::Separator => false,
+            // There is only its title to give. A submenu's own column is what matters.
+            NewEntry::Menu => !(self.columns.narrow && self.tab == Tab::Menu),
+            _ => true,
+        };
+        let columns = &mut self.columns;
+        (columns.details, columns.to_fields, columns.name_it) = (has_name, has_name, has_name);
+        columns.to_row = !has_name;
+        if self.tab == Tab::Files && has_name {
+            crate::ui::files_tab::show_form(self);
+        }
+    }
+
+    /// Gives the keyboard focus to the chosen row of the open tab, else to what adds one: a row that
+    /// wasn't chosen could be deleted by the next key. False where the tab has neither.
+    pub(super) fn focus_rows(&mut self, ctx: &egui::Context) -> bool {
+        let is_list = self.list_kind().is_some();
+        let is_form = self.columns.narrow && self.columns.details || self.here.new_rule.is_some();
+        if self.over.is_some() || is_form || !(self.tab.shows_menu() || is_list) {
+            return false;
+        }
+        ctx.request_repaint();
+        let is_chosen = match is_list {
+            true => self.list.selected.is_some(),
+            false => self.selected_row().is_some(),
+        };
+        if !is_chosen {
+            self.columns.to_add = match self.tab {
+                Tab::Rules => !self.columns.narrow || self.list.in_list,
+                tab => tab == Tab::Menu,
+            };
+            return self.columns.to_add;
+        }
+        let details = self.columns.details;
+        self.back_to_row(ctx);
+        self.columns.details = details;
+        self.columns.to_details_button || ctx.memory(|m| m.focused().is_some())
     }
 
     /// Escape in the details goes back to the row they are of. Call after the tab was drawn;

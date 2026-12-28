@@ -118,7 +118,9 @@ impl App {
             .filter(|s| s.file == file)
             .map(|s| s.range.start());
         let how = (kind, placement, EditKind::Other);
-        self.insert_new(&file, at, how, |root| entry_template(kind, root));
+        if self.insert_new(&file, at, how, |root| entry_template(kind, root)) {
+            self.go_to_added(kind);
+        }
     }
 
     /// Inserts the entry `text` of `kind` into `file`, where `placement` puts it relative to the

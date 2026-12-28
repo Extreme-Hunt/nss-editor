@@ -464,10 +464,15 @@ impl IconPage {
             self.chosen(app, ui, choice);
         });
         let why = self.why_not(app, &ui).map(|(why, _)| why);
-        match over::end_buttons(&mut ui, "Use this icon", why.as_deref()) {
-            (true, _) => Some(End::Use),
-            (_, true) => Some(End::Cancel),
-            _ => None,
+        let [done, cancel] = over::both_end_buttons(&mut ui, "Use this icon", why.as_deref());
+        if self.focus.take_if(|f| *f == Step::Use).is_some() {
+            let first = if why.is_none() { &done } else { &cancel };
+            first.request_focus();
+        }
+        match () {
+            () if done.clicked() => Some(End::Use),
+            () if cancel.clicked() => Some(End::Cancel),
+            () => None,
         }
     }
 

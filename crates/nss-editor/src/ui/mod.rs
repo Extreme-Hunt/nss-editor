@@ -225,6 +225,10 @@ pub(crate) fn row_menu<A>(
     popup.show(|ui| out.action = entries(ui, key));
     if !egui::Popup::is_id_open(ctx, popup_id) {
         if menus.by_keyboard {
+            // The key that chose in the menu is not for the row.
+            for key in [Key::Enter, Key::Space] {
+                ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            }
             row.request_focus();
         }
         menus.of = None;

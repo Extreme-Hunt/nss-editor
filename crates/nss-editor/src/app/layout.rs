@@ -45,10 +45,14 @@ const LEAST_ABOVE: f32 = 114.0;
 pub(super) struct KeptFocus {
     /// The widget it was last at, not counting those of an open menu.
     last: Option<egui::Id>,
+    /// The tab it is in.
+    tab: Option<Tab>,
     /// Escape was pressed or a menu was open since.
     by_key: bool,
     /// Nothing had the focus in the last frame.
     is_lost: bool,
+    /// It was given to the rows, and nothing has it since.
+    is_sent: bool,
 }
 
 /// A press of a button. What the window shows is not read or built anew until it is known what
@@ -437,7 +441,8 @@ impl App {
 
     /// Who works by keyboard never has to look for the focus: Escape leaves it where it was, or was
     /// before a menu opened, and when what had it is gone (a key opened another tab, say), the
-    /// button of the open tab gets it, on Start what is chosen there. A click takes it away for good.
+    /// button of the open tab gets it, on Start what is chosen there. In the same tab it stays at the
+    /// rows: one can go with what a key did. A click takes it away for good.
     fn keep_focus(&mut self, ctx: &egui::Context) {
         let clicked = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
         if clicked || self.modal_open() || self.restore_focus {
@@ -452,6 +457,13 @@ impl App {
             kept.by_key = true;
             return;
         }
+        if !to_come && std::mem::take(&mut self.columns.to_row) {
+            match self.tab {
+                Tab::Files => ui::files_tab::focus_entry(self),
+                _ => _ = self.focus_rows(ctx),
+            }
+            return;
+        }
         // Another widget can have its id by now.
         let is_there = |id| {
             ctx.viewport(|v| v.this_pass.widgets.get(id).copied())
@@ -461,10 +473,14 @@ impl App {
             if is_there(id) {
                 *kept = KeptFocus {
                     last: Some(id),
+                    tab: Some(self.tab),
                     ..KeptFocus::default()
                 };
             } else {
-                // It is about to lose it.
+                // It is about to lose it. Also what had it before a dialog, and went with that.
+                if kept.last.is_none() {
+                    (kept.last, kept.tab) = (Some(id), Some(self.tab));
+                }
                 ctx.request_repaint();
             }
             return;
@@ -481,12 +497,20 @@ impl App {
         if !std::mem::replace(&mut kept.is_lost, true) {
             return;
         }
-        let by_key = kept.by_key;
+        let (by_key, tab, is_sent) = (kept.by_key, kept.tab, kept.is_sent);
         *kept = KeptFocus::default();
         if !is_there(id) {
-            match self.ws.is_none() || self.shows_start() {
-                true => self.start.ask_for_focus(),
-                false => self.focus_tab = true,
+            if self.ws.is_none() || self.shows_start() {
+                self.start.ask_for_focus();
+            } else if !is_sent && tab == Some(self.tab) && self.focus_rows(ctx) {
+                self.kept_focus = KeptFocus {
+                    last: Some(id),
+                    tab,
+                    is_sent: true,
+                    ..KeptFocus::default()
+                };
+            } else {
+                self.focus_tab = true;
             }
         } else if by_key {
             ctx.memory_mut(|m| m.request_focus(id));

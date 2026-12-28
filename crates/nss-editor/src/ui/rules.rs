@@ -153,6 +153,9 @@ fn show_list(app: &mut App, ui: &mut egui::Ui) {
         },
         |ui| {
             let button = named(ui.add(flat("Add")), format!("Add to {}", of.name()));
+            if std::mem::take(&mut app.columns.to_add) {
+                button.request_focus();
+            }
             add = button.clicked();
         },
     );

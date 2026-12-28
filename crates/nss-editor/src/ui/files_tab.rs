@@ -1397,6 +1397,16 @@ fn entry_icon(
     paint_budgeted(app, ui, at, &icon, [back, look.text], budget);
 }
 
+/// Shows the form of the entry that was added to the chosen file.
+pub(crate) fn show_form(app: &mut App) {
+    (app.here.files.step, app.here.files.reveal) = (Step::Entry, true);
+}
+
+/// The row of the chosen entry gets the focus.
+pub(crate) fn focus_entry(app: &mut App) {
+    back_to(&mut app.here.files, Step::File);
+}
+
 /// The first field of the selected entry's form gets the focus.
 fn focus_form(app: &mut App) {
     let current = app.current_entry();

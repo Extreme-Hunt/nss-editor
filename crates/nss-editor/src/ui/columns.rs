@@ -329,6 +329,9 @@ impl<'a> Column<'a> {
             }
         }
         let add = button(&mut right, "Add", format!("Add to {}", self.name));
+        if self.depth == app.column_path.len() && std::mem::take(&mut app.columns.to_add) {
+            add.request_focus();
+        }
         egui::Popup::menu(&add).style(style::menu).show(|ui| {
             for (kind, label) in KINDS {
                 if ui.button(label).clicked() {

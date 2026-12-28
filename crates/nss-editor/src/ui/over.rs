@@ -419,10 +419,19 @@ pub(crate) fn above_buttons<R>(
 /// The button that does what the page is for, and "Cancel"; which was pressed. `why_not`: why the
 /// first can't be yet.
 pub(crate) fn end_buttons(ui: &mut egui::Ui, text: &str, why_not: Option<&str>) -> (bool, bool) {
+    let [done, cancel] = both_end_buttons(ui, text, why_not);
+    (done.clicked(), cancel.clicked())
+}
+
+/// The buttons of [`end_buttons`].
+pub(crate) fn both_end_buttons(
+    ui: &mut egui::Ui,
+    text: &str,
+    why_not: Option<&str>,
+) -> [egui::Response; 2] {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = INSET;
-        let done = main_button(ui, text, why_not);
-        (done.clicked(), ui.add(flat("Cancel")).clicked())
+        [main_button(ui, text, why_not), ui.add(flat("Cancel"))]
     })
     .inner
 }

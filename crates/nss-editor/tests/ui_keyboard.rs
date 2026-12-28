@@ -216,6 +216,8 @@ fn a_project_is_opened_from_start() {
         common::wait(&mut h);
         let root = h.state().workspace().unwrap().root().to_path_buf();
         assert_eq!(root.file_name().unwrap(), "one");
+        // Nothing is chosen yet, and the rows come next.
+        assert_eq!(focused(&h).unwrap().1, "Add to Right-click menu");
         // On into the menu.
         tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
         go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
@@ -296,6 +298,220 @@ fn an_item_is_added_named_given_a_command_and_saved() {
             text.contains("item(title='First' cmd='a.exe')\nitem(title='Mine' cmd='mine.exe')\n"),
             "{text}"
         );
+    }
+}
+
+/// Opens the menu of the row with the focus, and presses Enter on each of `names` in it.
+fn choose_in_row_menu(h: &mut H, names: &[&str]) {
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+    h.run();
+    for name in names {
+        for _ in 0..30 {
+            if focused(h).is_some_and(|f| f.1.starts_with(name)) {
+                break;
+            }
+            h.key_press(Key::Tab);
+            h.run();
+        }
+        assert!(focused(h).unwrap().1.starts_with(name), "no {name}");
+        press(h, Key::Enter);
+    }
+    // The menu is built of it, and the rest follows.
+    settle(h);
+    settle(h);
+}
+
+/// Whether the row with the focus is the chosen one of its list.
+fn is_at_chosen_row(h: &H) -> bool {
+    let mut all = h.root().children_recursive();
+    let node = all.find(|n| n.is_focused()).unwrap();
+    let node = node.accesskit_node();
+    node.role() == Role::ListBoxOption && node.is_selected() == Some(true)
+}
+
+fn text_in(h: &H, file: &Path) -> String {
+    let ws = h.state().workspace().unwrap();
+    ws.doc(file).unwrap().text().to_string()
+}
+
+/// To the row "First" of the menu, over the others.
+fn to_first(h: &mut H) {
+    tab_to(h, Role::ListBoxOption, "Open, Windows");
+    go_to(h, Key::ArrowDown, Role::ListBoxOption, "First");
+}
+
+/// What is added gets the focus where there is something to type, with its name there to be typed
+/// over; else its row.
+#[test]
+fn what_is_added_has_the_focus() {
+    let ways: [(&str, fn(&mut H, egui::Vec2, &str)); 3] = [
+        ("the heading's Add", |h, _, kind| {
+            tab_to(h, Role::Button, "Add to Right-click menu");
+            press(h, Key::Enter);
+            tab_to(h, Role::Button, kind);
+            press(h, Key::Enter);
+        }),
+        ("the row's menu", |h, _, kind| {
+            choose_in_row_menu(h, &["Add after", kind]);
+        }),
+        ("the form's Add below", |h, size, kind| {
+            to_details(h, size);
+            tab_to(h, Role::Button, "Add below");
+            press(h, Key::Enter);
+            tab_to(h, Role::Button, kind);
+            press(h, Key::Enter);
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for size in SIZES {
+        for (way, add) in ways {
+            for kind in ["Entry", "Submenu", "Separator"] {
+                let (td, mut h) = opened(size);
+                to_first(&mut h);
+                add(&mut h, size, kind);
+                settle(&mut h);
+                let (role, name, _) = focused(&h).unwrap();
+                let is_right = match kind {
+                    "Separator" => is_at_chosen_row(&h) && name != "First",
+                    // Its own column is there, with what leads to its title.
+                    "Submenu" if is_narrow(size) => name.starts_with("Details of "),
+                    _ => {
+                        let is_title = (role, &name[..]) == (Role::TextInput, "title value");
+                        if is_title {
+                            typed(&mut h, "Zed");
+                        }
+                        let text = text_in(&h, &td.path().join("shell.nss"));
+                        is_title && text.contains("(title='Zed'")
+                    }
+                };
+                if !is_right {
+                    wrong.push(format!("{size:?} {kind} by {way}: {role:?} {name}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same for the other tabs with entries, and for what copies one or takes it away: the row
+/// that is chosen then has the focus, and without one what adds the first.
+#[test]
+fn a_change_of_the_rows_keeps_the_focus_at_them() {
+    let mut wrong = Vec::new();
+    for size in &SIZES[..2] {
+        let mut check = |what: &str, h: &H, is_right: bool| {
+            if !is_right {
+                let at = focused(h).map(|f| (f.0, f.1));
+                wrong.push(format!("{size:?} {what}: {at:?}"));
+            }
+        };
+        for action in ["Duplicate", "Delete", "Cut", "Move up"] {
+            let (_td, mut h) = opened(*size);
+            to_first(&mut h);
+            go_to(&mut h, Key::ArrowUp, Role::ListBoxOption, "Calc");
+            choose_in_row_menu(&mut h, &[action]);
+            check(action, &h, is_at_chosen_row(&h));
+        }
+        for (kind, title) in [("Entry", "title value"), ("Variable", "name value")] {
+            let (_td, mut h) = opened(*size);
+            open_tab(&mut h, Tab::Preview);
+            tab_to(&mut h, Role::MenuItem, "First");
+            choose_in_row_menu(&mut h, &["Add after", kind]);
+            let is_right = focused(&h).is_some_and(|f| f.1 == title);
+            check(&format!("{kind} in Preview"), &h, is_right);
+        }
+        for action in ["Duplicate", "Delete"] {
+            let (_td, mut h) = opened(*size);
+            open_tab(&mut h, Tab::Preview);
+            tab_to(&mut h, Role::MenuItem, "Calc");
+            choose_in_row_menu(&mut h, &[action]);
+            let is_right = focused(&h).is_some_and(|f| f.0 == Role::MenuItem);
+            check(&format!("{action} in Preview"), &h, is_right);
+        }
+        for kind in ["Rules", "Variables", "Images"] {
+            let (_td, mut h) = opened(*size);
+            open_kind(&mut h, kind);
+            let add = format!("Add to {kind}");
+            for _ in 0..2 {
+                tab_to(&mut h, Role::Button, &add);
+                press(&mut h, Key::Enter);
+                typed(&mut h, "zed");
+                press(&mut h, Key::Escape);
+                check(&format!("Escape from new {kind}"), &h, is_at_chosen_row(&h));
+            }
+            choose_in_row_menu(&mut h, &["Duplicate"]);
+            check(&format!("Duplicate in {kind}"), &h, is_at_chosen_row(&h));
+            for _ in 0..2 {
+                choose_in_row_menu(&mut h, &["Delete"]);
+                check(&format!("Delete in {kind}"), &h, is_at_chosen_row(&h));
+            }
+            press(&mut h, Key::Delete);
+            settle(&mut h);
+            let is_right = focused(&h).is_some_and(|f| f.1 == add);
+            check(&format!("the last of {kind} deleted"), &h, is_right);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Files has the form of what was added in the place of the rows, too, and Text beside the text.
+#[test]
+fn what_is_added_in_files_and_in_the_text_is_gone_to() {
+    let add = |h: &mut H, button: &str, kind: &str| {
+        tab_to(h, Role::Button, button);
+        press(h, Key::Enter);
+        tab_to(h, Role::Button, kind);
+        h.key_press(Key::Enter);
+        h.run();
+        // A row is there with the next build.
+        settle(h);
+        settle(h);
+        check_focus(h, kind);
+        let (_, name, _) = focused(h).unwrap();
+        name
+    };
+    for size in &SIZES[..2] {
+        let (_td, mut h) = opened(*size);
+        open_tab(&mut h, Tab::Files);
+        tab_to(&mut h, Role::ListBoxOption, "shell.nss");
+        press(&mut h, Key::Enter);
+        go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
+        press(&mut h, Key::Enter);
+        assert_eq!(add(&mut h, "Add below", "Entry"), "title value");
+        assert_eq!(add(&mut h, "Add below", "Separator"), "Separator");
+        assert!(is_at_chosen_row(&h));
+    }
+    let (_td, mut h) = opened(SIZES[0]);
+    open_tab(&mut h, Tab::Text);
+    assert_eq!(add(&mut h, "Add ▾", "Entry"), "title value");
+    typed(&mut h, "Zed");
+    let text = active_text(&h);
+    assert!(text.contains("item(title='Zed'"), "{text}");
+}
+
+/// Enter on an icon goes on to what uses it, where that is a page of its own.
+#[test]
+fn an_icon_is_chosen_and_used() {
+    for size in SIZES {
+        let (td, mut h) = opened(size);
+        to_first(&mut h);
+        to_details(&mut h, size);
+        tab_to(&mut h, Role::Button, "Change icon");
+        press(&mut h, Key::Enter);
+        if is_narrow(size) {
+            tab_to(&mut h, Role::ListBoxOption, "Icons");
+            press(&mut h, Key::Enter);
+        }
+        tab_to(&mut h, Role::Button, "cast_to_device");
+        press(&mut h, Key::Enter);
+        if is_narrow(size) {
+            let (role, name, _) = focused(&h).unwrap();
+            assert_eq!((role, &name[..]), (Role::Button, "Use this icon"));
+            press(&mut h, Key::Enter);
+        }
+        let text = text_in(&h, &td.path().join("shell.nss"));
+        assert!(text.contains("image=icon.cast_to_device"), "{text}");
+        assert_eq!(focused(&h).unwrap().1, "Change icon");
     }
 }
 
