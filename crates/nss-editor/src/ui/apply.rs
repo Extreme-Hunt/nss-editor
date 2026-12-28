@@ -21,8 +21,8 @@ use crate::install::history::{self, LinkSet};
 use crate::install::state::shown;
 use crate::install::{
     Action, Elevation, EntryState, Expect, FoundBy, Install, PlanError, RelinkPlan, Step,
-    build_plan, build_restore_plan, entry_state, is_linkable, remove_plan, unlinkable_entries,
-    write_plan,
+    build_plan, build_restore_plan, can_be_made_again, entry_state, is_linkable, remove_plan,
+    unlinkable_entries, write_plan,
 };
 use crate::projects::{CopyReport, copy_project};
 use crate::ui::find::swallow_press;
@@ -245,7 +245,7 @@ impl ApplyPage {
             }
             let steps = self.plan.iter().flat_map(|plan| &plan.steps);
             let extra = steps.filter(|step| {
-                matches!(step.expect, Expect::Link(_))
+                can_be_made_again(&step.name, &entry_state(&install.dir.join(&step.name)))
                     && !links_into_project(&root.join(&step.name), &step.name)
             });
             self.removable = extra.map(|step| step.name.clone()).collect();
@@ -1124,6 +1124,10 @@ impl ApplyPage {
             Source::Project(_) => "a link to your project",
             Source::Restore(_) => "the earlier link",
         };
+        let only_stays = |plan: &RelinkPlan| {
+            let state = entry_state(&plan.install_dir.join(&step.name));
+            matches!(step.expect, Expect::Link(_)) && !can_be_made_again(&step.name, &state)
+        };
         let now = match step.expect {
             Expect::RealFile => "Now a real file.",
             Expect::RealDir => "Now a real folder.",
@@ -1151,6 +1155,9 @@ impl ApplyPage {
             },
             (Action::Keep, _) if removable => {
                 "It stays: your project has nothing of this name. You can have it removed.".into()
+            }
+            (Action::Keep, _) if self.plan.as_ref().is_ok_and(only_stays) => {
+                "It stays: the app never makes such a link, so it could not be put back.".into()
             }
             (Action::Keep, _) => "It stays as it is.".into(),
         };

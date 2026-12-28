@@ -340,6 +340,21 @@ fn apply_dialog_lists_entries() {
     assert_eq!(s.seen.lock().unwrap().calls, 0);
 }
 
+/// "Switch back" could not make such a link again.
+#[test]
+fn a_link_the_app_never_makes_is_not_offered_for_removal() {
+    let mut s = setup(Options::default());
+    let local = s.inst.join("x.local");
+    assert!(make_junction(&s.project.join("imports"), &local));
+    open_apply(&mut s.h);
+    entry(&mut s.h, "extras");
+    s.h.get_by_label("remove link (target kept)");
+    entry(&mut s.h, "x.local");
+    let tick = s.h.query_by_label("remove link (target kept)");
+    assert!(tick.is_none());
+    s.h.get_by_label_contains("could not be put back");
+}
+
 #[test]
 fn apply_records_history_first() {
     let mut s = setup(Options {

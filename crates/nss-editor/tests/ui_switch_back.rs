@@ -924,6 +924,71 @@ fn an_entry_that_links_to_a_share_is_put_back() {
     }
 }
 
+/// A drive letter that a share is mapped to is only known to the user, not to the administrator
+/// the helper runs as: there the recorded target is on no drive at all.
+#[test]
+fn a_link_to_a_drive_the_helper_does_not_know_is_put_back() {
+    let s = setup();
+    let letters = ('D'..='Z').rev();
+    let unknown = |l: &char| nss_model::links::drive_type(*l as u8) == 1; // DRIVE_NO_ROOT_DIR
+    let letter = letters.into_iter().find(unknown).unwrap();
+    let target = format!(r"{letter}:\imports");
+    std::fs::remove_dir(s.inst.join("imports")).unwrap();
+    link_to(&s.inst.join("imports"), &target);
+    apply(&s, &s.b);
+    let now = SystemTime::now();
+    // What the app makes, which sees the drive.
+    let mut plan = build_plan(&install_at(&s.inst), &s.a, &BTreeSet::new(), now, &s.data).unwrap();
+    plan.steps.retain(|step| step.name == "imports");
+    let link = |target: String| Action::Link {
+        target: target.into(),
+        dir: true,
+    };
+    for (to, restore, why) in [
+        (target.clone(), false, "does not exist"),
+        (format!(r"{letter}:\other"), true, "not in the link history"),
+        (
+            s.inst.join("other").display().to_string(),
+            true,
+            "is inside the install folder",
+        ),
+    ] {
+        plan.steps[0].action = link(to);
+        plan.restore = restore;
+        let (code, report) = run_helper(&s, &plan, now);
+        assert_eq!(code, 2, "{report}");
+        assert!(report.contains(why), "{report}");
+    }
+    plan.steps[0].action = link(target.clone());
+    let (code, report) = run_helper(&s, &plan, now);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(link_target(&s.inst.join("imports")), Path::new(&target));
+}
+
+/// Links the app never makes: once one is removed, "Switch back" could not make it again, and
+/// would refuse all of that entry of the history.
+#[test]
+fn a_link_that_can_not_be_made_again_is_never_removed() {
+    let s = setup();
+    apply(&s, &s.a);
+    let old = history::load(&s.data).unwrap().pop().unwrap();
+    let folder = s.root.join("local");
+    std::fs::create_dir(&folder).unwrap();
+    for name in ["x.local", ".old"] {
+        assert!(make_junction(&folder, &s.inst.join(name)));
+    }
+    let now = SystemTime::now();
+    let plan = build_restore_plan(&install_at(&s.inst), &old, now, &s.data).unwrap();
+    for name in ["x.local", ".old"] {
+        let step = plan.steps.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(step.action, Action::Keep, "{name}");
+    }
+    let (code, report) = run_helper(&s, &plan, now);
+    assert_eq!(code, 0, "{report}");
+    let set = history::load(&s.data).unwrap().pop().unwrap();
+    build_restore_plan(&install_at(&s.inst), &set, now, &s.data).unwrap();
+}
+
 /// The mark of a restore doesn't open a way to link something new.
 #[test]
 fn a_plan_that_only_says_it_is_a_restore_is_refused() {
