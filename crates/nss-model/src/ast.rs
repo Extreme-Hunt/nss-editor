@@ -1,6 +1,6 @@
 //! Typed views over the syntax tree. Views never mutate the tree.
 
-use crate::aliases::canonical_prop;
+use crate::aliases::{canonical_prop, is_canonically};
 use crate::literal::string_value;
 use nss_syntax::{SyntaxError, SyntaxKind, SyntaxNode, parse};
 use std::borrow::Cow;
@@ -168,7 +168,7 @@ pub(crate) fn full_text(node: &SyntaxNode) -> String {
     node.ancestors()
         .last()
         .unwrap_or_else(|| node.clone())
-        .text()
+        .green()
         .to_string()
 }
 
@@ -225,10 +225,11 @@ pub trait HasProps: AstNode {
     /// The last property whose canonical name matches (duplicates overwrite).
     fn prop(&self, canonical: &str) -> Option<Property> {
         let want = canonical_prop(canonical);
-        self.props()
-            .into_iter()
-            .rev()
-            .find(|p| p.canonical() == want)
+        child_of_kind(self.syntax(), SyntaxKind::PROP_LIST)?
+            .children()
+            .filter_map(Property::cast)
+            .filter(|p| p.is_canonically(&want))
+            .last()
     }
 }
 
@@ -306,6 +307,19 @@ impl Property {
 
     pub fn canonical(&self) -> Cow<'static, str> {
         canonical_prop(&self.name_text())
+    }
+
+    fn is_canonically(&self, canonical: &str) -> bool {
+        let Some(name) = child_of_kind(&self.0, SyntaxKind::PROP_NAME) else {
+            return canonical.is_empty();
+        };
+        // Nearly every name is one word.
+        match name.green().children().next().and_then(|c| c.into_token()) {
+            Some(word) if name.green().children().len() == 1 => {
+                is_canonically(word.text(), canonical)
+            }
+            _ => is_canonically(&self.name_text(), canonical),
+        }
     }
 
     /// True iff an `=` or `:` token is present. Distinguishes a truly bare

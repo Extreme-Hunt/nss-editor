@@ -62,10 +62,19 @@ fn alone_before(text: &str, pos: usize) -> bool {
     text[ls..pos].chars().all(is_blank)
 }
 
+fn names_import(text: &str) -> bool {
+    let mut words = text.as_bytes().windows("import".len());
+    words.any(|word| word.eq_ignore_ascii_case(b"import"))
+}
+
 /// All imports in file order, including the ones commented out.
 pub fn import_lines(root: &Root) -> Vec<ImportLine> {
     let text = full_text(root.syntax());
     let mut out = Vec::new();
+    // Few files have any.
+    if !names_import(&text) {
+        return out;
+    }
     for el in root.syntax().descendants_with_tokens() {
         if let Some(node) = el.as_node() {
             if let Some(Entry::Import(imp)) = Entry::cast(node.clone()) {
@@ -100,8 +109,7 @@ pub fn import_lines(root: &Root) -> Vec<ImportLine> {
 fn disabled_import(comment: &str) -> Option<Import> {
     let body = comment.strip_prefix("//")?.trim();
     // Most comments are none, and parsing each one takes its time.
-    let import = |word: &[u8]| word.eq_ignore_ascii_case(b"import");
-    if !body.as_bytes().windows(6).any(import) {
+    if !names_import(body) {
         return None;
     }
     let (parsed, errors) = Root::parse(body);

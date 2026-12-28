@@ -47,6 +47,16 @@ pub fn canonical_prop(name: &str) -> Cow<'static, str> {
     Cow::Owned(name.to_lowercase())
 }
 
+/// Whether `canonical_prop(name)` is `canonical`, which has to be a canonical name. The lookups of
+/// the preview ask it for every property there is, dozens of times.
+pub(crate) fn is_canonically(name: &str, canonical: &str) -> bool {
+    name.eq_ignore_ascii_case(canonical)
+        || ALIASES
+            .iter()
+            .any(|(alias, c)| *c == canonical && alias.eq_ignore_ascii_case(name))
+        || (!name.is_ascii() && name.to_lowercase() == canonical)
+}
+
 /// The other spellings of the property `canonical`.
 pub fn aliases_of(canonical: &str) -> impl Iterator<Item = &'static str> + '_ {
     ALIASES
@@ -58,4 +68,28 @@ pub fn aliases_of(canonical: &str) -> impl Iterator<Item = &'static str> + '_ {
 /// Every alias spelling (not the canonical names), for typo suggestions.
 pub fn alias_names() -> impl Iterator<Item = &'static str> {
     ALIASES.iter().map(|(alias, _)| *alias)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::prop_specs;
+
+    #[test]
+    fn a_name_is_what_it_stands_for() {
+        let own = prop_specs().iter().map(|s| s.name);
+        let mut names: Vec<String> = own.chain(alias_names()).map(String::from).collect();
+        names.extend(names.clone().iter().map(|n| n.to_uppercase()));
+        names.extend(["foo", "", "\u{212A}eys", "\u{212A}EYS"].map(String::from));
+        let canonical: Vec<_> = names.iter().map(|n| canonical_prop(n)).collect();
+        for name in &names {
+            for c in &canonical {
+                assert_eq!(
+                    is_canonically(name, c),
+                    canonical_prop(name) == *c,
+                    "{name} {c}"
+                );
+            }
+        }
+    }
 }
