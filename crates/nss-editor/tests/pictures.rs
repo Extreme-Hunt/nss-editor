@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use nss_editor::icons::{IconCache, Look};
 use nss_preview::IconSource;
-use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
-    WaitForSingleObject,
+    GetCurrentProcess, OpenProcess, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    TerminateProcess, WaitForSingleObject,
 };
 
 /// The longest that a hostile picture may take: its time, and that of starting the process.
@@ -335,7 +335,8 @@ fn a_picture_that_takes_too_much_is_given_up() {
         memory += &format!("<mask id='l{i}'>{ten}</mask>");
     }
     memory += "<rect width='9' height='9' mask='url(#l8)'/>";
-    let deep = 100_000;
+    // 2 MB of them, more than the stack of a release build takes.
+    let deep = 280_000;
     let stack = format!("{}{RECT}{}", "<g>".repeat(deep), "</g>".repeat(deep));
     let mut ids = Vec::new();
     for (what, body) in [
@@ -428,6 +429,37 @@ fn a_picture_whose_process_was_ended_from_outside_is_tried_again() {
     // The others don't wait for it.
     let other = IconSource::Svg(svg(&format!("<g/>{RECT}")).into());
     assert!(icons.get(&ctx, &other, 16).is_some());
+}
+
+/// The time that the process computed for pictures before this one says nothing about it.
+#[test]
+fn a_picture_that_got_no_time_is_tried_again_also_later() {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process: HANDLE) -> i32;
+    }
+    let ctx = egui::Context::default();
+    let mut icons = cache();
+    let started = Instant::now();
+    let work = doubling(3, |id| format!("<use href='#{id}'/>"));
+    let mut n = 0;
+    // Half of the 3 s for a picture and more, nearly all of it spent drawing.
+    while started.elapsed() < Duration::from_secs(4) {
+        n += 1;
+        let icon = IconSource::Svg(svg(&format!("<g id='n{n}'/>{work}")).into());
+        assert!(icons.get(&ctx, &icon, 32).is_some());
+    }
+    let id = icons.svg_process().unwrap();
+    // SAFETY: the handle is checked, used and closed here.
+    unsafe {
+        let process = OpenProcess(PROCESS_SUSPEND_RESUME, 0, id);
+        assert!(!process.is_null());
+        assert_eq!(NtSuspendProcess(process), 0);
+        CloseHandle(process);
+    }
+    let look = icons.look(&ctx, &IconSource::Svg(svg(RECT).into()), 16);
+    let is_kept = matches!(&look, Look::Failed(why) if why.contains("again"));
+    assert!(is_kept, "{look:?}");
 }
 
 /// The app is ended while its process draws: that one goes too, though it isn't listening.

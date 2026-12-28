@@ -155,12 +155,13 @@ impl Process {
     }
 
     fn draw(&mut self, text: &SvgText, size: u32) -> Result<Answer, Failure> {
+        let before = cpu_time(&self.child);
         let _ = self.requests.send((text.clone(), size));
         let its_own_fault = match self.answers.recv_timeout(DRAWING) {
             Ok(Ok(answer)) => return Ok(answer),
             Ok(Err(_)) => self.broke_down(),
             // On a machine that is busy or asleep the time says nothing.
-            Err(_) => cpu_time(&self.child) >= DRAWING / 2,
+            Err(_) => cpu_time(&self.child).saturating_sub(before) >= DRAWING / 2,
         };
         Err(match its_own_fault {
             true => Failure::Picture("too complex to draw".into()),
