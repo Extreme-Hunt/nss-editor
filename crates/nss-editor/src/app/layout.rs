@@ -78,7 +78,7 @@ impl App {
     }
 
     /// [`Self::update_preview`] in the middle of a frame.
-    pub(super) fn build_preview(&mut self) {
+    pub(crate) fn build_preview(&mut self) {
         let Some(ws) = self.ws.as_ref() else { return };
         let fonts_pending = self.real_system && FontIndex::ready().is_none();
         let fonts_arrived = self.preview.is_provisional() && !fonts_pending;

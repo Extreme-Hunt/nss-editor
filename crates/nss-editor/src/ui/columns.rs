@@ -20,7 +20,7 @@ use nss_preview::columns::{Row, RowKey};
 use nss_preview::{Dragged, NodeKind, SourceRef};
 
 use crate::app::{App, Selection, Tab};
-use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot};
+use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot, system_item};
 use crate::preview_cache::node_at;
 use crate::preview_state::ShownTitle;
 use crate::ui::inspector::WindowsAction;
@@ -772,13 +772,7 @@ fn dragged(app: &App, r: &Row) -> Option<(Dragged, DragFrom)> {
     }
     let path = r.node.clone()?;
     let node = node_at(app.preview.tree.as_ref()?, &path)?;
-    let system = Dragged::System {
-        title: node.title.clone(),
-        sys_id: node.sys_id.clone(),
-        modified_by: node.modified_by.clone(),
-        path,
-    };
-    Some((system, DragFrom::Preview))
+    Some((system_item(node, path), DragFrom::Preview))
 }
 
 /// The slot beside (or in) the row `r`: in the menu when both show, else in the text. The menu

@@ -149,7 +149,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
                     });
                     let moved = output.response.changed() || output.cursor_range != before;
                     let caret = output.cursor_range.filter(|_| moved).map(|r| r.primary);
-                    let went = jump.is_none() && caret.is_some();
+                    // A click where the caret is already moves nothing.
+                    let clicked = output.response.is_pointer_button_down_on();
+                    let went = jump.is_none() && (caret.is_some() || clicked);
                     if let Some(cursor) = jump {
                         scroll_to(ui, &output, cursor, Some(egui::Align::Center));
                     } else if let Some(cursor) = caret {

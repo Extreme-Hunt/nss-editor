@@ -680,12 +680,7 @@ fn paint_menu(
             {
                 out.drag_started = Some(match &n.source {
                     Some(src) => Dragged::Entry(src.clone()),
-                    None => Dragged::System {
-                        title: n.title.clone(),
-                        sys_id: n.sys_id.clone(),
-                        modified_by: n.modified_by.clone(),
-                        path: row.path.clone(),
-                    },
+                    None => crate::drop::system_item(n, row.path.clone()),
                 });
             }
             // Only entries of the user's files; system rows have no menu.

@@ -15,7 +15,7 @@ use nss_model::templates::{NewEntry, entry_template};
 use nss_model::{Entry, Root};
 use nss_preview::columns::{Columns, Row, RowKey};
 use nss_preview::{
-    Dragged, DropPlan, DropTarget, MenuTree, NodePath, PreviewEnv, SourceRef,
+    Dragged, DropPlan, DropTarget, MenuNode, MenuTree, NodePath, PreviewEnv, SourceRef,
     build_menu_with_budget, describe, drop_edits, plan_drop,
 };
 use rowan::TextSize;
@@ -26,6 +26,7 @@ use crate::app::{App, Placement, Selection, placement_point};
 use crate::document::EditKind;
 use crate::preview_cache::node_at;
 use crate::preview_state::same_file;
+use crate::ui::inspector::finish_title;
 
 /// Where a drag starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,16 @@ pub(crate) struct DropCache {
     key: (DragPayload, DropTarget, u64, u64),
     plan: DropPlan,
     text: String,
+}
+
+/// The system item `node` at `path`, to be dragged.
+pub(crate) fn system_item(node: &MenuNode, path: NodePath) -> Dragged {
+    Dragged::System {
+        title: node.title.clone(),
+        sys_id: node.sys_id.clone(),
+        modified_by: node.modified_by.clone(),
+        path,
+    }
 }
 
 /// The files whose offsets `dragged` carries: the entry's, or a system item's last rule's.
@@ -347,6 +358,9 @@ impl App {
     /// Picks up `dragged` (a row's entry or system item): only from a row that describes the
     /// live text, stamped with the generation (and preview build) its offsets belong to.
     pub(crate) fn start_drag(&mut self, ctx: &egui::Context, dragged: Dragged, from: DragFrom) {
+        let Some(dragged) = self.after_title(dragged) else {
+            return;
+        };
         let Some(ws) = self.ws.as_ref() else {
             return;
         };
@@ -363,6 +377,44 @@ impl App {
             build: self.preview.rebuild_count(),
         };
         egui::DragAndDrop::set_payload(ctx, payload);
+    }
+
+    /// Writes a title that is still being typed, so that it is a step before the drop, and finds
+    /// `dragged` in the text and the menu it gives. `None` when the title is refused, which is said,
+    /// or `dragged` is gone.
+    fn after_title(&mut self, dragged: Dragged) -> Option<Dragged> {
+        let versions = |app: &App| -> Vec<u64> {
+            let ws = app.ws.as_ref();
+            let docs = ws.into_iter().flat_map(|ws| ws.files().map(|f| ws.doc(f)));
+            docs.flatten().map(|doc| doc.version()).collect()
+        };
+        let before = versions(self);
+        if !finish_title(self) {
+            return None;
+        }
+        if versions(self) == before {
+            return Some(dragged);
+        }
+        let ws = self.ws.as_mut()?;
+        // What the rows were made from.
+        let old: Vec<_> = dragged_files(&dragged)
+            .iter()
+            .filter_map(|file| ws.refreshed_text(file).map(str::to_string))
+            .collect();
+        ws.refresh();
+        self.build_preview();
+        match dragged {
+            Dragged::Entry(SourceRef { file, range }) => {
+                let new = self.ws.as_ref()?.refreshed_text(&file)?;
+                let edits: Vec<_> = diff_edit(old.first()?, new).into_iter().collect();
+                let range = map_range(range, &edits)?;
+                Some(Dragged::Entry(SourceRef { file, range }))
+            }
+            Dragged::System { sys_id, path, .. } => {
+                let node = node_at(self.preview.tree.as_ref()?, &path)?;
+                (node.source.is_none() && node.sys_id == sys_id).then(|| system_item(node, path))
+            }
+        }
     }
 
     /// Why the drop's offsets don't all describe the live text, if so. They do when the payload's

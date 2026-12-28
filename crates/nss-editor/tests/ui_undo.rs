@@ -778,3 +778,56 @@ fn every_edit_outside_the_text_is_one_step_back() {
     p.undo();
     assert_eq!(p.text("shell.nss"), start);
 }
+
+/// A click into the text is a choice, also where the caret is already.
+#[test]
+fn undo_follows_a_click_into_the_text() {
+    let (kind, a, b) = LISTS[0];
+    let mut p = two_lists(kind, a, b);
+    p.list_row(kind, 1);
+    p.press(CTRL, Key::D);
+    p.list_row(kind, 0);
+    p.press(Modifiers::NONE, Key::Delete);
+    open_tab(&mut p.h, Tab::Text);
+    assert!(p.h.state().active().unwrap().ends_with("b.nss"));
+    let text = p.h.get_by_role(Role::MultilineTextInput).rect();
+    let at = text.min + vec2(5.0, 10.0);
+    let click = |p: &mut P| {
+        p.h.event(Event::PointerMoved(at));
+        p.h.step();
+        for pressed in [true, false] {
+            p.h.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            p.h.step();
+        }
+    };
+    click(&mut p);
+    p.undo();
+    assert_eq!((p.text("a.nss"), p.text("b.nss")), ("".into(), b.into()));
+}
+
+/// What is typed was before the drag: it is written first, and undone last.
+#[test]
+fn a_title_being_typed_is_written_before_a_drag() {
+    let shell = "item(title='a')\nitem(title='b')\n";
+    for (from, to) in [("b", "a"), ("Copy, Windows", "a")] {
+        let mut p = open(&[("shell.nss", shell)], Tab::Menu);
+        p.entry("Cut, Windows");
+        p.click("Rename it");
+        p.h.event(Event::Text("Snip".into()));
+        p.h.run();
+        p.drag(from, to, false);
+        let text = p.text("shell.nss");
+        assert!(text.contains("title='Snip'"), "{from}: {text}");
+        p.undo();
+        let before = p.text("shell.nss");
+        assert!(before.contains("title='Snip'"), "{from}: {before}");
+        assert!(before != text && before.contains(shell), "{from}: {before}");
+        p.undo();
+        assert_eq!(p.text("shell.nss"), shell, "{from}");
+    }
+}
