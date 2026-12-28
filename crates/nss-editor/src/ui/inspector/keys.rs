@@ -41,11 +41,11 @@ use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::named;
 use crate::ui::direction::{in_box, shown};
-use crate::ui::drop_down;
 use crate::ui::link;
 use crate::ui::over::field_label;
 use crate::ui::property_search::Choice;
 use crate::ui::style::{palette, subheading};
+use crate::ui::{drop_down, option};
 use crate::workspace::Workspace;
 
 /// How deep partial imports are followed back to the section they sit in.
@@ -759,10 +759,7 @@ pub(crate) fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static 
         .selected_text(in_box(ui, relative(&root, &target), width));
     drop_down(ui, combo, |ui| {
         for f in &files {
-            if ui
-                .selectable_label(same_file(f, &target), shown(ui, relative(&root, f)))
-                .clicked()
-            {
+            if option(ui, same_file(f, &target), &relative(&root, f)).clicked() {
                 picked = Some(f.clone());
             }
         }

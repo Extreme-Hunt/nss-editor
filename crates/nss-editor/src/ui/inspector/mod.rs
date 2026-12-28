@@ -37,7 +37,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::lists::RuleKind;
 use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
-use crate::ui::direction::shown;
+use crate::ui::direction::{cut, shown};
 use crate::ui::over::Over;
 use crate::ui::shown_name;
 use crate::ui::style::subheading;
@@ -575,7 +575,7 @@ fn plain_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                     let path = import.path_literal();
                     let path =
                         path.unwrap_or_else(|| collapse(&import.syntax().text().to_string()));
-                    ui.label(shown(ui, egui::RichText::new(path).monospace()));
+                    cut(ui, egui::RichText::new(path).monospace());
                     ui.end_row();
                 });
             // The entry is in the live parse, so it is an enabled import there: its place among
@@ -685,7 +685,7 @@ fn read_only_grid(ui: &mut egui::Ui, entry: &Entry) {
         .show(ui, |ui| {
             for (key, value) in rows {
                 ui.monospace(key);
-                ui.label(shown(ui, egui::RichText::new(value).monospace()));
+                cut(ui, egui::RichText::new(value).monospace());
                 ui.end_row();
             }
         });

@@ -1182,7 +1182,9 @@ fn facts(app: &mut App, ui: &mut egui::Ui, row: &FileRow, title: bool) {
     let mut go_to = None;
     text_line(ui, |ui| {
         let holds = &row.holds;
-        ui.label(shown(ui, RichText::new(holds).color(muted)));
+        if !holds.is_empty() {
+            cut(ui, RichText::new(holds).color(muted));
+        }
         let imports = row.imports.iter().enumerate();
         for (i, at) in imports {
             let before = match (i, holds.is_empty()) {
