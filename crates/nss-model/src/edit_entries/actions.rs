@@ -6,8 +6,9 @@
 //! otherwise be swallowed by, or swallow, its neighbour.
 
 use super::*;
-use crate::ast::tokens;
+use crate::ast::{image_name, tokens};
 use crate::edit::{EditError, apply_edits};
+use crate::literal::string_value;
 use crate::locate::container_holding;
 use nss_syntax::SyntaxToken;
 
@@ -27,6 +28,8 @@ pub enum ActionError {
         entry: &'static str,
         container: &'static str,
     },
+    /// No other name was found for a copy of the variable or image of this name.
+    NoFreeName(String),
 }
 
 impl std::fmt::Display for ActionError {
@@ -46,6 +49,7 @@ impl std::fmt::Display for ActionError {
                 };
                 write!(f, "{article} {entry} cannot go in a {container}")
             }
+            ActionError::NoFreeName(name) => write!(f, "there is no free name for {name}"),
         }
     }
 }
@@ -101,9 +105,16 @@ fn slot_of(e: &Entry) -> Result<(Container, usize), ActionError> {
 /// that is not can't be duplicated, copied, cut or moved.
 pub fn check_whole(e: &Entry) -> Result<(), ActionError> {
     slot_of(e)?;
-    let (root, errors) = Root::parse(&e.syntax().text().to_string());
+    let mut text = e.syntax().text().to_string();
+    let mut own = shape(e);
+    if let Some(at) = missing_list(e) {
+        text.insert_str(at - range_of(e.syntax().text_range()).0, "()");
+        let list = [(SyntaxKind::L_PAREN, "("), (SyntaxKind::R_PAREN, ")")];
+        own.1.splice(1..1, list.map(|(k, t)| (k, t.to_string())));
+    }
+    let (root, errors) = Root::parse(&text);
     let alone: Vec<Entry> = root.entries().collect();
-    let whole = errors.is_empty() && shapes(&alone) == [shape(e)];
+    let whole = errors.is_empty() && shapes(&alone) == [own];
     whole.then_some(()).ok_or(ActionError::Broken)
 }
 
@@ -209,13 +220,14 @@ fn plan_after(e: &Entry, text: &str) -> InsertPlan {
 }
 
 /// `e` as text of its own, for the clipboard: with the comments that belong to it, without the
-/// indentation of its first line, in the file's newline style.
+/// indentation of its first line, in the file's newline style. A submenu gets its `( )`: without
+/// them the text would be a settings section.
 pub fn entry_text(e: &Entry) -> Result<String, ActionError> {
     check_whole(e)?;
     let text = full_text(e.syntax());
     let (start, end) = range_of(e.syntax().text_range());
     let (from, to) = own_lines(e, &text).unwrap_or((start, end));
-    let body = reindented(e, &text, from, "", newline_style(&text));
+    let body = reindented(e, &text, from, "", newline_style(&text), true);
     Ok(format!("{body}{}", text[end..to].trim_end()))
 }
 
@@ -300,24 +312,32 @@ fn declared_by(e: &Entry) -> Vec<(SyntaxToken, String)> {
             .filter(|t| t.kind() == SyntaxKind::IDENT || is_string(t.kind()))
             .collect()
     };
+    let with_name = |t: SyntaxToken| {
+        let name = name_of(e, t.kind(), t.text())?;
+        Some((t, name))
+    };
     match e {
         Entry::VarDecl(v) => name_tokens(v.syntax())
             .into_iter()
             .take(1)
-            .map(|t| {
-                let key = format!("${}", t.text().to_lowercase());
-                (t, key)
-            })
+            .filter_map(with_name)
             .collect(),
         Entry::ImageDecl(i) => i
             .syntax()
             .children()
             .filter(|c| c.kind() == SyntaxKind::IMAGE_NAMES)
             .flat_map(|c| name_tokens(&c))
-            .zip(i.names())
-            .map(|(t, name)| (t, format!("@{name}")))
+            .filter_map(with_name)
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// The name, with its sigil, that the declaration `e` gives with the name token `text`.
+fn name_of(e: &Entry, kind: SyntaxKind, text: &str) -> Option<String> {
+    match e {
+        Entry::ImageDecl(_) => image_name(kind, text).map(|name| format!("@{name}")),
+        _ => Some(format!("${}", text.to_lowercase())),
     }
 }
 
@@ -355,9 +375,18 @@ impl Taken {
 
     /// The edits (against the entries' own text) giving each declaration among `entries` a free
     /// name where its own is taken: `x_2`, or `x_3` for `x_2`.
-    fn rename(&mut self, entries: &[Entry], renamed: &mut Vec<(String, String)>) -> Vec<TextEdit> {
+    fn rename(
+        &mut self,
+        entries: &[Entry],
+        renamed: &mut Vec<(String, String)>,
+    ) -> Result<Vec<TextEdit>, ActionError> {
         let mut edits = Vec::new();
-        for (token, name) in entries.iter().flat_map(declared_by) {
+        let declared = |e| {
+            declared_by(e)
+                .into_iter()
+                .map(move |(t, name)| (e, t, name))
+        };
+        for (e, token, name) in entries.iter().flat_map(declared) {
             if !self.here.contains(&name) {
                 self.here.push(name);
                 continue;
@@ -370,27 +399,51 @@ impl Taken {
                 ""
             };
             let inner = &text[quote.len()..text.len() - quote.len()];
-            let numbered = |s: &str| {
-                let (stem, n) = s.rsplit_once('_')?;
+            let numbered = |(stem, n): &(&str, &str)| {
                 let digits = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-                (digits && !stem.is_empty()).then_some(stem.len())
+                digits && !stem.is_empty()
             };
-            let stem = &inner[..numbered(inner).unwrap_or(inner.len())];
-            let name_stem = &name[..numbered(&name).unwrap_or(name.len())];
+            let (inner, rest) = match quote {
+                "" => (inner, ""),
+                _ => inner.split_at(end_of_id(text)),
+            };
+            let stem = inner.rsplit_once('_').filter(numbered);
+            let stem = stem.map_or(inner, |(stem, _)| stem);
             let used = |n: &String| self.here.contains(n) || self.anywhere.contains(n);
-            let (n, free) = (2..)
-                .map(|n| (n, format!("{name_stem}_{n}")))
+            // Quoted, what is written is not the name it makes.
+            // Each number makes another name, so one of these is free.
+            let most = self.here.len() + self.anywhere.len() + 2;
+            let (text, free) = (2..=most)
+                .map(|n| format!("{quote}{stem}_{n}{rest}{quote}"))
+                .filter_map(|text| name_of(e, token.kind(), &text).map(|name| (text, name)))
                 .find(|(_, free)| !used(free))
-                .expect("unbounded range");
-            edits.push(edit(
-                range_of(token.text_range()),
-                format!("{quote}{stem}_{n}{quote}"),
-            ));
+                .ok_or_else(|| ActionError::NoFreeName(name.clone()))?;
+            edits.push(edit(range_of(token.text_range()), text));
             renamed.push((name, free.clone()));
             self.here.push(free);
         }
-        edits
+        Ok(edits)
     }
+}
+
+/// Where in the content of the string literal `text` its id ends: before the tab with the keys it
+/// is chosen by, and before a comment there.
+fn end_of_id(text: &str) -> usize {
+    let (quote, inner) = (&text[..1], &text[1..text.len() - 1]);
+    let value = |part: &str| string_value(&format!("{quote}{part}{quote}"));
+    let whole = value(inner);
+    let starts = inner.match_indices(['\t', '\u{8}', '\\', '/']);
+    let mut starts = starts.map(|(at, _)| at);
+    let is_end = |at: &usize| {
+        let (head, tail) = inner.split_at(*at);
+        let (Some(head), Some(tail)) = (value(head), value(tail)) else {
+            return false;
+        };
+        // Not in the middle of an escape.
+        (tail.is_empty() || tail.starts_with(['\t', '\u{8}']))
+            && whole.as_deref() == Some(&*(head + &tail))
+    };
+    starts.find(is_end).unwrap_or(inner.len())
 }
 
 /// Puts a copy of `e` and its comments right after it. A variable or image gets a free name;
@@ -404,7 +457,8 @@ pub fn duplicate_entry(e: &Entry, other_files: &[String]) -> Result<Action, Acti
     let (from, to) = lines.unwrap_or_else(|| range_of(e.syntax().text_range()));
     let mut renamed = Vec::new();
     let mut body = text[from..to].to_string();
-    let renames = Taken::new(&container, other_files).rename(std::slice::from_ref(e), &mut renamed);
+    let renames =
+        Taken::new(&container, other_files).rename(std::slice::from_ref(e), &mut renamed)?;
     // From the back: the names' offsets stay right.
     for r in renames.iter().rev() {
         let (start, end) = range_of(r.range);
@@ -413,9 +467,13 @@ pub fn duplicate_entry(e: &Entry, other_files: &[String]) -> Result<Action, Acti
     if lines.is_none() && !plan.inline {
         body.insert_str(0, &plan.indent);
     }
-    let copy: Vec<Entry> = Root::parse(&body).0.entries().collect();
+    let copy = if renames.is_empty() {
+        vec![shape(e)]
+    } else {
+        shapes(&Root::parse(&body).0.entries().collect::<Vec<_>>())
+    };
     let mut expected = shapes(&container.entries());
-    expected.splice(index + 1..index + 1, shapes(&copy));
+    expected.splice(index + 1..index + 1, copy);
     let edits = vec![edit(
         plan.range,
         format!("{}{body}{}", plan.lead, plan.trail),
@@ -428,20 +486,22 @@ pub fn duplicate_entry(e: &Entry, other_files: &[String]) -> Result<Action, Acti
     })
 }
 
-/// `src` without the blank lines around it, when it is a list of whole entries.
-fn whole_entries(src: &str) -> Result<(String, Root), ActionError> {
+/// `src` without the blank lines around it and with the line breaks `nl`, when it is a list of
+/// whole entries.
+fn whole_entries(src: &str, nl: &str) -> Result<(String, Root), ActionError> {
     let not = |why: &str| ActionError::NotEntries(why.to_string());
     let src = src.trim_start_matches('\u{FEFF}').trim_end();
     let first = src.len() - src.trim_start().len();
     let src = &src[line_start(src, first)..];
-    let (root, errors) = Root::parse(src);
+    let src = src.replace("\r\n", "\n").replace('\n', nl);
+    let (root, errors) = Root::parse(&src);
     if let Some(e) = errors.first() {
         return Err(not(&e.message));
     }
     if root.entries().next().is_none() {
         return Err(not("there is no entry in it"));
     }
-    Ok((src.to_string(), root))
+    Ok((src, root))
 }
 
 /// The indentation to take off `src`: that of its outermost entries. The first line may have lost
@@ -539,8 +599,8 @@ pub fn paste_entries(
     src: &str,
     other_files: &[String],
 ) -> Result<Action, ActionError> {
-    let (mut src, mut pasted) = whole_entries(src)?;
     let text = full_text(root.syntax());
+    let (mut src, mut pasted) = whole_entries(src, newline_style(&text))?;
     let (container, index, plan) = match at {
         Some(Entry::Menu(m)) if m.body().is_empty() => {
             let c = Container::Menu(m.clone());
@@ -566,7 +626,7 @@ pub fn paste_entries(
         });
     }
     let mut renamed = Vec::new();
-    let renames = Taken::new(&container, other_files).rename(&entries, &mut renamed);
+    let renames = Taken::new(&container, other_files).rename(&entries, &mut renamed)?;
     if !renames.is_empty() {
         src = apply_edits(&src, &renames).map_err(|_| ActionError::Broken)?;
         pasted = Root::parse(&src).0;

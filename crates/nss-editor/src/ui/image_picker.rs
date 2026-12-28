@@ -1,50 +1,60 @@
-//! The image picker: a modal window over the inspector with a tab per kind of image (built-in
-//! icons and the project's declarations, font glyphs, files, inline SVG, colour swatches). It
-//! opens on the tab of the field's current value and answers the chosen [`ImageChoice`] on OK;
-//! the caller writes it. Cancel (or Escape, or a click outside) answers nothing.
+//! The icon picker: a page (see `ui::over`) with the kinds of image (built-in icons and the
+//! project's declarations, font glyphs, files, inline SVG, colour swatches), what there is of the
+//! chosen kind, and the menu with the chosen one in it. It opens on the current value;
+//! [`IconFor`] knows what it is for and writes it.
 //!
 //! Grids draw only their visible rows and rasterise at most [`NEW_IMAGES_PER_FRAME`] images a
 //! frame; the rest show as empty cells and fill in over the next frames.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
-use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
+use eframe::egui::color_picker::Alpha;
 use eframe::egui::{
-    self, Button, Color32, ComboBox, DragValue, FontId, Rect, RichText, Sense, TextureHandle,
-    TextureOptions, UiBuilder, Vec2, WidgetInfo, accesskit::Role,
+    self, Color32, ComboBox, EventFilter, FontId, Id, Key, Rect, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo, accesskit::Role, vec2,
 };
+use nss_eval::Rgba;
+use nss_model::Root;
 use nss_model::ast::{AstNode, ImageDecl};
+use nss_model::edit::{EditError, TextEdit};
 use nss_model::image_raw::{ImageChoice, image_choice};
 use nss_model::literal::parse_color;
 use nss_preview::{IconSource, substitute_svg_colors};
 use rowan::TextRange;
 
 use crate::app::App;
+use crate::app::busy::Ask;
 use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
-use crate::icons::{builtin_glyph, svg_problem};
+use crate::icons::{Look, is_text};
 use crate::shell_font::SHELL_FONT_FAMILY;
-use crate::ui::preview::{glyph_font_named, paint_icon_at, usable};
-use crate::ui::{dialog_width, focus_first, focus_ring};
+use crate::ui::direction::{cut, in_box, in_field, shown};
+use crate::ui::inspector::{IconFor, InMenu};
+use crate::ui::number::NumberField;
+use crate::ui::over::{self, Item, Listed, Next, Over};
+use crate::ui::preview::{
+    Picture, PictureIcon, glyph_font_named, paint_icon_on, recolored, usable,
+};
+use crate::ui::style::palette;
+use crate::ui::{color_button, focus_ring};
+use crate::ui::{drop_down, option};
 
 /// The most images a picker grid rasterises in one frame.
 pub(crate) const NEW_IMAGES_PER_FRAME: usize = 16;
-/// Grid cell edge and the icon inside it, in points.
-const CELL: f32 = 34.0;
+/// The least width of a grid cell, its height, the room between two and the icon in it.
+const CELL: Vec2 = Vec2::new(72.0, 48.0);
+const GAP: f32 = 6.0;
 const ICON: f32 = 20.0;
-/// The live preview of the File and SVG tabs, in points.
+/// The live preview of a file or an SVG, in points.
 const PREVIEW: f32 = 32.0;
-const GRID_HEIGHT: f32 = 260.0;
+/// The height of the picture of the menu, and of the SVG text.
+const PICTURE: f32 = 150.0;
+const SVG_HEIGHT: f32 = 260.0;
 const FLUENT: &str = "Segoe Fluent Icons";
 const MDL2: &str = "Segoe MDL2 Assets";
-const FILE_TYPES: [&str; 6] = ["exe", "dll", "ico", "png", "bmp", "svg"];
-/// The picker's width, and the height of its tabs beside the grid's.
-const WIDTH: f32 = 540.0;
-const TAB_EXTRA: f32 = 90.0;
-/// What the window's heading, tabs and buttons take beside a tab's content.
-const CHROME: f32 = 150.0;
-
+pub(crate) const FILE_TYPES: [&str; 6] = ["exe", "dll", "ico", "png", "bmp", "svg"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+enum Kind {
     Icons,
     Glyphs,
     File,
@@ -52,13 +62,22 @@ enum Tab {
     Swatch,
 }
 
-const TABS: [(Tab, &str); 5] = [
-    (Tab::Icons, "Icons"),
-    (Tab::Glyphs, "Glyphs"),
-    (Tab::File, "File"),
-    (Tab::Svg, "SVG"),
-    (Tab::Swatch, "Swatch"),
+/// Each with its name and what it is.
+const KINDS: [(Kind, &str, &str); 5] = [
+    (Kind::Icons, "Icons", "Shell's own icons"),
+    (Kind::Glyphs, "Glyphs", "Characters of an icon font"),
+    (Kind::File, "File", "A picture, program or library"),
+    (Kind::Svg, "SVG", "Drawn with text"),
+    (Kind::Swatch, "Swatch", "A plain color"),
 ];
+
+/// The columns, in a narrow window one at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Kinds,
+    Images,
+    Use,
+}
 
 /// An image declaration of the project, as the last refresh read it.
 struct Decl {
@@ -96,13 +115,20 @@ impl Colour {
     }
 }
 
-/// What the picker window remembers between frames.
-pub(crate) struct ImagePicker {
-    tab: Tab,
+/// The page.
+pub(crate) struct IconPage {
+    target: IconFor,
+    step: Step,
+    /// The column that gets the focus once it is drawn.
+    focus: Option<Step>,
+    kind: Kind,
     // Icons.
     filter: String,
+    /// The filter had the focus when last drawn. Esc takes it before it can be asked for.
+    in_filter: bool,
     icon: Option<ImageChoice>,
-    decls: Vec<Decl>,
+    /// As of the preview's build with that number.
+    decls: (u64, Vec<Decl>),
     // Glyphs.
     font: String,
     /// The font the theme draws glyphs with when none is written.
@@ -120,25 +146,25 @@ pub(crate) struct ImagePicker {
     index: i32,
     // SVG.
     svg: String,
-    /// The SVG text last checked, and why it can't be drawn.
-    svg_checked: Option<(String, Option<String>)>,
     // Swatch.
     swatch: Colour,
     swatch_size: Option<f64>,
-    /// The File or SVG tab's preview: what it shows, and its texture.
-    preview: Option<(IconSource, u32, Option<TextureHandle>)>,
+    /// What the preview of a file or an SVG shows, and at what size.
+    preview: Option<(IconSource, u32)>,
+    /// What is written with the choice, and the choice it is of.
+    written: Option<(ImageChoice, Result<String, EditError>)>,
+    /// The menu with the choice in it.
+    picture: Option<Picture>,
 }
 
-/// What a frame of the picker ended with.
-pub(crate) enum Outcome {
-    Open,
-    Cancel,
-    Ok(ImageChoice),
-}
+impl IconPage {
+    /// Takes a file that was chosen with "Browse…".
+    pub(crate) fn file_chosen(&mut self, file: &Path) {
+        self.path = file.display().to_string();
+    }
 
-impl ImagePicker {
-    /// A picker on the tab of `current`, the field's value as written (empty when unset).
-    pub(crate) fn new(app: &mut App, current: &str) -> ImagePicker {
+    /// The page for `target`, with its current image chosen.
+    pub(crate) fn new(app: &mut App, target: IconFor) -> IconPage {
         let default_font = app
             .preview
             .theme
@@ -150,11 +176,16 @@ impl ImagePicker {
                     .then(|| SHELL_FONT_FAMILY.to_string())
             })
             .unwrap_or_else(|| FLUENT.to_string());
-        let mut p = ImagePicker {
-            tab: Tab::Icons,
+        let current = target.current();
+        let mut p = IconPage {
+            target,
+            step: Step::Kinds,
+            focus: Some(Step::Kinds),
+            kind: Kind::Icons,
             filter: String::new(),
+            in_filter: false,
             icon: None,
-            decls: declarations(app),
+            decls: (app.preview.rebuild_count(), declarations(app)),
             font: default_font.clone(),
             default_font,
             write_font: false,
@@ -167,12 +198,13 @@ impl ImagePicker {
             path: String::new(),
             index: 0,
             svg: String::new(),
-            svg_checked: None,
             swatch: Colour::from_shown(Color32::from_rgb(0x80, 0x80, 0x80)),
             swatch_size: None,
             preview: None,
+            written: None,
+            picture: None,
         };
-        match image_choice(current) {
+        match image_choice(&current) {
             None => {}
             Some(c @ (ImageChoice::Builtin(_) | ImageChoice::Decl(_))) => p.icon = Some(c),
             Some(ImageChoice::Glyph {
@@ -181,7 +213,7 @@ impl ImagePicker {
                 size,
                 font,
             }) => {
-                p.tab = Tab::Glyphs;
+                p.kind = Kind::Glyphs;
                 p.code = format!("{:04X}", u32::from(ch));
                 p.glyph_color = color.as_deref().and_then(Colour::of);
                 p.glyph_size = size;
@@ -191,48 +223,399 @@ impl ImagePicker {
                 }
             }
             Some(ImageChoice::File { path, index }) => {
-                p.tab = Tab::File;
+                p.kind = Kind::File;
                 p.path = path;
                 p.index = index;
             }
             Some(ImageChoice::Svg(svg)) => {
-                p.tab = Tab::Svg;
+                p.kind = Kind::Svg;
                 p.svg = svg;
             }
             Some(ImageChoice::Swatch { color, size }) => {
-                p.tab = Tab::Swatch;
+                p.kind = Kind::Swatch;
                 if let Some(c) = Colour::of(&color) {
                     p.swatch = c;
                 }
                 p.swatch_size = size;
             }
         }
+        // Typing finds an icon at once.
+        if p.kind == Kind::Icons {
+            p.focus = Some(Step::Images);
+        }
         p
     }
 
-    /// What OK writes on the current tab; `None` while nothing valid is chosen.
+    pub(crate) fn name(&self) -> &str {
+        self.target.name()
+    }
+
+    pub(crate) fn file(&self) -> &Path {
+        self.target.file()
+    }
+
+    /// See `Over::follow`.
+    pub(crate) fn follow(&mut self, root: &Root, edits: &[TextEdit]) -> bool {
+        self.written = None;
+        self.target.follow(root, edits)
+    }
+
+    /// Esc in the filter: it empties the field first.
+    pub(crate) fn empty_filter(&mut self) -> bool {
+        let empties = self.in_filter && !self.filter.is_empty();
+        if empties {
+            self.filter.clear();
+            self.focus = Some(Step::Images);
+        }
+        empties
+    }
+
+    pub(crate) fn back(mut self: Box<Self>, narrow: bool) -> Next {
+        match self.step {
+            Step::Images if narrow => self.go_to(Step::Kinds),
+            Step::Use if narrow => self.go_to(Step::Images),
+            _ => return self.target.cancel(),
+        }
+        Next::Open(Over::Icon(self))
+    }
+
+    pub(crate) fn forget(&self, app: &mut App) {
+        self.target.forget(app);
+    }
+
+    fn go_to(&mut self, step: Step) {
+        self.step = step;
+        self.focus = Some(step);
+    }
+
+    /// What is written for the chosen kind; `None` while nothing valid is chosen.
     fn choice(&self) -> Option<ImageChoice> {
-        match self.tab {
-            Tab::Icons => self.icon.clone(),
-            Tab::Glyphs => Some(ImageChoice::Glyph {
+        match self.kind {
+            Kind::Icons => self.icon.clone(),
+            Kind::Glyphs => Some(ImageChoice::Glyph {
                 ch: glyph_of(&self.code)?,
                 color: self.glyph_color.as_ref().map(|c| c.text.clone()),
                 size: self.glyph_size,
                 font: self.write_font.then(|| self.font.clone()),
             }),
-            Tab::File => {
+            Kind::File => {
                 let path = self.path.trim();
                 (!path.is_empty()).then(|| ImageChoice::File {
                     path: path.to_string(),
                     index: self.index,
                 })
             }
-            Tab::Svg => (!self.svg.trim().is_empty()).then(|| ImageChoice::Svg(self.svg.clone())),
-            Tab::Swatch => Some(ImageChoice::Swatch {
+            Kind::Svg => (!self.svg.trim().is_empty()).then(|| ImageChoice::Svg(self.svg.clone())),
+            Kind::Swatch => Some(ImageChoice::Swatch {
                 color: self.swatch.text.clone(),
                 size: self.swatch_size,
             }),
         }
+    }
+
+    /// What `choice` draws.
+    fn source(&self, app: &mut App, choice: &ImageChoice) -> Option<IconSource> {
+        Some(match choice {
+            ImageChoice::Builtin(name) => IconSource::Builtin(name.clone()),
+            ImageChoice::Decl(name) => {
+                let d = self.decls.1.iter().find(|d| &d.name == name)?;
+                let system = app.system.as_ref();
+                return app.preview.icon(system, &d.file, d.range, Some(&d.name));
+            }
+            ImageChoice::Glyph { ch, size, font, .. } => IconSource::Glyph {
+                ch: *ch,
+                color: self.glyph_color.as_ref().map(|c| rgba(c.shown)),
+                size: size.map(|s| s as f32),
+                font: font.clone(),
+            },
+            ImageChoice::File { path, index } => IconSource::File {
+                path: path.clone(),
+                index: *index,
+            },
+            ImageChoice::Svg(svg) => IconSource::Svg(themed_svg(app, svg).into()),
+            ImageChoice::Swatch { .. } => IconSource::Swatch(rgba(self.swatch.shown)),
+        })
+    }
+
+    pub(crate) fn show(mut self: Box<Self>, app: &mut App, ui: &mut egui::Ui) -> Next {
+        let build = app.preview.rebuild_count();
+        if self.decls.0 != build {
+            self.decls = (build, declarations(app));
+        }
+        let width = ui.available_width();
+        let first = (width * 0.242).clamp(236.0, 310.0);
+        let last = (width * 0.356).clamp(300.0, 456.0);
+        let mut budget = NEW_IMAGES_PER_FRAME;
+        let mut end = None;
+        let step = self.step as usize;
+        let widths = [first, width - first - last];
+        over::columns(ui, &widths, step, |ui, column| match column {
+            0 => self.kinds_column(ui),
+            1 => {
+                if self.images_column(app, ui, &mut budget) {
+                    end = Some(End::Use);
+                }
+            }
+            _ => end = end.take().or(self.use_column(app, ui)),
+        });
+        if budget == 0 {
+            // Images are still waiting for their turn.
+            ui.ctx().request_repaint();
+        }
+        match end {
+            None => Next::Stay(Over::Icon(self)),
+            Some(End::Cancel) => self.target.cancel(),
+            Some(End::Use) => match self.choice() {
+                Some(choice) if self.why_not(app, ui).is_none() => {
+                    self.target.write(app, ui, &choice)
+                }
+                _ => Next::Stay(Over::Icon(self)),
+            },
+        }
+    }
+
+    fn kinds_column(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        let items = KINDS.map(|(_, title, about)| Item {
+            title,
+            name: title.to_string(),
+            description: about.to_string(),
+            about: Some(about),
+            ..Item::default()
+        });
+        let chosen = KINDS.iter().position(|(k, ..)| *k == self.kind);
+        let narrow = over::is_narrow(ui.ctx());
+        // The page opens on the filter where there is one, but a narrow window has only this.
+        let focus = self
+            .focus
+            .take_if(|f| *f == Step::Kinds || (narrow && self.step == Step::Kinds));
+        let did = over::list(ui, "Kinds of icons", &items, chosen, focus.is_some());
+        if let Some(i) = did.chosen {
+            self.kind = KINDS[i].0;
+        }
+        if did.enter || (did.click && narrow) {
+            self.go_to(Step::Images);
+        }
+    }
+
+    /// What there is of the chosen kind; whether Enter or a double click is to use the choice.
+    fn images_column(&mut self, app: &mut App, ui: &mut egui::Ui, budget: &mut usize) -> bool {
+        let title = KINDS.iter().find(|(k, ..)| *k == self.kind);
+        let heading = ui.available_rect_before_wrap();
+        over::column_heading(ui, title.map_or("", |(_, title, _)| title));
+        let narrow = over::is_narrow(ui.ctx());
+        let place = ui.available_rect_before_wrap();
+        let heading = heading.with_max_y(place.top());
+        // In the lowest window the way on is beside the heading.
+        let below = narrow && place.height() >= 200.0;
+        let place = Rect::from_min_max(
+            place.min + vec2(18.0, 0.0),
+            place.max - vec2(12.0, if below { 52.0 } else { 8.0 }),
+        );
+        let mut content =
+            ui.new_child(UiBuilder::new().id_salt(title.map(|t| t.1)).max_rect(place));
+        content.shrink_clip_rect(place.expand(4.0));
+        content.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        let focus = self.focus.take_if(|f| *f == Step::Images).is_some();
+        self.in_filter = false;
+        let did = match self.kind {
+            Kind::Icons => icons(app, &mut content, self, focus, budget),
+            Kind::Glyphs => glyphs(&mut content, self, focus),
+            Kind::File => {
+                ScrollArea::vertical()
+                    .id_salt("image_picker_file")
+                    .show(&mut content, |ui| file(app, ui, self, focus))
+                    .inner
+            }
+            Kind::Svg => svg(app, &mut content, self, focus),
+            Kind::Swatch => swatch(&mut content, self, focus),
+        };
+        if !narrow {
+            return did.enter;
+        }
+        let (bar, layout) = match below {
+            true => (
+                Rect::from_min_max(place.left_bottom(), ui.max_rect().max),
+                egui::Layout::left_to_right(egui::Align::Center),
+            ),
+            false => (
+                heading.shrink2(vec2(12.0, 0.0)),
+                egui::Layout::right_to_left(egui::Align::Center),
+            ),
+        };
+        let next = ui
+            .new_child(UiBuilder::new().max_rect(bar).layout(layout))
+            .button("Next");
+        if next.clicked() || did.enter {
+            self.go_to(Step::Use);
+        }
+        false
+    }
+
+    /// The menu with the choice in it, its name and options, what is written and the buttons.
+    fn use_column(&mut self, app: &mut App, ui: &mut egui::Ui) -> Option<End> {
+        let choice = self.choice();
+        self.menu_picture(app, ui, choice.as_ref());
+        let place = ui.available_rect_before_wrap().shrink2(vec2(20.0, 16.0));
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(place));
+        over::above_buttons(&mut ui, "image_picker_use", |ui| {
+            // The scroll bar has room of its own.
+            ui.set_max_width(ui.available_width() - 8.0);
+            self.chosen(app, ui, choice);
+        });
+        let why = self.why_not(app, &ui).map(|(why, _)| why);
+        let [done, cancel] = over::both_end_buttons(&mut ui, "Use this icon", why.as_deref());
+        if self.focus.take_if(|f| *f == Step::Use).is_some() {
+            let first = if why.is_none() { &done } else { &cancel };
+            first.request_focus();
+        }
+        match () {
+            () if done.clicked() => Some(End::Use),
+            () if cancel.clicked() => Some(End::Cancel),
+            () => None,
+        }
+    }
+
+    fn menu_picture(&mut self, app: &mut App, ui: &mut egui::Ui, choice: Option<&ImageChoice>) {
+        let entry = match self.target.in_menu(app) {
+            InMenu::No => return,
+            InMenu::Pending => None,
+            InMenu::At(entry) => Some(entry),
+        };
+        // In a low window it makes room for the rest, and in a very low one it goes.
+        let height = (ui.available_height() - 190.0).min(PICTURE);
+        if height < PICTURE / 3.0 {
+            return;
+        }
+        let muted = palette(ui.visuals()).muted;
+        let muted = |text: &str| RichText::new(text).color(muted);
+        let Some(entry) = entry else {
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+            ui.put(rect, egui::Label::new(muted("…")));
+            return;
+        };
+        let icon = choice.and_then(|c| self.source(app, c));
+        let icon = PictureIcon::Other(icon);
+        Picture::update(&mut self.picture, app, ui.ctx(), &entry, icon);
+        let picture = self.picture.as_ref();
+        if let Some(picture) = picture.filter(|p| p.has_entry()) {
+            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+            picture.paint(app, ui, rect);
+        } else {
+            let place = ui.available_rect_before_wrap().shrink2(vec2(20.0, 16.0));
+            let text = muted("There is no picture of the menu: the entry isn't in it now.");
+            let shown = ui
+                .new_child(UiBuilder::new().max_rect(place))
+                .add(egui::Label::new(text).wrap());
+            ui.add_space(shown.rect.height() + 16.0);
+        }
+    }
+
+    /// The choice's name, its options and what is written, or why it can't be.
+    fn chosen(&mut self, app: &mut App, ui: &mut egui::Ui, choice: Option<ImageChoice>) {
+        let title = match &choice {
+            Some(ImageChoice::Builtin(n) | ImageChoice::Decl(n)) => format!("icon.{n}"),
+            Some(ImageChoice::Glyph { ch, .. }) => format!("Glyph {:04X}", u32::from(*ch)),
+            Some(ImageChoice::File { path, .. }) => {
+                let name = path.rsplit(['\\', '/']).next();
+                name.unwrap_or(path).to_string()
+            }
+            Some(ImageChoice::Svg(_)) => "SVG".into(),
+            Some(ImageChoice::Swatch { color, .. }) => color.clone(),
+            None => "Nothing chosen".into(),
+        };
+        cut(ui, RichText::new(title).heading());
+        ui.add_space(12.0);
+        self.options(ui);
+        // The options may just have changed it.
+        match (self.why_not(app, ui), &self.written) {
+            (Some((why, color)), _) => {
+                ui.label(shown(ui, RichText::new(why).color(color)));
+            }
+            (None, Some((_, Ok(text)))) => over::source_text(ui, text),
+            _ => {}
+        }
+    }
+
+    /// Why the choice can't be used, and the color to say it in. The buttons, Enter and a double
+    /// click all go by it.
+    fn why_not(&mut self, app: &mut App, ui: &egui::Ui) -> Option<(String, Color32)> {
+        let look = palette(ui.visuals());
+        let choice = self.choice();
+        if let Some(c) = &choice
+            && self.written.as_ref().is_none_or(|(of, _)| of != c)
+        {
+            self.written = Some((c.clone(), self.target.written(app, c)));
+        }
+        let written = self.written.as_ref().filter(|_| choice.is_some());
+        match (self.target.refusal(app), written) {
+            (Some(why), _) => Some((why, look.danger)),
+            (None, None) => Some((self.missing().to_string(), look.muted)),
+            (None, Some((_, Err(e)))) => Some((format!("Not valid yet: {e}"), look.danger)),
+            (None, Some((_, Ok(_)))) => None,
+        }
+    }
+
+    /// The colour and size of the choice, where its kind has them.
+    fn options(&mut self, ui: &mut egui::Ui) {
+        if !matches!(self.kind, Kind::Glyphs | Kind::Swatch) {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if self.kind == Kind::Swatch {
+                optional_size(ui, "swatch size", &mut self.swatch_size);
+                return;
+            }
+            let mut on = self.glyph_color.is_some();
+            let r = ui.checkbox(&mut on, "Color");
+            ui.ctx()
+                .accesskit_node_builder(r.id, |n| n.set_label("color"));
+            if r.changed() {
+                self.glyph_color = on.then(|| Colour::from_shown(Color32::WHITE));
+            }
+            if let Some(c) = &mut self.glyph_color {
+                let mut shown = c.shown;
+                let r = color_button(ui, &mut shown, Alpha::OnlyBlend);
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |n| n.set_label("glyph color"));
+                if r.changed() {
+                    *c = Colour::from_shown(shown);
+                }
+            }
+            optional_size(ui, "glyph size", &mut self.glyph_size);
+        });
+        ui.add_space(4.0);
+    }
+
+    /// Why there is no choice.
+    fn missing(&self) -> &'static str {
+        match self.kind {
+            Kind::Icons => "Choose an icon.",
+            Kind::Glyphs => "Choose a glyph, or type its code.",
+            Kind::File => "Choose a file, or type its path.",
+            Kind::Svg => "Type or paste the SVG.",
+            Kind::Swatch => "Choose a color.",
+        }
+    }
+}
+
+/// What the buttons ask for.
+enum End {
+    Use,
+    Cancel,
+}
+
+fn rgba(c: Color32) -> Rgba {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    Rgba { r, g, b, a }
+}
+
+/// `svg` with the theme's image colours in it.
+fn themed_svg(app: &App, svg: &str) -> String {
+    match app.preview.theme.as_ref() {
+        Some(t) => substitute_svg_colors(svg, t.image_colors),
+        None => svg.to_string(),
     }
 }
 
@@ -284,266 +667,329 @@ fn glyph_of(code: &str) -> Option<char> {
     u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
 }
 
-/// One frame of the picker window.
-pub(crate) fn show(app: &mut App, ctx: &egui::Context, p: &mut ImagePicker) -> Outcome {
-    let mut outcome = Outcome::Open;
-    let mut budget = NEW_IMAGES_PER_FRAME;
-    // Smaller in a window (or at a zoom) without room for all of it.
-    let size = Vec2::new(
-        dialog_width(ctx, WIDTH),
-        (ctx.content_rect().height() - CHROME).clamp(150.0, GRID_HEIGHT + TAB_EXTRA),
-    );
-    let modal = egui::Modal::new(egui::Id::unique("image_picker")).show(ctx, |ui| {
-        ui.scope_builder(UiBuilder::new().accessibility_label("Image picker"), |ui| {
-            ui.set_width(size.x);
-            ui.heading("Pick an image");
-            ui.horizontal(|ui| {
-                for (tab, name) in TABS {
-                    if ui.add(Button::selectable(p.tab == tab, name)).clicked() {
-                        p.tab = tab;
-                    }
-                }
-            });
-            ui.separator();
-            ui.allocate_ui(size, |ui| {
-                ui.set_min_size(size);
-                match p.tab {
-                    Tab::Icons => icons_tab(app, ui, p, &mut budget),
-                    Tab::Glyphs => glyphs_tab(ui, p),
-                    Tab::File => file_tab(app, ui, p),
-                    Tab::Svg => svg_tab(app, ui, p),
-                    Tab::Swatch => swatch_tab(ui, p),
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                let choice = p.choice();
-                let ok = ui.add_enabled(choice.is_some(), Button::new("OK"));
-                if ok.clicked()
-                    && let Some(c) = choice
-                {
-                    outcome = Outcome::Ok(c);
-                }
-                if ui.button("Cancel").clicked() {
-                    outcome = Outcome::Cancel;
-                }
-            });
-        });
-    });
-    if matches!(outcome, Outcome::Open) && modal.should_close() {
-        outcome = Outcome::Cancel;
-    }
-    if budget == 0 {
-        // Images are still waiting for their turn.
-        ctx.request_repaint();
-    }
-    outcome
-}
-
 /// What [`paint_budgeted`] did.
 pub(crate) enum Painted {
     /// Drawn (or drawn as text).
     Yes,
-    /// It would rasterise a new image and the frame's budget is spent: try next frame.
+    /// It is not there yet: being drawn, or for a later frame, whose budget it takes.
     Later,
     /// It cannot be drawn (a malformed SVG, an unreadable file); the failure is cached.
     Failed,
 }
 
 /// Paints `src` into `rect` when that rasterises no more than `budget` new images this frame
-/// (each new one costs one); cached images and glyphs are free. Every grid of images goes
-/// through this, so none can stall a frame.
+/// (each new one costs one); cached images and glyphs are free. It is legible on `back`, with
+/// `text` as the colour of what has none. Every grid of images goes through this, so none can
+/// stall a frame.
 pub(crate) fn paint_budgeted(
     app: &mut App,
     ui: &egui::Ui,
     rect: Rect,
     src: &IconSource,
+    [back, text]: [Color32; 2],
     budget: &mut usize,
 ) -> Painted {
     let ctx = ui.ctx();
     let px = (rect.width() * ctx.pixels_per_point())
         .round()
         .clamp(1.0, 256.0) as u32;
-    let cached = app.icons.is_cached(src, px);
-    if !cached {
+    let Some((src, colors)) = recolored(app, src, [back, text], palette(ui.visuals())) else {
+        return Painted::Later;
+    };
+    if !app.icons.is_cached_in(&src, px, Some(colors)) {
         if *budget == 0 {
             return Painted::Later;
         }
         *budget -= 1;
     }
-    paint_icon_at(app, ui, rect, src);
-    // Text is always drawn; any other source drew a texture, or failed (and is remembered).
-    let text = match src {
-        IconSource::Glyph { .. } => true,
-        IconSource::Builtin(name) => builtin_glyph(name).is_some(),
-        _ => false,
-    };
-    if !text && app.icons.get(ctx, src, px).is_none() {
-        return Painted::Failed;
+    paint_icon_on(app, ui, rect, &src, back, text);
+    if is_text(&src) {
+        return Painted::Yes;
     }
-    Painted::Yes
+    match app.icons.look_in(ctx, &src, px, Some(colors)) {
+        Look::Ready(_) => Painted::Yes,
+        Look::Drawing => Painted::Later,
+        Look::Failed(_) => Painted::Failed,
+    }
 }
 
-/// A cell of a grid: a square button named `label`; clicked?
-fn cell(ui: &mut egui::Ui, label: &str, hover: &str, selected: bool) -> (Rect, bool) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(CELL), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
-    if response.gained_focus() {
-        // The next row too: only visible rows are laid out, so Tab could not go on to it.
-        ui.scroll_to_rect(rect.expand(CELL), None);
-    }
-    let visuals = ui.style().interact_selectable(&response, selected);
-    if selected || response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
-    }
-    focus_ring(ui, &response);
-    let clicked = response.on_hover_text(hover).clicked();
-    (rect, clicked)
-}
-
-/// `count` cells in rows of as many as fit, in a scroll area that lays out only visible rows.
-fn grid(ui: &mut egui::Ui, id: &str, count: usize, mut each: impl FnMut(&mut egui::Ui, usize)) {
-    let columns = ((ui.available_width() - 16.0) / (CELL + ui.spacing().item_spacing.x))
-        .floor()
-        .max(1.0) as usize;
-    let rows = count.div_ceil(columns);
-    egui::ScrollArea::vertical()
-        .id_salt(id)
-        // Room for the line under the grid.
-        .max_height((ui.available_height() - 24.0).clamp(CELL, GRID_HEIGHT))
-        .auto_shrink([false, true])
-        .show_rows(ui, CELL, rows, |ui, range| {
-            for row in range {
-                ui.horizontal(|ui| {
-                    for i in row * columns..((row + 1) * columns).min(count) {
-                        each(ui, i);
+/// `count` cells to choose one from, in rows of as many as fit; only the visible rows are drawn,
+/// and the cell that Tab gets to. The arrows, Home and End go through them and choose, Enter or a
+/// double click also uses it. `describe`: a cell's name and tooltip; `paint` draws the icon in it.
+fn grid(
+    ui: &mut egui::Ui,
+    kind: Kind,
+    count: usize,
+    chosen: Option<usize>,
+    describe: impl Fn(usize) -> (String, String),
+    mut paint: impl FnMut(&mut egui::Ui, usize, Rect, [Color32; 2]),
+) -> Listed {
+    let mut out = Listed::default();
+    let builder = UiBuilder::new().accessibility_label("Icons to choose from");
+    ui.scope_builder(builder, |ui| {
+        ScrollArea::vertical()
+            .id_salt(("image_picker_grid", kind as u8))
+            .auto_shrink(false)
+            .show_viewport(ui, |ui, seen| {
+                // Room for the focus ring, and for the scroll bar.
+                let width = ui.available_width() - 12.0;
+                let columns = ((width + GAP) / (CELL.x + GAP)).floor().max(1.0) as usize;
+                let cell = vec2((width + GAP) / columns as f32 - GAP, CELL.y);
+                let rows = count.div_ceil(columns);
+                let origin = ui.max_rect().min + Vec2::splat(2.0);
+                let pitch = cell + Vec2::splat(GAP);
+                ui.set_height(rows as f32 * pitch.y + 4.0);
+                let place = |i: usize| {
+                    let at = vec2((i % columns) as f32, (i / columns) as f32);
+                    Rect::from_min_size(origin + at * pitch, cell)
+                };
+                let id = |i: usize| Id::unique(("image_picker_cell", kind as u8, i));
+                let stop = chosen.unwrap_or(0);
+                let first = (seen.top() / pitch.y).floor().max(0.0) as usize;
+                let end = (seen.bottom() / pitch.y).ceil().max(0.0) as usize;
+                let mut drawn: BTreeSet<usize> =
+                    (first * columns..(end * columns).min(count)).collect();
+                if count > 0 {
+                    drawn.insert(stop);
+                }
+                for i in drawn {
+                    let rect = place(i);
+                    let (name, tip) = describe(i);
+                    let selected = chosen == Some(i);
+                    let mut sense = Sense::CLICK;
+                    if i == stop || ui.memory(|m| m.has_focus(id(i))) {
+                        sense |= Sense::FOCUSABLE;
                     }
-                });
-            }
-        });
+                    let r = ui.interact(rect, id(i), sense);
+                    r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &name));
+                    let colors = paint_cell(ui, rect, &r, selected);
+                    if ui.is_rect_visible(rect) {
+                        paint(ui, i, rect, colors);
+                    }
+                    if r.has_focus() {
+                        match cell_keys(ui, r.id, i, count, columns) {
+                            Some(None) => (out.chosen, out.enter) = (Some(i), true),
+                            Some(Some(to)) => {
+                                out.chosen = Some(to);
+                                ui.memory_mut(|m| m.request_focus(id(to)));
+                                ui.scroll_to_rect(place(to), None);
+                            }
+                            None => {}
+                        }
+                    }
+                    if r.clicked() {
+                        r.request_focus();
+                        out.chosen = Some(i);
+                    }
+                    out.enter |= r.double_clicked();
+                    r.on_hover_text(shown(ui, tip));
+                }
+            });
+    });
+    out
+}
+
+/// The keys of the focused cell `i`: the cell to go to, or `Some(None)` for Enter.
+fn cell_keys(
+    ui: &egui::Ui,
+    id: Id,
+    i: usize,
+    count: usize,
+    columns: usize,
+) -> Option<Option<usize>> {
+    let ours = EventFilter {
+        vertical_arrows: true,
+        horizontal_arrows: true,
+        ..EventFilter::default()
+    };
+    let keys = [
+        Key::Enter,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::Home,
+        Key::End,
+    ];
+    let last = count - 1;
+    Some(match over::take_key(ui, id, ours, &keys)? {
+        Key::Enter => None,
+        Key::ArrowLeft => Some(i.saturating_sub(1)),
+        Key::ArrowRight => Some((i + 1).min(last)),
+        // In its column, as long as there is a cell.
+        Key::ArrowUp => Some(i.checked_sub(columns).unwrap_or(i)),
+        Key::ArrowDown => Some(Some(i + columns).filter(|to| *to <= last).unwrap_or(i)),
+        Key::Home => Some(0),
+        _ => Some(last),
+    })
+}
+
+/// The cell's own look; the colours of what is behind the icon and of text on it.
+fn paint_cell(ui: &egui::Ui, rect: Rect, r: &egui::Response, selected: bool) -> [Color32; 2] {
+    let look = palette(ui.visuals());
+    let back = match () {
+        () if selected => look.soft_accent,
+        () if r.hovered() => look.hover,
+        () => look.background,
+    };
+    // The fill alone is too faint to see.
+    let line = if selected {
+        look.accent
+    } else {
+        look.control_line
+    };
+    let painter = ui.painter();
+    painter.rect(rect, 4.0, back, Stroke::new(1.0, line), StrokeKind::Inside);
+    focus_ring(ui, r);
+    [back, look.text]
 }
 
 /// Built-in icons (those with a glyph) and the project's declarations, filtered by name.
-fn icons_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker, budget: &mut usize) {
-    ui.horizontal(|ui| {
-        ui.label("Filter");
+fn icons(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    p: &mut IconPage,
+    focus: bool,
+    budget: &mut usize,
+) -> Listed {
+    let mut field = |ui: &mut egui::Ui| {
         ui.name_inputs("icon filter", |ui| {
-            let filter = ui.add(egui::TextEdit::singleline(&mut p.filter).desired_width(200.0));
-            focus_first(&filter);
+            let filter = egui::TextEdit::singleline(&mut p.filter).desired_width(f32::INFINITY);
+            let filter = ui.add(filter);
+            if focus {
+                filter.request_focus();
+            }
+            p.in_filter = filter.has_focus();
         });
-    });
+    };
+    if is_low(ui) {
+        ui.horizontal(|ui| {
+            ui.label("Find");
+            field(ui);
+        });
+    } else {
+        over::field_label(ui, "Find");
+        field(ui);
+    }
     let filter = p.filter.trim().to_lowercase();
     let hit = |text: &str| filter.is_empty() || text.to_lowercase().contains(&filter);
-    let mut entries: Vec<(ImageChoice, String)> = p
-        .decls
-        .iter()
-        .filter(|d| hit(&d.names))
-        .map(|d| (ImageChoice::Decl(d.name.clone()), format!("@{}", d.names)))
-        .collect();
-    entries.extend(
-        nss_eval::all_ids()
-            .filter(|i| i.glyph.is_some() && (hit(&i.name) || hit(&i.title)))
-            .map(|i| {
-                (
-                    ImageChoice::Builtin(i.name.clone()),
-                    format!("icon.{} ({})", i.name, i.title),
-                )
-            }),
-    );
-    let mut picked = None;
-    grid(ui, "image_picker_icons", entries.len(), |ui, i| {
-        let (choice, hover) = &entries[i];
-        let (label, src) = match choice {
-            ImageChoice::Decl(name) => {
-                let d = p.decls.iter().find(|d| &d.name == name);
-                let src = d.and_then(|d| {
-                    app.preview
-                        .icon(app.system.as_ref(), &d.file, d.range, Some(&d.name))
-                });
-                (name.clone(), src)
-            }
-            ImageChoice::Builtin(name) => (name.clone(), Some(IconSource::Builtin(name.clone()))),
-            _ => return,
-        };
-        let selected = p.icon.as_ref() == Some(choice);
-        let (rect, clicked) = cell(ui, &label, hover, selected);
-        if clicked {
-            picked = Some(choice.clone());
-        }
-        if let Some(src) = src {
-            paint_budgeted(
-                app,
-                ui,
-                Rect::from_center_size(rect.center(), Vec2::splat(ICON)),
-                &src,
-                budget,
-            );
-        }
+    let decls = p.decls.1.iter().filter(|d| hit(&d.names)).map(|d| {
+        let choice = ImageChoice::Decl(d.name.clone());
+        (choice, d.name.clone(), format!("@{}", d.names))
     });
-    if let Some(c) = picked {
-        p.icon = Some(c);
+    let builtins = nss_eval::all_ids()
+        .filter(|i| i.glyph.is_some() && (hit(&i.name) || hit(&i.title)))
+        .map(|i| {
+            let choice = ImageChoice::Builtin(i.name.clone());
+            let tip = format!("icon.{} ({})", i.name, i.title);
+            (choice, i.name.clone(), tip)
+        });
+    let entries: Vec<(ImageChoice, String, String)> = decls.chain(builtins).collect();
+    if entries.is_empty() {
+        ui.weak("Nothing found.");
+        return Listed::default();
     }
-    let chosen = match &p.icon {
-        Some(ImageChoice::Builtin(n) | ImageChoice::Decl(n)) => format!("icon.{n}"),
-        _ => "nothing chosen".into(),
-    };
-    ui.monospace(chosen);
+    let chosen = entries
+        .iter()
+        .position(|(c, ..)| p.icon.as_ref() == Some(c));
+    let describe = |i: usize| (entries[i].1.clone(), entries[i].2.clone());
+    let did = grid(
+        ui,
+        Kind::Icons,
+        entries.len(),
+        chosen,
+        describe,
+        |ui, i, rect, colors| {
+            if let Some(src) = p.source(app, &entries[i].0) {
+                let at = Rect::from_center_size(rect.center(), Vec2::splat(ICON));
+                paint_budgeted(app, ui, at, &src, colors, budget);
+            }
+        },
+    );
+    if let Some(i) = did.chosen {
+        p.icon = Some(entries[i].0.clone());
+    }
+    did
 }
 
-/// A font combo, the glyph's code, colour and size, and a grid of the font's glyphs.
-fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
+/// Whether a column is so low that its fields have to be beside their labels for two rows of a
+/// grid to be in sight.
+fn is_low(ui: &egui::Ui) -> bool {
+    ui.max_rect().height() < 230.0
+}
+
+/// Two fields beside each other, each below its label.
+fn fields(ui: &mut egui::Ui, labels: [&str; 2], mut field: impl FnMut(&mut egui::Ui, usize)) {
+    ui.columns(2, |columns| {
+        for (i, ui) in columns.iter_mut().enumerate() {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            over::field_label(ui, labels[i]);
+            field(ui, i);
+        }
+    });
+}
+
+/// A font combo, the glyph's code, and a grid of the font's glyphs.
+fn glyphs(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
     let index = FontIndex::ready();
     let loaded = shell_glyphs(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label("Font");
-        // Built once, when the installed fonts are known (the first few until then).
-        if p.fonts.is_none() || (index.is_some() && !p.fonts_complete) {
-            p.fonts = Some(font_list(&p.default_font, loaded.is_some(), index));
-            p.fonts_complete = index.is_some();
-        }
-        let mut picked = None;
-        ui.name_inputs("glyph font", |ui| {
-            ComboBox::from_id_salt("image_picker_font")
-                .selected_text(&p.font)
-                .width(220.0)
-                .show_ui(ui, |ui| {
+    // Built once, when the installed fonts are known (the first few until then).
+    if p.fonts.is_none() || (index.is_some() && !p.fonts_complete) {
+        p.fonts = Some(font_list(&p.default_font, loaded.is_some(), index));
+        p.fonts_complete = index.is_some();
+    }
+    let mut picked = None;
+    let mut field = |ui: &mut egui::Ui, i: usize| {
+        if i == 0 {
+            ui.name_inputs("glyph font", |ui| {
+                let width = ui.available_width();
+                let combo = ComboBox::from_id_salt("image_picker_font")
+                    .selected_text(in_box(ui, &p.font, width))
+                    .truncate()
+                    .width(width);
+                drop_down(ui, combo, |ui| {
                     for f in p.fonts.iter().flatten() {
-                        if ui.selectable_label(f == &p.font, f).clicked() {
+                        if option(ui, f == &p.font, f).clicked() {
                             picked = Some(f.clone());
                         }
                     }
                 });
-        });
-        if let Some(f) = picked {
-            p.write_font = !f.eq_ignore_ascii_case(&p.default_font);
-            p.font = f;
-        }
-        ui.checkbox(&mut p.write_font, "write font name");
-    });
-    ui.horizontal(|ui| {
-        ui.label("Code");
-        ui.name_inputs("glyph code", |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut p.code)
+            });
+        } else {
+            ui.name_inputs("glyph code", |ui| {
+                let code = egui::TextEdit::singleline(&mut p.code)
                     .font(egui::TextStyle::Monospace)
-                    .desired_width(70.0),
-            )
-        });
-        let mut on = p.glyph_color.is_some();
-        if ui.checkbox(&mut on, "color").changed() {
-            p.glyph_color = on.then(|| Colour::from_shown(Color32::WHITE));
+                    .align(egui::Align2::LEFT_CENTER)
+                    .desired_width(f32::INFINITY);
+                let code = ui.add(code);
+                if focus {
+                    code.request_focus();
+                }
+            });
         }
-        if let Some(c) = &mut p.glyph_color {
-            let mut shown = c.shown;
-            let r = color_edit_button_srgba(ui, &mut shown, Alpha::OnlyBlend);
-            ui.ctx()
-                .accesskit_node_builder(r.id, |n| n.set_label("glyph color"));
-            if r.changed() {
-                *c = Colour::from_shown(shown);
+    };
+    let write_font = |ui: &mut egui::Ui, on: &mut bool| {
+        let write = ui.checkbox(on, "Write the font's name");
+        ui.ctx()
+            .accesskit_node_builder(write.id, |n| n.set_label("write font name"));
+    };
+    if is_low(ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, width)) in [("Font", 170.0), ("Code", 72.0)].into_iter().enumerate() {
+                ui.label(label);
+                let size = vec2(width, ui.spacing().interact_size.y);
+                ui.allocate_ui(size, |ui| field(ui, i));
             }
-        }
-        optional_size(ui, "size", "glyph size", &mut p.glyph_size);
-    });
+            write_font(ui, &mut p.write_font);
+        });
+    } else {
+        fields(ui, ["Font", "Code"], field);
+        write_font(ui, &mut p.write_font);
+    }
+    if let Some(f) = picked {
+        p.write_font = !f.eq_ignore_ascii_case(&p.default_font);
+        p.font = f;
+    }
     // The font's glyphs: only installed fonts, and Shell's own glyph font, can be listed.
     let shell = shell_font_for(&p.font, loaded);
     let face = || index.and_then(|i| i.find_face(&p.font, 400, false));
@@ -553,7 +999,7 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
         } else {
             "This font is not installed: type the glyph's code."
         });
-        return;
+        return Listed::default();
     }
     let family = match &shell {
         Some(g) => usable(ui.ctx(), g.family().clone()),
@@ -569,30 +1015,31 @@ fn glyphs_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
     let codes: &[char] = p.codes.as_ref().map_or(&[], |(_, c)| c);
     if codes.is_empty() {
         ui.weak("This font has no private-use glyphs.");
-        return;
+        return Listed::default();
     }
     let current = glyph_of(&p.code);
-    let mut picked = None;
-    grid(ui, "image_picker_glyphs", codes.len(), |ui, i| {
-        let ch = codes[i];
-        let code = format!("{:04X}", u32::from(ch));
-        let (rect, clicked) = cell(ui, &code, &format!("\\u{code}"), current == Some(ch));
-        if clicked {
-            picked = Some(code);
-        }
-        if let Some(f) = &family {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                ch,
-                FontId::new(ICON, f.clone()),
-                ui.visuals().text_color(),
-            );
-        }
-    });
-    if let Some(code) = picked {
-        p.code = code;
+    let chosen = codes.iter().position(|c| Some(*c) == current);
+    let code = |i: usize| format!("{:04X}", u32::from(codes[i]));
+    let describe = |i: usize| (code(i), format!("\\u{}", code(i)));
+    let did = grid(
+        ui,
+        Kind::Glyphs,
+        codes.len(),
+        chosen,
+        describe,
+        |ui, i, rect, [_, text]| {
+            if let Some(f) = &family {
+                let font = FontId::new(ICON, f.clone());
+                let middle = egui::Align2::CENTER_CENTER;
+                ui.painter()
+                    .text(rect.center(), middle, codes[i], font, text);
+            }
+        },
+    );
+    if let Some(i) = did.chosen {
+        p.code = code(i);
     }
+    did
 }
 
 /// Shell's own glyph font, when it is `loaded` and `font` names it: the picker lists its code
@@ -617,10 +1064,10 @@ fn font_list(default_font: &str, shell: bool, index: Option<&FontIndex>) -> Vec<
         .collect()
 }
 
-/// A checkbox "`text`" and, when on, a `DragValue` (named `label value`).
-fn optional_size(ui: &mut egui::Ui, text: &str, label: &str, size: &mut Option<f64>) {
+/// A checkbox "Size" (named `label`) and, when on, a number (named `label value`).
+fn optional_size(ui: &mut egui::Ui, label: &str, size: &mut Option<f64>) {
     let mut on = size.is_some();
-    let r = ui.checkbox(&mut on, text);
+    let r = ui.checkbox(&mut on, "Size");
     ui.ctx()
         .accesskit_node_builder(r.id, |n| n.set_label(label.to_string()));
     if r.changed() {
@@ -628,146 +1075,142 @@ fn optional_size(ui: &mut egui::Ui, text: &str, label: &str, size: &mut Option<f
     }
     if let Some(n) = size {
         ui.name_inputs(format!("{label} value"), |ui| {
-            ui.add(
-                DragValue::new(n)
-                    .range(1.0..=256.0)
-                    // A size written out of range stays as written: only an edit is clamped.
-                    .clamp_existing_to_range(false)
-                    .speed(0.2)
-                    .max_decimals(1),
-            )
+            let field = NumberField::new(n, 0.2).decimals(1).range(1.0..=256.0);
+            // A size written out of range stays as written: only an edit is clamped.
+            ui.add(field.with(|f| f.clamp_existing_to_range(false)))
         });
     }
 }
 
-/// A path, "Browse…", the icon index and a preview.
-fn file_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker) {
+/// A path, "Browse…", the icon index and a preview. Enter in the path uses it.
+fn file(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
+    let mut did = Listed::default();
+    over::field_label(ui, "Path");
     ui.horizontal(|ui| {
-        ui.label("Path");
+        let browse = 96.0;
         ui.name_inputs("file path", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut p.path).desired_width(360.0))
+            let width = ui.available_width() - browse;
+            let mut layouter = in_field(egui::FontSelection::Default);
+            let path = egui::TextEdit::singleline(&mut p.path).layouter(&mut layouter);
+            let path = ui.add(path.desired_width(width));
+            if focus {
+                path.request_focus();
+            }
+            did.enter = path.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
-        if ui.button("Browse…").clicked()
-            && let Some(file) = rfd::FileDialog::new()
-                .add_filter("Images and icons", &FILE_TYPES)
-                .pick_file()
-        {
-            p.path = file.display().to_string();
+        if ui.button("Browse…").clicked() {
+            app.ask(Ask::Icon);
         }
     });
-    ui.horizontal(|ui| {
-        ui.label("Icon index");
-        ui.name_inputs("file index", |ui| {
-            ui.add(DragValue::new(&mut p.index).speed(0.1))
-        });
+    over::field_label(ui, "Icon index");
+    ui.name_inputs("file index", |ui| {
+        ui.add(NumberField::new(&mut p.index, 0.1))
     });
     let src = IconSource::File {
         path: p.path.trim().to_string(),
         index: p.index,
     };
-    if !p.path.trim().is_empty() {
-        live_preview(app, ui, p, src);
+    if !p.path.trim().is_empty() && live_preview(app, ui, p, src).is_some() {
+        ui.weak("This file can't be drawn");
     }
+    did
 }
 
 /// The SVG source, its render with the theme's image colours, and why it can't render.
-fn svg_tab(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker) {
-    egui::ScrollArea::vertical()
+fn svg(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
+    over::field_label(ui, "Text");
+    let room = ui.available_height() - PREVIEW - 16.0;
+    ScrollArea::vertical()
         .id_salt("image_picker_svg")
-        .max_height(GRID_HEIGHT - PREVIEW)
+        .max_height(room.clamp(60.0, SVG_HEIGHT))
         .show(ui, |ui| {
             ui.name_inputs("svg text", |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(&mut p.svg)
-                        .code_editor()
-                        .desired_rows(10)
-                        .desired_width(f32::INFINITY),
-                )
+                let text = egui::TextEdit::multiline(&mut p.svg)
+                    // `code_editor` would keep Tab in it.
+                    .font(egui::TextStyle::Monospace)
+                    .desired_rows(10)
+                    .desired_width(f32::INFINITY);
+                let text = ui.add(text);
+                if focus {
+                    text.request_focus();
+                }
             });
         });
-    let svg = match app.preview.theme.as_ref() {
-        Some(t) => substitute_svg_colors(&p.svg, t.image_colors),
-        None => p.svg.clone(),
-    };
-    if p.svg_checked.as_ref().is_none_or(|(t, _)| t != &svg) {
-        let problem = svg_problem(&svg);
-        p.svg_checked = Some((svg.clone(), problem));
+    let svg = themed_svg(app, &p.svg);
+    if !p.svg.trim().is_empty()
+        && let Some(why) = live_preview(app, ui, p, IconSource::Svg(svg.into()))
+    {
+        let why = RichText::new(format!("Can't be drawn: {why}"));
+        ui.label(shown(ui, why.color(ui.visuals().warn_fg_color)));
     }
-    let problem = p.svg_checked.as_ref().and_then(|(_, w)| w.clone());
-    match problem {
-        Some(why) if !p.svg.trim().is_empty() => {
-            ui.label(
-                RichText::new(format!("can't render: {why}")).color(ui.visuals().warn_fg_color),
-            );
-        }
-        Some(_) => {}
-        None => live_preview(app, ui, p, IconSource::Svg(svg)),
-    }
+    Listed::default()
 }
 
-/// `src` drawn at [`PREVIEW`] points: rasterised again only when it changed.
-fn live_preview(app: &mut App, ui: &mut egui::Ui, p: &mut ImagePicker, src: IconSource) {
+/// `src` at [`PREVIEW`] points, or why it can't be drawn.
+fn live_preview(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    p: &mut IconPage,
+    src: IconSource,
+) -> Option<String> {
     let px = (PREVIEW * ui.ctx().pixels_per_point())
         .round()
         .clamp(1.0, 256.0) as u32;
-    let stale = p
-        .preview
-        .as_ref()
-        .is_none_or(|(s, size, _)| s != &src || *size != px);
-    if stale {
-        let tex = app.icons.rasterise(&src, px).map(|img| {
-            ui.ctx()
-                .load_texture("image-picker", img, TextureOptions::LINEAR)
-        });
-        p.preview = Some((src, px, tex));
-    }
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(PREVIEW), Sense::hover());
-    match p.preview.as_ref().and_then(|(_, _, t)| t.as_ref()) {
-        Some(tex) => {
-            ui.painter().image(
-                tex.id(),
-                rect,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        None => {
-            ui.weak("can't render this file");
+    let now = Some((src, px));
+    if p.preview != now {
+        // Else every key pressed leaves a picture behind.
+        if let Some((old, px)) = std::mem::replace(&mut p.preview, now) {
+            app.icons.forget(&old, px);
         }
     }
+    let (src, px) = p.preview.as_ref()?;
+    match app.icons.look(ui.ctx(), src, *px) {
+        Look::Failed(why) => return Some(why),
+        look => {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(PREVIEW), Sense::hover());
+            if let Look::Ready(tex) = look {
+                let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0));
+                ui.painter().image(tex.id(), rect, whole, Color32::WHITE);
+            }
+        }
+    }
+    None
 }
 
-/// A colour button, the CSS colour names, an optional size and the swatch.
-fn swatch_tab(ui: &mut egui::Ui, p: &mut ImagePicker) {
-    ui.horizontal(|ui| {
-        ui.label("Color");
-        let mut shown = p.swatch.shown;
-        let r = color_edit_button_srgba(ui, &mut shown, Alpha::Opaque);
-        ui.ctx()
-            .accesskit_node_builder(r.id, |n| n.set_label("swatch color"));
-        if r.changed() {
-            p.swatch = Colour::from_shown(shown.to_opaque());
+/// A colour button, which shows the swatch, and the CSS colour names.
+fn swatch(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
+    let mut chosen = None;
+    fields(ui, ["Color", "By name"], |ui, i| {
+        if i == 0 {
+            let mut shown = p.swatch.shown;
+            let r = color_button(ui, &mut shown, Alpha::Opaque);
+            ui.ctx()
+                .accesskit_node_builder(r.id, |n| n.set_label("swatch color"));
+            if focus {
+                r.request_focus();
+            }
+            if r.changed() {
+                chosen = Some(shown.to_opaque());
+            }
+            return;
         }
-        let mut picked = None;
         ui.name_inputs("named color", |ui| {
-            ComboBox::from_id_salt("image_picker_named")
-                .selected_text("named color")
-                .show_ui(ui, |ui| {
-                    for (name, c) in nss_eval::css_color_names() {
-                        if ui.selectable_label(false, *name).clicked() {
-                            picked = Some(Color32::from_rgb(c.r, c.g, c.b));
-                        }
+            let combo = ComboBox::from_id_salt("image_picker_named")
+                .selected_text("Choose…")
+                .width(ui.available_width());
+            drop_down(ui, combo, |ui| {
+                for (name, c) in nss_eval::css_color_names() {
+                    if ui.selectable_label(false, *name).clicked() {
+                        chosen = Some(Color32::from_rgb(c.r, c.g, c.b));
                     }
-                });
+                }
+            });
         });
-        if let Some(c) = picked {
-            p.swatch = Colour::from_shown(c);
-        }
-        optional_size(ui, "size", "swatch size", &mut p.swatch_size);
     });
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(PREVIEW), Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, p.swatch.shown);
-    ui.monospace(&p.swatch.text);
+    if let Some(c) = chosen {
+        p.swatch = Colour::from_shown(c);
+    }
+    Listed::default()
 }
 
 #[cfg(test)]

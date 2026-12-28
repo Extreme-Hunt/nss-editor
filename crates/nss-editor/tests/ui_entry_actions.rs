@@ -6,9 +6,10 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use eframe::egui::accesskit::{Role, Toggled};
+use eframe::egui::accesskit::Role;
 use eframe::egui::{Event, Key, Modifiers, OutputCommand, ViewportCommand};
 use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::Tab;
 
 const SRC: &str = "// Größe\r\nitem(title='a')  // ä\r\n\r\nseparator\r\nmenu(title='m') {\r\n\titem(title='b')\r\n}\r\nmenu(title='e') {}\r\n";
 
@@ -28,7 +29,7 @@ fn text(harness: &H, file: &Path) -> String {
 }
 
 fn click_row(harness: &mut H, label: &str) {
-    harness.get_by_label("Outline").get_by_label(label).click();
+    menu_row(harness, label).click();
     harness.run();
 }
 
@@ -60,6 +61,7 @@ fn clipboard(harness: &mut H, event: Event) -> Option<String> {
 }
 
 fn focus_code(harness: &mut H) {
+    open_tab(harness, Tab::Text);
     harness.get_by_role(Role::MultilineTextInput).focus();
     harness.run();
 }
@@ -90,7 +92,7 @@ fn copy_and_paste() {
     assert!(status_text(&harness).contains("Copied the item"));
     // Into an empty menu; the window turns the line ends into plain ones.
     let clip = clip.replace("\r\n", "\n");
-    click_row(&mut harness, "e");
+    click_row(&mut harness, "e, not shown here");
     clipboard(&mut harness, Event::Paste(clip));
     let want = SRC.replace(
         "menu(title='e') {}",
@@ -176,12 +178,12 @@ fn alt_arrows_move_and_stop_at_the_ends() {
     assert_eq!(text(&harness, &f), moved);
     assert_eq!(selected(&mut harness), "item(title='a')");
     settle(&mut harness);
-    let row = harness.get_by_label("Outline").get_by_label("a");
-    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True));
+    let row = menu_row(&mut harness, "a").accesskit_node().is_selected();
+    assert_eq!(row, Some(true));
     undo(&mut harness);
     assert_eq!(text(&harness, &f), SRC);
     settle(&mut harness);
-    click_row(&mut harness, "e");
+    click_row(&mut harness, "e, not shown here");
     press(&mut harness, Modifiers::ALT, Key::ArrowDown);
     assert!(status_text(&harness).contains("It is already the last entry here"));
 }
@@ -240,6 +242,7 @@ fn a_caret_moved_right_after_typing_says_which_entry() {
     let (_td, mut harness, f) = open("item(title='a')\nitem(title='b')\n");
     click_row(&mut harness, "a");
     focus_code(&mut harness);
+    hold_refresh(&mut harness);
     harness
         .get_by_role(Role::MultilineTextInput)
         .type_text("$x = 1\n");
@@ -261,7 +264,7 @@ fn in_a_form_field_every_key_is_the_field_s() {
     let (_td, mut harness, f) = open(SRC);
     click_row(&mut harness, "a");
     let field = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value");
     field.focus();
@@ -296,6 +299,7 @@ fn a_windows_item_is_refused() {
     let (_td, mut harness, f) = open("item(title='a')\n");
     click_row(&mut harness, "a");
     let row = |h: &mut H| {
+        open_tab(h, Tab::Preview);
         h.get_by_role_and_label(Role::MenuItem, "Delete")
             .scroll_to_me();
         h.run();
@@ -336,18 +340,18 @@ fn a_duplicated_variable_gets_a_name_no_file_has() {
 
 #[test]
 fn row_menus_have_the_actions() {
-    for region in ["Outline", "Preview"] {
+    for part in ["Columns", "Menu preview"] {
         let (_td, mut harness, f) = open("item(title='a')\nitem(title='b')\n");
         let menu = |h: &mut H, row: &str| {
-            h.get_by_label(region).get_by_label(row).scroll_to_me();
+            region(h, part).get_by_label(row).scroll_to_me();
             h.run();
-            h.get_by_label(region).get_by_label(row).click_secondary();
+            region(h, part).get_by_label(row).click_secondary();
             h.run();
         };
         menu(&mut harness, "a");
         let disabled = |h: &H, label: &str| h.get_by_label(label).accesskit_node().is_disabled();
-        assert!(disabled(&harness, "Move up Alt+Up"), "{region}");
-        assert!(!disabled(&harness, "Move down Alt+Down"), "{region}");
+        assert!(disabled(&harness, "Move up Alt+Up"), "{part}");
+        assert!(!disabled(&harness, "Move down Alt+Down"), "{part}");
         harness.get_by_label("Move up Alt+Up").hover();
         harness.run();
         assert!(
@@ -363,24 +367,21 @@ fn row_menus_have_the_actions() {
         menu(&mut harness, "b");
         harness.get_by_label("Duplicate Ctrl+D").click();
         harness.run();
-        assert_eq!(text(&harness, &f).matches("'b'").count(), 2, "{region}");
+        assert_eq!(text(&harness, &f).matches("'b'").count(), 2, "{part}");
     }
 }
 
 #[test]
 fn the_edit_menu_pastes_through_the_window() {
     let (_td, mut harness, f) = open("item(title='a')\nitem(title='b')\n");
-    let edit = |h: &mut H| {
-        h.get_by_role_and_label(Role::Button, "Edit").click();
-        h.run();
-    };
+    let edit = |h: &mut H| open_more(h, &["Edit"]);
     edit(&mut harness);
     let copy = harness.get_by_label("Copy entry Ctrl+C");
     assert!(copy.accesskit_node().is_disabled());
     copy.hover();
     harness.run();
     assert!(harness.query_by_label("Select an entry first").is_some());
-    press(&mut harness, Modifiers::NONE, Key::Escape);
+    close_menus(&mut harness);
     click_row(&mut harness, "a");
     // Even with the focus in the text before: the menu is about the entry.
     focus_code(&mut harness);
@@ -418,14 +419,13 @@ fn menus_close_when_used_without_the_mouse() {
         ("Edit", "Undo Ctrl+Z"),
         ("File", "Save all Ctrl+Shift+S"),
     ] {
-        harness
-            .get_all_by_role_and_label(Role::Button, menu)
-            .next()
-            .unwrap()
-            .focus();
+        choose(&mut harness, "More");
+        assert!(is_open(&harness), "{menu}");
+        // The submenu's button; its bar and the outline have none of that role and name but "File".
+        let submenu = harness.get_all_by_role_and_label(Role::Button, menu).next();
+        submenu.unwrap().focus();
         harness.run();
         press(&mut harness, Modifiers::NONE, Key::Enter);
-        assert!(is_open(&harness), "{menu}");
         choose(&mut harness, entry);
         assert!(!is_open(&harness), "{entry}");
     }
@@ -433,7 +433,7 @@ fn menus_close_when_used_without_the_mouse() {
     settle(&mut harness);
     // A row's menu.
     let row_menu = |h: &mut H| {
-        h.get_by_label("Outline").get_by_label("a").focus();
+        h.get_by_label("Columns").get_by_label("a").focus();
         h.run();
         press(h, Modifiers::SHIFT, Key::F10);
         assert!(is_open(h));

@@ -1,6 +1,7 @@
 //! Matchers for `type`, `mode`, `find` and `in`. None of them panics on user text.
 
 use nss_eval::{Scenario, Target};
+use nss_model::plain_title;
 
 /// Canonical form of a type name: `directory` is `dir`, `root` is `drive`, `x.back` is `back.x`.
 /// At most one back marker is moved, so the work is linear in the input.
@@ -17,6 +18,31 @@ fn norm_type(name: &str) -> String {
     } else {
         base.to_string()
     }
+}
+
+/// One of the `|`-separated words of a `type`; the names are in canonical form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TypeWord {
+    All,
+    Include(String),
+    Exclude(String),
+}
+
+impl TypeWord {
+    pub(crate) fn parse(word: &str) -> TypeWord {
+        if word == "*" {
+            TypeWord::All
+        } else if let Some(x) = word.strip_prefix('~').or_else(|| word.strip_prefix('-')) {
+            TypeWord::Exclude(norm_type(x))
+        } else {
+            TypeWord::Include(norm_type(word))
+        }
+    }
+}
+
+/// The words of a `type`, as written.
+pub(crate) fn type_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split('|').map(str::trim).filter(|t| !t.is_empty())
 }
 
 /// A parsed `type` value.
@@ -43,13 +69,11 @@ impl TypeFilter {
         let mut all = false;
         let mut include = Vec::new();
         let mut exclude = Vec::new();
-        for tok in text.split('|').map(str::trim).filter(|t| !t.is_empty()) {
-            if tok == "*" {
-                all = true;
-            } else if let Some(x) = tok.strip_prefix('~').or_else(|| tok.strip_prefix('-')) {
-                exclude.push(norm_type(x));
-            } else {
-                include.push(norm_type(tok));
+        for word in type_words(text) {
+            match TypeWord::parse(word) {
+                TypeWord::All => all = true,
+                TypeWord::Include(name) => include.push(name),
+                TypeWord::Exclude(name) => exclude.push(name),
             }
         }
         if !all && include.is_empty() {
@@ -65,9 +89,20 @@ impl TypeFilter {
         }
     }
 
+    /// The filter of an entry whose `type` is `text`. Without one it follows the submenu it is
+    /// in, and at the top level the default counts.
+    pub(crate) fn written(text: Option<&str>, in_submenu: bool) -> TypeFilter {
+        match text {
+            Some(text) => TypeFilter::parse(text),
+            None if in_submenu => TypeFilter::parse("*"),
+            None => TypeFilter::default(),
+        }
+    }
+
     pub fn matches(&self, target: &Target) -> bool {
-        let names: Vec<String> = target.type_names().iter().map(|n| norm_type(n)).collect();
-        let hit = |list: &[String]| list.iter().any(|t| names.contains(t));
+        // The canonical form of each name is among them.
+        let names = target.type_names();
+        let hit = |list: &[String]| list.iter().any(|t| names.contains(&t.as_str()));
         if hit(&self.exclude) {
             return false;
         }
@@ -131,39 +166,6 @@ struct Alt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindPattern {
     alts: Vec<Alt>,
-}
-
-/// A title as Shell compares it: without `&` markers (`&&` is one `&`), cut at the accelerator
-/// column, without trailing dots. Case is kept.
-pub(crate) fn plain_title(title: &str) -> String {
-    let title = title.split(['\t', '\u{8}']).next().unwrap_or_default();
-    let mut out = String::new();
-    let mut chars = title.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '&' {
-            out.push(c);
-        } else if chars.next_if_eq(&'&').is_some() {
-            out.push('&');
-        }
-    }
-    out.trim_end_matches('.').trim().to_string()
-}
-
-/// A title as Shell hashes it into an id: every run of blanks and punctuation is one `_`, none
-/// at the end. `Sort by` and `sort_by` are the same.
-pub(crate) fn title_id(title: &str) -> String {
-    let mut out = String::new();
-    for c in plain_title(title).chars() {
-        if !(c.is_whitespace() || c.is_control() || c.is_ascii_punctuation()) {
-            out.extend(c.to_lowercase());
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    if out.len() > 1 && out.ends_with('_') {
-        out.pop();
-    }
-    out
 }
 
 impl Alt {

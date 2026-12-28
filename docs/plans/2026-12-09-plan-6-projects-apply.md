@@ -1,5 +1,7 @@
 # Plan 6: Projects, export and symlink Apply (implementation plan)
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Projects can be created, copied, exported and **applied**, which makes a project the live
@@ -42,10 +44,10 @@ Shell config by pointing the install folder's symlinks at it.
 - §3: elevation constraints.
 - Reference `docs/reference/nss-language.md` §9 (shell.exe switches, reload, `shell.log`).
 
-**Facts checked on the user's machine (2026-12-09, read only):**
+**Facts checked on a real install that uses links (2026-12-09, read only):**
 - **Install folder:** `C:\Program Files\Nilesoft Shell`.
   - `shell.nss`, `imports`, `themes` and `scripts` are **symbolic links** into
-    `C:\Users\user\dotfiles\Nilesoft Shell\`.
+    a project folder.
   - `LICENSE`, `readme.txt`, `shell.dll`, `shell.exe` and `shell.log` are real files.
 - **Registry:**
   - `HKCR\CLSID\{BAE3934B-8A6A-4BFB-81BD-3FC599A1BAF1}\InprocServer32` (and `…BAF2`, `…BAF3`)
@@ -412,8 +414,8 @@ Shell config by pointing the install folder's symlinks at it.
 
 ## Decisions made in this plan (for the user to confirm)
 
-- **D1: the first real Apply is yours.** No test or manual run during the build clicks Apply,
-  Switch back or "Restart Explorer" on your machine.
+- **D1: the first real Apply is the user's.** No test or manual run during the build clicks Apply,
+  Switch back or "Restart Explorer" on a real install.
 - **D2: the history is recorded before elevating.** A crash or UAC cancel leaves an extra history
   entry, never a missing one.
 - **D3: install links the project lacks** stay unless ticked. Unticked links keep pointing into
@@ -421,6 +423,6 @@ Shell config by pointing the install folder's symlinks at it.
 - **D4: unsaved changes.** Apply offers "Save all first", ticked by default, because Shell reads
   only saved files.
 - **D5: the `config` override** is read from `HKCU\Software\Nilesoft\Shell` and then
-  `HKLM\SOFTWARE\Nilesoft\Shell`. On your machine the HKCU key exists with no `config` value.
+  `HKLM\SOFTWARE\Nilesoft\Shell`. On the machine looked at, the HKCU key exists with no `config` value.
   Where Shell itself looks wasn't verified in Shell's source.
 - **D6: `shell.log` lines** are shown raw, because their format isn't documented.

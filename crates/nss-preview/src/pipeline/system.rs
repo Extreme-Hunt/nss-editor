@@ -3,7 +3,7 @@
 use crate::system_items::SysItem;
 use crate::tree::{MenuNode, NodeKind, SourceRef, SysOrigin, VisState};
 use nss_eval::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::assemble::collapse_separators;
 use super::props::clean;
@@ -12,8 +12,13 @@ use super::{B, Builder, path_of};
 impl<'a> Builder<'a> {
     // ---- step 2: system items ----
 
-    /// `menus` holds the titles of the menus around `items`.
-    pub(super) fn system_nodes(&mut self, items: &[SysItem], menus: &[String]) -> Vec<B> {
+    /// `menus` holds the titles of the menus around `items`, `parent` is the menu they are in.
+    pub(super) fn system_nodes(
+        &mut self,
+        items: &[SysItem],
+        menus: &[String],
+        parent: Option<usize>,
+    ) -> Vec<B> {
         items
             .iter()
             .map(|i| {
@@ -31,11 +36,12 @@ impl<'a> Builder<'a> {
                     title: i.title.clone(),
                     menus: menus.to_vec(),
                 });
+                let at = self.listing.add_windows(&mut n, parent);
                 let mut b = self.node(n);
                 if kind == NodeKind::Menu {
                     let inside = [menus, std::slice::from_ref(&i.title)].concat();
                     self.sys_menus.insert(path_of(&inside), b.uid);
-                    b.kids = self.system_nodes(&i.sub, &inside);
+                    b.kids = self.system_nodes(&i.sub, &inside, Some(at));
                 }
                 b
             })
@@ -92,8 +98,13 @@ impl<'a> Builder<'a> {
                 self.drop_where(roots, source, key);
             }
         }
-        if flags.get("separator").is_some_and(|(on, _)| *on) {
-            collapse_separators(roots);
+        if let Some((true, source)) = flags.get("separator") {
+            let mut dropped = Vec::new();
+            collapse_separators(roots, &mut dropped);
+            for n in &dropped {
+                let reason = "removed by settings.modify.remove.separator".to_string();
+                self.hide(source.clone(), reason, n);
+            }
         }
         flags
             .remove("duplicate")
@@ -101,18 +112,11 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn drop_where(&mut self, list: &mut Vec<B>, source: &SourceRef, key: &str) {
-        let mut seen: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         let mut kept = Vec::new();
         for mut b in std::mem::take(list) {
             let drop = match key {
-                "duplicate" => {
-                    b.n.kind != NodeKind::Separator && {
-                        let t = clean(&b.n.title);
-                        let dup = seen.contains(&t);
-                        seen.push(t);
-                        dup
-                    }
-                }
+                "duplicate" => b.n.kind != NodeKind::Separator && !seen.insert(clean(&b.n.title)),
                 _ => b.n.state == VisState::Disabled,
             };
             if drop {

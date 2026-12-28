@@ -111,23 +111,6 @@ fn every_licence_text_is_listed() {
     }
 }
 
-/// `cargo xtask notices` was run since the dependencies last changed.
-#[test]
-fn the_crates_notices_know_the_locked_versions() {
-    let lock = read("Cargo.lock");
-    let notices = read("crates/nss-editor/assets/licences/crates.txt");
-    for used in notices.lines().filter_map(|l| l.strip_prefix("Used by: ")) {
-        for one in used.split(", ") {
-            let (name, version) = one.split_once(' ').unwrap();
-            let entry = format!("name = \"{name}\"\nversion = \"{version}\"");
-            assert!(
-                lock.replace("\r\n", "\n").contains(&entry),
-                "{one}: run `cargo xtask notices`"
-            );
-        }
-    }
-}
-
 /// `cargo xtask icons` was run since the SVG last changed.
 #[test]
 fn the_icons_are_drawn_from_the_svg() {
@@ -149,4 +132,13 @@ fn the_icons_are_drawn_from_the_svg() {
     let sizes: Vec<u8> = (0..count).map(|i| ico[6 + 16 * i]).collect();
     assert_eq!(sizes, [16, 20, 24, 32, 48, 64, 0]);
     assert!(ico.ends_with(&png), "run `cargo xtask icons`");
+}
+
+/// All that the user of the zip gets to read: the way in that most need comes first.
+#[test]
+fn the_zips_readme_names_the_way_to_start() {
+    let text = read("packaging/windows/README.txt").replace("\r\n", "\n");
+    let text = text.replace('\n', " ");
+    let start = text.find("Start from Shell's current menu").unwrap();
+    assert!(start < text.find("Active project").unwrap());
 }

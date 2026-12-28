@@ -1,3 +1,4 @@
+use nss_model::files::remove_stale_temps;
 use nss_model::project::*;
 use std::path::{Path, PathBuf};
 
@@ -91,6 +92,19 @@ fn invalid_utf8_is_error() {
 }
 
 #[test]
+fn utf16_be_is_refused() {
+    let td = tempfile::tempdir().unwrap();
+    let p = td.path().join("be.nss");
+    let units = std::iter::once(0xFEFF).chain("// a".encode_utf16());
+    let bytes: Vec<u8> = units.flat_map(u16::to_be_bytes).collect();
+    assert_eq!(bytes[..2], [0xFE, 0xFF]);
+    std::fs::write(&p, bytes).unwrap();
+    let e = SourceFile::load(&p).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(e.to_string(), "UTF-16BE is not supported");
+}
+
+#[test]
 fn missing_shell_nss_is_not_found() {
     let td = tempfile::tempdir().unwrap();
     write(td.path(), "a.nss", "");
@@ -159,15 +173,13 @@ fn unresolved_and_path_normalisation() {
 
 #[cfg(windows)]
 #[test]
-fn save_writes_through_symlink_when_permitted() {
+#[ignore = "needs the symlink privilege (Developer Mode)"]
+fn save_writes_through_a_symlink() {
     let td = tempfile::tempdir().unwrap();
     let target = td.path().join("real.nss");
     std::fs::write(&target, "a=1").unwrap();
     let link = td.path().join("link.nss");
-    if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
-        eprintln!("skipping symlink test: cannot create symlink ({e})");
-        return;
-    }
+    std::os::windows::fs::symlink_file(&target, &link).unwrap();
     let mut sf = SourceFile::load(&link).unwrap();
     sf.text = "a=2".into();
     sf.save().unwrap();
@@ -373,4 +385,36 @@ fn repeated_imports_do_not_multiply_without_end() {
     let mut entries = 0usize;
     nss_model::walk_entries(&p, &mut |_, _, _| entries += 1);
     assert!((n..20_000).contains(&entries), "{entries}");
+}
+
+#[test]
+fn only_the_reached_files_are_read() {
+    let root = fixtures().join("user");
+    let all = Project::open(&root).unwrap();
+    let reached = Project::open_reached(&root, &|| false).unwrap().unwrap();
+    assert!(all.files.len() > reached.files.len());
+    assert_eq!(reached.reachable(), all.reachable());
+    assert_eq!(reached.files.len(), reached.reachable().len());
+
+    let td = tempfile::tempdir().unwrap();
+    let root = td.path().join("p");
+    std::fs::create_dir(&root).unwrap();
+    // Around in a circle, twice the same, from outside, missing, and no config.
+    write(
+        &root,
+        "shell.nss",
+        "import 'a.nss'\nimport 'A.nss'\nimport '../out.nss'\nimport 'gone.nss'\nimport 'x.txt'\nimport 'bad.nss'\n",
+    );
+    write(&root, "a.nss", "import 'shell.nss'\n");
+    write(&root, "x.txt", "item(title='x')\n");
+    write(td.path(), "out.nss", "item(title='x')\n");
+    std::fs::write(root.join("bad.nss"), [0xC3, 0x28]).unwrap();
+    std::fs::write(root.join("not-reached.nss"), [0xC3, 0x28]).unwrap();
+    let p = Project::open_reached(&root, &|| false).unwrap().unwrap();
+    let names: Vec<_> = p.files.keys().map(|f| f.file_name().unwrap()).collect();
+    assert_eq!(names, ["a.nss", "shell.nss"]);
+    assert_eq!(p.errors.len(), 1);
+    assert_eq!(p.errors[0].0, root.join("bad.nss"));
+    assert!(Project::open_reached(&root, &|| true).unwrap().is_none());
+    assert!(Project::open_reached(td.path(), &|| false).is_err());
 }

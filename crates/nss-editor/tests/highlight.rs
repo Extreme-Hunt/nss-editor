@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{Color32, FontId};
+use eframe::egui::{Color32, FontId, Visuals};
 use nss_editor::highlight::{
     HighlightTheme, Highlighter, TokenClass, byte_to_char, char_to_byte, classify, layout_job,
 };
@@ -86,7 +86,7 @@ fn classes_misc() {
 
 #[test]
 fn stale_diagnostic_ranges_are_clamped() {
-    let theme = HighlightTheme::dark();
+    let theme = HighlightTheme::of(&Visuals::dark());
     let font = FontId::monospace(12.0);
     let text = "item(";
     let (root, _) = Root::parse(text);
@@ -120,7 +120,7 @@ fn stale_diagnostic_ranges_are_clamped() {
 
 #[test]
 fn underline_marks_diagnostic() {
-    let theme = HighlightTheme::dark();
+    let theme = HighlightTheme::of(&Visuals::dark());
     let text = "item(title='a')";
     let (root, _) = Root::parse(text);
     let classes = classify(&root);
@@ -142,9 +142,40 @@ fn underline_marks_diagnostic() {
     assert_eq!(underlined, vec![5..10]);
 }
 
+/// Each byte is underlined for the most severe of the diagnostics it is in, however they overlap.
+#[test]
+fn the_most_severe_diagnostic_underlines() {
+    let theme = HighlightTheme::of(&Visuals::dark());
+    let text = "item(title='a' image=b)";
+    let classes = classify(&Root::parse(text).0);
+    let severities = [Severity::Info, Severity::Error, Severity::Warning];
+    let diags: Vec<_> = (0..12)
+        .map(|i| {
+            let start = i * 7 % text.len();
+            let end = (start + i % 5 * 2).min(text.len());
+            (range(start, end), severities[i % 3])
+        })
+        .collect();
+    let job = layout_job(text, &classes, &diags, &theme, FontId::monospace(12.0));
+    assert_eq!(job.text, text);
+    for s in &job.sections {
+        for at in s.byte_range.start.0..s.byte_range.end.0 {
+            let here = |r: &TextRange| (r.start().into()..r.end().into()).contains(&at);
+            let most = diags.iter().filter(|(r, _)| here(r)).map(|d| d.1).min();
+            let color = most.map(|s| match s {
+                Severity::Error => theme.underline_error,
+                Severity::Warning => theme.underline_warning,
+                Severity::Info => theme.underline_info,
+            });
+            let line = s.format.underline;
+            assert_eq!((line.width > 0.0).then_some(line.color), color, "at {at}");
+        }
+    }
+}
+
 #[test]
 fn highlighter_caches() {
-    let theme = HighlightTheme::dark();
+    let theme = HighlightTheme::of(&Visuals::dark());
     let font = FontId::monospace(12.0);
     let mut h = Highlighter::default();
     let a = h.job("item(title='a')", &[], &theme, font.clone());

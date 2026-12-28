@@ -13,23 +13,29 @@ mod rules;
 mod system;
 mod values;
 
+pub(crate) use decls::literal_text;
+pub(crate) use props::{Prop, parse_vis, prop_of, raw};
 pub(crate) use values::{eval_field, eval_global_vars, eval_image_decl, project_globals};
 
-use crate::matchers::{FindPattern, plain_title};
+use crate::columns::{Listing, RowKey};
+use crate::drop::capitalised;
+use crate::matchers::{FindPattern, menu_path};
 use crate::system_items::lookup;
-use crate::tree::{Hidden, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
+use crate::tree::{Hidden, Idle, MenuNode, MenuTree, NodeKind, RuleLog, SourceRef};
 use assemble::inherit_images;
-use decls::{collect_loc, nest};
+use decls::{Numbers, collect_loc, nest};
 use nss_eval::{
     Context, EvalError, Evaluator, Rgba, Scenario, ScenarioCtx, System, ThisItem, Value,
+    assigned_vars, is_fixed,
 };
 use nss_model::project::Project;
-use nss_model::{Entry, walk_entries};
+use nss_model::{Entry, plain_title, walk_entries};
 use nss_syntax::SyntaxNode;
 use props::target_label;
 use rowan::TextRange;
+use rules::{Gone, RIGHT_CLICK_MENU};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -78,10 +84,12 @@ impl Context for PreviewCtx<'_> {
 }
 
 /// An entry with the entries of its menu body.
-struct Decl {
-    file: PathBuf,
-    entry: Entry,
-    kids: Vec<Decl>,
+pub(crate) struct Decl {
+    pub(crate) file: PathBuf,
+    pub(crate) entry: Entry,
+    /// As on [`MenuNode::nth`]; 0 for what isn't a row.
+    pub(crate) nth: usize,
+    pub(crate) kids: Vec<Decl>,
 }
 
 /// A top-level `$name = expr` (the expression is absent for `$name =`).
@@ -148,14 +156,7 @@ pub(crate) fn this_item(n: &MenuNode, info: &Info) -> ThisItem {
     }
 }
 
-/// A property as written.
-enum Prop {
-    Absent,
-    Bare,
-    Val(SyntaxNode),
-}
-
-enum Vis {
+pub(crate) enum Vis {
     Normal,
     Disabled,
     Label,
@@ -191,12 +192,19 @@ struct Builder<'a> {
     to_root: Vec<B>,
     /// Windows items a rule moved to the menu with this path.
     moved: Vec<(String, B)>,
+    /// The paths of those menus that there are none of.
+    no_menu: HashSet<String>,
     /// New entries with a `menu=`.
     moved_new: Vec<MovedNew>,
+    /// Hidden entries with a `menu=`, for the columns.
+    hidden_new: Vec<HiddenNew<'a>>,
+    /// The submenus that were filled, by the ids that lead to them.
+    menus: Vec<(Vec<String>, RowKey)>,
+    listing: Listing,
     /// The new submenus being filled, outermost first.
     popups: Vec<String>,
     /// Where the new top-level entries go, and how many items the top level holds while they
-    /// are evaluated (see [`Builder::add_top_level`]).
+    /// are evaluated (see [`Builder::top_level_entries`]).
     top_at: usize,
     top_count: usize,
 }
@@ -237,12 +245,27 @@ struct MovedNew {
     b: B,
 }
 
+/// A new entry that was left out before its `menu=` was read. The value is only evaluated once
+/// the menu is finished, with an evaluator of its own: it can set variables and take time.
+struct HiddenNew<'a> {
+    key: RowKey,
+    menu: HiddenMenu<'a>,
+}
+
+enum HiddenMenu<'a> {
+    Text(String),
+    /// Boxed, as it is large: it has a copy of all variables.
+    Computed(Box<(SyntaxNode, ThisItem, Evaluator<'a>)>),
+}
+
 /// The menu whose entries are being put in order.
 struct Spot {
     /// The open submenus' ids, which a new entry's `menu=` is compared with.
     ids: Vec<String>,
     /// What the paths of the submenus in it start with.
     prefix: String,
+    /// The menu itself; `None` is the top level.
+    menu: Option<RowKey>,
 }
 
 /// The literal `type` and `mode` a menu passes to the rules written inside it.
@@ -257,14 +280,93 @@ struct RuleState {
     log: RuleLog,
     has_find: bool,
     has_where: bool,
+    in_pattern: String,
     /// Entries the `find` matched.
     find_hits: u32,
+    /// Some entry is in a menu that `in` takes.
+    reached: bool,
+    /// Of entries in a submenu, which it would move without a `find`.
+    needs_find: bool,
+    /// An earlier rule took away what it would have changed.
+    too_late: Option<Gone>,
+    /// The same of what its `find` names, but its `where` leaves out.
+    too_late_unmet: Option<Gone>,
+    /// Why it doesn't get at an entry its `find` names.
+    unreachable: Option<String>,
     /// Entries the `where` was true, false and undetermined for.
     where_counts: [u32; 3],
 }
 
 impl RuleState {
-    fn finish(mut self) -> RuleLog {
+    /// Why it changed nothing. `no_menu`: the menus that entries were moved to without there being
+    /// one.
+    fn idle(&self, no_menu: &HashSet<String>) -> Idle {
+        const NOTHING: &str = "Changes nothing here";
+        let idle = |short: &str, why: &str| Idle {
+            short: capitalised(short),
+            why: Some(capitalised(why)),
+        };
+        if let Some(why) = &self.log.skipped {
+            return match why.strip_prefix("it ") {
+                Some(short) => Idle {
+                    short: capitalised(short),
+                    why: None,
+                },
+                None => idle(NOTHING, why),
+            };
+        }
+        let [_, no, unknown] = self.where_counts;
+        if unknown > 0 {
+            let why = format!("Only when can't be evaluated for {unknown}");
+            return idle("can't tell what it changes", &why);
+        }
+        if let Some(gone) = &self.too_late {
+            return idle(NOTHING, &gone.why(no_menu));
+        }
+        if self.needs_find {
+            const NEEDS_FIND: &str = "in a submenu a rule that moves needs a Find";
+            // Only the top level was asked then.
+            return match no {
+                0 => idle(NOTHING, NEEDS_FIND),
+                _ => {
+                    let unmet = "Only when isn't met for any entry of Windows in";
+                    let why = format!("{unmet} {RIGHT_CLICK_MENU}, and {NEEDS_FIND}");
+                    idle(NOTHING, &why)
+                }
+            };
+        }
+        if self.has_find && no > 0 {
+            let why = format!("it finds {no}, but Only when isn't met for any");
+            return idle("left out by Only when", &why);
+        }
+        if let Some(gone) = &self.too_late_unmet {
+            return idle(NOTHING, &gone.why_unmet(no_menu));
+        }
+        if self.has_find {
+            let why = self.unreachable.as_deref();
+            return idle(
+                NOTHING,
+                why.unwrap_or("no entry of this menu has such a name"),
+            );
+        }
+        let place = match self.in_pattern.trim() {
+            "*" => String::new(),
+            p if menu_path(p).is_empty() => format!(" in {RIGHT_CLICK_MENU}"),
+            p => format!(" in '{p}'"),
+        };
+        match self.reached {
+            true => idle(
+                NOTHING,
+                &format!("Only when isn't met for any entry of Windows{place}"),
+            ),
+            false => idle(NOTHING, &format!("Windows has no entries{place}")),
+        }
+    }
+
+    fn finish(mut self, no_menu: &HashSet<String>) -> RuleLog {
+        if self.log.applied.is_empty() {
+            self.log.idle = Some(self.idle(no_menu));
+        }
         if self.has_find {
             let text = format!("matched {}", self.find_hits);
             self.log.evaluated.push(("find".into(), text));
@@ -300,8 +402,11 @@ struct Rule {
 enum Applied {
     Stays,
     Hide(String),
-    /// To the menu with this path; empty is the top level.
-    Move(String),
+    /// To the menu with the path `dest`; empty is the top level.
+    Move {
+        dest: String,
+        written: String,
+    },
 }
 
 impl<'a> Builder<'a> {
@@ -323,12 +428,10 @@ impl<'a> Builder<'a> {
         let name = file
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().to_string());
-        let start = usize::from(range.start());
         let line = self
             .project
             .file(file)
-            .and_then(|f| f.text.get(..start))
-            .map_or(1, |head| head.matches('\n').count() + 1);
+            .map_or(1, |f| f.text.line_number(range.start().into()));
         format!("{name}:{line}")
     }
 
@@ -354,6 +457,9 @@ impl<'a> Builder<'a> {
             title: n.title.clone(),
             sys_id: n.sys_id.clone(),
             system: n.source.is_none(),
+            origin: n.origin.clone(),
+            nth: n.nth,
+            modified_by: n.modified_by.clone(),
             evaluated: n.evaluated.clone(),
         });
     }
@@ -389,6 +495,56 @@ pub fn build_menu(project: &Project, env: &PreviewEnv) -> MenuTree {
     build_menu_with_budget(project, env, Some(BUILD_BUDGET))
 }
 
+/// Every entry of the project in import order.
+fn flat_entries(project: &Project) -> Flat {
+    let mut flat = Vec::new();
+    walk_entries(project, &mut |file, entry, depth| {
+        flat.push((file.to_path_buf(), entry.clone(), depth));
+    });
+    flat
+}
+
+/// The variables of `project` that have one value, whatever is right-clicked: declared once, as
+/// something fixed, and set nowhere else.
+pub fn fixed_variables(project: &Project) -> HashSet<String> {
+    let flat = flat_entries(project);
+    let mut values: HashMap<String, Option<SyntaxNode>> = HashMap::new();
+    for (_, entry, depth) in &flat {
+        if let Entry::VarDecl(v) = entry {
+            // A second one makes it none.
+            let value = v.value();
+            let known = values.entry(v.name().to_lowercase());
+            known.and_modify(|v| *v = None).or_insert(value);
+        }
+        if *depth == 0 {
+            for name in assigned_vars(entry.syntax()) {
+                values.insert(name, None);
+            }
+        }
+    }
+    let mut fixed = HashSet::new();
+    loop {
+        let more = values.iter().filter(|(name, value)| {
+            let value = value.as_ref().filter(|_| !fixed.contains(*name));
+            value.is_some_and(|v| is_fixed(v, &|var| fixed.contains(var)))
+        });
+        let more: Vec<String> = more.map(|(name, _)| name.clone()).collect();
+        if more.is_empty() {
+            return fixed;
+        }
+        fixed.extend(more);
+    }
+}
+
+/// The project's entries as the pipeline reads them, each with those of its menu body.
+pub(crate) fn declarations(project: &Project) -> Vec<Decl> {
+    nested(flat_entries(project))
+}
+
+fn nested(flat: Flat) -> Vec<Decl> {
+    nest(&mut flat.into_iter().peekable(), 0, &mut Numbers::new())
+}
+
 /// [`build_menu`] with an explicit overall time budget. `None` is no overall deadline (the
 /// per-expression caps still apply), so the result does not depend on the machine's speed.
 pub fn build_menu_with_budget(
@@ -396,10 +552,7 @@ pub fn build_menu_with_budget(
     env: &PreviewEnv,
     budget: Option<Duration>,
 ) -> MenuTree {
-    let mut flat: Flat = Vec::new();
-    walk_entries(project, &mut |file, entry, depth| {
-        flat.push((file.to_path_buf(), entry.clone(), depth));
-    });
+    let flat = flat_entries(project);
     let loc = collect_loc(project, &flat);
     let ctx = PreviewCtx {
         env,
@@ -420,7 +573,11 @@ pub fn build_menu_with_budget(
         sys_menus: HashMap::new(),
         to_root: Vec::new(),
         moved: Vec::new(),
+        no_menu: HashSet::new(),
         moved_new: Vec::new(),
+        hidden_new: Vec::new(),
+        menus: Vec::new(),
+        listing: Listing::default(),
         popups: Vec::new(),
         top_at: 0,
         top_count: 0,
@@ -428,7 +585,7 @@ pub fn build_menu_with_budget(
     b.ev.set_overall_deadline(budget.map(|d| Instant::now() + d));
 
     let (image_decls, global_decls) = b.globals(&flat);
-    let decls = nest(&mut flat.into_iter().peekable(), 0);
+    let decls = nested(flat);
 
     let items = lookup(
         &env.scenario.target,
@@ -442,10 +599,10 @@ pub fn build_menu_with_budget(
         ));
         Vec::new()
     });
-    let mut roots = b.system_nodes(&items, &[]);
+    let mut roots = b.system_nodes(&items, &[], None);
     let remove_duplicate = b.settings_cleanup(&mut roots);
+    let mut rules = Vec::new();
     if b.switches.modify {
-        let mut rules = Vec::new();
         b.read_rules(&decls, roots.len(), None, &mut rules);
         b.run_rules(&rules, &mut roots, None, 0);
     } else {
@@ -461,6 +618,7 @@ pub fn build_menu_with_budget(
     let top = Spot {
         ids: Vec::new(),
         prefix: String::new(),
+        menu: None,
     };
     let mut roots = b.assemble(roots, new, Vec::new(), &top);
     for (dest, lost) in std::mem::take(&mut b.moved) {
@@ -476,14 +634,19 @@ pub fn build_menu_with_budget(
     // Before `finish`, so an entry whose inherited image is empty is dropped as blank.
     inherit_images(&mut roots, None);
     let root = b.finish(roots);
+    b.look_for_names(&rules, &root);
+    b.place_hidden();
+    let no_menu = b.no_menu;
+    let rules = b.rules.into_iter().map(|r| r.finish(&no_menu)).collect();
 
     MenuTree {
         root,
         hidden: b.hidden,
-        rules: b.rules.into_iter().map(RuleState::finish).collect(),
+        rules,
         notes: b.notes,
         image_decls,
         global_decls,
+        listing: b.listing,
         loc,
         ..MenuTree::default()
     }

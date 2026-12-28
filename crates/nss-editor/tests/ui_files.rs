@@ -88,15 +88,14 @@ fn renamed_and_new_folders_are_followed() {
 }
 
 #[test]
-fn unreadable_file_is_in_problems_and_the_tree() {
+fn unreadable_file_is_in_problems_and_the_files() {
     let (_td, mut h) = project(&[
         ("shell.nss", b"import 'b.nss'\n"),
         ("b.nss", b"item(title='caf\xe9')\n"),
     ]);
     h.get_by_label("Problems")
         .get_by_label_contains("b.nss  error  can't be read: file is not valid UTF-8");
-    h.get_by_label("Files").get_by_label("b.nss").click();
-    h.run();
+    open_in_tree(&mut h, "b.nss");
     assert!(h.state().active().is_none(), "nothing to open");
 }
 
@@ -184,7 +183,7 @@ fn undo_never_loses_an_entry_whose_other_file_is_gone() {
     let ws = h.state_mut().workspace_mut().unwrap();
     ws.save(&shell).unwrap();
     std::fs::remove_file(&shell).unwrap();
-    ws.rescan();
+    common::rescan(ws);
     assert!(ws.doc(&shell).is_none());
     h.state_mut().open_file(&b);
     h.run();
@@ -196,7 +195,7 @@ fn undo_never_loses_an_entry_whose_other_file_is_gone() {
     let ws = h.state_mut().workspace_mut().unwrap();
     ws.save(&b).unwrap();
     std::fs::remove_file(&b).unwrap();
-    ws.rescan();
+    common::rescan(ws);
     h.state_mut().open_file(&shell);
     h.run();
     ctrl(&mut h, Key::Z);

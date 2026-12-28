@@ -1,13 +1,18 @@
 //! The entries of the config, made into rows.
 
-use crate::matchers::{TypeFilter, menu_path, mode_matches, title_id};
+use crate::matchers::{TypeFilter, menu_path, mode_matches};
+use crate::places::{Does, mode_reason, type_reason};
 use crate::tree::{MenuNode, NodeKind};
-use nss_model::Entry;
+use nss_model::{Entry, title_id};
 
 use super::assemble::first_group_end;
 use super::decls::literal_text;
-use super::props::{prop_of, raw, target_label};
-use super::{B, Builder, Cond, Decl, Info, MovedNew, Prop, Saved, no_source};
+use super::props::{prop_of, raw};
+use super::{
+    B, Builder, Cond, Decl, HiddenMenu, HiddenNew, Info, MovedNew, Prop, Saved, no_source,
+    this_item,
+};
+use crate::tree::ONLY_REAL;
 
 /// The ids of the menus a new entry's `menu=` names, from the root; `//` is a `/` in a title.
 pub(super) fn menu_ids(dest: &str) -> Vec<String> {
@@ -64,6 +69,7 @@ impl<'a> Builder<'a> {
             let source = Self::source_of(&d.file, &d.entry);
             let mut n = MenuNode::new(kind, title);
             n.source = Some(source.clone());
+            n.nth = d.nth;
             self.hide(source, why.to_string(), &n);
         }
     }
@@ -104,6 +110,7 @@ impl<'a> Builder<'a> {
         let source = Self::source_of(&d.file, entry);
         let mut n = MenuNode::new(kind, "");
         n.source = Some(source.clone());
+        n.nth = d.nth;
         let mut b = self.node(n);
         // The written title names the entry if a filter leaves it out; it is replaced below.
         let written_title = match prop_of(entry, "title") {
@@ -113,7 +120,7 @@ impl<'a> Builder<'a> {
         if let Some(n) = &written_title {
             b.n.title = literal_text(n).unwrap_or_else(|| raw(n));
         }
-        // See `add_top_level`: the top level holds the Windows items while its entries are
+        // See `top_level_entries`: the top level holds the Windows items while its entries are
         // evaluated; a new menu holds the entries added to it so far.
         let (pos, count) = if level == 0 {
             (self.top_at + out.len(), self.top_count)
@@ -128,7 +135,7 @@ impl<'a> Builder<'a> {
         };
         let target = self.scenario.target;
 
-        let type_filter = match prop_of(entry, "type") {
+        let types = match prop_of(entry, "type") {
             Prop::Val(n) => {
                 let t = literal_text(&n);
                 if t.is_none() {
@@ -137,19 +144,14 @@ impl<'a> Builder<'a> {
                         "`type` at {label} is not a literal and was ignored"
                     ));
                 }
-                t.map(|t| (TypeFilter::parse(&t), t))
+                t
             }
             _ => None,
         };
-        let type_ok = match &type_filter {
-            Some((f, _)) => f.matches(&target),
-            // Inside a menu, an entry without `type` follows its menu.
-            None => level > 0 || TypeFilter::default().matches(&target),
-        };
-        if !type_ok {
-            let shown = type_filter.map_or_else(|| "(default)".to_string(), |(_, t)| t);
-            let reason = format!("type '{shown}' doesn't match {}", target_label(target));
-            self.hide(source, reason, &b.n);
+        let filter = TypeFilter::written(types.as_deref(), level > 0);
+        if !filter.matches(&target) {
+            let reason = format!("it {}", type_reason(&filter, target, Does::Show));
+            self.leave_out(entry, reason, &b.n, &info);
             return;
         }
 
@@ -164,15 +166,12 @@ impl<'a> Builder<'a> {
         if let Some(text) = mode
             && !mode_matches(Some(&text), self.scenario)
         {
-            let reason = format!(
-                "mode '{text}' doesn't match selection ({})",
-                self.scenario.sel_mode()
-            );
-            self.hide(source, reason, &b.n);
+            let reason = format!("it {}", mode_reason(&text, self.scenario, Does::Show));
+            self.leave_out(entry, reason, &b.n, &info);
             return;
         }
         if let Some(reason) = self.apply_find(entry, &mut b) {
-            self.hide(source, reason, &b.n);
+            self.leave_out(entry, reason, &b.n, &info);
             return;
         }
 
@@ -186,25 +185,24 @@ impl<'a> Builder<'a> {
                 Cond::Yes => b.n.evaluated.push(("where".into(), "✓".into())),
                 Cond::No => {
                     b.n.evaluated.push(("where".into(), "✗".into()));
-                    let reason = format!("where: {} is false", raw(&w));
-                    self.hide(source, reason, &b.n);
+                    let reason = format!("Only when: {} is false", raw(&w));
+                    self.leave_out(entry, reason, &b.n, &info);
                     return;
                 }
                 Cond::Unknown(r) => {
                     b.n.evaluated
                         .push(("where".into(), format!("can't evaluate: {r}")));
-                    b.n.undetermined.push(format!("where: {r}"));
+                    b.n.undetermined.push(format!("Only when: {r}"));
                 }
                 Cond::SideEffect => {
-                    b.n.evaluated
-                        .push(("where".into(), "side effect skipped".into()));
+                    b.n.evaluated.push(("where".into(), ONLY_REAL.into()));
                     b.n.side_effect = true;
                 }
             }
         }
 
         if let Some(why) = self.apply_props(entry, &mut b, false, true) {
-            self.hide(source, why, &b.n);
+            self.leave_out(entry, why, &b.n, &info);
             return;
         }
         if let Entry::Menu(_) = entry {
@@ -233,6 +231,48 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Hides the new entry `n`, and notes the menu its `menu=` names for the columns.
+    fn leave_out(&mut self, entry: &Entry, reason: String, n: &MenuNode, info: &Info) {
+        let source = n.source.clone().unwrap_or_else(no_source);
+        self.hide(source, reason, n);
+        let Prop::Val(menu) = prop_of(entry, "menu") else {
+            return;
+        };
+        // Shell doesn't move separators.
+        if n.kind != NodeKind::Separator
+            && let Some(key) = n.key()
+        {
+            let menu = match literal_text(&menu) {
+                Some(text) => HiddenMenu::Text(text),
+                None => HiddenMenu::Computed(Box::new((menu, this_item(n, info), self.ev.clone()))),
+            };
+            self.hidden_new.push(HiddenNew { key, menu });
+        }
+    }
+
+    /// Finds the menus the `menu=` of hidden entries name; one that isn't there leaves its entry
+    /// where it is written.
+    pub(super) fn place_hidden(&mut self) {
+        for h in std::mem::take(&mut self.hidden_new) {
+            let named = match h.menu {
+                HiddenMenu::Text(text) => text,
+                HiddenMenu::Computed(computed) => {
+                    let (menu, this, mut ev) = *computed;
+                    self.ctx.this.replace(Some(this));
+                    let out = ev.eval(&menu);
+                    if out.undetermined.is_some() {
+                        continue;
+                    }
+                    out.value.to_text()
+                }
+            };
+            let ids = menu_ids(&named);
+            if let Some((_, menu)) = self.menus.iter().find(|(at, _)| *at == ids) {
+                self.listing.landed.insert(h.key, Some(menu.clone()));
+            }
+        }
+    }
+
     // ---- step 6: placement ----
 
     /// Puts the items rules moved into Windows' own submenus where they go; the rest of
@@ -253,7 +293,10 @@ impl<'a> Builder<'a> {
                     .find_map(|(_, m)| menu_mut(std::slice::from_mut(m), uid))
             });
             match home {
-                Some(m) => m.kids.push(b),
+                Some(m) => {
+                    self.listing.land(&b.n, m.n.key());
+                    m.kids.push(b);
+                }
                 None => self.lost(&b, &dest),
             }
         }
@@ -262,7 +305,15 @@ impl<'a> Builder<'a> {
 
     /// An entry whose `menu=` names no menu on show: Shell leaves it out.
     pub(super) fn lost(&mut self, b: &B, dest: &str) {
-        let reason = format!("its menu= names '{dest}', which isn't in this menu");
+        let rule = b.n.modified_by.last().filter(|_| b.n.source.is_none());
+        let reason = match rule {
+            Some(rule) => {
+                self.no_menu.insert(dest.to_string());
+                let label = self.label(&rule.file, rule.range);
+                format!("moved by a rule ({label}) to '{dest}', which isn't in this menu")
+            }
+            None => format!("its Parent menu names '{dest}', which isn't in this menu"),
+        };
         let title = b.n.title.replace('&', "");
         self.notes.push(format!("'{title}' is not shown: {reason}"));
         let source =

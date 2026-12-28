@@ -6,18 +6,18 @@ use std::path::Path;
 
 use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{self, Event, Id, ViewportCommand};
-use nss_model::edit::map_range;
 use nss_model::edit_entries::actions::{
     Action, ActionError, Direction, check_shift, check_whole, cut_entry, declared_names,
     duplicate_entry, entry_text, paste_entries, shift_entry,
 };
 use nss_model::locate::entry_at;
 use nss_model::{Entry, Root};
+use nss_preview::{columns::RowKey, shown_title};
 use rowan::TextSize;
 
 use crate::document::EditKind;
 
-use super::entries::neighbour;
+use super::entries::after_removal;
 use super::shortcuts::{DUPLICATE, MOVE_DOWN, MOVE_UP};
 use super::{App, Selection};
 
@@ -121,6 +121,9 @@ impl App {
                     !ours
                 });
             });
+            if !events.is_empty() {
+                self.select_focused(ctx);
+            }
             for event in events {
                 match event {
                     Event::Copy => self.copy_selected(ctx),
@@ -141,6 +144,7 @@ impl App {
         ] {
             if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
                 self.select_at_cursor();
+                self.select_focused(ctx);
                 self.run_entry_action(ctx, action);
             }
         }
@@ -176,39 +180,45 @@ impl App {
             return;
         };
         let offset = TextSize::new(u32::try_from(byte).unwrap_or(u32::MAX));
-        self.selection = entry_at(&doc.parsed().root, offset).map(|e| Selection {
+        self.here.selection = entry_at(&doc.parsed().root, offset).map(|e| Selection {
             file: file.clone(),
             range: e.syntax().text_range(),
         });
-        self.windows_item = None;
-        self.key_form = None;
+        self.here.windows = None;
         self.synced_cursor = Some((file, byte));
     }
 
-    /// Why nothing can be done to the item last clicked, when it is one of Windows: the
-    /// selection is still the entry clicked before it.
+    /// Why nothing can be done to the selected entry, when it is one of Windows' own.
     pub(crate) fn windows_item_note(&self) -> Option<String> {
+        if let Some(note) = self.absent_windows() {
+            return self.cursor_byte().is_none().then_some(note);
+        }
         // With the focus in the code the caret says what is meant, not the last click.
-        let name = self.windows_item.as_ref()?;
+        let RowKey::Windows { origin, .. } = self.here.windows.as_ref()? else {
+            return None;
+        };
+        let name = match shown_title(&origin.title) {
+            title if title.trim().is_empty() => "This separator".to_string(),
+            title => title,
+        };
         self.cursor_byte()
             .is_none()
             .then(|| format!("{name} is an item of Windows, not an entry in these files"))
     }
 
     /// Why no entry of the project's files is selected, if none is.
-    fn no_entry(&mut self) -> Option<String> {
-        if let Some(why) = self.windows_item_note() {
-            return Some(why);
-        }
-        self.current_entry().is_none().then(|| NO_ENTRY.to_string())
+    pub(crate) fn no_entry(&mut self) -> Option<String> {
+        self.no_entries_here()
+            .or_else(|| self.windows_item_note())
+            .or_else(|| self.current_entry().is_none().then(|| NO_ENTRY.to_string()))
     }
 
     /// Why each action is not possible now, for the menus.
     pub(crate) fn entry_blocks(&mut self) -> EntryBlocks {
+        let no_project = self.add_target_file().is_none();
         let paste = self
-            .add_target_file()
-            .is_none()
-            .then(|| "Open a project first".to_string());
+            .no_paste_here()
+            .or_else(|| no_project.then(|| "Open a project first".to_string()));
         if let Some(why) = self.no_entry() {
             let why = Some(why);
             return EntryBlocks {
@@ -278,18 +288,14 @@ impl App {
                 return;
             }
         };
-        let next = neighbour(&entry)
-            .and_then(|n| map_range(n.syntax().text_range(), &edits))
-            .map(|r| r.start());
+        let row = self.next_in_list();
+        let next = after_removal(&file, &entry, self.list_kind(), row, &edits);
         if let Err(e) = self.edit_file(&file, EditKind::Other, |_| edits) {
             self.status_error = Some(format!("Could not cut the entry: {e}"));
             return;
         }
         ctx.copy_text(text);
-        match next {
-            Some(offset) => self.select_after_edit(&file, offset),
-            None => self.selection = None,
-        }
+        self.select_next(&file, next);
     }
 
     fn duplicate_selected(&mut self) {
@@ -324,6 +330,10 @@ impl App {
     /// Pastes the entries in `text` after the selected entry (into it when it is an empty menu),
     /// else at the end of the file an add goes to.
     pub fn paste_text(&mut self, text: &str) {
+        if let Some(why) = self.no_paste_here() {
+            self.status_note = Some(why);
+            return;
+        }
         let Some(file) = self.add_target_file() else {
             return;
         };
@@ -366,7 +376,7 @@ impl App {
         match applied {
             Ok((entry, renamed)) => {
                 self.select_after_edit(file, entry);
-                self.status_note = renamed_note(&renamed);
+                self.status_note = renamed_note(&renamed).or(self.status_note.take());
             }
             Err(why) => self.status_error = Some(format!("Could not {what}: {why}")),
         }

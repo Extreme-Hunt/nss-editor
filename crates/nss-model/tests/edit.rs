@@ -8,6 +8,10 @@ fn te(start: u32, end: u32, insert: &str) -> TextEdit {
     }
 }
 
+fn string_literal(s: &str) -> String {
+    string_literal_styled(s, QuoteStyle::Single)
+}
+
 fn r(start: u32, end: u32) -> rowan::TextRange {
     rowan::TextRange::new(start.into(), end.into())
 }
@@ -199,6 +203,38 @@ fn remove_first_and_last_and_only() {
     assert!(remove_property(&first_item(src), "tip").is_empty());
 }
 
+/// At the top level `menu {` and `item {` are settings sections: the list stays, also empty.
+#[test]
+fn the_last_property_leaves_the_list_of_an_entry_with_a_body() {
+    let cases = [
+        ("menu(title='a') {}\n", "menu", "menu() {}\n"),
+        (
+            "menu( title='a' ){ item(cmd='x') }",
+            "menu",
+            "menu( ){ item(cmd='x') }",
+        ),
+        (
+            "menu(\r\n\ttitle='a'\r\n)\r\n{\r\n}\r\n",
+            "menu",
+            "menu(\r\n)\r\n{\r\n}\r\n",
+        ),
+        ("menu(title='a' title='b') {}", "menu", "menu() {}"),
+        ("item(title='a') { cmd='x' }", "item", "item() { cmd='x' }"),
+    ];
+    for (src, kind, want) in cases {
+        let edits = match Root::parse(src).0.entries().next() {
+            Some(Entry::Menu(m)) => remove_property(&m, "title"),
+            Some(Entry::Item(i)) => remove_property(&i, "title"),
+            _ => panic!("{src:?}"),
+        };
+        let new = apply_edits(src, &edits).unwrap();
+        assert_eq!(new, want);
+        let (root, errors) = Root::parse(&new);
+        assert_eq!(errors, [], "{new:?}");
+        assert_eq!(root.entries().next().unwrap().kind_name(), kind);
+    }
+}
+
 #[test]
 fn remove_duplicates() {
     let src = "item(title='a' title='b' tip='t')";
@@ -360,4 +396,54 @@ fn set_decl_value_replaces_only_the_value() {
     assert!(set_decl_value(&entries[2], "1").unwrap().is_empty());
     assert!(matches!(entries[3], Entry::VarDecl(_)), "{:?}", entries[3]);
     assert!(set_decl_value(&entries[3], "1").unwrap().is_empty());
+}
+
+#[test]
+fn set_decl_name_replaces_only_the_name() {
+    let text = "$old = 1 // $old\n@a, 'b c' = \\uE115\n";
+    let (root, _) = Root::parse(text);
+    let entries: Vec<_> = root.entries().collect();
+    let named = |i: usize, name: &str| {
+        let edits = set_decl_name(&entries[i], name).map_err(|e| e.to_string())?;
+        Ok::<_, String>(apply_edits(text, &edits).unwrap())
+    };
+    let new = text.replacen("$old", "$new_1", 1);
+    for typed in ["new_1", " $new_1 "] {
+        assert_eq!(named(0, typed), Ok(new.clone()), "{typed}");
+    }
+    assert_eq!(named(0, "$old"), Ok(text.to_string()));
+    assert_eq!(named(1, "@pic"), Ok(text.replace("a, 'b c'", "pic")));
+    assert_eq!(named(1, "x, y"), Ok(text.replace("a, 'b c'", "x, y")));
+    // As it is, however that is written.
+    assert_eq!(named(1, "a, b_c"), Ok(text.to_string()));
+    for bad in ["", "a b", "1a", "a.b", "a-b", "a,", "x, y"] {
+        assert!(named(0, bad).is_err(), "{bad}");
+    }
+    assert!(named(1, "x,").is_err());
+}
+
+/// Without the list in between, the words of two entries would be one.
+#[test]
+fn removing_the_only_property_leaves_two_entries_two() {
+    for (src, prop, expected) in [
+        (
+            "remove(find='b')change(find='c')",
+            "find",
+            "remove change(find='c')",
+        ),
+        (
+            "separator(menu='x')item(title='a')",
+            "menu",
+            "separator item(title='a')",
+        ),
+        ("separator (menu='x')\nitem()", "menu", "separator\nitem()"),
+    ] {
+        let edits = match Root::parse(src).0.entries().next() {
+            Some(Entry::Remove(e)) => remove_property(&e, prop),
+            Some(Entry::Separator(e)) => remove_property(&e, prop),
+            _ => panic!("{src:?}"),
+        };
+        let new = apply_edits(src, &edits).unwrap();
+        assert_eq!(new, expected);
+    }
 }

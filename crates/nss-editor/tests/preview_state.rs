@@ -2,6 +2,7 @@ use nss_editor::document::EditKind;
 use nss_editor::preview_state::PreviewState;
 use nss_editor::workspace::Workspace;
 use nss_eval::{FakeSystem, System, Value};
+use nss_preview::columns::Row;
 use rowan::{TextRange, TextSize};
 use std::time::Instant;
 
@@ -96,6 +97,49 @@ fn after_a_failed_build_the_rows_are_still_of_the_old_text() {
 }
 
 #[test]
+fn a_column_is_worked_out_once_per_build_from_the_text_of_the_build() {
+    let (td, mut ws) = open("menu(title='m' where=sys.name != '') { item(title='a') }");
+    let system = FakeSystem::new().with_env("COMPUTERNAME", "pc");
+    let mut p = PreviewState::new(Some(ws.root()));
+    assert_eq!(p.column(&[]), None, "nothing is built yet");
+    p.rebuild(&ws, &system);
+    let find = |rows: &[Row]| rows.iter().find(|r| r.title == "m").cloned();
+    let menu = find(p.column(&[]).unwrap()).unwrap();
+    let path = [menu.key.unwrap()];
+    let inside = |p: &mut PreviewState| {
+        let rows = p.column(&path).expect("m is there");
+        let titles: Vec<String> = rows.iter().map(|r| r.title.clone()).collect();
+        (rows.as_ptr(), titles)
+    };
+    let first = inside(&mut p);
+    assert_eq!(first.1, ["a"]);
+    assert_eq!(inside(&mut p), first, "kept until the next build");
+    let of_menu = p
+        .tree
+        .as_ref()
+        .unwrap()
+        .root
+        .iter()
+        .find(|n| n.title == "m");
+    let source = of_menu.unwrap().source.clone().unwrap();
+    assert_eq!(p.path_to(&source).as_deref(), Some(&path[..]));
+
+    let text = "item(title='b' where=sys.name != '')".to_string();
+    let file = td.path().join("shell.nss");
+    ws.doc_mut(&file)
+        .unwrap()
+        .set_text(text, EditKind::Other, Instant::now());
+    ws.refresh();
+    p.rebuild(&ws, &Panicky);
+    assert_eq!(inside(&mut p).1, ["a"], "a failed build keeps the menu");
+    assert_eq!(p.path_to(&source).as_deref(), Some(&path[..]));
+    p.rebuild(&ws, &system);
+    assert_eq!(p.column(&path), None, "m is gone");
+    let now = p.path_to(&source).unwrap();
+    assert_ne!(now, path, "b starts where m did");
+}
+
+#[test]
 fn font_note_is_not_duplicated() {
     let (_td, ws) = open("item(title='a')");
     let mut p = PreviewState::new(Some(ws.root()));
@@ -115,7 +159,7 @@ fn font_note_is_not_duplicated() {
 }
 
 #[test]
-fn entries_inside_a_hidden_menu_are_greyed_in_the_outline() {
+fn entries_inside_a_hidden_menu_are_explained_by_it() {
     let text = "menu(title='m' where=0)\n{\n\titem(title='c')\n}\nitem(title='d')";
     let (_td, ws) = open(text);
     let mut p = PreviewState::new(Some(ws.root()));
@@ -131,12 +175,14 @@ fn entries_inside_a_hidden_menu_are_greyed_in_the_outline() {
         let start = TextSize::from(text.find(needle).unwrap() as u32);
         TextRange::new(start, start + TextSize::from(needle.len() as u32))
     };
-    assert!(p.hidden_reason(&file, at("menu(")).is_some());
-    let child = p.hidden_reason(&file, at("item(title='c')"));
-    assert_eq!(child, Some("inside hidden menu 'm'"));
-    assert_eq!(p.hidden_reason(&file, at("item(title='d')")), None);
-    let inspector = p.explain(&file, at("item(title='c')")).expect("explained");
-    assert_eq!(inspector.reasons, ["inside hidden menu 'm'"]);
+    let mut explained = |needle: &str| p.explain(&file, at(needle)).expect("explained").clone();
+    assert!(!explained("menu(").shown);
+    let child = explained("item(title='c')");
+    assert!(!child.shown);
+    assert_eq!(child.reasons, ["the submenu 'm' is left out by Only when"]);
+    let other = explained("item(title='d')");
+    assert!(other.shown);
+    assert_eq!(other.reasons, [""; 0]);
 }
 
 fn broken_scenarios(root: &std::path::Path) -> std::path::PathBuf {

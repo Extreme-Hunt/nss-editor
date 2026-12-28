@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,8 +55,19 @@ fn type_at_end(ws: &mut Workspace, path: &Path, extra: &str, now: Instant) {
     ws.edited(now);
 }
 
+/// As the app has it.
+fn dirs_after(ws: &Workspace, before: &WatchDirs) -> WatchDirs {
+    let unreadable = ws.unreadable().keys().map(|p| p.as_path());
+    let files: Vec<_> = ws
+        .files()
+        .chain(unreadable)
+        .map(Path::to_path_buf)
+        .collect();
+    WatchDirs::of(ws.root(), &files, before)
+}
+
 fn watch_dirs(ws: &Workspace) -> WatchDirs {
-    WatchDirs::of(ws, &WatchDirs::default())
+    dirs_after(ws, &WatchDirs::default())
 }
 
 fn poll_until(w: &Watcher, want: &FsChange) -> bool {
@@ -407,7 +420,38 @@ fn settings_that_cannot_be_read_are_not_saved_over() {
     std::fs::write(&file, &broken).unwrap();
     let mut app = App::new(None, Some(td.path().to_path_buf()));
     app.set_format_on_save(true);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    // Damaged, it is kept under another name, and what is chosen from then on is saved.
+    let kept = td.path().join("settings.json.bad");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), broken);
+    assert!(load_settings(td.path()).format_on_save);
+
+    // Damaged while the app runs, too.
+    std::fs::write(&file, "x").unwrap();
+    app.set_format_on_save(false);
+    let kept = td.path().join("settings.json.bad.1");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "x");
+    assert_eq!(load_settings(td.path()), Settings::default());
+}
+
+/// One that is only in use says nothing about what is in it.
+#[cfg(windows)]
+#[test]
+fn settings_in_use_are_left_alone() {
+    use nss_editor::app::App;
+    use std::os::windows::fs::OpenOptionsExt;
+    let td = tempfile::tempdir().unwrap();
+    let file = td.path().join("settings.json");
+    std::fs::write(&file, "{}").unwrap();
+    let lock = std::fs::File::options()
+        .write(true)
+        .share_mode(2 | 4)
+        .open(&file)
+        .unwrap();
+    let mut app = App::new(None, Some(td.path().to_path_buf()));
+    app.set_format_on_save(true);
+    drop(lock);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    assert!(!td.path().join("settings.json.bad").exists());
 }
 
 #[cfg(windows)]
@@ -494,7 +538,7 @@ fn saving_a_file_whose_folder_was_deleted_asks_then_recreates_it() {
     assert!(!b.exists());
     ws.resolve(&b, Resolution::KeepMine).unwrap();
     // Looking again does not ask again.
-    ws.rescan();
+    common::rescan(&mut ws);
     assert!(ws.conflicts().is_empty());
     ws.save(&b).unwrap();
     assert_eq!(std::fs::read_to_string(&b).unwrap(), "// mine\n");
@@ -591,6 +635,7 @@ fn rescan_finds_what_changed_joined_and_left() {
     std::fs::rename(td.path().join("old"), td.path().join("new")).unwrap();
     std::fs::write(&p, "// two\n").unwrap();
     assert!(ws.handle_fs_change(FsChange::Rescan));
+    common::rescan(&mut ws);
     assert_eq!(ws.doc(&p).unwrap().text(), "// two\n");
     let a = td.path().join("new").join("a.nss");
     assert!(ws.doc(&a).is_some());
@@ -624,6 +669,7 @@ fn a_folder_also_reached_through_a_link_is_listed_once() {
 }
 
 #[test]
+#[ignore = "needs the symlink privilege (Developer Mode)"]
 fn watcher_follows_a_linked_file() {
     let td = tempfile::tempdir().unwrap();
     let (proj, dots) = (td.path().join("proj"), td.path().join("dots"));
@@ -632,13 +678,9 @@ fn watcher_follows_a_linked_file() {
     let (link, real) = (proj.join("shell.nss"), dots.join("shell.nss"));
     std::fs::write(&real, "// 1\n").unwrap();
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(&real, &link);
+    std::os::windows::fs::symlink_file(&real, &link).unwrap();
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(&real, &link);
-    if made.is_err() {
-        eprintln!("skipped: no symlink privilege");
-        return;
-    }
+    std::os::unix::fs::symlink(&real, &link).unwrap();
     let ws = Workspace::open(&proj).unwrap();
     let dirs = watch_dirs(&ws);
     let w = Watcher::new(&dirs, || {}).unwrap();
@@ -651,5 +693,26 @@ fn watcher_follows_a_linked_file() {
     assert!(poll_until(&w, &FsChange::Created(link)));
     // While the target is away the watch on its folder stays.
     std::fs::remove_file(&real).unwrap();
-    assert_eq!(WatchDirs::of(&ws, &dirs), dirs);
+    assert_eq!(dirs_after(&ws, &dirs), dirs);
+}
+
+/// However many changes come before anybody looks, few are kept: that all is to be looked at.
+#[test]
+fn thousands_of_changes_become_one_look() {
+    let (td, ws) = fixture();
+    let sub = td.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let w = Watcher::new(&watch_dirs(&ws), || {}).unwrap();
+    for i in 0..3000 {
+        std::fs::write(sub.join(format!("{i}.txt")), "x").unwrap();
+    }
+    // The last of them has come in.
+    std::thread::sleep(Duration::from_millis(500));
+    let changes = w.poll();
+    assert_eq!(changes, [FsChange::Rescan], "{} changes", changes.len());
+    // And it goes on as before.
+    std::thread::sleep(Duration::from_millis(200));
+    w.poll();
+    std::fs::write(shell(&ws), "// changed\n").unwrap();
+    assert!(poll_until(&w, &FsChange::Modified(shell(&ws))));
 }

@@ -8,9 +8,17 @@ use nss_model::{Entry, PropValue};
 use nss_syntax::SyntaxNode;
 
 use super::decls::literal_text;
-use super::{B, Builder, Cond, Place, Pos, Prop, Vis};
+use super::{B, Builder, Cond, Place, Pos, Vis};
+use crate::tree::ONLY_REAL;
 
-pub(super) fn prop_of(entry: &Entry, name: &str) -> Prop {
+/// A property as written.
+pub(crate) enum Prop {
+    Absent,
+    Bare,
+    Val(SyntaxNode),
+}
+
+pub(crate) fn prop_of(entry: &Entry, name: &str) -> Prop {
     match entry.prop(name).map(|p| (p.has_assign(), p.value())) {
         None => Prop::Absent,
         Some((_, PropValue::Expr(n) | PropValue::Block(n))) => Prop::Val(n),
@@ -19,7 +27,7 @@ pub(super) fn prop_of(entry: &Entry, name: &str) -> Prop {
     }
 }
 
-pub(super) fn raw(n: &SyntaxNode) -> String {
+pub(crate) fn raw(n: &SyntaxNode) -> String {
     n.text().to_string().trim().to_string()
 }
 
@@ -120,12 +128,12 @@ pub(super) fn parse_sep(v: &Value) -> Option<(bool, bool)> {
     }
 }
 
-pub(super) fn parse_vis(v: &Value, source: &str) -> Vis {
+pub(crate) fn parse_vis(v: &Value, source: &str) -> Vis {
     match v {
-        Value::Bool(false) => Vis::Hide(format!("vis: {source} is false")),
-        Value::Number(n) if *n == 0.0 => Vis::Hide(format!("vis: {source} is false")),
+        Value::Bool(false) => Vis::Hide(format!("Visibility: {source} is false")),
+        Value::Number(n) if *n == 0.0 => Vis::Hide(format!("Visibility: {source} is false")),
         Value::Str(s) => match s.trim().to_lowercase().as_str() {
-            "remove" | "hidden" => Vis::Hide(format!("vis is {}", s.trim().to_lowercase())),
+            "remove" | "hidden" => Vis::Hide(format!("Visibility is {}", s.trim().to_lowercase())),
             "disable" | "disabled" => Vis::Disabled,
             "static" | "label" => Vis::Label,
             _ => Vis::Normal,
@@ -324,9 +332,9 @@ impl<'a> Builder<'a> {
             return None;
         };
         let seen = b.n.undetermined.len();
-        let Some(value) = self.value_of(&n, b, "find") else {
+        let Some(value) = self.value_of(&n, b, "Find") else {
             if let Some(r) = b.n.undetermined.get(seen) {
-                let r = r.strip_prefix("find: ").unwrap_or(r);
+                let r = r.strip_prefix("Find: ").unwrap_or(r);
                 let text = format!("can't evaluate: {r}");
                 b.n.evaluated.push(("find".into(), text));
             }
@@ -360,14 +368,13 @@ impl<'a> Builder<'a> {
         let out = self.ev.eval(&n);
         if out.side_effect {
             b.n.side_effect = true;
-            b.n.evaluated
-                .push(("vis".into(), "side effect skipped".into()));
+            b.n.evaluated.push(("vis".into(), ONLY_REAL.into()));
             return None;
         }
         if let Some(r) = out.undetermined {
             b.n.evaluated
                 .push(("vis".into(), format!("can't evaluate: {r}")));
-            b.n.undetermined.push(format!("vis: {r}"));
+            b.n.undetermined.push(format!("Visibility: {r}"));
             return None;
         }
         b.n.evaluated.push(("vis".into(), out.value.to_text()));

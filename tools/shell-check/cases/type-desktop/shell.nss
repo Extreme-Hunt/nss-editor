@@ -1,0 +1,7 @@
+item(title='control' pos=0 type='*' cmd='x')
+item(title='desktop' pos=1 type='desktop' cmd='x')
+item(title='back.desktop' pos=2 type='back.desktop' cmd='x')
+item(title='desktop.back' pos=3 type='desktop.back' cmd='x')
+item(title='back' pos=4 type='back' cmd='x')
+item(title='back.dir' pos=5 type='back.dir' cmd='x')
+item(title='type @sel.type, count @sel.count' pos=6 type='*' cmd='x')

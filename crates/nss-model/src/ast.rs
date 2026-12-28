@@ -1,6 +1,6 @@
 //! Typed views over the syntax tree. Views never mutate the tree.
 
-use crate::aliases::canonical_prop;
+use crate::aliases::{canonical_prop, is_canonically};
 use crate::literal::string_value;
 use nss_syntax::{SyntaxError, SyntaxKind, SyntaxNode, parse};
 use std::borrow::Cow;
@@ -130,12 +130,54 @@ impl Entry {
     }
 }
 
+/// A title as Shell compares it: without `&` markers (`&&` is one `&`), cut at the accelerator
+/// column, without trailing dots. Case is kept.
+pub fn plain_title(title: &str) -> String {
+    let title = title.split(['\t', '\u{8}']).next().unwrap_or_default();
+    let mut out = String::new();
+    let mut chars = title.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            out.push(c);
+        } else if chars.next_if_eq(&'&').is_some() {
+            out.push('&');
+        }
+    }
+    out.trim_end_matches('.').trim().to_string()
+}
+
+/// A title as Shell hashes it into an id: every run of blanks and punctuation is one `_`, none
+/// at the end. `Sort by` and `sort_by` are the same.
+pub fn title_id(title: &str) -> String {
+    let mut out = String::new();
+    for c in plain_title(title).chars() {
+        if !(c.is_whitespace() || c.is_control() || c.is_ascii_punctuation()) {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    if out.len() > 1 && out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+/// The name an image is looked up by that is declared as the token `text`.
+pub(crate) fn image_name(kind: SyntaxKind, text: &str) -> Option<String> {
+    match kind {
+        SyntaxKind::IDENT => Some(text.to_lowercase()),
+        SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => string_value(text).map(|s| title_id(&s)),
+        _ => None,
+    }
+}
+
 /// The text of the whole tree `node` is in.
 pub(crate) fn full_text(node: &SyntaxNode) -> String {
     node.ancestors()
         .last()
         .unwrap_or_else(|| node.clone())
-        .text()
+        .green()
         .to_string()
 }
 
@@ -192,10 +234,11 @@ pub trait HasProps: AstNode {
     /// The last property whose canonical name matches (duplicates overwrite).
     fn prop(&self, canonical: &str) -> Option<Property> {
         let want = canonical_prop(canonical);
-        self.props()
-            .into_iter()
-            .rev()
-            .find(|p| p.canonical() == want)
+        child_of_kind(self.syntax(), SyntaxKind::PROP_LIST)?
+            .children()
+            .filter_map(Property::cast)
+            .filter(|p| p.is_canonically(&want))
+            .last()
     }
 }
 
@@ -273,6 +316,19 @@ impl Property {
 
     pub fn canonical(&self) -> Cow<'static, str> {
         canonical_prop(&self.name_text())
+    }
+
+    fn is_canonically(&self, canonical: &str) -> bool {
+        let Some(name) = child_of_kind(&self.0, SyntaxKind::PROP_NAME) else {
+            return canonical.is_empty();
+        };
+        // Nearly every name is one word.
+        match name.green().children().next().and_then(|c| c.into_token()) {
+            Some(word) if name.green().children().len() == 1 => {
+                is_canonically(word.text(), canonical)
+            }
+            _ => is_canonically(&self.name_text(), canonical),
+        }
     }
 
     /// True iff an `=` or `:` token is present. Distinguishes a truly bare
@@ -362,7 +418,7 @@ impl VarDecl {
 }
 
 impl ImageDecl {
-    /// Names with quotes stripped, lowercased, spaces replaced by `_`.
+    /// Names lowercased; a quoted one is a title, so it is its [`title_id`].
     pub fn names(&self) -> Vec<String> {
         let Some(names) = child_of_kind(&self.0, SyntaxKind::IMAGE_NAMES) else {
             return Vec::new();
@@ -370,12 +426,7 @@ impl ImageDecl {
         names
             .children_with_tokens()
             .filter_map(|e| e.into_token())
-            .filter_map(|t| match t.kind() {
-                SyntaxKind::IDENT => Some(t.text().to_string()),
-                SyntaxKind::DQ_STRING | SyntaxKind::SQ_STRING => string_value(t.text()),
-                _ => None,
-            })
-            .map(|n| n.to_lowercase().replace(' ', "_"))
+            .filter_map(|t| image_name(t.kind(), t.text()))
             .collect()
     }
 

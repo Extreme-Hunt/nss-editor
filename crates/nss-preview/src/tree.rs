@@ -1,8 +1,11 @@
 //! The simulated menu: what [`crate::build_menu`] returns.
 
+use crate::columns::{Listing, RowKey};
+use crate::matchers::TypeFilter;
 use crate::pipeline::{
     GlobalDecl, Info, PreviewEnv, eval_field, eval_global_vars, eval_image_decl, this_item,
 };
+use crate::places::inside_hidden;
 use nss_eval::{Rgba, ThisItem, Value};
 use nss_syntax::SyntaxNode;
 use rowan::TextRange;
@@ -11,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// A place in the user's files.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceRef {
     pub file: PathBuf,
     pub range: TextRange,
@@ -32,7 +35,7 @@ pub enum VisState {
 }
 
 /// Where Windows put one of its own items, before any rule: what a rule's `find` and `in` see.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SysOrigin {
     pub title: String,
     /// The titles of the submenus holding it, outermost first.
@@ -62,13 +65,18 @@ pub struct MenuNode {
     pub expanded: bool,
     /// The item or menu entry in the user's files; `None` for a system item.
     pub source: Option<SourceRef>,
-    /// The `modify` rules that changed this node.
+    /// The `modify` rules that changed this node, in the order they ran.
     pub modified_by: Vec<SourceRef>,
     pub sys_id: Option<String>,
     /// Set for a Windows item.
     pub origin: Option<SysOrigin>,
+    /// Which one it is of those with this `source` (a file that is imported twice gives its entries
+    /// twice) or with this `origin` and id (Windows' separators have no title).
+    pub nth: usize,
     /// A separator drawn for a neighbour's `sep=`; it goes where that entry goes.
     pub generated: bool,
+    /// The entries it was drawn for: two when one line does for both.
+    pub(crate) drawn_for: Vec<RowKey>,
     /// Why an expression could not be decided. Non-empty means the preview draws a dashed outline.
     pub undetermined: Vec<String>,
     /// A property called a function with side effects, which the preview skipped.
@@ -97,7 +105,9 @@ impl MenuNode {
             modified_by: Vec::new(),
             sys_id: None,
             origin: None,
+            nth: 0,
             generated: false,
+            drawn_for: Vec::new(),
             undetermined: Vec::new(),
             side_effect: false,
             evaluated: Vec::new(),
@@ -116,6 +126,12 @@ pub struct Hidden {
     pub sys_id: Option<String>,
     /// A Windows item: `source` is then what removed it, not the item itself.
     pub system: bool,
+    /// The Windows item that was left out.
+    pub origin: Option<SysOrigin>,
+    /// As on [`MenuNode::nth`].
+    pub nth: usize,
+    /// As on [`MenuNode::modified_by`], with the rule that hid it.
+    pub modified_by: Vec<SourceRef>,
     /// The filters evaluated before the entry was left out, as on [`MenuNode::evaluated`].
     pub evaluated: Vec<(String, String)>,
 }
@@ -131,15 +147,26 @@ pub struct RuleLog {
     pub applied: Vec<String>,
     /// The rule's own filters (`find`, `where`) and how they came out.
     pub evaluated: Vec<(String, String)>,
+    /// Why it changed nothing, if so.
+    pub idle: Option<Idle>,
+    /// Where it applies, of a rule that only its own `type` limits to places: neither a `mode` nor
+    /// a menu it is written in.
+    pub on: Option<TypeFilter>,
+}
+
+/// Why a rule changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Idle {
+    /// `Only applies on folders`
+    pub short: String,
+    /// What there is to say beyond that.
+    pub why: Option<String>,
 }
 
 /// Why an entry is shown or hidden in the current scenario. See [`explain`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Explain {
-    /// For a rule: it was run (`reasons` then lists what it did or why it did not).
     pub shown: bool,
-    /// The entry is a `modify` or `remove` rule.
-    pub rule: bool,
     /// Why it is hidden, or why its expressions are undetermined while it is shown.
     pub reasons: Vec<String>,
     pub evaluated: Vec<(String, String)>,
@@ -151,14 +178,13 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 pub(crate) fn is_entry(s: &SourceRef, source: &SourceRef) -> bool {
-    same_file(&s.file, &source.file) && s.range.start() == source.range.start()
+    s.range.start() == source.range.start() && same_file(&s.file, &source.file)
 }
 
 /// What the tree says about the entry at `source` (same file, same range start): shown (with
 /// what its filters evaluated to) or hidden (with the reason). `None` when the tree has no trace
-/// of it: settings, themes, variables and imports are not modelled. A rule reports what it did
-/// (or why it did not apply); an entry inside a hidden menu reports the menu. System items hidden
-/// by a rule are counted under the rule.
+/// of it: settings, themes, variables and imports are not modelled, and what a rule did is in its
+/// [`RuleLog`]. An entry inside a hidden menu reports the menu.
 pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     fn walk<'t>(nodes: &'t [MenuNode], source: &SourceRef) -> Option<&'t MenuNode> {
         nodes.iter().find_map(|n| {
@@ -172,36 +198,9 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     if let Some(n) = walk(&tree.root, source) {
         return Some(Explain {
             shown: true,
-            rule: false,
             reasons: n.undetermined.clone(),
             evaluated: n.evaluated.clone(),
             side_effect: n.side_effect,
-        });
-    }
-    if let Some(r) = tree.rules.iter().find(|r| is_entry(&r.source, source)) {
-        let reason = match &r.skipped {
-            Some(why) => format!("Does not apply in this scenario: {why}"),
-            None => {
-                const SHOWN: usize = 6;
-                let n = r.applied.len();
-                let mut titles = r.applied.iter().take(SHOWN).cloned().collect::<Vec<_>>();
-                if n > SHOWN {
-                    titles.push("…".into());
-                }
-                if n == 0 {
-                    "Applied to 0 entries".to_string()
-                } else {
-                    let s = if n == 1 { "entry" } else { "entries" };
-                    format!("Applied to {n} {s}: {}", titles.join(", "))
-                }
-            }
-        };
-        return Some(Explain {
-            shown: r.skipped.is_none(),
-            rule: true,
-            reasons: vec![reason],
-            evaluated: r.evaluated.clone(),
-            side_effect: false,
         });
     }
     if let Some(h) = tree
@@ -211,7 +210,6 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     {
         return Some(Explain {
             shown: false,
-            rule: false,
             reasons: vec![h.reason.clone()],
             evaluated: h.evaluated.clone(),
             side_effect: false,
@@ -225,8 +223,7 @@ pub fn explain(tree: &MenuTree, source: &SourceRef) -> Option<Explain> {
     })?;
     Some(Explain {
         shown: false,
-        rule: false,
-        reasons: vec![format!("inside hidden menu '{}'", menu.title)],
+        reasons: vec![inside_hidden(&menu.title, &menu.reason)],
         evaluated: Vec::new(),
         side_effect: false,
     })
@@ -248,6 +245,7 @@ pub struct MenuTree {
     /// The `loc.key` texts the global variables may read.
     pub(crate) loc: HashMap<String, String>,
     pub(crate) memo: RefCell<ImageMemo>,
+    pub(crate) listing: Listing,
 }
 
 /// The inputs of image declarations that can change between calls. The scenario and system are
@@ -345,8 +343,12 @@ impl PartialEq for MenuTree {
             && decls(self) == decls(other)
             && globals(self) == globals(other)
             && self.loc == other.loc
+            && self.listing == other.listing
     }
 }
+
+/// What is said of an expression that calls something with side effects, which the preview skips.
+pub const ONLY_REAL: &str = "runs only in the real menu";
 
 /// What a property evaluates to in its entry's context, for the inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -375,7 +377,7 @@ fn recorded(evaluated: &[(String, String)], name: &str) -> Option<FieldValue> {
         FieldValue::Yes
     } else if text.starts_with('✗') {
         FieldValue::No
-    } else if text == "side effect skipped" {
+    } else if text == ONLY_REAL {
         FieldValue::SideEffect
     } else if let Some(r) = text.strip_prefix("can't evaluate: ") {
         FieldValue::CantEvaluate(r.to_string())

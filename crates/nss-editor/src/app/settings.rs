@@ -1,32 +1,24 @@
 //! What `settings.json` keeps, and changing it.
 
-use crate::config::{Backdrop, IndentSetting, PreviewPos, Settings, read_settings, save_settings};
+use crate::config::{Backdrop, IndentSetting, Look, Settings, open_settings, save_settings};
 
 use super::App;
 
 impl App {
+    /// Shows the app in `look` from the next frame on and saves the choice in `settings.json`.
+    pub fn set_look(&mut self, look: Look) {
+        self.look = look;
+        self.save_setting(|s| s.look = look);
+    }
+
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
     /// Draws `backdrop` behind the preview's menu and saves the choice in `settings.json`.
     pub fn set_backdrop(&mut self, backdrop: Backdrop) {
         self.backdrop.set(backdrop.clone());
         self.save_setting(|s| s.preview_backdrop = backdrop);
-    }
-
-    /// Docks the preview to `pos` and saves the choice in `settings.json`.
-    pub fn set_preview_pos(&mut self, pos: PreviewPos) {
-        self.panels.preview_pos = pos;
-        self.save_setting(|s| s.preview_pos = pos);
-    }
-
-    /// Shows or hides the text and saves the choice in `settings.json`.
-    pub fn set_text_shown(&mut self, on: bool) {
-        if on {
-            self.open_text();
-            self.open_some_file();
-        } else {
-            self.panels.text = false;
-            self.leave_text();
-        }
-        self.save_setting(|s| s.show_text = on);
     }
 
     /// Turns format on save on or off and saves the choice in `settings.json`.
@@ -59,36 +51,24 @@ impl App {
 
     /// Loads `settings.json`, applies `change` and saves it; returns the saved settings.
     /// `Ok(None)` without a config folder (nothing is saved). A `settings.json` that can't be read
-    /// is never saved over.
+    /// is never saved over; a damaged one is kept under another name first.
     pub(crate) fn update_settings(
-        &self,
+        &mut self,
         change: impl FnOnce(&mut Settings),
     ) -> Result<Option<Settings>, String> {
         let Some(dir) = &self.config_dir else {
             return Ok(None);
         };
-        let mut settings = read_settings(dir).map_err(|e| {
+        let (mut settings, damaged) = open_settings(dir).map_err(|e| {
             let file = dir.join("settings.json");
             format!("Settings not saved: could not read {}: {e}", file.display())
         })?;
         change(&mut settings);
         save_settings(dir, &settings).map_err(|e| format!("Could not save the settings: {e}"))?;
+        if let Some(why) = damaged {
+            self.add_error(why);
+        }
         Ok(Some(settings))
-    }
-
-    /// Shows the text because something in it was asked for; the saved choice stays.
-    pub fn open_text(&mut self) {
-        self.panels.text = true;
-    }
-
-    /// Whether the text is on screen: also while the preview is hidden, so that the middle is
-    /// never empty.
-    pub fn text_shown(&self) -> bool {
-        self.panels.text || !self.panels.preview
-    }
-
-    pub fn preview_pos(&self) -> PreviewPos {
-        self.panels.preview_pos
     }
 
     pub fn backdrop(&self) -> &Backdrop {

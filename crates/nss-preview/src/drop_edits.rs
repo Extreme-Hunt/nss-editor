@@ -1,17 +1,20 @@
 //! Turns a [`DropPlan`] into minimal text edits, so the editor and the planner's own check apply
 //! exactly the same thing.
 
-use crate::drop::{DropPlan, Placement, RuleAt, RuleFilter, RuleItem};
+use crate::drop::{DropPlan, Placement, RuleAt, RuleChange, RuleFilter, RuleItem};
+use crate::tree::SourceRef;
 use nss_model::edit::{
     QuoteStyle, TextEdit, apply_edits, diff_edit, preferred_quote, string_literal_styled,
 };
-use nss_model::edit_entries::{Container, insert_entry, move_entry, move_entry_between};
+use nss_model::edit_entries::{
+    Container, delete_entry, insert_entry, move_entry, move_entry_between,
+};
 use nss_model::form::{
-    FieldSpec, FieldState, Literal, field_edits, field_state, fields_for, preferred_choice_style,
-    render_literal,
+    FieldSpec, FieldState, Literal, field_edits, field_state, fields_for, label_of,
+    preferred_choice_style, render_literal,
 };
 use nss_model::project::{Project, key_of};
-use nss_model::{AstNode, Entry, Root, container_holding, entry_starting_at};
+use nss_model::{AstNode, Entry, Property, Root, container_holding, entry_starting_at};
 use rowan::TextSize;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +33,7 @@ pub struct DropEdits {
 pub fn drop_edits(project: &Project, plan: &DropPlan) -> Result<DropEdits, String> {
     let root = |file: &Path| {
         let f = project.file(file).ok_or(GONE)?;
-        Ok::<_, String>(Root::parse(&f.text).0)
+        Ok::<_, String>(f.text.root())
     };
     match plan {
         DropPlan::Move {
@@ -71,29 +74,15 @@ pub fn drop_edits(project: &Project, plan: &DropPlan) -> Result<DropEdits, Strin
             entry: src,
             menu,
             pos,
-        }
-        | DropPlan::EditRule {
-            rule: src,
-            menu,
-            pos,
         } => {
-            // The edits are inside the entry: it still starts there.
-            let start = src.range.start();
-            let edits = placement_edits(&root(&src.file)?, start, menu, pos)?;
-            if edits.is_empty() {
-                return Err(NOTHING.into());
-            }
-            Ok(DropEdits {
-                files: vec![(src.file.clone(), edits)],
-                entry: (src.file.clone(), start),
-            })
+            let edits = placement_edits(&root(&src.file)?, src.range.start(), menu, pos)?;
+            edits_of(src, edits)
         }
-        DropPlan::NewModify {
-            at,
-            filter,
-            menu,
-            pos,
-        } => {
+        DropPlan::EditRule { rule, change } => {
+            let edits = change_edits(&root(&rule.file)?, rule.range.start(), change)?;
+            edits_of(rule, edits)
+        }
+        DropPlan::NewModify { at, filter, change } => {
             let file = at.file();
             let root = root(file)?;
             let (container, index) = match at {
@@ -108,7 +97,7 @@ pub fn drop_edits(project: &Project, plan: &DropPlan) -> Result<DropEdits, Strin
                     (c, own + usize::from(matches!(at, RuleAt::After(_))))
                 }
             };
-            let rule = new_modify_text(&root, filter, menu, pos);
+            let rule = new_modify_text(&root, filter, change);
             let edits = insert_entry(&container, index, &rule).map_err(|e| e.to_string())?;
             let start = inserted_entry_start(&edits).ok_or(NOTHING)?;
             Ok(DropEdits {
@@ -118,6 +107,72 @@ pub fn drop_edits(project: &Project, plan: &DropPlan) -> Result<DropEdits, Strin
         }
         DropPlan::Refused(why) => Err(why.clone()),
     }
+}
+
+/// `edits` inside the entry at `src`, which still starts there.
+fn edits_of(src: &SourceRef, edits: Vec<TextEdit>) -> Result<DropEdits, String> {
+    if edits.is_empty() {
+        return Err(NOTHING.into());
+    }
+    Ok(DropEdits {
+        files: vec![(src.file.clone(), edits)],
+        entry: (src.file.clone(), src.range.start()),
+    })
+}
+
+/// The properties of a rule that only say what it finds.
+const FILTERS: [&str; 6] = ["type", "mode", "where", "find", "in", "clsid"];
+
+/// The edits that make the rule starting at `start` do `change`.
+fn change_edits(
+    root: &Root,
+    start: TextSize,
+    change: &RuleChange,
+) -> Result<Vec<TextEdit>, String> {
+    let rule = entry_starting_at(root, start).ok_or(GONE)?;
+    let (name, new) = match change {
+        RuleChange::Place { menu, pos } => return placement_edits(root, start, menu, pos),
+        RuleChange::Title(title) => ("title", Some(Literal::Text(title_text(title)))),
+        RuleChange::Hide => ("vis", None),
+        RuleChange::On(on) => return type_edits(root, &rule, on.as_deref()),
+        RuleChange::Show => {
+            let does_more = |p: &Property| {
+                let name = p.canonical();
+                name != "vis" && !FILTERS.contains(&&*name)
+            };
+            if matches!(rule, Entry::Remove(_)) || !rule.props().iter().any(does_more) {
+                return Ok(delete_entry(&rule));
+            }
+            ("vis", None)
+        }
+    };
+    let spec = field(rule.kind_name(), name).ok_or(GONE)?;
+    let new = match (change, new) {
+        (RuleChange::Show, _) => FieldState::Unset,
+        (_, Some(literal)) => FieldState::Literal(literal),
+        _ => FieldState::Literal(choice_literal(root, Some(&rule), spec, HIDDEN)),
+    };
+    field_edits(root, &rule, spec, &new).map_err(|e| format!("{}: {e}", label_of(name)))
+}
+
+/// The edits that make the `type` of `rule` be `on`.
+fn type_edits(root: &Root, rule: &Entry, on: Option<&str>) -> Result<Vec<TextEdit>, String> {
+    let spec = field(rule.kind_name(), "type").ok_or(GONE)?;
+    let new = match on {
+        None => FieldState::Unset,
+        Some(text) => {
+            let quote = preferred_quote(root, spec.name);
+            FieldState::Expr(string_literal_styled(text, quote))
+        }
+    };
+    field_edits(root, rule, spec, &new).map_err(|e| format!("{}: {e}", label_of(spec.name)))
+}
+
+const HIDDEN: &str = "hidden";
+
+/// `title` as `title=` has it: there a `&` marks the letter after it.
+pub(crate) fn title_text(title: &str) -> String {
+    title.replace('&', "&&")
 }
 
 /// `edits` of `root`, and then `menu=`/`pos=` of the entry they put at `at`, as one step.
@@ -175,8 +230,16 @@ fn field(entry_kind: &str, name: &str) -> Option<&'static FieldSpec> {
     fields_for(entry_kind).into_iter().find(|f| f.name == name)
 }
 
-/// `pos=` text as a literal: a decimal integer is a number; anything else a choice, written as
-/// `entry`'s current choice is, else as the file mostly writes `pos`.
+/// `text` as a choice, written as `entry`'s current one is, else as the file mostly writes them.
+fn choice_literal(root: &Root, entry: Option<&Entry>, spec: &FieldSpec, text: &str) -> Literal {
+    let style = match entry.map(|e| field_state(e, spec)) {
+        Some(FieldState::Literal(Literal::Choice(_, style))) => style,
+        _ => preferred_choice_style(root, spec.name),
+    };
+    Literal::Choice(text.to_string(), style)
+}
+
+/// `pos=` text as a literal: a decimal integer is a number; anything else a choice.
 fn pos_literal(root: &Root, entry: Option<&Entry>, spec: &FieldSpec, text: &str) -> Literal {
     if !text.is_empty()
         && text.bytes().all(|b| b.is_ascii_digit())
@@ -184,11 +247,7 @@ fn pos_literal(root: &Root, entry: Option<&Entry>, spec: &FieldSpec, text: &str)
     {
         return Literal::Number(f64::from(n));
     }
-    let style = match entry.map(|e| field_state(e, spec)) {
-        Some(FieldState::Literal(Literal::Choice(_, style))) => style,
-        _ => preferred_choice_style(root, "pos"),
-    };
-    Literal::Choice(text.to_string(), style)
+    choice_literal(root, entry, spec, text)
 }
 
 /// The edits that make `entry`'s `name` (`menu` or `pos`) follow `place`. Fails when the value
@@ -210,7 +269,7 @@ fn placement_field(
         }
         Placement::Set(s) => FieldState::Literal(Literal::Text(s.clone())),
     };
-    field_edits(root, entry, spec, &new).map_err(|e| format!("{name}=: {e}"))
+    field_edits(root, entry, spec, &new).map_err(|e| format!("{}: {e}", label_of(name)))
 }
 
 /// `menu=` and `pos=` of the entry starting at `start`, as one list of edits (one undo step).
@@ -241,14 +300,9 @@ fn placement_edits(
     Ok(diff_edit(&text, &done).into_iter().collect())
 }
 
-/// `modify(…)` for a new rule, without the parts it keeps or removes. Strings take the file's
-/// usual quote for the property, unless that needs escapes to hold the text.
-pub(crate) fn new_modify_text(
-    root: &Root,
-    filter: &RuleFilter,
-    menu: &Placement,
-    pos: &Placement,
-) -> String {
+/// `modify(…)` for a new rule that does `change`, without the parts it keeps or removes. Strings
+/// take the file's usual quote for the property, unless that needs escapes to hold the text.
+pub(crate) fn new_modify_text(root: &Root, filter: &RuleFilter, change: &RuleChange) -> String {
     let quoted = |text: &str, prop: &str| {
         let quote = match preferred_quote(root, prop) {
             QuoteStyle::Double if text.contains(['"', '\\']) => QuoteStyle::Single,
@@ -267,15 +321,28 @@ pub(crate) fn new_modify_text(
         RuleItem::Id(id) => format!("where=this.id==id.{id}"),
         RuleItem::Title(t) => format!("find={}", quoted(&format!("\"{t}\""), "find")),
     });
-    if let Placement::Set(m) = menu {
-        parts.push(format!("menu={}", quoted(m, "menu")));
-    }
-    if let (Placement::Set(p), Some(spec)) = (pos, field("modify", "pos")) {
-        let lit = pos_literal(root, None, spec, p);
-        parts.push(format!(
-            "pos={}",
-            render_literal(root, spec.name, &lit, None)
-        ));
+    let choice = |name: &str, literal: &dyn Fn(&FieldSpec) -> Literal| {
+        let spec = field("modify", name)?;
+        let value = render_literal(root, name, &literal(spec), None);
+        Some(format!("{name}={value}"))
+    };
+    match change {
+        RuleChange::Hide => {
+            parts.extend(choice("vis", &|s| choice_literal(root, None, s, HIDDEN)));
+        }
+        // Not something a new rule does.
+        RuleChange::Show | RuleChange::On(_) => {}
+        RuleChange::Title(title) => {
+            parts.push(format!("title={}", quoted(&title_text(title), "title")));
+        }
+        RuleChange::Place { menu, pos } => {
+            if let Placement::Set(m) = menu {
+                parts.push(format!("menu={}", quoted(m, "menu")));
+            }
+            if let Placement::Set(p) = pos {
+                parts.extend(choice("pos", &|s| pos_literal(root, None, s, p)));
+            }
+        }
     }
     format!("modify({})", parts.join(" "))
 }
@@ -349,7 +416,7 @@ mod tests {
             let edits = placement_edits(&root, 0.into(), &set("M"), &set("top"));
             let why = edits.expect_err(text);
             assert!(
-                why.starts_with("pos=: ") || why.starts_with("menu=: "),
+                why.starts_with("Place: ") || why.starts_with("Parent menu: "),
                 "{why}"
             );
         }
@@ -358,7 +425,11 @@ mod tests {
     #[test]
     fn new_rule_text() {
         let rule = |root: &str, filter: RuleFilter, menu: &Placement, pos: &Placement| {
-            new_modify_text(&Root::parse(root).0, &filter, menu, pos)
+            let change = RuleChange::Place {
+                menu: menu.clone(),
+                pos: pos.clone(),
+            };
+            new_modify_text(&Root::parse(root).0, &filter, &change)
         };
         let title = |t: &str| RuleFilter {
             taskbar: false,

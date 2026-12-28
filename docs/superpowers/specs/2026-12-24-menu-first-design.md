@@ -1,5 +1,8 @@
 # NSS Editor: menu first (design)
 
+> This is a record of the work as it was done. What holds now is in the [status](../../status.md).
+> The window it describes was replaced by the [columns design](2026-12-27-columns-design.md).
+
 Approved by the user on 2026-12-24, with its [plan](../../plans/2026-12-24-menu-first.md). Branch `worktree-menu-first`.
 
 ## Intent
@@ -17,7 +20,7 @@ problems, and never make a property harder to find than it is now.
 A test kit shows small menus in the real Shell and photographs them. The results become tests of the preview.
 
 - **Where:** only in a virtual machine. The kit stops on a physical PC, and it never touches the user's own install.
-- **Who:** the user runs it in the "Windows 11 Sandbox" VM, from a checkpoint. Claude's account has no rights to Hyper-V.
+- **Who:** the user runs it in the "Windows 11 Sandbox" VM, from a checkpoint.
 - **What it checks**, the rules now marked as guesses in `docs/todo.md`:
   1. the place of entries without `pos`, and the order under `pos=top` and `pos=1`;
   2. `indexof` with an offset, and whether a number in `pos` counts separators;
@@ -66,8 +69,7 @@ This replaces the "one quiet line per unset field" of the [previous design](2026
 
 ## Approaches considered
 
-- **Accuracy:** a kit the user runs (chosen); Claude driving the VM, which needs Hyper-V rights for the account Claude
-  runs under; reading Shell's source only, which is what led to the guesses.
+- **Accuracy:** a kit the user runs (chosen); an agent driving the VM, which needs rights to Hyper-V; reading Shell's source only, which is what led to the guesses.
 - **Layout:** text on demand (chosen); preview and text side by side, which leaves both narrow at 1280 px.
 - **Forms:** search with explanations (chosen); quiet lines as now, which stay long; a plain list of names, which only
   helps people who know them.

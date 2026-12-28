@@ -9,15 +9,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use nss_model::files::{move_aside, remove_stale_temps};
+use nss_model::project::Encoding;
 use serde::{Deserialize, Serialize};
 
-use crate::config::write_json;
+use crate::config::{read_json, write_json};
 use crate::workspace::Workspace;
 
 /// How long after an edit the copy is written.
 pub const DELAY: Duration = Duration::from_secs(1);
 /// How long after a failed write it is tried again.
 const RETRY: Duration = Duration::from_secs(30);
+
+/// How long a damaged copy stays: someone may still get a text out of it by hand.
+const KEEP_DAMAGED: Duration = Duration::from_secs(30 * 24 * 3600);
+/// How old a file nobody uses must be to count as left over: another editor may be about to use it.
+const LEFT_OVER: Duration = Duration::from_secs(24 * 3600);
 
 /// What a copy holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +42,21 @@ pub struct KeptFile {
     pub text: String,
     /// What the file on disk held; `None` when it was gone.
     pub base: Option<String>,
+    /// For a file that is gone by then. Earlier versions kept none.
+    #[serde(with = "EncodingDef", default = "utf8")]
+    pub encoding: Encoding,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Encoding")]
+enum EncodingDef {
+    Utf8,
+    Utf8Bom,
+    Utf16LeBom,
+}
+
+fn utf8() -> Encoding {
+    Encoding::Utf8
 }
 
 /// This session's copy, `<data dir>\recovery\<session>.json`. While it exists the session holds
@@ -109,6 +131,7 @@ impl Recovery {
             Some(KeptFile {
                 text: doc.text().to_string(),
                 base: doc.saved_text().map(str::to_string),
+                encoding: doc.encoding(),
                 path,
             })
         });
@@ -135,19 +158,83 @@ impl Recovery {
     }
 
     /// The copies of sessions that ended without saving or discarding, newest first, with the
-    /// file each is in. One that belongs to a running editor is not left behind.
-    pub fn left_behind(&self) -> Vec<(PathBuf, Kept)> {
-        let entries = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
-        let mut out: Vec<(PathBuf, Kept)> = entries
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json") && !is_in_use(p))
-            .filter_map(|p| {
-                let kept: Kept = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
-                (!kept.files.is_empty()).then_some((p, kept))
-            })
-            .collect();
+    /// file each is in, and what is to be said of those that can't be read. One that belongs to a
+    /// running editor is not left behind.
+    pub fn left_behind(&self) -> (Vec<(PathBuf, Kept)>, Vec<String>) {
+        let (mut out, mut unreadable) = (Vec::new(), Vec::new());
+        for file in files_in(&self.dir, "json").filter(|p| !is_in_use(p)) {
+            match read_json::<Kept>(&file) {
+                Ok(Some(kept)) if !kept.files.is_empty() => out.push((file, kept)),
+                Ok(_) => {}
+                Err(e) => unreadable.push(format!(
+                    "Unsaved changes of an earlier session can't be read: {e}. They are in {}",
+                    set_aside(&file, &e).display()
+                )),
+            }
+        }
         out.sort_by_key(|(_, kept)| std::cmp::Reverse(kept.time));
-        out
+        (out, unreadable)
+    }
+
+    /// Deletes what ended sessions left and nobody needs: locks without a copy, half-written
+    /// files, and damaged copies after a month.
+    pub fn tidy(&self) {
+        remove_stale_temps(&self.dir);
+        // An earlier version named them so.
+        for file in files_in(&self.dir, "tmp") {
+            remove_older(&file, LEFT_OVER);
+        }
+        for lock in files_in(&self.dir, "lock") {
+            if !lock.with_extension("json").exists() && !is_in_use(&lock) {
+                remove_older(&lock, LEFT_OVER);
+            }
+        }
+        for file in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            if file.file_name().to_string_lossy().contains(".json.bad") {
+                remove_older(&file.path(), KEEP_DAMAGED);
+            }
+        }
+    }
+}
+
+/// Where the copy in `file` is from now on: a damaged one gets another name, so that it is only
+/// spoken of once.
+fn set_aside(file: &Path, why: &io::Error) -> PathBuf {
+    if why.kind() != io::ErrorKind::InvalidData {
+        return file.to_path_buf();
+    }
+    let _ = std::fs::remove_file(file.with_extension("lock"));
+    let Ok(kept) = move_aside(file) else {
+        return file.to_path_buf();
+    };
+    // The time it is kept counts from now.
+    let _ = File::options()
+        .write(true)
+        .open(&kept)
+        .and_then(|f| f.set_modified(SystemTime::now()));
+    kept
+}
+
+/// The files with the extension `extension` in `dir`.
+fn files_in(dir: &Path, extension: &str) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let paths = entries.map(|e| e.path());
+    paths.filter(move |p| p.extension().is_some_and(|e| e == extension))
+}
+
+/// Deletes the plans of Apply in the data folder that nobody waits for any more. One is deleted
+/// after it ran; a crash meanwhile leaves it.
+pub fn remove_old_plans(data_dir: &Path) {
+    for file in files_in(&data_dir.join("plans"), "json") {
+        remove_older(&file, LEFT_OVER);
+    }
+}
+
+/// Deletes `file` when it was last written longer than `age` ago.
+fn remove_older(file: &Path, age: Duration) {
+    let written = std::fs::metadata(file).and_then(|m| m.modified());
+    if written.is_ok_and(|at| at.elapsed().is_ok_and(|e| e > age)) {
+        let _ = std::fs::remove_file(file);
     }
 }
 

@@ -1,6 +1,7 @@
 //! Token classification, highlighted egui layout jobs, and the byte/char
 //! offset conversion used at the UI boundary.
 
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
 use eframe::egui::text::{LayoutJob, TextFormat};
@@ -9,6 +10,9 @@ use nss_model::diagnostics::Severity;
 use nss_model::{AstNode, Root};
 use nss_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 use rowan::TextRange;
+
+use crate::ui::direction::by_direction;
+use crate::ui::style::palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenClass {
@@ -181,70 +185,35 @@ pub struct HighlightTheme {
 }
 
 impl HighlightTheme {
-    /// The theme that goes with egui's.
+    /// The theme that goes with the look `visuals` are from. Strings, keywords, comments and
+    /// numbers have a colour of their own, the rest is plain.
     pub fn of(visuals: &eframe::egui::Visuals) -> Self {
-        if visuals.dark_mode {
-            Self::dark()
-        } else {
-            Self::light()
-        }
-    }
-
-    pub fn dark() -> Self {
+        let p = palette(visuals);
         Self {
-            plain: Color32::from_rgb(212, 212, 212),
-            comment: Color32::from_rgb(106, 153, 85),
-            string: Color32::from_rgb(206, 145, 120),
-            number: Color32::from_rgb(181, 206, 168),
-            color: Color32::from_rgb(220, 220, 170),
-            keyword: Color32::from_rgb(86, 156, 214),
-            property: Color32::from_rgb(156, 220, 254),
-            key: Color32::from_rgb(78, 201, 176),
-            variable: Color32::from_rgb(197, 134, 192),
-            operator: Color32::from_rgb(212, 212, 212),
-            punct: Color32::from_rgb(150, 150, 150),
-            error: Color32::from_rgb(244, 71, 71),
-            underline_error: Color32::from_rgb(244, 71, 71),
-            underline_warning: Color32::from_rgb(230, 170, 40),
-            underline_info: Color32::from_rgb(80, 150, 240),
-            line_number: Color32::from_rgb(128, 136, 147),
-            line_number_current: Color32::from_rgb(204, 204, 204),
-            gutter_divider: Color32::from_rgb(60, 60, 60),
-            current_line: Color32::from_white_alpha(10),
-            bracket_match: Color32::from_white_alpha(20),
-            bracket_match_stroke: Color32::from_rgb(120, 120, 120),
-            find_match: Color32::from_rgb(46, 29, 0),
-            find_outline: Color32::from_rgb(150, 110, 40),
-            find_current: Color32::from_rgb(255, 190, 60),
-        }
-    }
-
-    pub fn light() -> Self {
-        Self {
-            plain: Color32::from_rgb(40, 40, 40),
-            comment: Color32::from_rgb(0, 128, 0),
-            string: Color32::from_rgb(163, 21, 21),
-            number: Color32::from_rgb(8, 128, 84),
-            color: Color32::from_rgb(121, 94, 38),
-            keyword: Color32::from_rgb(0, 0, 255),
-            property: Color32::from_rgb(0, 16, 128),
-            key: Color32::from_rgb(35, 121, 146),
-            variable: Color32::from_rgb(175, 0, 219),
-            operator: Color32::from_rgb(40, 40, 40),
-            punct: Color32::from_rgb(110, 110, 110),
-            error: Color32::from_rgb(205, 49, 49),
-            underline_error: Color32::from_rgb(205, 49, 49),
-            underline_warning: Color32::from_rgb(190, 120, 0),
-            underline_info: Color32::from_rgb(30, 110, 220),
-            line_number: Color32::from_rgb(110, 110, 110),
-            line_number_current: Color32::from_rgb(30, 30, 30),
-            gutter_divider: Color32::from_rgb(220, 220, 220),
-            current_line: Color32::from_black_alpha(10),
-            bracket_match: Color32::from_black_alpha(18),
-            bracket_match_stroke: Color32::from_rgb(170, 170, 170),
-            find_match: Color32::from_rgb(255, 244, 205),
-            find_outline: Color32::from_rgb(190, 145, 50),
-            find_current: Color32::from_rgb(150, 80, 0),
+            plain: p.text,
+            comment: p.comment,
+            string: p.string,
+            number: p.number,
+            color: p.number,
+            keyword: p.keyword,
+            property: p.text,
+            key: p.text,
+            variable: p.text,
+            operator: p.text,
+            punct: p.text,
+            error: p.danger,
+            underline_error: p.danger,
+            underline_warning: p.sometimes,
+            underline_info: p.accent,
+            line_number: p.muted,
+            line_number_current: p.text,
+            gutter_divider: p.hairline,
+            current_line: p.text.gamma_multiply(0.05),
+            bracket_match: p.text.gamma_multiply(0.08),
+            bracket_match_stroke: p.control_line,
+            find_match: p.field.lerp_to_gamma(p.sometimes, 0.15),
+            find_outline: p.field.lerp_to_gamma(p.sometimes, 0.7),
+            find_current: p.sometimes,
         }
     }
 
@@ -290,6 +259,41 @@ fn bounds(text: &str, range: TextRange) -> (usize, usize) {
     (start, end)
 }
 
+/// Where the severity to underline with may change, walked through from start to end of the text.
+struct Marks {
+    /// The starts and ends of the diagnostics by place: how many of which severity are added.
+    changes: std::iter::Peekable<std::vec::IntoIter<(usize, Severity, i32)>>,
+    /// The number of diagnostics of each severity at the current place.
+    here: BTreeMap<Severity, i32>,
+}
+
+impl Marks {
+    fn of(text: &str, diags: &[(TextRange, Severity)]) -> Marks {
+        let mut changes = Vec::new();
+        for &(range, severity) in diags {
+            let (start, end) = bounds(text, range);
+            if start < end {
+                changes.extend([(start, severity, 1), (end, severity, -1)]);
+            }
+        }
+        changes.sort_unstable_by_key(|&(at, ..)| at);
+        Marks {
+            changes: changes.into_iter().peekable(),
+            here: BTreeMap::new(),
+        }
+    }
+
+    /// The most severe one at `at`, and the place where that may change next. No place asked for
+    /// is before the last one.
+    fn at(&mut self, at: usize) -> (Option<Severity>, Option<usize>) {
+        while let Some((_, severity, n)) = self.changes.next_if(|&(place, ..)| place <= at) {
+            *self.here.entry(severity).or_default() += n;
+        }
+        let most = self.here.iter().find(|&(_, n)| *n > 0).map(|(s, _)| *s);
+        (most, self.changes.peek().map(|&(place, ..)| place))
+    }
+}
+
 /// Builds the layout job. Sections split at class and diagnostic boundaries;
 /// stale or mid-character ranges are clamped, never trusted.
 pub fn layout_job(
@@ -318,28 +322,13 @@ pub fn layout_job(
         segments.push((cursor, text.len(), TokenClass::Plain));
     }
 
-    let diags: Vec<(usize, usize, Severity)> = diags
-        .iter()
-        .map(|&(r, s)| {
-            let (a, b) = bounds(text, r);
-            (a, b, s)
-        })
-        .filter(|(a, b, _)| a < b)
-        .collect();
-    let mut cuts: Vec<usize> = diags.iter().flat_map(|&(a, b, _)| [a, b]).collect();
-    cuts.sort_unstable();
-    cuts.dedup();
-
+    let mut marks = Marks::of(text, diags);
     let mut job = LayoutJob::default();
     for (start, end, class) in segments {
         let mut from = start;
-        let inner = cuts.iter().copied().filter(|&c| c > start && c < end);
-        for to in inner.chain([end]) {
-            let severity = diags
-                .iter()
-                .filter(|&&(a, b, _)| a < to && b > from)
-                .map(|&(_, _, s)| s)
-                .min();
+        while from < end {
+            let (severity, until) = marks.at(from);
+            let to = until.map_or(end, |until| until.min(end));
             job.append(
                 &text[from..to],
                 0.0,
@@ -356,7 +345,8 @@ pub fn layout_job(
     job
 }
 
-/// Caches the last layout job, keyed by the text, diagnostics, theme and font.
+/// Caches the last layout job, split where the direction of the text changes. It is keyed by the
+/// text, diagnostics, theme and font.
 /// Reparse + classify + layout run only when the key changes.
 #[derive(Default)]
 pub struct Highlighter {
@@ -404,7 +394,7 @@ impl Highlighter {
             return job.clone();
         }
         let (root, _) = Root::parse(text);
-        let job = layout_job(text, &classify(&root), diags, theme, font);
+        let job = by_direction(layout_job(text, &classify(&root), diags, theme, font));
         self.computations += 1;
         self.cache = Some((key, job.clone()));
         job

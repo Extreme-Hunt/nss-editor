@@ -1,6 +1,6 @@
 //! The menus of `tools/shell-check/cases`, which are also shown in the real Shell 1.9.18.
 
-use nss_eval::{FakeSystem, Rgba, Target, builtin_scenarios};
+use nss_eval::{BackOf, FakeSystem, Rgba, Target, builtin_scenarios};
 use nss_model::diagnostics::check_project;
 use nss_model::project::Project;
 use nss_preview::{MenuNode, NodeKind, PreviewEnv, build_menu_with_budget};
@@ -33,16 +33,25 @@ fn rows(nodes: &[MenuNode], depth: usize, out: &mut Vec<String>) {
 fn menu(name: &str) -> Vec<String> {
     let dir = cases_dir().join(name);
     let about = std::fs::read_to_string(dir.join("case.json")).unwrap();
-    let target = if about.contains(r#""target": "folder""#) {
-        Target::Dir
-    } else {
-        Target::File
+    let about = about
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("\"target\": \""));
+    // The targets the kit knows.
+    let (target, several) = match about.and_then(|t| t.strip_suffix("\",")) {
+        Some("file") => (Target::File, false),
+        Some("files") => (Target::File, true),
+        Some("folder") => (Target::Dir, false),
+        Some("desktop") => (Target::Back(BackOf::Desktop), false),
+        other => panic!("{name}: no target {other:?}"),
     };
     let mut scenario = builtin_scenarios()
         .into_iter()
         .find(|s| s.target == target)
         .unwrap();
     scenario.windows_build = 26100;
+    if several {
+        scenario.paths = [1, 2].map(|i| format!("C:\\stage\\{i}.txt")).into();
+    }
     let black = Rgba {
         r: 0,
         g: 0,

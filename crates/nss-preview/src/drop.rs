@@ -1,6 +1,7 @@
-//! What a drag-and-drop in the outline or the live preview means: a source move, a `menu=`/`pos=`
+//! What a drag-and-drop in the columns or the preview means: a source move, a `menu=`/`pos=`
 //! edit, an edit to an existing `modify` rule, a new `modify` rule, or a refusal. Planning only;
-//! [`crate::drop_edits`] turns a plan into text edits.
+//! [`crate::drop_edits`] turns a plan into text edits. The other changes to Windows' own entries
+//! are planned in [`crate::rule_plan`], with the same rules.
 //!
 //! A preview drop is only offered when it was seen to work: each way to write it is tried on a
 //! copy of the project ([`crate::drop_check`]), and the first one that puts the entry in the
@@ -9,14 +10,16 @@
 use crate::drop_check::{Outcome, Promise};
 use crate::drop_edits::new_modify_text;
 use crate::layout::NodePath;
-use crate::matchers::{FindPattern, plain_title, title_id};
+use crate::matchers::FindPattern;
 use crate::pipeline::PreviewEnv;
-use crate::tree::{MenuNode, MenuTree, NodeKind, SourceRef, is_entry, same_file};
+use crate::tree::{MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry, same_file};
 use nss_eval::{MemoSystem, Target};
 use nss_model::edit_entries::{Container, allowed_in};
-use nss_model::project::{Project, key_of};
+use nss_model::form::label_of;
+use nss_model::project::{Project, relative};
 use nss_model::{
-    AstNode, Entry, Root, container_holding, entry_starting_at, string_value, walk_entries,
+    AstNode, Entry, Root, container_holding, entry_starting_at, plain_title, string_value,
+    title_id, walk_entries,
 };
 use nss_syntax::SyntaxKind;
 use rowan::TextSize;
@@ -41,7 +44,7 @@ pub enum Dragged {
 /// Where it is dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropTarget {
-    /// A slot in the outline: entry `index` of the file root (`menu_start` `None`) or of the menu
+    /// A slot in the text: entry `index` of the file root (`menu_start` `None`) or of the menu
     /// starting at `menu_start`, counted as `move_entry` counts it.
     Source {
         file: PathBuf,
@@ -99,6 +102,23 @@ pub enum RuleItem {
     Title(String),
 }
 
+/// What a rule does to the item it finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleChange {
+    /// `vis=hidden`
+    Hide,
+    /// Takes away what hides it: `vis=`, or the whole rule when that is all it does.
+    Show,
+    /// `title=`, here as the menu shows it: a `&` is one.
+    Title(String),
+    Place {
+        menu: Placement,
+        pos: Placement,
+    },
+    /// `type=`: where it applies. `None` takes it away.
+    On(Option<String>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropPlan {
     /// Move the entry at `from` to entry `index` of the root (`menu_start` `None`) or the menu
@@ -120,24 +140,21 @@ pub enum DropPlan {
         menu: Placement,
         pos: Placement,
     },
-    /// Edit the `modify` rule that places a system item.
-    EditRule {
-        rule: SourceRef,
-        menu: Placement,
-        pos: Placement,
-    },
+    /// Edit a rule that finds only this one system item.
+    EditRule { rule: SourceRef, change: RuleChange },
     /// Add a `modify` rule.
     NewModify {
         at: RuleAt,
         filter: RuleFilter,
-        menu: Placement,
-        pos: Placement,
+        change: RuleChange,
     },
-    /// The drop does nothing; the text says why and starts with "Can't drop here: ".
+    /// Nothing is done; the text says why and starts with "Can't drop here: ", or for
+    /// [`crate::plan_rule`] with what can't be done.
     Refused(String),
 }
 
-const PLACED_NOTE: &str = "its position comes from menu=/pos=, so the preview won't change";
+const PLACED_NOTE: &str =
+    "its position comes from Parent menu and Place, so the preview won't change";
 
 fn refuse(why: impl std::fmt::Display) -> DropPlan {
     DropPlan::Refused(format!("Can't drop here: {why}"))
@@ -195,7 +212,7 @@ pub fn plan_drop(
 
 /// A title as the user reads it: `&` mnemonic markers dropped (`&&` is a literal `&`), cut at
 /// the accelerator column (the first tab), trimmed.
-fn clean_title(title: &str) -> String {
+pub(crate) fn clean_title(title: &str) -> String {
     let title = title.split('\t').next().unwrap_or_default();
     let mut out = String::new();
     let mut chars = title.chars().peekable();
@@ -212,14 +229,13 @@ fn clean_title(title: &str) -> String {
 
 /// The path `project` stores for `path`.
 fn stored_path(project: &Project, path: &Path) -> Option<PathBuf> {
-    let k = key_of(path);
-    project.files.keys().find(|p| key_of(p) == k).cloned()
+    project.file(path).map(|f| f.path.clone())
 }
 
 /// The entry starting where `src` starts, with its file's stored path.
-fn entry_of(project: &Project, src: &SourceRef) -> Option<(PathBuf, Entry)> {
+pub(crate) fn entry_of(project: &Project, src: &SourceRef) -> Option<(PathBuf, Entry)> {
     let file = project.file(&src.file)?;
-    let root = Root::parse(&file.text).0;
+    let root = file.text.root();
     let e = entry_starting_at(&root, src.range.start())?;
     Some((file.path.clone(), e))
 }
@@ -271,7 +287,7 @@ fn plan_outline(
     let Some(target) = project.file(file) else {
         return refuse("that file isn't part of the project");
     };
-    let root = Root::parse(&target.text).0;
+    let root = target.text.root();
     let container = match menu_start {
         None => Container::Root(root),
         Some(s) => match entry_starting_at(&root, s) {
@@ -301,7 +317,7 @@ fn plan_outline(
 }
 
 /// The nodes from the root down to `path`; `None` when the path leaves the tree.
-fn chain<'t>(tree: &'t MenuTree, path: &NodePath) -> Option<Vec<&'t MenuNode>> {
+pub(crate) fn chain<'t>(tree: &'t MenuTree, path: &NodePath) -> Option<Vec<&'t MenuNode>> {
     let mut out: Vec<&MenuNode> = Vec::new();
     for &i in &path.0 {
         let level = out.last().map_or(&tree.root, |n| &n.children);
@@ -311,7 +327,7 @@ fn chain<'t>(tree: &'t MenuTree, path: &NodePath) -> Option<Vec<&'t MenuNode>> {
 }
 
 /// A slot in the preview.
-struct Slot<'t> {
+pub(crate) struct Slot<'t> {
     parent: &'t NodePath,
     index: usize,
     /// The nodes down to the menu it is in, and that menu's children.
@@ -320,7 +336,11 @@ struct Slot<'t> {
 }
 
 impl<'t> Slot<'t> {
-    fn new(tree: &'t MenuTree, parent: &'t NodePath, index: usize) -> Result<Slot<'t>, String> {
+    pub(crate) fn new(
+        tree: &'t MenuTree,
+        parent: &'t NodePath,
+        index: usize,
+    ) -> Result<Slot<'t>, String> {
         let chain = chain(tree, parent).ok_or("the target menu is no longer there")?;
         let children = match chain.last() {
             None => &tree.root,
@@ -405,7 +425,7 @@ enum Attempt<'a> {
 
 /// The first of `attempts` that keeps `promise`, or why there is none.
 fn first_right(promise: &Promise, attempts: Vec<Attempt>) -> Result<DropPlan, String> {
-    let why = RefCell::new(NO_WAY.to_string());
+    let why = RefCell::new(no_place());
     let right = |plan: DropPlan| match promise.outcome(&plan) {
         Outcome::Right => Ok(plan),
         Outcome::Off(early) => Err(Some(early)),
@@ -452,11 +472,19 @@ fn first_right(promise: &Promise, attempts: Vec<Attempt>) -> Result<DropPlan, St
     found.ok_or_else(|| why.take())
 }
 
-const NO_WAY: &str = "no menu= or pos= puts it exactly there and leaves the rest as it is";
-const FENCED: &str =
+/// The refusal when nothing that was tried is right.
+pub(crate) fn no_way(does_it: &str) -> String {
+    format!("no {does_it} and leaves the rest as it is")
+}
+
+fn no_place() -> String {
+    no_way("Parent menu or Place puts it exactly there")
+}
+
+pub(crate) const FENCED: &str =
     "the separator here belongs to the entry next to it (sep=); drop on its other side";
 
-fn path_to(tree: &MenuTree, hit: &dyn Fn(&MenuNode) -> bool) -> Option<NodePath> {
+pub(crate) fn path_to(tree: &MenuTree, hit: &dyn Fn(&MenuNode) -> bool) -> Option<NodePath> {
     fn walk(nodes: &[MenuNode], hit: &dyn Fn(&MenuNode) -> bool, at: &mut Vec<usize>) -> bool {
         nodes.iter().enumerate().any(|(i, n)| {
             at.push(i);
@@ -495,7 +523,7 @@ fn plan_preview_entry(
         return Err("a menu can't go inside itself".into());
     }
     let is_dragged = |n: &MenuNode| n.source.as_ref().is_some_and(|s| is_entry(s, from));
-    let path = path_to(tree, &is_dragged).ok_or("the entry isn't shown in this scenario")?;
+    let path = path_to(tree, &is_dragged).ok_or("the entry isn't shown in this situation")?;
     let to = (slot.parent, slot.index);
     let promise = Promise::new(project, env, tree, &path, to, e.prop("sep").is_some())?;
 
@@ -546,15 +574,15 @@ fn plan_preview_entry(
         // there comes too late: move the entry itself.
         let (file, menu_start, index, menu) = match here.last().and_then(|m| m.source.as_ref()) {
             Some(menu) => {
-                let (file, found) = entry_of(project, menu).ok_or(NO_WAY)?;
+                let (file, found) = entry_of(project, menu).ok_or_else(no_place)?;
                 let Entry::Menu(m) = &found else {
-                    return Err(NO_WAY.into());
+                    return Err(no_place());
                 };
                 let end = Container::Menu(m.clone()).entries().len();
                 (file, Some(menu.range.start()), end, own_menu(None))
             }
             None => {
-                let after = after_top_ancestor(&e).ok_or(NO_WAY)?;
+                let after = after_top_ancestor(&e).ok_or_else(no_place)?;
                 let menu = (!here.is_empty()).then(|| entry_menu_path(here));
                 (from_file.clone(), None, after, own_menu(menu))
             }
@@ -625,14 +653,14 @@ fn source_move(
     })
 }
 
-struct SystemItem<'a> {
-    title: &'a str,
-    sys_id: Option<&'a str>,
-    modified_by: &'a [SourceRef],
-    path: &'a NodePath,
+pub(crate) struct SystemItem<'a> {
+    pub(crate) title: &'a str,
+    pub(crate) sys_id: Option<&'a str>,
+    pub(crate) modified_by: &'a [SourceRef],
+    pub(crate) path: &'a NodePath,
 }
 
-fn plan_preview_system(
+pub(crate) fn plan_preview_system(
     project: &Project,
     tree: &MenuTree,
     env: &PreviewEnv,
@@ -669,8 +697,7 @@ fn plan_preview_system(
     });
     let mut attempts = Vec::new();
     if let Some((rule, entry)) = &last
-        && !rule_is_shared(tree, rule)
-        && names_only(entry, item, &origin.title)
+        && is_only_for(tree, rule, entry, item.sys_id, &origin.title)
     {
         let menu = match &menu {
             _ if same_menu(popup(shown_in), slot.popup()) => Placement::Keep,
@@ -680,36 +707,23 @@ fn plan_preview_system(
         };
         attempts.push(Attempt::At(Box::new(move |pos| DropPlan::EditRule {
             rule: (*rule).clone(),
-            menu: menu.clone(),
-            pos,
+            change: RuleChange::Place {
+                menu: menu.clone(),
+                pos,
+            },
         })));
     }
-    let title = plain_title(&origin.title).to_lowercase();
-    let by_id = item.sys_id.filter(|_| home.is_empty());
-    if by_id.is_some() || !title.contains(['|', '"']) {
-        let filter = RuleFilter {
-            taskbar: env.scenario.target == Target::Taskbar,
-            within: (!home.is_empty()).then(|| home.to_lowercase()),
-            item: by_id.map_or(RuleItem::Title(title), |id| RuleItem::Id(id.into())),
-        };
-        let places = match &last {
-            // No later rule reaches it in the menu this one moved it to.
-            Some((rule, _)) if rule_menu_path(popup(shown_in)) != home => {
-                vec![RuleAt::Before((*rule).clone())]
-            }
-            Some((rule, _)) => vec![
-                RuleAt::End(modify_home(project)),
-                RuleAt::After((*rule).clone()),
-            ],
-            None => vec![RuleAt::End(modify_home(project))],
-        };
-        for at in places {
+    if let Some(filter) = filter_for(env, item.sys_id, origin) {
+        let last = last.as_ref().map(|(rule, _)| *rule);
+        for at in rule_places(project, last, is_moved_out(origin, shown_in)) {
             let (filter, menu) = (filter.clone(), menu.clone());
             attempts.push(Attempt::At(Box::new(move |pos| DropPlan::NewModify {
                 at: at.clone(),
                 filter: filter.clone(),
-                menu: menu.clone().map_or(Placement::Keep, Placement::Set),
-                pos,
+                change: RuleChange::Place {
+                    menu: menu.clone().map_or(Placement::Keep, Placement::Set),
+                    pos,
+                },
             })));
         }
     }
@@ -722,19 +736,73 @@ fn plan_preview_system(
             let at = line_of(project, rule).map_or_else(String::new, |l| format!(" at line {l}"));
             format!(
                 "the modify rule{at} in {} moves it, and not only this item",
-                shown_path(project, &rule.file)
+                relative(&project.root, &rule.file)
             )
         }
         _ => why,
     })
 }
 
+/// What finds the item Windows has at `origin`: its id at the top level, else its title and path.
+/// `None` when a `find` can't hold its title.
+pub(crate) fn filter_for(
+    env: &PreviewEnv,
+    sys_id: Option<&str>,
+    origin: &SysOrigin,
+) -> Option<RuleFilter> {
+    let home = origin_path(&origin.menus);
+    let title = plain_title(&origin.title).to_lowercase();
+    let by_id = sys_id.filter(|_| home.is_empty());
+    (by_id.is_some() || !title.contains(['|', '"'])).then(|| RuleFilter {
+        taskbar: env.scenario.target == Target::Taskbar,
+        within: (!home.is_empty()).then(|| home.to_lowercase()),
+        item: by_id.map_or(RuleItem::Title(title), |id| RuleItem::Id(id.into())),
+    })
+}
+
+/// Whether the item, shown in the menu at `shown_in`, is not in the one Windows has it in.
+pub(crate) fn is_moved_out(origin: &SysOrigin, shown_in: &[&MenuNode]) -> bool {
+    rule_menu_path(popup(shown_in)) != origin_path(&origin.menus)
+}
+
+/// Where a new rule for an item goes, the best place first. `last` is the last rule that changed
+/// it; `moved_out`: that one moved it to another menu, where no later rule reaches it.
+pub(crate) fn rule_places(
+    project: &Project,
+    last: Option<&SourceRef>,
+    moved_out: bool,
+) -> Vec<RuleAt> {
+    match last {
+        Some(rule) if moved_out => vec![RuleAt::Before(rule.clone())],
+        Some(rule) => vec![
+            RuleAt::End(modify_home(project)),
+            RuleAt::After(rule.clone()),
+        ],
+        None => vec![RuleAt::End(modify_home(project))],
+    }
+}
+
+/// Whether the rule `entry` at `rule` finds this item and can't find another, so that changing it
+/// changes nothing else.
+pub(crate) fn is_only_for(
+    tree: &MenuTree,
+    rule: &SourceRef,
+    entry: &Entry,
+    sys_id: Option<&str>,
+    title: &str,
+) -> bool {
+    // `in='*'` finds a title in every menu.
+    let within = entry.prop("in").and_then(|p| p.value_text());
+    let anywhere = within.is_some_and(|t| t.contains('*'));
+    !anywhere && !rule_is_shared(tree, rule) && names_only(entry, sys_id, title)
+}
+
 /// Whether the filters of `rule` can only ever name this one item: `where=this.id==id.x`, or a
 /// `find` of its whole title.
-fn names_only(rule: &Entry, item: &SystemItem, title: &str) -> bool {
+fn names_only(rule: &Entry, sys_id: Option<&str>, title: &str) -> bool {
     let text = |name: &str| rule.prop(name).and_then(|p| p.value_text());
     match (text("where"), text("find")) {
-        (Some(filter), None) => item.sys_id.is_some_and(|id| {
+        (Some(filter), None) => sys_id.is_some_and(|id| {
             let filter: String = filter.split_whitespace().collect();
             let filter = filter.to_lowercase();
             filter == format!("this.id==id.{id}") || filter == format!("this.id(id.{id})")
@@ -778,18 +846,6 @@ fn modify_home(project: &Project) -> PathBuf {
 }
 
 // ---- describe ----
-
-/// `path` relative to the project root, with `/` separators.
-fn shown_path(project: &Project, path: &Path) -> String {
-    match path.strip_prefix(&project.root) {
-        Ok(rel) => rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-        Err(_) => path.display().to_string(),
-    }
-}
 
 /// A name for the entry at `src`: its title in the preview, else its literal title, else its
 /// kind.
@@ -844,7 +900,7 @@ fn slot_name(
     index: usize,
 ) -> String {
     let container = project.file(file).and_then(|f| {
-        let root = Root::parse(&f.text).0;
+        let root = f.text.root();
         match menu_start {
             None => Some(Container::Root(root)),
             Some(s) => match entry_starting_at(&root, s)? {
@@ -890,24 +946,41 @@ fn slot_name(
     }
 }
 
-/// `Set menu='x' and pos=2`, `Remove menu= and set pos=top`.
+/// What it does in the words of the form: "Set Parent menu to 'x' and Place to 2", "Remove Parent
+/// menu and set Place to top".
 fn placement_text(menu: &Placement, pos: &Placement) -> String {
-    let part = |name: &str, p: &Placement| match p {
-        Placement::Keep => None,
-        Placement::Remove => Some(("remove", format!("{name}="))),
-        Placement::Set(v) if name == "menu" => Some(("set", format!("{name}='{v}'"))),
-        Placement::Set(v) => Some(("set", format!("{name}={v}"))),
+    let part = |name: &'static str, p: &Placement| {
+        let label = label_of(name);
+        match p {
+            Placement::Keep => None,
+            Placement::Remove => Some(("remove", label.to_string())),
+            Placement::Set(v) if name == "menu" => Some(("set", format!("{label} to '{v}'"))),
+            Placement::Set(v) => Some(("set", format!("{label} to {v}"))),
+        }
     };
     let text = match (part("menu", menu), part("pos", pos)) {
         (Some((a, m)), Some((b, p))) if a == b => format!("{a} {m} and {p}"),
         (Some((a, m)), Some((b, p))) => format!("{a} {m} and {b} {p}"),
         (Some((a, x)), None) | (None, Some((a, x))) => format!("{a} {x}"),
-        (None, None) => "keep menu= and pos=".to_string(),
+        (None, None) => "keep its place".to_string(),
     };
     capitalised(&text)
 }
 
-fn capitalised(s: &str) -> String {
+/// What `change` does to a rule: "Set Visibility to hidden".
+fn change_text(change: &RuleChange) -> String {
+    match change {
+        RuleChange::Hide => "Set Visibility to hidden".to_string(),
+        RuleChange::Show => "Remove Visibility".to_string(),
+        RuleChange::On(None) => format!("Remove {}", label_of("type")),
+        RuleChange::On(Some(on)) => format!("Set {} to '{on}'", label_of("type")),
+        RuleChange::Title(title) => format!("Set Title to '{title}'"),
+        RuleChange::Place { menu, pos } => placement_text(menu, pos),
+    }
+}
+
+/// `s` with a capital letter.
+pub fn capitalised(s: &str) -> String {
     let mut chars = s.chars();
     chars.next().map_or_else(String::new, |c| {
         c.to_uppercase().chain(chars).collect::<String>()
@@ -915,10 +988,9 @@ fn capitalised(s: &str) -> String {
 }
 
 /// 1-based line of `src`'s start in its file.
-fn line_of(project: &Project, src: &SourceRef) -> Option<usize> {
+pub fn line_of(project: &Project, src: &SourceRef) -> Option<usize> {
     let text = &project.file(&src.file)?.text;
-    let at = usize::from(src.range.start());
-    Some(text.get(..at)?.matches('\n').count() + 1)
+    Some(text.line_number(src.range.start().into()))
 }
 
 /// One plain sentence for the drop tooltip, naming the file and what changes. `project` and
@@ -936,11 +1008,11 @@ pub fn describe(project: &Project, tree: &MenuTree, plan: &DropPlan) -> String {
         } => {
             let what = entry_name(project, tree, from);
             let slot = slot_name(project, tree, file, *menu_start, *index);
-            let to = shown_path(project, file);
+            let to = relative(&project.root, file);
             let mut text = if same_file(&from.file, file) {
                 format!("Move {what} {slot} in {to}")
             } else {
-                let src = shown_path(project, &from.file);
+                let src = relative(&project.root, &from.file);
                 format!("Move {what} from {src} to {slot} in {to}")
             };
             if (menu, pos) != (&Placement::Keep, &Placement::Keep) {
@@ -956,39 +1028,31 @@ pub fn describe(project: &Project, tree: &MenuTree, plan: &DropPlan) -> String {
         }
         DropPlan::SetPlacement { entry, menu, pos } => {
             format!(
-                "{} on {} in {} (its position will come from menu=/pos=)",
+                "{} on {} in {} (its position will come from Parent menu and Place)",
                 placement_text(menu, pos),
                 entry_name(project, tree, entry),
-                shown_path(project, &entry.file)
+                relative(&project.root, &entry.file)
             )
         }
-        DropPlan::EditRule { rule, menu, pos } => {
+        DropPlan::EditRule { rule, change } => {
             let at = line_of(project, rule).map_or_else(String::new, |l| format!(" at line {l}"));
             format!(
                 "{} on the modify rule{at} in {}",
-                placement_text(menu, pos),
-                shown_path(project, &rule.file)
+                change_text(change),
+                relative(&project.root, &rule.file)
             )
         }
-        DropPlan::NewModify {
-            at,
-            filter,
-            menu,
-            pos,
-        } => {
+        DropPlan::NewModify { at, filter, change } => {
             let text = project.file(at.file()).map_or("", |f| f.text.as_str());
-            let rule = new_modify_text(&Root::parse(text).0, filter, menu, pos);
-            let file = shown_path(project, at.file());
+            let rule = new_modify_text(&Root::parse(text).0, filter, change);
+            let file = relative(&project.root, at.file());
             let line = |r| line_of(project, r).unwrap_or_default();
-            match at {
-                RuleAt::End(_) => format!("Add {rule} to {file}"),
-                RuleAt::Before(r) => {
-                    format!("Add {rule} before the rule at line {} in {file}", line(r))
-                }
-                RuleAt::After(r) => {
-                    format!("Add {rule} after the rule at line {} in {file}", line(r))
-                }
-            }
+            let place = match at {
+                RuleAt::End(_) => format!("in {file}"),
+                RuleAt::Before(r) => format!("before the rule at line {} in {file}", line(r)),
+                RuleAt::After(r) => format!("after the rule at line {} in {file}", line(r)),
+            };
+            format!("{} with a new rule {place}: {rule}", change_text(change))
         }
         DropPlan::Refused(why) => why.clone(),
     }

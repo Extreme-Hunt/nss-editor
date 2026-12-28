@@ -1,10 +1,12 @@
 //! Whether a planned preview drop does what the slot promises: the plan's edits are applied to a
 //! copy of the project, the menu is built again, and the result is compared with the menu on
-//! screen with only the dragged entry moved.
+//! screen with only the dragged entry moved. The other changes a rule makes to one of Windows'
+//! entries are checked the same way ([`check_rule`]).
 
+use crate::columns::RowKey;
 use crate::drop::DropPlan;
 use crate::drop_edits::{DropEdits, NOTHING, drop_edits};
-use crate::layout::NodePath;
+use crate::layout::{NodePath, shown_title};
 use crate::pipeline::{PreviewEnv, build_menu_with_budget};
 use crate::tree::{MenuNode, MenuTree, NodeKind, same_file};
 use nss_model::edit::apply_edits;
@@ -128,6 +130,16 @@ fn fences(rows: &[Row]) -> Option<(bool, bool)> {
     ))
 }
 
+/// The menu once `drop` is done.
+fn built_after(project: &Project, env: &PreviewEnv, drop: &DropEdits) -> Option<MenuTree> {
+    let mut project = project.clone();
+    for (file, edits) in &drop.files {
+        let text = apply_edits(&project.file(file)?.text, edits).ok()?;
+        project.set_text(file, text);
+    }
+    Some(build_menu_with_budget(&project, env, Some(BUDGET)))
+}
+
 /// What a plan does.
 pub(crate) enum Outcome {
     /// Exactly what the slot promises.
@@ -211,12 +223,7 @@ impl<'a> Promise<'a> {
     }
 
     fn after(&self, drop: &DropEdits) -> Option<Outcome> {
-        let mut project = self.project.clone();
-        for (file, edits) in &drop.files {
-            let text = apply_edits(&project.file(file)?.text, edits).ok()?;
-            project.set_text(file, text);
-        }
-        let tree = build_menu_with_budget(&project, self.env, Some(BUDGET));
+        let tree = built_after(self.project, self.env, drop)?;
         let (file, start) = &drop.entry;
         let is_dragged = |n: &MenuNode| match &self.dragged.origin {
             Some(o) => n.origin.as_ref() == Some(o),
@@ -240,4 +247,87 @@ impl<'a> Promise<'a> {
         let early = i64::try_from(*want).ok()? - i64::try_from(*row).ok()?;
         (menu == want_menu).then_some(Outcome::Off(early))
     }
+}
+
+/// What must become of the entry a rule changes; all else stays as it is.
+#[derive(Clone, Copy)]
+pub(crate) enum Expect<'a> {
+    Gone,
+    Back,
+    Titled(&'a str),
+    /// Nothing changes in this menu.
+    Same,
+}
+
+/// What a plan for a rule does.
+pub(crate) enum Verdict {
+    /// Exactly what is expected.
+    Right,
+    /// Something else: the edits, and the menu they give.
+    Wrong(DropEdits, Box<MenuTree>),
+    /// The edit can't be made.
+    Unwritable(String),
+}
+
+/// Whether `plan` makes of the entry `key` in `tree` what `expect` says, and nothing else.
+pub(crate) fn check_rule(
+    project: &Project,
+    env: &PreviewEnv,
+    tree: &MenuTree,
+    key: &RowKey,
+    expect: Expect,
+    plan: &DropPlan,
+) -> Verdict {
+    let drop = match drop_edits(project, plan) {
+        Ok(drop) => drop,
+        Err(why) => return Verdict::Unwritable(why),
+    };
+    let Some(after) = built_after(project, env, &drop) else {
+        return Verdict::Unwritable("the edit doesn't fit the file".into());
+    };
+    let (old, new) = (marked(tree, key), marked(&after, key));
+    let found = place(&new).and_then(|at| list_at(&new, &at).get(*at.last()?));
+    let right = match expect {
+        Expect::Gone => found.is_none() && same_menus(&without(&old), &new),
+        Expect::Back => found.is_some() && same_menus(&old, &without(&new)),
+        Expect::Same => {
+            let all = |tree| rows(tree, &|_| false);
+            same_menus(&all(&tree.root), &all(&after.root))
+        }
+        Expect::Titled(title) => {
+            found.is_some_and(|r| shown_title(&r.node.title) == title) && same_menus(&old, &new)
+        }
+    };
+    if right {
+        Verdict::Right
+    } else {
+        Verdict::Wrong(drop, Box::new(after))
+    }
+}
+
+fn marked<'t>(tree: &'t MenuTree, key: &RowKey) -> Vec<Row<'t>> {
+    rows(&tree.root, &|n| n.key().as_ref() == Some(key))
+}
+
+/// As `rows` are drawn, `sep=` lines too.
+fn same_menus(a: &[Row], b: &[Row]) -> bool {
+    same(&tidy(a, true), &tidy(b, true))
+}
+
+/// `rows` without the marked entry and the lines that are there only for it.
+fn without<'t>(rows: &[Row<'t>]) -> Vec<Row<'t>> {
+    fn walk(rows: &mut [Row], key: Option<&RowKey>) {
+        for r in rows {
+            let only_its =
+                !r.node.drawn_for.is_empty() && r.node.drawn_for.iter().all(|of| Some(of) == key);
+            r.gone |= r.dragged || only_its;
+            r.dragged = false;
+            walk(&mut r.kids, key);
+        }
+    }
+    let marked = place(rows).and_then(|at| list_at(rows, &at).get(*at.last()?));
+    let key = marked.and_then(|r| r.node.key());
+    let mut rows = rows.to_vec();
+    walk(&mut rows, key.as_ref());
+    rows
 }

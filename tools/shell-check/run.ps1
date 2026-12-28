@@ -3,7 +3,7 @@
   Show small test menus in the real Nilesoft Shell and photograph them. Only for a virtual machine.
 .DESCRIPTION
   For each folder in cases\: puts its shell.nss in the Shell install, restarts Explorer, right-clicks
-  a test file or folder and saves pictures of the menu. Shell's own shell.nss is put back afterwards,
+  a test file or folder, two files or the desktop and saves pictures of the menu. Shell's own shell.nss is put back afterwards,
   also after an error. The pictures and report.json end up in shell-check-results.zip on the desktop.
   With -Installer it only tries NSS Editor's MSI.
 .EXAMPLE
@@ -183,8 +183,38 @@ function Find-Named($Root, [string] $Name, [string] $Scope) {
   $Root.FindFirst([Windows.Automation.TreeScope]::$Scope, $condition)
 }
 
-# Opens the test folder and right-clicks the test file or folder in it.
+# Right-clicks the desktop, away from its icons on the left.
+function Open-DesktopMenu {
+  (New-Object -ComObject Shell.Application).MinimizeAll()
+  Start-Sleep 1
+  Add-Type -AssemblyName System.Windows.Forms
+  $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  [Native]::SetCursorPos([int] ($area.X + $area.Width * 0.6), [int] ($area.Y + $area.Height * 0.3)) | Out-Null
+  Show-Menu
+}
+
+# Right-clicks where the pointer is.
+function Show-Menu {
+  Start-Sleep -Milliseconds 400
+  [Native]::RightClick()
+  try { Wait-Until { [Native]::Menus().Count } 8 'the menu' | Out-Null } catch { Write-Warning $_ }
+  Start-Sleep -Milliseconds 700
+}
+
+# The file or folder with this name in the Explorer window.
+function Find-Item($Window, [string] $Name) {
+  # With "hide extensions" on, the file's name is shown without .txt.
+  Wait-Until {
+    $found = Find-Named $Window $Name 'Descendants'
+    if (-not $found) { $found = Find-Named $Window ($Name -replace '\.txt$') 'Descendants' }
+    $found
+  } 10 "$Name in the Explorer window"
+}
+
+# Opens the menu of a case's target: file, folder, files (two of them) or desktop.
 function Open-Menu([string] $Target) {
+  if ($Target -notin 'file', 'folder', 'files', 'desktop') { throw "No such target: $Target." }
+  if ($Target -eq 'desktop') { Open-DesktopMenu; return }
   $name = if ($Target -eq 'folder') { 'test-folder' } else { 'test-file.txt' }
   Start-Process explorer.exe -ArgumentList $stage
   $window = Wait-Until {
@@ -192,18 +222,23 @@ function Open-Menu([string] $Target) {
       Where-Object { $_.Current.ClassName -eq 'CabinetWClass' -and $_.Current.Name -like 'shell-check-stage*' } | Select-Object -First 1
   } 20 'the Explorer window'
   [Native]::SetForegroundWindow([IntPtr] $window.Current.NativeWindowHandle) | Out-Null
-  # With "hide extensions" on, the file's name is shown without .txt.
-  $item = Wait-Until {
-    $found = Find-Named $window $name 'Descendants'
-    if (-not $found) { $found = Find-Named $window ($name -replace '\.txt$') 'Descendants' }
-    $found
-  } 10 "$name in the Explorer window"
+  $item = Find-Item $window $name
+  if ($Target -eq 'files') {
+    # The name can be a cell of the row that can be selected.
+    $select = [Windows.Automation.SelectionItemPattern]::Pattern
+    $rows = foreach ($found in $item, (Find-Item $window 'test-file-2.txt')) {
+      while (-not ($found.GetSupportedPatterns() -contains $select)) {
+        $found = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($found)
+        if (-not $found) { throw 'A file in the Explorer window cannot be selected.' }
+      }
+      $found.GetCurrentPattern($select)
+    }
+    $rows[0].Select()
+    $rows[1].AddToSelection()
+  }
   $box = $item.Current.BoundingRectangle
   [Native]::SetCursorPos([int] ($box.X + [Math]::Min(40, $box.Width / 2)), [int] ($box.Y + $box.Height / 2)) | Out-Null
-  Start-Sleep -Milliseconds 400
-  [Native]::RightClick()
-  try { Wait-Until { [Native]::Menus().Count } 8 'the menu' | Out-Null } catch { Write-Warning $_ }
-  Start-Sleep -Milliseconds 700
+  Show-Menu
 }
 
 $names = @(Get-ChildItem -Directory (Join-Path $here 'cases') | ForEach-Object Name | Sort-Object)
@@ -214,7 +249,7 @@ if ($Only) {
 }
 $stage = Join-Path $env:SystemDrive 'shell-check-stage'
 New-Item -ItemType Directory -Force (Join-Path $stage 'test-folder') | Out-Null
-Set-Content (Join-Path $stage 'test-file.txt') 'test'
+foreach ($file in 'test-file.txt', 'test-file-2.txt') { Set-Content (Join-Path $stage $file) 'test' }
 
 # A copy left by a run that was cut off is the original: keep that one.
 if (-not (Test-Path -LiteralPath $aside)) { Copy-Item -LiteralPath $config $aside }

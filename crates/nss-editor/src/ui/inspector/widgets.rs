@@ -4,13 +4,16 @@
 //! in the document when it is saved) and drags in the theme and settings forms (one undo step per
 //! drag); the others commit once per change.
 
-use eframe::egui::color_picker::{Alpha, color_edit_button_srgba};
-use eframe::egui::{self, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider};
+use eframe::egui::color_picker::Alpha;
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text_edit::TextEditState;
+use eframe::egui::{
+    self, Atom, Button, Checkbox, Color32, ComboBox, FontSelection, RichText, Slider, vec2,
+};
 use eframe::egui::{Response, TextBuffer};
 use nss_model::complete::Owner;
 use nss_model::edit::EditError;
 use nss_model::form::{FieldState, Literal, Widget, preferred_choice_style};
-use nss_model::image_raw::{ImageChoice, image_raw};
 use nss_model::keys::key_fields;
 use nss_model::literal::parse_color;
 use nss_model::locate::entry_starting_at;
@@ -19,17 +22,22 @@ use nss_model::{Entry, Root};
 use rowan::TextSize;
 
 use super::fields::{Mode, value_id};
-use super::rows::focus_editor;
-use super::{FieldKey, FormCx, OpenPicker, doc_version, set_draft, settle_draft, unapplied};
+use super::places::{no_mark, yes_mark};
+use super::rows::{focus_editor, text_width};
+use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
+use crate::ui::color_button;
 use crate::ui::complete;
-use crate::ui::image_picker::{self, ImagePicker, Outcome};
+use crate::ui::direction::{in_field, lay_out};
+use crate::ui::drop_down;
+use crate::ui::number::NumberField;
 use crate::ui::preview;
+use crate::ui::style::add_slider;
 
-/// The width a type-grid column gets at least.
-const TYPE_COLUMN: f32 = 84.0;
+/// The size of the mark of a type in the grid.
+const MARK: f32 = 12.0;
 /// The size of a rendered icon, in points.
 const ICON: f32 = 18.0;
 /// What follows an image field on its line: the "…" button and the icon.
@@ -58,9 +66,9 @@ impl Change {
 /// How a number is edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Numbers {
-    /// A `DragValue`: a drag commits once, on release (item properties).
+    /// A field: a drag commits once, on release (item properties).
     OnRelease,
-    /// A slider over the range (a `DragValue` when unbounded) committed while dragged, one undo
+    /// A slider over the range (a field when unbounded) committed while dragged, one undo
     /// step per drag (theme and settings keys).
     Live,
 }
@@ -123,7 +131,19 @@ pub(super) fn value_widget(
         },
         (Widget::Bool, Some(Literal::Bool(b, style))) => {
             let mut on = *b;
-            let r = ui.name_inputs(&label, |ui| ui.add(Checkbox::without_text(&mut on)));
+            // Its place is a square as high as a field, with the box in the middle: below a label
+            // that sticks out, so that the box starts where the label does.
+            let s = ui.spacing();
+            let (size, box_size) = (s.interact_size.y, s.icon_width);
+            let out = match ui.layout().main_dir() {
+                egui::Direction::LeftToRight => (size - box_size) / 2.0,
+                _ => 0.0,
+            };
+            let (_, place) = ui.allocate_space(egui::vec2(size - out, size));
+            let place = place.with_min_x(place.left() - out);
+            let r = ui
+                .new_child(egui::UiBuilder::new().max_rect(place))
+                .name_inputs(&label, |ui| ui.add(Checkbox::without_text(&mut on)));
             focus_editor(app, ui, key, &r);
             r.changed()
                 .then(|| Change::to(EditKind::Other, Literal::Bool(on, *style)))
@@ -176,7 +196,7 @@ pub(super) fn color_field(
         return None;
     };
     let mut color = Color32::from_rgba_unmultiplied(r, g, b, a);
-    let response = color_edit_button_srgba(ui, &mut color, Alpha::OnlyBlend);
+    let response = color_button(ui, &mut color, Alpha::OnlyBlend);
     let name = label.to_string();
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(name));
@@ -192,7 +212,7 @@ pub(super) fn color_field(
 }
 
 /// A number over the field's range: a slider (with a box to type the value) when bounded, a
-/// `DragValue` otherwise. The new value on every change; a new drag starts a new undo step.
+/// field otherwise. The new value on every change; a new drag starts a new undo step.
 #[expect(clippy::too_many_arguments)]
 fn live_number(
     app: &mut App,
@@ -207,12 +227,10 @@ fn live_number(
     let lo = min.unwrap_or(f64::MIN);
     let hi = max.unwrap_or(f64::MAX).max(lo);
     let mut v = current;
-    fn typed(v: &mut f64, lo: f64, hi: f64, int: bool) -> DragValue<'_> {
-        DragValue::new(v)
-            .range(lo..=hi)
-            .speed(0.1)
-            .max_decimals(if int { 0 } else { 2 })
-    }
+    let typed = |ui: &mut egui::Ui, v: &mut f64| {
+        let field = NumberField::new(v, 0.1).whole(int).decimals(2);
+        ui.add(field.range(lo..=hi))
+    };
     // A new drag, a click on the slider or typing into a box starts a new undo step.
     let starts = |r: &Response| r.drag_started() || r.clicked() || r.gained_focus();
     let (response, new_step): (Response, bool) = match (min, max) {
@@ -221,16 +239,14 @@ fn live_number(
             if int {
                 slider = slider.integer();
             }
-            let slid = ui.name_inputs(label, |ui| ui.add(slider));
-            let boxed = ui.name_inputs(format!("{label} number"), |ui| {
-                ui.add(typed(&mut v, lo, hi, int))
-            });
+            let slid = ui.name_inputs(label, |ui| add_slider(ui, slider));
+            let boxed = ui.name_inputs(format!("{label} number"), |ui| typed(ui, &mut v));
             focus_editor(app, ui, key, &slid);
             let new_step = starts(&slid) || starts(&boxed);
             (slid | boxed, new_step)
         }
         _ => {
-            let r = ui.name_inputs(label, |ui| ui.add(typed(&mut v, lo, hi, int)));
+            let r = ui.name_inputs(label, |ui| typed(ui, &mut v));
             focus_editor(app, ui, key, &r);
             let new_step = starts(&r);
             (r, new_step)
@@ -252,7 +268,7 @@ fn live_number(
     (v != current).then_some(v)
 }
 
-/// `n`, `[x, y]` or `[l, r, t, b]`: an arity selector and one `DragValue` per number.
+/// `n`, `[x, y]` or `[l, r, t, b]`: an arity selector and one field per number.
 fn sides(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -270,7 +286,7 @@ fn sides(
     for (i, x) in v.iter().enumerate() {
         let mut x2 = *x;
         let response = ui.name_inputs(format!("{label} {}", i + 1), |ui| {
-            ui.add(DragValue::new(&mut x2).speed(0.1).max_decimals(2))
+            ui.add(NumberField::new(&mut x2, 0.1).decimals(2))
         });
         focus_editor(app, ui, key, &response);
         if response.drag_started() || response.clicked() || response.gained_focus() {
@@ -307,7 +323,7 @@ fn field_width(ui: &egui::Ui, after: f32) -> f32 {
 
 /// A single-line text edit showing the draft while focused; the new text when it changed. It
 /// fills its line but for `after`.
-fn text_edit(
+pub(super) fn text_edit(
     app: &mut App,
     ui: &mut egui::Ui,
     key: &FieldKey,
@@ -317,16 +333,21 @@ fn text_edit(
     after: f32,
 ) -> Option<String> {
     let id = value_id(key);
-    let mut buf = match app.inspector.drafts.get(key) {
+    let mut buf = match app.here.inspector.drafts.get(key) {
         Some(d) if d.mode == Mode::Value => d.text.clone(),
         _ => current,
     };
-    let mut edit = egui::TextEdit::singleline(&mut buf)
+    let font = match monospace {
+        true => FontSelection::from(egui::TextStyle::Monospace),
+        false => FontSelection::Default,
+    };
+    let mut layouter = in_field(font.clone());
+    let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
-        .desired_width(field_width(ui, after));
-    if monospace {
-        edit = edit.font(egui::TextStyle::Monospace);
-    }
+        .font(font)
+        .align(egui::Align2::LEFT_CENTER)
+        .desired_width(field_width(ui, after))
+        .layouter(&mut layouter);
     let response = ui.name_inputs(label, |ui| ui.add(edit));
     focus_editor(app, ui, key, &response);
     mark_unapplied(app, ui, key, &response);
@@ -334,6 +355,15 @@ fn text_edit(
         set_draft(app, key, Mode::Value, buf.clone());
         buf
     })
+}
+
+/// Selects all the text of the field `id`, which has the focus and was drawn: what is typed next
+/// takes its place.
+pub(super) fn select_all(ctx: &egui::Context, id: egui::Id) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(usize::MAX));
+    state.cursor.set_char_range(Some(all));
+    state.store(ctx, id);
 }
 
 /// Outlines the field `response` while its text is not applied (the row says why).
@@ -346,8 +376,8 @@ fn mark_unapplied(app: &App, ui: &egui::Ui, key: &FieldKey, response: &Response)
 }
 
 /// The monospace, highlighted ƒx edit; the new text to commit when it changed (not when it is
-/// back to what is written, `current`). It fills its line but for
-/// `after`.
+/// back to what is written, `current`). It fills its line but for `after`; `hint` is in it while
+/// it is empty.
 pub(super) fn expr_edit(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -355,29 +385,31 @@ pub(super) fn expr_edit(
     label: &str,
     current: String,
     after: f32,
+    hint: &'static str,
 ) -> Option<String> {
     let id = value_id(key);
-    let mut buf = match app.inspector.drafts.get(key) {
+    let mut buf = match app.here.inspector.drafts.get(key) {
         Some(d) if d.mode == Mode::Expr => d.text.clone(),
         _ => current.clone(),
     };
     let accepted = complete::accept_in_field(app, ui, id, &mut buf);
-    let theme = if ui.visuals().dark_mode {
-        HighlightTheme::dark()
-    } else {
-        HighlightTheme::light()
-    };
+    let theme = HighlightTheme::of(ui.visuals());
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap: f32| {
         let job = expr_job(text.as_str(), &theme, font.clone());
-        ui.ctx().fonts_mut(|f| f.layout_job(job))
+        lay_out(ui.ctx(), job)
     };
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
-        .code_editor()
+        // `code_editor` would keep Tab in it.
+        .font(egui::TextStyle::Monospace)
+        .hint_text(hint)
+        .align(egui::Align2::LEFT_CENTER)
         .desired_width(field_width(ui, after))
         .layouter(&mut layouter);
-    let output = ui.name_inputs(label, |ui| edit.show(ui));
+    let output = edit.show(ui);
+    // Its hint would pass for its name.
+    ui.ctx().accesskit_node_builder(id, |n| n.set_label(label));
     let response = &output.response.response;
     focus_editor(app, ui, key, response);
     mark_unapplied(app, ui, key, response);
@@ -428,7 +460,7 @@ fn expr_job(text: &str, theme: &HighlightTheme, font: egui::FontId) -> egui::tex
     layout_job(text, &classes, &[], theme, font)
 }
 
-/// A `DragValue` within the field's range; the new value and how to commit it. A drag commits
+/// A field within the property's range; the new value and how to commit it. A drag commits
 /// once, on release; what is typed, as it is typed.
 #[expect(clippy::too_many_arguments)]
 fn number(
@@ -446,12 +478,8 @@ fn number(
     let lo = min.unwrap_or(f64::MIN);
     let hi = max.unwrap_or(f64::MAX).max(lo);
     let r = ui.name_inputs(label, |ui| {
-        ui.add(
-            DragValue::new(&mut v)
-                .range(lo..=hi)
-                .speed(if int { 0.1 } else { 0.05 })
-                .max_decimals(if int { 0 } else { 6 }),
-        )
+        let drag = if int { 0.1 } else { 0.05 };
+        ui.add(NumberField::new(&mut v, drag).whole(int).range(lo..=hi))
     });
     focus_editor(app, ui, key, &r);
     if int {
@@ -472,6 +500,22 @@ fn number(
     (done && v != current).then_some((kind, v))
 }
 
+/// What a choice of an integer is called among the members.
+const NUMBER: &str = "number";
+
+/// What `member` of the field `name` means, where Shell's word doesn't say it.
+pub(super) fn choice_words(name: &str, member: &str) -> Option<&'static str> {
+    (name == "pos").then_some(())?;
+    Some(match &*member.to_ascii_lowercase() {
+        "auto" => "Automatic",
+        "top" => "First",
+        "middle" => "In the middle",
+        "bottom" => "Last",
+        NUMBER => "At a number",
+        _ => return None,
+    })
+}
+
 /// A combo of the members (and for `pos`, a number); the change picked.
 #[expect(clippy::too_many_arguments)]
 fn choice(
@@ -484,7 +528,6 @@ fn choice(
     members: &'static [&'static str],
     lit: &Literal,
 ) -> Option<Change> {
-    const NUMBER: &str = "number";
     let with_number = matches!(widget, Widget::ChoiceOrInt(_));
     let (shown, style) = match lit {
         Literal::Choice(text, style) => (text.clone(), Some(*style)),
@@ -492,25 +535,31 @@ fn choice(
         _ => return None,
     };
     let mut picked: Option<&'static str> = None;
+    let words = |member: &str| choice_words(name, member).map(str::to_string);
+    let selected = words(&shown).unwrap_or_else(|| shown.clone());
     let r = ui.name_inputs(label, |ui| {
-        ComboBox::from_id_salt(("inspector_combo", key))
-            .selected_text(&shown)
-            .show_ui(ui, |ui| {
-                for m in members {
-                    if ui
-                        .selectable_label(m.eq_ignore_ascii_case(&shown), *m)
-                        .clicked()
-                    {
-                        picked = Some(m);
-                    }
+        let combo = ComboBox::from_id_salt(("inspector_combo", key)).selected_text(selected);
+        drop_down(ui, combo, |ui| {
+            for m in members {
+                let text = words(m).unwrap_or_else(|| m.to_string());
+                let r = ui.selectable_label(m.eq_ignore_ascii_case(&shown), text);
+                if r.clicked() {
+                    picked = Some(m);
                 }
-                if with_number && ui.selectable_label(style.is_none(), NUMBER).clicked() {
-                    picked = Some(NUMBER);
+                if words(m).is_some() {
+                    r.on_hover_text(format!("{name}={m}"));
                 }
-            })
-            .response
+            }
+            let number = words(NUMBER).unwrap_or_else(|| NUMBER.into());
+            if with_number && ui.selectable_label(style.is_none(), number).clicked() {
+                picked = Some(NUMBER);
+            }
+        })
     });
     focus_editor(app, ui, key, &r);
+    if words(&shown).is_some() && style.is_some() {
+        r.on_hover_text(format!("{name}={shown}"));
+    }
     if let Literal::Number(n) = lit
         && let Some((kind, v)) = number(
             app,
@@ -546,8 +595,9 @@ fn choice(
     Some(Change::to(EditKind::Other, new))
 }
 
-/// The type names, each off, included (highlighted) or excluded (struck through as well). A click
-/// cycles one name; the new list when one was clicked. Names keep their place and spelling.
+/// The type names, and what else `list` has, each off, included (with a tick) or excluded (with a
+/// line, and struck through). A click cycles one name; the new list when one was clicked. Names
+/// keep their place and spelling.
 fn type_grid(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -556,9 +606,18 @@ fn type_grid(
 ) -> Option<Vec<(String, bool)>> {
     let find = |name: &str| list.iter().position(|(n, _)| n.eq_ignore_ascii_case(name));
     let mut clicked = None;
-    let columns = ((ui.available_width() / TYPE_COLUMN) as usize).max(1);
-    egui::Grid::new(("inspector_types", key)).show(ui, |ui| {
-        for (i, name) in TYPE_NAMES.iter().enumerate() {
+    let is_known = |n: &str| TYPE_NAMES.iter().any(|t| t.eq_ignore_ascii_case(n));
+    let others = list.iter().map(|(n, _)| &**n).filter(|n| !is_known(n));
+    let names: Vec<&str> = TYPE_NAMES.iter().copied().chain(others).collect();
+    // As wide as the widest with its mark, so that nothing moves with a click.
+    let gap = ui.spacing().item_spacing.x;
+    let around = MARK + ui.spacing().icon_spacing + 2.0 * ui.spacing().button_padding.x;
+    let widest = names.iter().map(|n| text_width(ui, n)).fold(0.0, f32::max);
+    let column = widest + around;
+    let columns = (((ui.available_width() + gap) / (column + gap)) as usize).max(1);
+    let grid = egui::Grid::new(("inspector_types", key)).min_col_width(column);
+    grid.show(ui, |ui| {
+        for (i, name) in names.iter().enumerate() {
             let state = find(name).map(|i| list[i].1);
             let text = match state {
                 None | Some(false) => RichText::new(*name),
@@ -569,12 +628,20 @@ fn type_grid(
                 Some(false) => "included: click to exclude",
                 Some(true) => "excluded: click to remove",
             };
-            let r = ui
-                .add(Button::selectable(state.is_some(), text))
-                .on_hover_text(hover);
+            let r = match state {
+                None => ui.add(Button::selectable(false, text)),
+                Some(excluded) => {
+                    let mark = Atom::paint(vec2(MARK, MARK), move |ui, args| match excluded {
+                        true => no_mark(ui, args.rect.center()),
+                        false => yes_mark(ui, args.rect.center()),
+                    });
+                    ui.add(Button::selectable(true, (mark, text)))
+                }
+            };
+            let r = r.on_hover_text(hover);
             focus_editor(app, ui, key, &r);
             if r.clicked() {
-                clicked = Some(*name);
+                clicked = Some(name.to_string());
             }
             if (i + 1) % columns == 0 {
                 ui.end_row();
@@ -583,8 +650,8 @@ fn type_grid(
     });
     let name = clicked?;
     let mut new = list.to_vec();
-    match find(name) {
-        None => new.push((name.to_string(), false)),
+    match find(&name) {
+        None => new.push((name, false)),
         Some(i) if !new[i].1 => new[i].1 = true,
         Some(i) => {
             new.remove(i);
@@ -593,52 +660,19 @@ fn type_grid(
     Some(new)
 }
 
-/// The "…" button of an image field (`key`, whose value is written as `current`, empty when
-/// unset) and, while open from it, the image picker; the choice made with OK.
-pub(super) fn image_picker(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    key: &FieldKey,
-    current: &str,
-) -> Option<ImageChoice> {
-    let r = ui.button("…").on_hover_text("Pick an image");
+/// The "…" button of the image field `name`, which opens the icon picker; its id when
+/// it was pressed.
+pub(super) fn pick_button(ui: &mut egui::Ui, name: &str) -> Option<egui::Id> {
+    let r = super::opener(ui, name, true, "…").on_hover_text("Pick an image");
     ui.ctx()
         .accesskit_node_builder(r.id, |n| n.set_label("pick image"));
-    if r.clicked() {
-        app.end_typing();
-        let picker = ImagePicker::new(app, current);
-        app.inspector.picker = Some(OpenPicker {
-            field: key.clone(),
-            version: doc_version(app, &key.file),
-            picker,
-            drawn: false,
-        });
-    }
-    let mut open = app.inspector.picker.take_if(|p| &p.field == key)?;
-    match image_picker::show(app, ui.ctx(), &mut open.picker) {
-        Outcome::Open => {
-            open.drawn = true;
-            app.inspector.picker = Some(open);
-            None
-        }
-        Outcome::Cancel => None,
-        Outcome::Ok(choice) => {
-            app.inspector.drafts.remove(key);
-            Some(choice)
-        }
-    }
+    r.clicked().then_some(r.id)
 }
 
-/// What the picker's `choice` plans for a field whose value is written as `current`: the text
-/// [`image_raw`] gives, or nothing when that is what is written.
-pub(super) fn picked(current: String, choice: ImageChoice) -> Change {
-    Change {
-        kind: EditKind::Other,
-        new: Box::new(move |root| {
-            let raw = image_raw(root, &choice);
-            (raw != current.trim()).then_some(FieldState::Expr(raw))
-        }),
-    }
+/// In the menu's colours, as far as they show on the form.
+fn paint_icon(app: &mut App, ui: &egui::Ui, rect: egui::Rect, icon: &nss_preview::IconSource) {
+    let look = crate::ui::style::palette(ui.visuals());
+    preview::paint_icon_on(app, ui, rect, icon, look.panel, look.text);
 }
 
 /// The icon the selected item or menu shows in the preview.
@@ -648,7 +682,7 @@ pub(super) fn entry_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let Some(entry) = &cx.refreshed else { return };
     let range = entry.syntax().text_range();
     if let Some(icon) = app.preview.icon(app.system.as_ref(), &cx.file, range, None) {
-        preview::paint_icon_at(app, ui, rect, &icon);
+        paint_icon(app, ui, rect, &icon);
     }
 }
 
@@ -662,6 +696,6 @@ pub(super) fn decl_icon(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, name: &st
         .preview
         .icon(app.system.as_ref(), &cx.file, range, Some(name))
     {
-        preview::paint_icon_at(app, ui, rect, &icon);
+        paint_icon(app, ui, rect, &icon);
     }
 }

@@ -3,11 +3,16 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use eframe::egui::{self, Key, Modifiers, ViewportCommand};
+use eframe::egui::accesskit::Role;
+use eframe::egui::{self, Key, Modifiers, ViewportCommand, ViewportEvent};
 use egui_kittest::kittest::{NodeT, Queryable};
+use nss_editor::app::{App, Tab};
+use nss_editor::install::history::{self, LinkSet};
+use nss_editor::install::{FoundBy, Install};
+use nss_editor::workspace::FsChange;
 
 #[test]
-fn file_tree_opens_tab() {
+fn a_file_in_the_list_opens_its_tab() {
     let (td, mut harness) = fixture();
     assert!(!has_tab(&harness, "develop.nss"));
     open_develop(&mut harness);
@@ -18,17 +23,16 @@ fn file_tree_opens_tab() {
 }
 
 #[test]
-fn tree_lists_every_project_file() {
+fn the_text_lists_every_project_file() {
     let (td, harness) = fixture();
     let ws = harness.state().workspace().unwrap();
     let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
     assert_eq!(files.len(), 12);
-    let tree = harness.get_by_label("Files");
     for f in &files {
-        let name = f.file_name().unwrap().to_str().unwrap();
-        assert!(tree.query_by_label(name).is_some(), "{name} missing");
+        let path = f.strip_prefix(ws.root()).unwrap();
+        file_row(&harness, &path.to_str().unwrap().replace('\\', "/"));
     }
-    // The themes are only imported from comments, so they are drawn greyed.
+    // The themes are only imported from comments.
     let theme = td.path().join("themes").join("catppuccin-mocha-blue.nss");
     assert!(!ws.is_reachable(&theme));
     assert!(ws.is_reachable(&develop(&td)));
@@ -156,11 +160,10 @@ fn close_when_clean_is_not_cancelled() {
 fn unknown_folder_shows_error() {
     let (_td, mut harness) = fixture();
     let empty = tempfile::tempdir().unwrap();
-    let err = harness.state_mut().open_project(empty.path()).unwrap_err();
-    harness.run();
+    common::open_project(&mut harness, empty.path());
     harness
         .get_by_label("Status bar")
-        .get_by_label_contains(&err.to_string());
+        .get_by_label_contains("There is no shell.nss in this folder");
 }
 
 /// A second project to switch to.
@@ -174,13 +177,34 @@ fn root(harness: &H) -> PathBuf {
     harness.state().workspace().unwrap().root().to_path_buf()
 }
 
+/// eframe runs no more than `App::logic` for a minimised window: closed from the taskbar, it must
+/// ask all the same, and be seen to ask.
+#[test]
+fn closing_the_minimised_window_asks_once() {
+    let (_td, mut h) = fixture();
+    open_develop(&mut h);
+    type_in_editor(&mut h, "x");
+    close_minimised(&mut h);
+    h.run();
+    h.get_by_label("Save before closing?");
+    h.get_by_label("Cancel").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label("Save before closing?").is_none());
+    // Without changes it closes.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run();
+    let sent = tick_minimised(&mut h, vec![ViewportEvent::Close]);
+    assert!(!sent.contains(&ViewportCommand::CancelClose), "{sent:?}");
+}
+
 #[test]
 fn open_project_while_dirty_asks_and_cancel_stays() {
     let (td, mut harness) = fixture();
     open_develop(&mut harness);
     type_in_editor(&mut harness, "x");
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all");
     harness.get_by_label("Discard changes");
@@ -198,10 +222,10 @@ fn open_project_while_dirty_discard_opens() {
     open_develop(&mut harness);
     type_in_editor(&mut harness, "x");
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Discard changes").click();
-    harness.run();
+    common::wait(&mut harness);
     assert_eq!(root(&harness), other.path());
     assert!(harness.query_by_label("Discard changes").is_none());
     assert_eq!(disk(&td), original);
@@ -214,10 +238,10 @@ fn open_project_while_dirty_save_all_saves_then_opens() {
     type_in_editor(&mut harness, "x");
     let edited = active_text(&harness);
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all").click();
-    harness.run();
+    common::wait(&mut harness);
     assert_eq!(disk(&td), edited);
     assert_eq!(root(&harness), other.path());
 }
@@ -230,7 +254,7 @@ fn open_project_save_all_failure_stays_and_reports() {
     // An unresolved external change makes the save refuse (R12).
     change_on_disk(&mut harness, &develop(&td), "changed elsewhere\n");
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all").click();
     harness.run();
@@ -250,7 +274,7 @@ fn successful_save_clears_save_error() {
     // Ctrl+S is ignored behind the conflict prompt; Save all from the
     // unsaved-changes prompt is refused (R12) and reports it.
     let other = other_project();
-    harness.state_mut().open_project(other.path()).unwrap();
+    common::open_project(&mut harness, other.path());
     harness.run();
     harness.get_by_label("Save all").click();
     harness.run();
@@ -400,18 +424,23 @@ fn widgets_that_draw_themselves_show_the_focus() {
         "shell.nss",
         b"theme { background { gradient.stop = [[0, #ff0000], [1, #0000ff]] } }\n@pic = icon.copy\nmenu(title='m') { item(title='a') }\n",
     )]);
-    let check = |harness: &mut H, region: &str, label: &str| {
-        let rect = |h: &H| h.get_by_label(region).get_by_label(label).rect();
+    let check = |harness: &mut H, part: &str, label: &str| {
+        let rect = |h: &H| h.get_by_label(part).get_by_label(label).rect();
         assert!(!has_focus_ring(harness, rect(harness)), "{label}");
-        harness.get_by_label(region).get_by_label(label).focus();
+        harness.get_by_label(part).get_by_label(label).focus();
         harness.run();
         assert!(has_focus_ring(harness, rect(harness)), "{label}");
     };
-    check(&mut harness, "Preview", "m");
-    check(&mut harness, "Outline", "Expand m");
-    harness.state_mut().show_key_form("images");
+    open_tab(&mut harness, Tab::Preview);
+    check(&mut harness, "Menu preview", "m");
+    open_tab(&mut harness, Tab::Menu);
+    check(&mut harness, "Columns", "m");
+    open_kind(&mut harness, "Images");
+    let rect = |h: &H| list_row(h, "@pic").rect();
+    assert!(!has_focus_ring(&harness, rect(&harness)));
+    list_row(&harness, "@pic").focus();
     harness.run();
-    check(&mut harness, "Inspector", "@pic");
+    assert!(has_focus_ring(&harness, rect(&harness)));
 }
 
 #[test]
@@ -421,23 +450,31 @@ fn rows_and_tabs_tell_their_state_and_name() {
         b"menu(title='m') { item(title='a') }\nitem(title='b')\n",
     )]);
     let row = |h: &H, name: &str| {
-        let node = h.get_by_label("Preview").get_by_label(name);
+        let node = h.get_by_label("Menu preview").get_by_label(name);
         let node = node.accesskit_node();
         (node.toggled(), node.data().is_expanded())
     };
     use egui::accesskit::Toggled::{False, True};
+    open_tab(&mut harness, Tab::Preview);
     assert_eq!(row(&harness, "m"), (Some(False), Some(false)));
     assert_eq!(row(&harness, "b"), (Some(False), None));
-    harness.get_by_label("Preview").get_by_label("m").click();
-    harness.run();
-    assert_eq!(row(&harness, "m"), (Some(True), Some(true)));
-    // The arrow in the outline.
-    harness
-        .get_by_label("Outline")
-        .get_by_label("Expand m")
+    region(&mut harness, "Menu preview")
+        .get_by_label("m")
         .click();
     harness.run();
-    harness.get_by_label("Outline").get_by_label("Collapse m");
+    assert_eq!(row(&harness, "m"), (Some(True), Some(true)));
+    // The row in the columns, where the menu is not open yet.
+    let row = |h: &mut H| {
+        let row = menu_row(h, "m").accesskit_node();
+        (row.is_selected(), row.data().is_expanded())
+    };
+    menu_row(&mut harness, "b").click();
+    harness.run();
+    assert_eq!(row(&mut harness), (Some(false), Some(false)));
+    menu_row(&mut harness, "m").click();
+    harness.run();
+    assert_eq!(row(&mut harness), (Some(true), Some(true)));
+    open_tab(&mut harness, Tab::Text);
     // Each tab's close button says which file, and is as high as the tab.
     let tabs = harness.get_by_label("Tabs");
     let close = tabs.get_by_label("Close shell.nss").rect();
@@ -544,11 +581,10 @@ fn messages_clear_when_something_succeeds() {
     let (td, mut harness) = project(&[("shell.nss", b"item(title='a')\nitem(title='b')\n")]);
     let missing = td.path().join("missing");
     let fail = |h: &mut H| {
-        let _ = h.state_mut().open_project(&missing);
-        h.run();
+        common::open_project(h, &missing);
         if h.query_by_label("Discard changes").is_some() {
             h.get_by_label("Discard changes").click();
-            h.run();
+            common::wait(h);
         }
         assert!(status_text(h).contains("Could not open"));
     };
@@ -558,7 +594,7 @@ fn messages_clear_when_something_succeeds() {
     };
     // A form or outline edit.
     fail(&mut harness);
-    harness.get_by_label("Outline").get_by_label("a").click();
+    region(&mut harness, "Columns").get_by_label("a").click();
     harness.run();
     harness.key_press(Key::Delete);
     harness.run();
@@ -603,4 +639,242 @@ fn unsaved_prompt_names_the_files_and_stays_when_saving_fails() {
     harness.get_by_label("Save all").click();
     harness.step();
     assert!(sent_commands(&harness).contains(&ViewportCommand::Close));
+}
+
+// The dialogs --------------------------------------------------------------------------------
+
+/// A window with one dialog open, and what it is about.
+struct Asked {
+    heading: String,
+    /// Its buttons, in their order.
+    buttons: Vec<&'static str>,
+    /// The one Enter presses.
+    default: &'static str,
+    h: H,
+    _td: tempfile::TempDir,
+}
+
+/// Each of the app's dialogs, with much to say.
+fn every_dialog() -> Vec<Asked> {
+    let start = || {
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path().join("a-project-with-quite-a-long-name");
+        let (inst, data) = (td.path().join("inst"), td.path().join("data"));
+        for dir in [&root, &inst] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(inst.join("shell.dll"), "dll").unwrap();
+        for i in 0..30 {
+            std::fs::write(root.join(format!("file{i}.nss")), "// x\n").unwrap();
+        }
+        std::fs::write(root.join("shell.nss"), "item(title='a')\n").unwrap();
+        (td, root, inst, data)
+    };
+    let open = |root: &Path, inst: &Path, data: &Path| {
+        let install = Install {
+            dir: inst.to_path_buf(),
+            found_by: FoundBy::Registry,
+            config_override: None,
+        };
+        let found = install.clone();
+        let app = App::new(Some(root.to_path_buf()), None)
+            .with_helper_detector(move || Some(found.clone()))
+            .with_install(Some(install))
+            .with_data_dir(data.to_path_buf());
+        harness_for(app)
+    };
+    let edit_all = |h: &mut H| {
+        let ws = h.state_mut().workspace_mut().unwrap();
+        let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
+        for file in files {
+            insert_at_start(h, &file, "// edited\n");
+        }
+        h.run();
+    };
+    let mut out = Vec::new();
+    let mut add = |heading: &str, buttons: &[&'static str], default, h, td| {
+        out.push(Asked {
+            heading: heading.into(),
+            buttons: buttons.to_vec(),
+            default,
+            h,
+            _td: td,
+        });
+    };
+
+    let (td, root, inst, data) = start();
+    let mut h = open(&root, &inst, &data);
+    edit_all(&mut h);
+    request_close(&mut h);
+    h.run();
+    let buttons = ["Save all", "Cancel", "Discard changes"];
+    add("Unsaved changes", &buttons, "Save all", h, td);
+
+    let (td, root, inst, data) = start();
+    let mut h = open(&root, &inst, &data);
+    edit_all(&mut h);
+    let file = root.join("shell.nss");
+    change_on_disk(&mut h, &file, &"// other\n".repeat(60));
+    h.get_by_label("View diff").click();
+    h.run();
+    let buttons = ["Keep mine", "Reload", "View diff"];
+    add("shell.nss changed on disk", &buttons, "View diff", h, td);
+
+    let (td, root, inst, data) = start();
+    let mut h = open(&root, &inst, &data);
+    edit_all(&mut h);
+    let file = root.join("file1.nss");
+    std::fs::remove_file(&file).unwrap();
+    let ws = h.state_mut().workspace_mut().unwrap();
+    ws.handle_fs_change(FsChange::Removed(file));
+    h.run();
+    let buttons = ["Keep mine", "Reload"];
+    add("file1.nss was deleted", &buttons, "Keep mine", h, td);
+
+    let (td, root, inst, data) = start();
+    let mut ws = nss_editor::workspace::Workspace::open(&root).unwrap();
+    let now = std::time::Instant::now();
+    let files: Vec<PathBuf> = ws.files().map(Path::to_path_buf).collect();
+    for file in files {
+        let doc = ws.doc_mut(&file).unwrap();
+        doc.set_text(
+            "// mine\n".into(),
+            nss_editor::document::EditKind::Other,
+            now,
+        );
+    }
+    let mut kept = nss_editor::recovery::Recovery::new(&data);
+    kept.write(Some(&ws), now).unwrap();
+    drop(kept);
+    let h = open(&root, &inst, &data);
+    let buttons = ["Restore", "Not now", "Discard"];
+    add("Restore unsaved changes?", &buttons, "Restore", h, td);
+
+    for (item, heading, buttons, default) in [
+        (
+            "Reload Shell…",
+            "Reload Shell",
+            vec![
+                "I'll Ctrl+right-click myself",
+                "Restart Explorer",
+                "Check shell.log",
+            ],
+            "I'll Ctrl+right-click myself",
+        ),
+        (
+            "Install folder…",
+            "Install folder",
+            vec!["Choose folder…", "Reset", "Close"],
+            "Close",
+        ),
+        (
+            "Switch back…",
+            "Switch back",
+            vec!["Restore", "Close"],
+            "Close",
+        ),
+    ] {
+        let (td, root, inst, data) = start();
+        for i in 0..20 {
+            let set = LinkSet {
+                time: format!("20261209-1430{i:02}"),
+                install_dir: inst.clone(),
+                links: [(format!("name{i}.nss"), None)].into(),
+                folders: None,
+                real: None,
+            };
+            history::record(&data, set, None).unwrap();
+        }
+        let mut h = open(&root, &inst, &data);
+        open_more(&mut h, &["Shell", item]);
+        add(heading, &buttons, default, h, td);
+    }
+    out
+}
+
+/// The other screens are in `ui_keyboard.rs`.
+#[test]
+fn every_widget_of_the_dialogs_has_a_name() {
+    for a in every_dialog() {
+        let unnamed = unnamed_widgets(&a.h);
+        assert!(unnamed.is_empty(), "{}: {unnamed:#?}", a.heading);
+    }
+}
+
+#[test]
+fn the_dialogs_fit_640x400() {
+    for mut a in every_dialog() {
+        let what = a.heading.clone();
+        for size in [egui::vec2(640.0, 400.0), egui::vec2(507.0, 373.0)] {
+            a.h.set_size(size);
+            a.h.run();
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let dialog = a.h.get_by_role(Role::Dialog);
+            assert_eq!(dialog.accesskit_node().label().as_deref(), Some(&*what));
+            assert!(window.contains_rect(dialog.rect()), "{what}: {size:?}");
+            let place = |name: &str| dialog.get_by_role_and_label(Role::Button, name).rect();
+            let mut before: Option<egui::Rect> = None;
+            for name in &a.buttons {
+                let at = place(name);
+                assert!(dialog.rect().contains_rect(at), "{what}: {name} {at:?}");
+                assert!(before.is_none_or(|b| b.min.x < at.min.x || b.max.y < at.max.y));
+                before = Some(at);
+            }
+        }
+        // Nothing but the dialog's own buttons can get at anything.
+        let dialog = a.h.get_by_role(Role::Dialog);
+        let button = dialog.get_by_role_and_label(Role::Button, a.default);
+        assert!(button.accesskit_node().is_focused(), "{what}");
+    }
+}
+
+/// Esc changes nothing; a conflict stays until it is settled.
+#[test]
+fn escape_is_the_harmless_choice() {
+    for mut a in every_dialog() {
+        let dirty = |h: &H| h.state().workspace().unwrap().dirty_files().len();
+        let before = dirty(&a.h);
+        a.h.key_press(Key::Escape);
+        a.h.run();
+        let open = a.h.query_by_role(Role::Dialog).is_some();
+        let is_conflict = a.buttons.contains(&"Keep mine");
+        assert_eq!(open, is_conflict, "{}", a.heading);
+        assert_eq!(dirty(&a.h), before, "{}", a.heading);
+        assert!(!sent_commands(&a.h).contains(&ViewportCommand::Close));
+    }
+}
+
+/// The card, and what is behind it, in both looks.
+#[test]
+fn a_dialog_is_a_card_on_a_veil() {
+    for look in [
+        nss_editor::config::Look::Light,
+        nss_editor::config::Look::Dark,
+    ] {
+        let (_td, mut h) = fixture();
+        h.state_mut().set_look(look);
+        open_develop(&mut h);
+        type_in_editor(&mut h, "x");
+        request_close(&mut h);
+        h.run();
+        let v = h.ctx.global_style().visuals.clone();
+        let window = h.ctx.content_rect();
+        let dialog = h.get_by_role(Role::Dialog).rect();
+        let rects: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
+        let veil = rects.iter().rposition(|r| r.rect == window).unwrap();
+        assert!(!rects[veil].fill.is_opaque() && rects[veil].fill.a() > 100);
+        let card = &rects[veil + 1];
+        assert!(card.rect.contains_rect(dialog));
+        // The colour of the details.
+        assert_eq!(card.fill, v.faint_bg_color);
+        assert_eq!(card.stroke.color, v.window_stroke.color);
+    }
 }

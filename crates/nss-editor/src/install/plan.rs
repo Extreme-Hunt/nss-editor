@@ -2,7 +2,11 @@
 //! read, and the rules both instances check before anything changes.
 
 use super::history::LinkSet;
-use super::{EntryState, Install, entry_state, is_linkable, is_protected, managed_names};
+use super::state::shown;
+use super::{
+    EntryState, Install, can_be_made_again, entry_state, is_linkable, is_protected, managed_names,
+};
+use nss_model::links::{drive_type, is_elsewhere, leads_to_share, refused};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -18,6 +22,10 @@ pub struct RelinkPlan {
     pub install_dir: PathBuf,
     pub backup_dir: PathBuf,
     pub steps: Vec<Step>,
+    /// Whether it puts back links that the history recorded, whatever has become of a target on
+    /// another computer. The helper looks up in the history that they were there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore: bool,
 }
 
 impl RelinkPlan {
@@ -95,6 +103,8 @@ pub enum PlanError {
     /// A link target that is not absolute or does not exist: (name, why).
     Target(String, String),
     BackupDir(String),
+    /// The project (first) is on a drive that is a share, whose path there is the second, if known.
+    MappedDrive(PathBuf, Option<PathBuf>),
     /// An unlink of an entry that is not a link.
     NotALink(String),
     /// A link Apply never makes: a file that is no `.nss`, or a `.local` folder.
@@ -112,6 +122,17 @@ impl fmt::Display for PlanError {
             Self::Protected(n) => write!(f, "{n} is never touched"),
             Self::Duplicate(n) => write!(f, "{n} appears twice"),
             Self::Target(n, why) => write!(f, "{n}: link target {why}"),
+            Self::MappedDrive(project, share) => {
+                let drive = project.display();
+                write!(
+                    f,
+                    "{drive} is on a network drive of yours, which the administrator doesn't see. "
+                )?;
+                match share {
+                    Some(share) => write!(f, "Open the project as {} instead", share.display()),
+                    None => f.write_str(r"Open the project by its \\server\share path instead"),
+                }
+            }
             Self::BackupDir(why) => write!(f, "backup folder: {why}"),
             Self::NotALink(n) => write!(f, "{n} can only be removed when it is a link"),
             Self::NotLinkable(n) => write!(f, "{n} is never made a link"),
@@ -178,6 +199,7 @@ pub fn build_plan(
     now: SystemTime,
     data_dir: &Path,
 ) -> Result<RelinkPlan, PlanError> {
+    on_shared_letter(project_root, &drive_type, &share_of)?;
     let names = managed_names(project_root, &install.dir);
     let mut steps = Vec::with_capacity(names.len());
     for name in &names {
@@ -213,15 +235,62 @@ pub fn build_plan(
         install_dir: install.dir.clone(),
         backup_dir: data_dir.join("backups").join(timestamp(now)),
         steps,
+        restore: false,
     };
     validate(&plan)?;
     Ok(plan)
 }
 
+/// Refuses a `project` on a drive letter that stands for a share: the letters are the user's, and the
+/// links are made, and checked, by the administrator.
+fn on_shared_letter(
+    project: &Path,
+    drive_type: &dyn Fn(u8) -> u32,
+    share_of: &dyn Fn(u8) -> Option<PathBuf>,
+) -> Result<(), PlanError> {
+    use std::path::Prefix;
+    const DRIVE_REMOTE: u32 = 4;
+    let mut parts = project.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Ok(());
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)
+            if drive_type(letter) == DRIVE_REMOTE =>
+        {
+            let below: PathBuf = parts.filter(|p| *p != Component::RootDir).collect();
+            let share = share_of(letter).map(|share| share.join(below));
+            Err(PlanError::MappedDrive(shown(project).into(), share))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The share, as `\\server\share`, that the drive `letter` stands for.
+fn share_of(letter: u8) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::NetworkManagement::WNet::WNetGetConnectionW;
+        let drive = [u16::from(letter), u16::from(b':'), 0];
+        let mut share = [0u16; 1024];
+        let mut length = share.len() as u32;
+        // SAFETY: a NUL-terminated name, and a buffer of the length that is passed.
+        let failed = unsafe { WNetGetConnectionW(drive.as_ptr(), share.as_mut_ptr(), &mut length) };
+        let end = share.iter().position(|c| *c == 0)?;
+        (failed == 0 && end > 0).then(|| std::ffi::OsString::from_wide(&share[..end]).into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = letter;
+        None
+    }
+}
+
 /// Whether an install entry in `state` is a link (of the kind `dir`) to `target`, the folders
 /// compared after resolving both: a relative target or another spelling still counts. The last
 /// name is not resolved, so a link to what `target` itself links to doesn't.
-pub(super) fn links_to(install_dir: &Path, state: &EntryState, target: &Path, dir: bool) -> bool {
+pub(crate) fn links_to(install_dir: &Path, state: &EntryState, target: &Path, dir: bool) -> bool {
     let EntryState::Link { target: t, dir: d } = state else {
         return false;
     };
@@ -244,8 +313,8 @@ pub(super) fn links_to(install_dir: &Path, state: &EntryState, target: &Path, di
 /// target becomes a link to it again (an entry already linking there is kept); each entry that
 /// was real then, and isn't now, is moved back from the backup that holds it (see
 /// [`LinkSet::backup_of`]); and each other entry that was no link then (or that the set doesn't
-/// name) loses its link now. Other entries are kept, so a real entry is never replaced by an
-/// older one. Real entries a link replaces go to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as
+/// name) loses its link now, if the app can make that again. Other entries are kept, so a real entry
+/// is never replaced by an older one. Real entries a link replaces go to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as
 /// with [`build_plan`].
 pub fn build_restore_plan(
     install: &Install,
@@ -293,10 +362,17 @@ pub fn build_restore_plan(
                 Action::Keep
             }
             Some(recorded) => {
-                // A relative target was stored relative to the install folder. Made absolute
-                // without its `..`, so one that leads out of the install isn't taken for inside.
-                let target = install.dir.join(recorded);
-                let target = std::path::absolute(&target).unwrap_or(target);
+                let target = absolute_target(&install.dir, recorded);
+                // Not looked at: it may be gone, and was live all the same.
+                if is_elsewhere(&target) {
+                    let dir = set.is_folder(name);
+                    steps.push(Step {
+                        name: name.to_string(),
+                        expect: Expect::of(&state),
+                        action: Action::Link { target, dir },
+                    });
+                    continue;
+                }
                 let dir = match entry_state(&target) {
                     EntryState::Missing => {
                         return Err(PlanError::Target(
@@ -317,7 +393,8 @@ pub fn build_restore_plan(
             None if matches!(state, EntryState::RealFile | EntryState::RealDir) => Action::Keep,
             None => match set.backup_of(name, data_dir) {
                 Some((backup, dir)) if is_linkable(name, dir) => Action::PutBack { backup, dir },
-                _ if matches!(state, EntryState::Link { .. }) => Action::Unlink,
+                // One that could not be put back later stays.
+                _ if can_be_made_again(name, &state) => Action::Unlink,
                 _ => Action::Keep,
             },
         };
@@ -332,13 +409,21 @@ pub fn build_restore_plan(
         install_dir: install.dir.clone(),
         backup_dir: data_dir.join("backups").join(timestamp(now)),
         steps,
+        restore: true,
     };
     validate(&plan)?;
     Ok(plan)
 }
 
+/// A relative target was stored relative to the install folder. Made absolute without its `..`, so
+/// one that leads out of the install isn't taken for inside.
+pub(super) fn absolute_target(install_dir: &Path, recorded: &Path) -> PathBuf {
+    let target = install_dir.join(recorded);
+    std::path::absolute(&target).unwrap_or(target)
+}
+
 /// Whether two paths name the same folder (resolved when both exist).
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -428,10 +513,20 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
         let Action::Link { target, dir } = &step.action else {
             continue;
         };
+        // What was live before is put back, not judged; the helper checks that it was.
+        if plan.restore && is_elsewhere(target) {
+            continue;
+        }
+        let is_there = target.exists();
         let kind = |d: bool| if d { "a folder" } else { "a file" };
-        let why = if !target.exists() {
+        // The way to its folder is one that the user chose, not the project.
+        let why = if leads_to_share(target.parent(), target) {
+            format!("{}: {}", target.display(), refused())
+        } else if !is_there && !plan.restore {
             format!("{} does not exist", target.display())
-        } else if target.is_dir() != *dir {
+        // A restore's was there for the app, but the helper doesn't see the drive letters of the
+        // user's shares.
+        } else if is_there && target.is_dir() != *dir {
             format!(
                 "{} is {}, but the link is for {}",
                 target.display(),
@@ -687,6 +782,32 @@ mod tests {
         assert_ne!(v(r"C:\a"), v(r"D:\a"));
         assert_eq!(v(r"\\srv\share\a"), v(r"\\?\UNC\SRV\Share\b"));
         assert_ne!(v(r"\\srv\one\a"), v(r"\\srv\two\a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_project_on_a_drive_of_the_users_is_refused_with_its_other_path() {
+        let is_share = |letter: u8| if letter == b'Z' { 4 } else { 3 };
+        let share = |_| Some(PathBuf::from(r"\\nas\data"));
+        let refusal = |project: &str, share: &dyn Fn(u8) -> Option<PathBuf>| {
+            let result = on_shared_letter(Path::new(project), &is_share, share);
+            result.map_err(|e| e.to_string())
+        };
+        for project in [r"Z:\menus\mine", r"\\?\Z:\menus\mine"] {
+            let why = refusal(project, &share).unwrap_err();
+            assert!(
+                why.starts_with(r"Z:\menus\mine is on a network drive"),
+                "{why}"
+            );
+            assert!(why.ends_with(r"as \\nas\data\menus\mine instead"), "{why}");
+        }
+        let why = refusal(r"Z:\menus", &|_| None).unwrap_err();
+        assert!(why.contains(r"by its \\server\share path"), "{why}");
+        for project in [r"C:\menus", r"\\nas\data\menus"] {
+            assert_eq!(refusal(project, &share), Ok(()));
+        }
+        // A drive of this machine is no share.
+        assert_eq!(share_of(b'C'), None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The names of outline rows and the inspector's heading: titles as the menu shows them.
+//! The names of the columns' rows: titles as the menu shows them.
 
 mod common;
 
@@ -9,9 +9,10 @@ use nss_editor::app::Selection;
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
-fn has_row(h: &H, label: &str) -> bool {
-    h.get_by_label("Outline")
-        .query_by_role_and_label(Role::Button, label)
+/// Whether the columns have a row of that name.
+fn has_row(h: &mut H, label: &str) -> bool {
+    region(h, "Columns")
+        .query_by_role_and_label(Role::ListBoxOption, label)
         .is_some()
 }
 
@@ -20,12 +21,12 @@ fn has_text(h: &H, text: &str) -> bool {
 }
 
 fn hover(h: &mut H, label: &str) {
-    h.get_by_label("Outline").get_by_label(label).hover();
+    menu_row(h, label).hover();
     h.run();
 }
 
-fn open_group(h: &mut H, label: &str) {
-    h.get_by_label("Outline").get_by_label(label).click();
+fn open_menu(h: &mut H, label: &str) {
+    menu_row(h, label).click();
     h.run();
 }
 
@@ -45,35 +46,46 @@ fn select(td: &tempfile::TempDir, h: &mut H, needle: &str) {
 }
 
 #[test]
-fn a_row_and_the_heading_show_the_evaluated_title() {
+fn a_row_and_the_details_show_the_evaluated_title() {
     let (td, mut h) = project(&[("shell.nss", b"$greet='Hello'\nitem(title=greet)\n")]);
-    assert!(has_row(&h, "Hello"));
-    assert!(!has_row(&h, "greet"));
+    assert!(has_row(&mut h, "Hello"));
+    assert!(!has_row(&mut h, "greet"));
     hover(&mut h, "Hello");
     assert!(has_text(&h, "Title: greet"));
     select(&td, &mut h, "item(");
-    h.get_by_label("Inspector").get_by_label("item  \"Hello\"");
+    let title = h.get_by_label("Details panel").get_by_label("title");
+    assert!(title.query_by_label("Hello").is_some());
 }
 
 #[test]
 fn a_title_has_no_markers_and_no_shortcut() {
-    let (_td, h) = project(&[(
+    let (_td, mut h) = project(&[(
         "shell.nss",
         b"item(title='&Save && close')\nitem(title=\"&Open\\tCtrl+O\")\n",
     )]);
-    assert!(has_row(&h, "Save & close"));
-    assert!(has_row(&h, "Open"));
+    assert!(has_row(&mut h, "Save & close"));
+    assert!(has_row(&mut h, "Open"));
 }
 
 #[test]
 fn a_title_that_says_nothing_keeps_the_written_name() {
-    let (_td, h) = project(&[(
+    let (td, mut h) = project(&[(
         "shell.nss",
         b"item(title=nosuch.thing(1))\nitem(title='' image=icon.copy)\nitem(image=icon.cut)\n",
     )]);
-    assert!(has_row(&h, "nosuch.thing(1) ?"));
-    assert!(has_row(&h, "icon.copy"));
-    assert!(has_row(&h, "icon.cut"));
+    assert!(has_row(&mut h, "nosuch.thing(1)"));
+    hover(&mut h, "nosuch.thing(1)");
+    assert!(has_text(&h, "Can't tell: "));
+    // Without a title and a command a row has its icon and what it is; the details say which.
+    let rows = region(&mut h, "Columns")
+        .query_all_by_role_and_label(Role::ListBoxOption, "item")
+        .count();
+    assert_eq!(rows, 2);
+    for (entry, name) in [("item(title=''", "icon.copy"), ("item(image", "icon.cut")] {
+        select(&td, &mut h, entry);
+        let image = h.get_by_label("Details panel").get_by_label("image value");
+        assert_eq!(image.value().as_deref(), Some(name));
+    }
 }
 
 #[test]
@@ -82,28 +94,13 @@ fn hidden_entries_are_named_too() {
         "shell.nss",
         b"$greet='Hello'\nitem(where=false title=greet)\nitem(type='taskbar' title=greet+' bar')\nmenu(where=false title='m') {\n $own='Inner'\n item(title=own)\n}\n",
     )]);
-    assert!(has_row(&h, "Hello"));
-    assert!(has_row(&h, "Hello bar"));
-    open_group(&mut h, "Expand m");
-    assert!(has_row(&h, "Inner"));
-    hover(&mut h, "Hello");
+    assert!(has_row(&mut h, "Hello, only sometimes, not shown here"));
+    assert!(has_row(&mut h, "Hello bar, not shown here"));
+    open_menu(&mut h, "m, only sometimes, not shown here");
+    assert!(has_row(&mut h, "Inner, not shown here"));
+    hover(&mut h, "Hello, only sometimes, not shown here");
     assert!(has_text(&h, "Title: greet"));
-    assert!(has_text(&h, "Hidden: "));
-}
-
-#[test]
-fn a_rule_is_named_by_the_title_it_gives() {
-    let (_td, mut h) = project(&[(
-        "shell.nss",
-        b"$greet='Hello'\nmodify(find='copy' title=greet)\nmodify(find='cut' title=this.title+'!')\nremove(find='edit')\n",
-    )]);
-    open_group(&mut h, "modify rules (3)");
-    assert!(has_row(&h, "modify: Hello"));
-    // It differs per item, so there is no one title.
-    assert!(has_row(&h, "modify: cut"));
-    assert!(has_row(&h, "remove: edit"));
-    hover(&mut h, "modify: Hello");
-    assert!(has_text(&h, "modify: copy"));
+    assert!(has_text(&h, "Not shown here: "));
 }
 
 #[test]
@@ -112,13 +109,13 @@ fn an_open_menu_stays_open_when_the_scenario_renames_it() {
         "shell.nss",
         b"menu(type='*' title=if(window.is_taskbar, 'Bar', 'One')) {\n item(title='a')\n}\n",
     )]);
-    open_group(&mut h, "Expand One");
-    assert!(has_row(&h, "a"));
+    open_menu(&mut h, "One");
+    assert!(has_row(&mut h, "a"));
     assert!(h.state_mut().set_scenario("Taskbar"));
     h.run();
-    assert!(has_row(&h, "Bar"));
-    assert!(has_row(&h, "a"), "the menu folded up");
-    h.get_by_label("Outline").get_by_label("Collapse Bar");
+    assert!(has_row(&mut h, "Bar"));
+    assert!(has_row(&mut h, "a"), "its column closed");
+    h.get_by_role_and_label(Role::ListBox, "Entries of Bar");
 }
 
 #[test]
@@ -127,7 +124,7 @@ fn titles_are_evaluated_once_per_build() {
         "shell.nss",
         b"$greet='Hello'\nitem(where=false title=greet)\n",
     )]);
-    assert!(has_row(&h, "Hello"));
+    assert!(has_row(&mut h, "Hello, only sometimes, not shown here"));
     let count = h.state().preview().field_evaluations();
     assert!(count > 0);
     for _ in 0..5 {
@@ -136,29 +133,20 @@ fn titles_are_evaluated_once_per_build() {
     assert_eq!(h.state().preview().field_evaluations(), count);
 }
 
-/// The preview shows a file with parse errors from its last good text, whose offsets mean
-/// nothing in the current one.
+/// The columns show a file with parse errors from its last good text, as the preview does. Its
+/// offsets mean nothing in the current one, so the names are of then, too.
 #[test]
-fn a_file_with_errors_keeps_the_written_names() {
+fn a_file_with_errors_keeps_its_last_names() {
     let (td, mut h) = project(&[("shell.nss", b"$greet='Hello'\nitem(title=greet)\n")]);
     change_on_disk(
         &mut h,
         &td.path().join("shell.nss"),
-        "$greet='Hello'\nitem(title=greet)\nitem(title='b'\n",
+        "$greet='Bye'\nitem(title=greet)\nitem(title='b'\n",
     );
     settle(&mut h);
-    assert!(has_row(&h, "greet"));
-    assert!(!has_row(&h, "Hello"));
-}
-
-#[test]
-fn a_file_that_is_not_imported_shows_its_titles_in_file_mode() {
-    let (_td, mut h) = project(&[
-        ("shell.nss", b"$greet='Hello'\n"),
-        ("off.nss", b"item(title=greet)\n"),
-    ]);
-    open_in_tree(&mut h, "off.nss");
-    h.get_by_label("Outline").get_by_label("File").click();
-    h.run();
-    assert!(has_row(&h, "Hello"));
+    assert!(has_row(&mut h, "Hello"));
+    assert!(!has_row(&mut h, "b"));
+    open_menu(&mut h, "Hello");
+    assert!(h.state().selection().is_none());
+    assert!(status_text(&h).contains("shell.nss has errors"));
 }

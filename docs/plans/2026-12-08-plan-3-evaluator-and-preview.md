@@ -1,5 +1,7 @@
 # Plan 3: Evaluator and live preview (implementation plan)
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A live, theme-styled preview of the context menu that the user's real config would produce,

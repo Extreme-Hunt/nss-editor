@@ -1,56 +1,147 @@
-//! The live menu preview: the scenario bar, then the simulated context menu painted from a
-//! [`DrawList`] with egui shapes, then the preview's notes.
+//! The Preview tab, and the menu in it, which other tabs show too: the simulated context menu
+//! painted from a [`DrawList`] with egui shapes, then the notes about its build. It has its real
+//! size and scrolls when it is larger than its room.
 //!
 //! Each frame: the row under the pointer is found on last frame's draw list (so a hover acts in
 //! the same frame), the open submenu chain follows it after `settings.showdelay`, the chain is
-//! laid out again only when it (or the build, fonts or visible area) changed, and every row gets
+//! laid out again only when it (or the build, fonts or room) changed, and every row gets
 //! a labelled `Response` for clicks, tooltips and accessibility.
 //!
 //! User and system rows are drag sources; while one is dragged, the upper half of a row in any
 //! open panel means "before it" and the lower half "after it", and hovering a menu row opens it
 //! as usual.
 
+use std::path::{Component, Path};
 use std::time::Instant;
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::text::CCursor;
 use eframe::egui::{
-    self, Color32, Context, CornerRadius, FontFamily, FontId, Painter, Pos2, Rect, Sense, Shape,
-    Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo,
+    self, Color32, Context, CornerRadius, FontFamily, FontId, Frame, Id, Margin, Painter, Pos2,
+    Rect, RichText, Sense, Shape, Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo,
 };
 use nss_eval::{Rgba, System};
+use nss_model::Entry;
+use nss_model::outline::entry_label;
+use nss_preview::columns::RowKey;
 use nss_preview::{
-    CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, NodeKind, NodePath, PRect, Row,
-    SUBMENU_OVERLAP, TextMeasure, VisState, layout_with_icons,
+    CHEVRON_W, Dragged, DrawList, DropTarget, FontSpec, IconSource, MenuNode, NodeKind, NodePath,
+    ONLY_REAL, PRect, Panel, Row, SUBMENU_OVERLAP, SourceRef, TextMeasure, VisState,
+    layout_with_icons,
 };
 use nss_preview::{Gradient, GradientShape, PreviewEnv, ResolvedTheme};
 
-use crate::app::{App, Selection};
+use crate::app::{App, Selection, Tab};
 use crate::fonts::{
     FontIndex, ShellGlyphs, ensure_font, font_retry, glyph_family, shell_glyphs, take_gave_up,
 };
-use crate::icons::{IconCache, builtin_glyph};
+use crate::icons::{IconCache, Look, builtin_glyph};
 use crate::preview_cache::FontsPending;
-use crate::preview_cache::node_at;
+use crate::preview_cache::{chain_to, find_source, node_at, node_at_mut};
 use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
+use crate::ui::columns::evaluated_title;
+use crate::ui::direction::{cut, line, shown};
+use crate::ui::project_picture::ProjectMenu;
 use crate::ui::scenario_bar;
-use crate::ui::{DropMark, RowAction, drag_payload, drop_feedback, focus_ring, row_menu};
+use crate::ui::style::{
+    PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, Palette, icon_colors, legible_mark, palette,
+};
+use crate::ui::{
+    DropMark, MenuOf, RowAction, drag_payload, drop_feedback, file_name, focus_ring, has_open_menu,
+    row_menu, row_menu_entries,
+};
 
 /// Space around the root panel inside the preview area.
 const MARGIN: f32 = 16.0;
+/// What shows around the selected row when it is scrolled to.
+const REVEAL_MARGIN: f32 = 8.0;
 const CHEVRON: char = '\u{E76C}';
 const CHECKMARK: char = '\u{E73E}';
 const RADIO: char = '\u{E915}';
 /// How many notes unfold, so the menu keeps its room.
 const MAX_NOTES_SHOWN: usize = 6;
 
+/// The widget of the row `key`: an entry keeps its own when it gets another place, so the keyboard
+/// focus is never on another one unasked.
+pub(crate) fn row_id(key: &RowKey) -> Id {
+    Id::unique(("nss-preview-row", key))
+}
+
+/// The Preview tab without the details beside it.
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
-    scenario_bar::show(app, ui);
-    ui.separator();
+    app.preview_rect = Some(ui.max_rect());
+    ui.spacing_mut().item_spacing.y = 0.0;
+    scenario_bar::quick(app, ui);
+    let lines = lines_above(app, ui);
+    let low = scenario_bar::is_low(ui);
+    let padded = Frame::new().inner_margin(Margin::symmetric(12, if low { 4 } else { 8 }));
+    if !lines.is_empty() {
+        padded.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            if low {
+                // As high as the text, not as a button.
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.spacing_mut().item_spacing = Vec2::new(18.0, 2.0);
+                ui.horizontal_wrapped(|ui| lines.into_iter().for_each(|line| said(ui, line)));
+            } else {
+                lines.into_iter().for_each(|line| said(ui, line));
+            }
+        });
+    }
+    menu(app, ui, false);
+}
+
+fn said(ui: &mut egui::Ui, line: RichText) {
+    ui.add(egui::Label::new(shown(ui, line)).wrap());
+}
+
+/// What is said above the menu: that the selected entry isn't in it and why, and why the chosen
+/// backdrop isn't there.
+fn lines_above(app: &mut App, ui: &egui::Ui) -> Vec<RichText> {
+    let hidden = not_shown(app).map(RichText::new);
+    let note = app.backdrop.note().filter(|n| !n.is_empty());
+    let note = note.map(|n| RichText::new(n).color(ui.visuals().warn_fg_color));
+    hidden.into_iter().chain(note).collect()
+}
+
+fn not_shown(app: &mut App) -> Option<String> {
+    if let Some(note) = app.absent_windows() {
+        return Some(note);
+    }
+    if let Some(key) = app.selected_row().cloned() {
+        let row = app
+            .preview
+            .row(&key)
+            .filter(|r| r.hidden.is_some())?
+            .clone();
+        let name = match row.kind {
+            NodeKind::Separator => "The separator".to_string(),
+            _ => {
+                let title = evaluated_title(app, &row).map(|t| t.text);
+                format!("'{}'", title.as_ref().unwrap_or(&row.title))
+            }
+        };
+        let why = row.hidden.unwrap_or_default();
+        return Some(format!("{name} isn't shown here: {why}"));
+    }
+    let file = app.here.selection.as_ref()?.file.clone();
+    if app.ws.as_ref()?.is_reachable(&file) {
+        return None;
+    }
+    let (_, entry) = app.current_entry()?;
+    let is_shown = matches!(entry, Entry::Item(_) | Entry::Menu(_) | Entry::Separator(_));
+    is_shown.then(|| {
+        let (label, file) = (entry_label(&entry), file_name(&file));
+        format!("'{label}' isn't shown here: {file} isn't imported by shell.nss")
+    })
+}
+
+/// The menu on its backdrop and the notes about it, in all of the room there is. `looks_only`:
+/// pointing at it opens its submenus, but nothing in it can be selected.
+pub(crate) fn menu(app: &mut App, ui: &mut egui::Ui, looks_only: bool) {
     if app.preview.tree.is_none() {
-        ui.weak("No project open");
         return;
     }
     let ctx = ui.ctx().clone();
@@ -61,13 +152,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         app.system.as_ref()
     };
-    // Rows of these files come from their last good text, not what the editor shows.
-    let stale: Vec<_> = app.ws.as_ref().map_or_else(Vec::new, |ws| {
-        ws.stale_files()
-            .iter()
-            .map(|f| nss_model::project::key_of(f))
-            .collect()
-    });
     let payload = drag_payload(&ctx);
     let dragging = payload.is_some();
     let p = &mut app.preview;
@@ -80,21 +164,25 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             notes(ui, p);
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 let area = ui.available_rect_before_wrap();
+                ui.shrink_clip_rect(area);
                 backdrop.paint(&ctx, ui.painter(), area, app.system.as_ref());
                 let backdrop = &*backdrop;
-                ui.scope_builder(UiBuilder::new().accessibility_label("Preview"), |ui| {
+                ui.scope_builder(UiBuilder::new().accessibility_label("Menu preview"), |ui| {
+                    // It fades to the window's colour, which is not what is behind the menu.
+                    ui.spacing_mut().scroll.fade.strength = 0.0;
                     egui::ScrollArea::both()
                         .id_salt("nss_preview_scroll")
                         .auto_shrink(false)
                         .show_viewport(ui, |ui, viewport| {
                             let input = FrameInput {
-                                viewport,
+                                room: viewport.size(),
                                 delay,
                                 now: Instant::now(),
                                 dragging,
+                                looks_only,
                                 backdrop,
                             };
-                            paint_menu(ui, p, &mut app.icons, system, &fonts, &input, &stale)
+                            paint_menu(ui, p, &mut app.icons, system, &fonts, &input)
                         })
                         .inner
                 })
@@ -110,10 +198,10 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         right_clicked(app, &path);
     }
     if let Some((sel, action)) = out.action {
-        app.run_row_action(&ctx, sel, action, true);
+        app.run_row_action(&ctx, sel, action);
     }
     if let Some(dragged) = out.drag_started {
-        app.start_drag(&ctx, dragged, true);
+        app.start_drag(&ctx, dragged, crate::drop::DragFrom::Preview);
     }
     if let (Some(payload), Some((target, mark))) = (payload, out.drop) {
         drop_feedback(app, ui, &payload, target, mark);
@@ -139,12 +227,23 @@ struct MenuOut {
 /// build noted is folded into one line; anything else (a failed build, a broken file) always
 /// shows.
 fn notes(ui: &mut egui::Ui, p: &mut PreviewState) {
+    if p.notes.is_empty() {
+        return;
+    }
+    let padded = Frame::new().inner_margin(Margin::symmetric(12, 6));
+    padded.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        note_lines(ui, p);
+    });
+}
+
+fn note_lines(ui: &mut egui::Ui, p: &mut PreviewState) {
     let from_build = p.tree.as_ref().map_or(&[][..], |t| &t.notes);
     let (build, other): (Vec<&String>, Vec<&String>) =
         p.notes.iter().partition(|n| from_build.contains(n));
     let line = |ui: &mut egui::Ui, note: &str| {
-        ui.add(egui::Label::new(egui::RichText::new(note).small()).truncate())
-            .on_hover_text(note);
+        let r = cut(ui, egui::RichText::new(note).small());
+        r.on_hover_text(shown(ui, note));
     };
     let mut toggled = false;
     match build.as_slice() {
@@ -159,7 +258,7 @@ fn notes(ui: &mut egui::Ui, p: &mut PreviewState) {
             let all = many.iter().map(|n| n.as_str()).collect::<Vec<_>>();
             toggled = ui
                 .link(egui::RichText::new(text).small())
-                .on_hover_text(all.join("\n"))
+                .on_hover_text(shown(ui, all.join("\n")))
                 .clicked();
             if p.notes_open {
                 // Bottom-up: the last one first. The link's tooltip has any beyond these.
@@ -178,80 +277,35 @@ fn notes(ui: &mut egui::Ui, p: &mut PreviewState) {
 }
 
 /// A right-click selects the entry the row stands for, when the row is current (see
-/// `row_is_current`); it never toggles anything.
+/// `row_refusal`); it never toggles anything.
 fn right_clicked(app: &mut App, path: &NodePath) {
-    let Some(src) = app
-        .preview
-        .tree
-        .as_ref()
-        .and_then(|t| node_at(t, path))
-        .and_then(|n| n.source.clone())
-    else {
-        return;
-    };
-    app.select_row_for_menu(
-        Selection {
-            file: src.file,
-            range: src.range,
-        },
-        true,
-    );
+    let node = app.preview.tree.as_ref().and_then(|t| node_at(t, path));
+    if let Some(key @ RowKey::Own { .. }) = node.and_then(MenuNode::key) {
+        app.select_shown(key);
+    }
 }
 
-/// Click-to-select: an entry selects its source; a system item selects the last rule that
-/// modified it, or names itself in the status bar.
+/// Click-to-select: an entry of the user's, or one of Windows', whose details have the rules that
+/// change it.
 fn clicked(app: &mut App, path: &NodePath) {
-    let Some(tree) = &app.preview.tree else {
-        return;
-    };
-    let Some(node) = node_at(tree, path) else {
-        return;
-    };
-    let target = node
-        .source
-        .clone()
-        .or_else(|| node.modified_by.last().cloned());
-    match target {
-        Some(src) => {
-            // The row comes from the file's last good text, which the editor no longer shows
-            // the same way: its range would point into the wrong place.
-            if let Some(ws) = &app.ws
-                && ws
-                    .stale_files()
-                    .iter()
-                    .any(|f| nss_model::project::key_of(f) == nss_model::project::key_of(&src.file))
-            {
-                let shown = src.file.strip_prefix(ws.root()).unwrap_or(&src.file);
-                app.status_note = Some(format!(
-                    "{} has errors; the preview shows its last good version",
-                    shown.display()
-                ));
-                return;
-            }
-            app.status_note = None;
-            app.click_row(
-                Selection {
-                    file: src.file,
-                    range: src.range,
-                },
-                true,
-            );
-        }
-        None => {
-            let id = node.sys_id.clone().unwrap_or_else(|| node.title.clone());
-            app.windows_item = Some(id.clone());
-            app.status_note = Some(format!("system item: {id}"));
-        }
+    let node = app.preview.tree.as_ref().and_then(|t| node_at(t, path));
+    let key = node.and_then(MenuNode::key);
+    let selected = key.is_some_and(|key| app.select_shown(key));
+    if app.tab() == Tab::Preview {
+        // Only a narrow window looks at it.
+        app.columns.open_details(selected, false);
     }
 }
 
 struct FrameInput<'a> {
-    /// The visible part of the scroll content, in content coordinates.
-    viewport: Rect,
+    /// What can be seen of the scroll content at a time.
+    room: Vec2,
     delay: std::time::Duration,
     now: Instant,
     /// Something is being dragged.
     dragging: bool,
+    /// Its rows can't be clicked or dragged.
+    looks_only: bool,
     /// What the menu is drawn over (already painted).
     backdrop: &'a BackdropView,
 }
@@ -291,18 +345,27 @@ pub(crate) fn glyph_font_named(
     }
 }
 
+/// The fonts of the menu's theme; what is wrong with them is said in the notes.
+fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
+    let (fonts, missing) = fonts_of(ctx, p.theme.as_ref());
+    if p.theme.is_some() && FontIndex::ready().is_some() {
+        p.set_font_notes(missing, take_gave_up(ctx));
+    }
+    fonts
+}
+
 /// The theme's font and the glyph font, once the font index is ready and egui has them;
 /// until then (and in tests, which never scan) the default proportional font. Shell's own glyph
-/// font needs no index.
-fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
+/// font needs no index. With them, what is said of a text font that isn't there.
+fn fonts_of(ctx: &Context, theme: Option<&ResolvedTheme>) -> (Fonts, Option<String>) {
     let shell = shell_glyphs(ctx).filter(|g| usable(ctx, g.family().clone()).is_some());
-    let fallback = Fonts {
-        text: FontFamily::Proportional,
-        glyph: None,
-        shell: shell.clone(),
-    };
-    let (Some(index), Some(theme)) = (FontIndex::ready(), p.theme.as_ref()) else {
-        return fallback;
+    let (Some(index), Some(theme)) = (FontIndex::ready(), theme) else {
+        let fallback = Fonts {
+            text: FontFamily::Proportional,
+            glyph: None,
+            shell,
+        };
+        return (fallback, None);
     };
     let (text, note) = ensure_font(
         ctx,
@@ -322,12 +385,8 @@ fn resolve_fonts(ctx: &Context, p: &mut PreviewState) -> Fonts {
             .into_iter()
             .find_map(|n| glyph_font_named(ctx, Some(index), n))
     });
-    p.set_font_notes(note, take_gave_up(ctx));
-    Fonts {
-        text,
-        glyph,
-        shell: if themed.is_some() { None } else { shell },
-    }
+    let shell = if themed.is_some() { None } else { shell };
+    (Fonts { text, glyph, shell }, note)
 }
 
 /// `family` once egui has it (a font registered this frame becomes active next frame).
@@ -358,11 +417,8 @@ impl EguiMeasure {
 impl TextMeasure for EguiMeasure {
     fn width(&self, text: &str, font: &FontSpec) -> f32 {
         let id = self.id(font);
-        self.ctx.fonts_mut(|f| {
-            f.layout_no_wrap(text.to_owned(), id, Color32::WHITE)
-                .size()
-                .x
-        })
+        // As it is painted.
+        line(&self.ctx, text, id, Color32::WHITE).size().x
     }
 
     fn line_height(&self, font: &FontSpec) -> f32 {
@@ -440,36 +496,22 @@ fn update_hover(p: &mut PreviewState, pointer: Option<Pos2>, input: &FrameInput,
     p.hover_applied = true;
 }
 
-/// Keeps submenu panels inside `view`: a panel that would leave it opens on the other side of
-/// its parent, or is clamped; one that would run off the bottom moves up.
-fn place(list: &mut DrawList, view: Rect) {
-    let mut went_left = list.theme.rtl;
+/// Puts each submenu's panel to the right of its parent's. One that would run off the end of `room`
+/// moves up, as on a screen, but stays beside the right-click menu when that is higher. What is wider
+/// or higher than the room scrolls.
+fn place(list: &mut DrawList, room: f32) {
+    let Some(root) = list.panels.first().map(|p| p.rect) else {
+        return;
+    };
+    let bottom = room.max(root.y + root.h);
     let mut parent_dy = 0.0;
     for i in 1..list.panels.len() {
         let parent = list.panels[i - 1].rect;
-        let panel = &list.panels[i];
-        let (w, h) = (panel.rect.w, panel.rect.h);
-        let right = parent.x + parent.w - SUBMENU_OVERLAP;
-        let left = parent.x - w + SUBMENU_OVERLAP;
-        let fits = |x: f32| x >= view.min.x && x + w <= view.max.x;
-        let (first, second) = if went_left {
-            (left, right)
-        } else {
-            (right, left)
-        };
-        let x = if fits(first) {
-            first
-        } else if fits(second) {
-            second
-        } else {
-            first.clamp(view.min.x, (view.max.x - w).max(view.min.x))
-        };
-        let mut y = panel.rect.y + parent_dy;
-        if y + h > view.max.y {
-            y = (view.max.y - h).max(view.min.y);
-        }
-        let (dx, dy) = (x - panel.rect.x, y - panel.rect.y);
         let panel = &mut list.panels[i];
+        let wanted = panel.rect.y + parent_dy;
+        let y = wanted.min((bottom - panel.rect.h).max(root.y));
+        let dx = parent.x + parent.w - SUBMENU_OVERLAP - panel.rect.x;
+        let dy = y - panel.rect.y;
         panel.rect.x += dx;
         panel.rect.y += dy;
         for r in &mut panel.rows {
@@ -480,9 +522,13 @@ fn place(list: &mut DrawList, view: Rect) {
                 ir.y += dy;
             }
         }
-        went_left = x < parent.x;
         parent_dy = dy;
     }
+}
+
+/// What a panel needs after it: for its shadow, and to the edge.
+fn pad(theme: &ResolvedTheme) -> f32 {
+    theme.shadow.map_or(0.0, |s| s.size + s.offset) + MARGIN
 }
 
 /// Lays out (when needed), paints and wires up the menu; returns the clicked row's path.
@@ -493,7 +539,6 @@ fn paint_menu(
     system: &dyn System,
     fonts: &Fonts,
     input: &FrameInput,
-    stale: &[std::ffi::OsString],
 ) -> MenuOut {
     let ctx = ui.ctx().clone();
     let origin = ui.min_rect().min.to_vec2();
@@ -503,12 +548,11 @@ fn paint_menu(
         .map(|pos| pos - origin);
     update_hover(p, pointer, input, &ctx);
 
-    let view = input.viewport;
     let key = LayoutKey {
         rebuilds: p.rebuild_count(),
         open: p.open.clone(),
         font: format!("{:?}", fonts.text),
-        view: [view.min.x, view.min.y, view.max.x, view.max.y].map(|v| v.round() as i32),
+        room: input.room.y.round() as i32,
     };
     if p.drawn.as_ref().is_none_or(|(k, _)| *k != key) {
         let (Some(tree), Some(theme)) = (&p.tree, &p.theme) else {
@@ -528,7 +572,8 @@ fn paint_menu(
             layout_with_icons(tree, theme, &p.open, (MARGIN, MARGIN), &measure, &mut |n| {
                 tree.image_decl(n, &env)
             });
-        place(&mut list, view);
+        let room = input.room.y - pad(theme);
+        place(&mut list, room);
         // A chain that no longer leads through the menus is cut where it breaks.
         let shown = list.panels.len().saturating_sub(1);
         let mut key = key;
@@ -546,11 +591,8 @@ fn paint_menu(
     // The scroll content: every panel plus its shadow and the margin.
     let mut extent = Vec2::ZERO;
     for panel in &list.panels {
-        let pad = theme.shadow.map_or(0.0, |s| s.size + s.offset) + MARGIN;
-        extent = extent.max(Vec2::new(
-            panel.rect.x + panel.rect.w + pad,
-            panel.rect.y + panel.rect.h + pad,
-        ));
+        let end = Vec2::new(panel.rect.x + panel.rect.w, panel.rect.y + panel.rect.h);
+        extent = extent.max(end + Vec2::splat(pad(theme)));
     }
     ui.expand_to_include_rect(Rect::from_min_size(origin.to_pos2(), extent));
 
@@ -559,8 +601,6 @@ fn paint_menu(
     let Some(tree) = p.tree.as_ref() else {
         return MenuOut::default();
     };
-    let font_size = list_font_size(theme);
-    let ring = ui.visuals().selection.stroke.color;
     let mut out = MenuOut::default();
     for panel in &list.panels {
         let prect = rect(panel.rect, origin);
@@ -575,13 +615,18 @@ fn paint_menu(
                 && (p.hover.as_ref() == Some(&row.path) || p.open.contains(&row.path));
             let selected = p.selected.as_ref() == Some(&row.path);
             let style = RowStyle {
-                theme,
-                fonts,
-                font_size,
                 active: active || selected,
-                ring: selected.then_some(ring),
+                selected,
+                ..RowStyle::plain(theme, fonts)
             };
-            paint_row(&painter, r, row, &style, icons, origin);
+            // One out of sight still has its place for the keyboard and for screen readers.
+            let seen = ui.is_rect_visible(r);
+            if seen {
+                paint_row(&painter, r, row, &style, icons, origin);
+            }
+            if selected && p.reveal {
+                ui.scroll_to_rect(r.expand(REVEAL_MARGIN), None);
+            }
 
             let ok = actionable(row);
             let label = if row.text.is_empty() {
@@ -589,9 +634,14 @@ fn paint_menu(
             } else {
                 row.text.clone()
             };
+            let node = node_at(tree, &row.path);
             // Stable across frames: the row's context menu is remembered under it.
-            let id = ui.scope_id().with(("nss-preview-row", &row.path.0));
-            let sense = if ok {
+            let key = node.and_then(MenuNode::key);
+            let id = match &key {
+                Some(key) => row_id(key),
+                None => Id::unique(("nss-preview-row", &row.path.0)),
+            };
+            let sense = if ok && !input.looks_only {
                 Sense::click_and_drag()
             } else {
                 Sense::hover()
@@ -602,8 +652,21 @@ fn paint_menu(
                 let open = p.open.contains(&row.path);
                 ctx.accesskit_node_builder(resp.id, |n| n.set_expanded(open));
             }
+            if row.side_effect {
+                let fx = side_effect_rect(r);
+                let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
+                let resp = ui.interact(fx, id, Sense::hover());
+                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, ONLY_REAL));
+                resp.on_hover_text(ONLY_REAL);
+            }
+            // What has the focus or a menu may be scrolled away with it, and a screen reader can
+            // click any row.
+            let menu_of = key.map(MenuOf::Entry);
+            let has_menu = menu_of.as_ref().is_some_and(|of| has_open_menu(&ctx, of));
+            if !seen && !resp.has_focus() && !has_menu && !resp.clicked() {
+                continue;
+            }
             focus_ring(ui, &resp);
-            let node = node_at(tree, &row.path);
             let tip = node
                 .and_then(|n| n.tip.clone())
                 .filter(|_| theme.tip.enabled);
@@ -615,10 +678,14 @@ fn paint_menu(
                         egui::Frame::new()
                             .fill(color(c.back))
                             .inner_margin(4.0)
-                            .show(ui, |ui| ui.colored_label(color(c.text), tip));
+                            .show(ui, |ui| {
+                                let tip = RichText::new(tip).color(color(c.text));
+                                ui.label(shown(ui, tip))
+                            });
                     }
                     for why in &reasons {
-                        ui.weak(format!("undetermined: {why}"));
+                        let why = RichText::new(format!("undetermined: {why}"));
+                        ui.label(shown(ui, why.weak()));
                     }
                 })
             } else {
@@ -631,30 +698,23 @@ fn paint_menu(
             if ok && resp.secondary_clicked() {
                 out.right_click = Some(row.path.clone());
             }
-            // Only entries of the user's files, from a file the editor shows as the preview does;
-            // system rows have no menu.
-            let user_source = node
-                .and_then(|n| n.source.as_ref())
-                .filter(|s| !stale.contains(&nss_model::project::key_of(&s.file)));
             if ok
                 && resp.drag_started()
                 && let Some(n) = node
             {
-                let dragged = match (&n.source, user_source) {
-                    (Some(_), Some(src)) => Some(Dragged::Entry(src.clone())),
-                    // A row from a file shown from its last good text.
-                    (Some(_), None) => None,
-                    (None, _) => Some(Dragged::System {
-                        title: n.title.clone(),
-                        sys_id: n.sys_id.clone(),
-                        modified_by: n.modified_by.clone(),
-                        path: row.path.clone(),
-                    }),
-                };
-                out.drag_started = dragged.or(out.drag_started.take());
+                out.drag_started = Some(match &n.source {
+                    Some(src) => Dragged::Entry(src.clone()),
+                    None => crate::drop::system_item(n, row.path.clone()),
+                });
             }
-            if ok && let Some(src) = user_source {
-                let menu = row_menu(ui, &resp, row.kind == NodeKind::Menu);
+            // Only entries of the user's files; system rows have no menu.
+            if ok
+                && let Some(src) = node.and_then(|n| n.source.as_ref())
+                && let Some(of) = menu_of
+            {
+                let menu = row_menu(ui, &resp, of, |ui, focus| {
+                    row_menu_entries(ui, row.kind == NodeKind::Menu, focus)
+                });
                 if menu.opened {
                     out.right_click = Some(row.path.clone());
                 }
@@ -665,13 +725,6 @@ fn paint_menu(
                     };
                     out.action = Some((sel, action));
                 }
-            }
-            if row.side_effect {
-                let fx = side_effect_rect(r);
-                let id = egui::Id::unique(("nss-preview-side-effect", &row.path.0));
-                let resp = ui.interact(fx, id, Sense::hover());
-                resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "side effect skipped"));
-                resp.on_hover_text("side effect skipped");
             }
         }
     }
@@ -685,7 +738,235 @@ fn paint_menu(
         };
         out.drop = Some((DropTarget::Preview { parent, index }, mark));
     }
+    // Once; one that isn't in this menu is still to come into view when it is.
+    p.reveal &= p.selected.is_none();
     out
+}
+
+/// The icon that a [`Picture`]'s entry has.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PictureIcon {
+    /// The one it has in the menu.
+    Own,
+    Other(Option<IconSource>),
+}
+
+/// The menu around one entry, to look at only. It is laid out once per entry and icon, on a copy of
+/// what the Preview shows.
+pub(crate) struct Picture {
+    entry: SourceRef,
+    icon: PictureIcon,
+    rebuilds: u64,
+    font: FontFamily,
+    /// The panel, its look and which row the entry is; `None` when it isn't in the menu.
+    shown: Option<(Panel, ResolvedTheme, usize)>,
+}
+
+impl Picture {
+    /// Makes `picture` the one of `entry` with `icon`, when it isn't.
+    pub(crate) fn update(
+        picture: &mut Option<Picture>,
+        app: &mut App,
+        ctx: &Context,
+        entry: &SourceRef,
+        icon: PictureIcon,
+    ) {
+        let font = resolve_fonts(ctx, &mut app.preview).text;
+        let rebuilds = app.preview.rebuild_count();
+        let same = |p: &Picture| {
+            p.entry == *entry && p.icon == icon && p.rebuilds == rebuilds && p.font == font
+        };
+        if picture.as_ref().is_some_and(same) {
+            return;
+        }
+        let measure = EguiMeasure {
+            ctx: ctx.clone(),
+            family: font.clone(),
+        };
+        let shown = menu_around(&app.preview, app.system.as_ref(), entry, &icon, &measure);
+        app.preview.pictures_made += 1;
+        *picture = Some(Picture {
+            entry: entry.clone(),
+            icon,
+            rebuilds,
+            font,
+            shown,
+        });
+    }
+
+    pub(crate) fn has_entry(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// In `area`, over the Preview's backdrop: the entry's row is in the middle when the menu is
+    /// larger.
+    pub(crate) fn paint(&self, app: &mut App, ui: &mut egui::Ui, area: Rect) {
+        let Some((panel, theme, entry)) = &self.shown else {
+            return;
+        };
+        let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
+        paint_still(
+            app,
+            ui,
+            area,
+            panel,
+            &RowStyle::plain(theme, &fonts),
+            Some(*entry),
+        );
+    }
+}
+
+/// A panel at the origin in `area`, over the Preview's backdrop: the row `marked` is in the middle
+/// when the menu is larger, else its top shows.
+fn paint_still(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    area: Rect,
+    panel: &Panel,
+    style: &RowStyle,
+    marked: Option<usize>,
+) {
+    let theme = style.theme;
+    let ctx = ui.ctx().clone();
+    let painter = ui.painter_at(area);
+    app.backdrop
+        .paint(&ctx, &painter, area, app.system.as_ref());
+    let room = area.height() - 2.0 * MARGIN;
+    let y = match marked.map(|i| &panel.rows[i].rect) {
+        _ if panel.rect.h <= room => (area.height() - panel.rect.h) / 2.0,
+        Some(row) => {
+            let middle = area.height() / 2.0 - (row.y + row.h / 2.0);
+            middle.clamp(area.height() - MARGIN - panel.rect.h, MARGIN)
+        }
+        None => MARGIN,
+    };
+    // A wide one shows its start, where the icons are.
+    let x = ((area.width() - panel.rect.w) / 2.0).max(MARGIN);
+    let origin = area.min.to_vec2() + Vec2::new(x, y);
+    paint_panel(&painter, rect(panel.rect, origin), theme, &app.backdrop);
+    for (i, row) in panel.rows.iter().enumerate() {
+        let r = rect(row.rect, origin);
+        if !r.intersects(area) {
+            continue;
+        }
+        if row.kind == NodeKind::Separator {
+            painter.rect_filled(r, 0.0, color(theme.separator.color));
+            continue;
+        }
+        let style = RowStyle {
+            active: Some(i) == marked,
+            ..*style
+        };
+        paint_row(&painter, r, row, &style, &mut app.icons, origin);
+    }
+    let id = Id::unique("icon_menu_picture");
+    ui.interact(area, id, Sense::hover())
+        .widget_info(|| WidgetInfo::labeled(Role::Image, true, "Picture of the menu"));
+    ctx.accesskit_node_builder(id, |node| {
+        let titles = panel.rows.iter().map(|row| row.text.as_str());
+        let titles: Vec<&str> = titles.filter(|text| !text.is_empty()).collect();
+        node.set_description(titles.join(", "));
+    });
+}
+
+/// The right-click menu of a project in the folder `root` that isn't open, in `area`. Icon files
+/// from elsewhere are left out: nothing but the project is read for it.
+pub(crate) fn paint_project(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    area: Rect,
+    menu: &ProjectMenu,
+    root: &Path,
+) {
+    let (fonts, _) = fonts_of(ui.ctx(), Some(&menu.theme));
+    let mut drawn = menu.drawn.borrow_mut();
+    if drawn.as_ref().is_none_or(|(font, _)| *font != fonts.text) {
+        let measure = EguiMeasure {
+            ctx: ui.ctx().clone(),
+            family: fonts.text.clone(),
+        };
+        *drawn = Some((fonts.text.clone(), project_panel(menu, root, &measure)));
+        app.preview.pictures_made += 1;
+    }
+    let Some((_, Some(panel))) = drawn.as_ref() else {
+        return;
+    };
+    let style = RowStyle {
+        // An SVG file has the colours of this menu, not of the one in the Preview.
+        image_colors: Some(menu.theme.image_colors),
+        ..RowStyle::plain(&menu.theme, &fonts)
+    };
+    paint_still(app, ui, area, panel, &style, None);
+}
+
+/// The panel of the right-click menu of the project in the folder `root`, at the origin.
+fn project_panel(menu: &ProjectMenu, root: &Path, measure: &EguiMeasure) -> Option<Panel> {
+    let mut images = |name: &str| menu.images.get(name).cloned();
+    let list = layout_with_icons(
+        &menu.tree,
+        &menu.theme,
+        &[],
+        (0.0, 0.0),
+        measure,
+        &mut images,
+    );
+    let mut panel = list.panels.into_iter().next()?;
+    let is_ours = |path: &str| {
+        let path = Path::new(path);
+        path.starts_with(root) && !path.components().any(|c| c == Component::ParentDir)
+    };
+    for row in &mut panel.rows {
+        row.icon
+            .take_if(|icon| matches!(icon, IconSource::File { path, .. } if !is_ours(path)));
+    }
+    Some(panel)
+}
+
+/// The panel `entry` is in, at the origin, with `icon` on its row.
+fn menu_around(
+    p: &PreviewState,
+    system: &dyn System,
+    entry: &SourceRef,
+    icon: &PictureIcon,
+    measure: &EguiMeasure,
+) -> Option<(Panel, ResolvedTheme, usize)> {
+    let (mut tree, theme) = (p.tree.clone()?, p.theme.as_ref()?);
+    let selection = Selection {
+        file: entry.file.clone(),
+        range: entry.range,
+    };
+    let path = find_source(&tree, &selection)?;
+    let node = node_at_mut(&mut tree, &path)?;
+    // Not the menu around one that is left out.
+    if node.source.as_ref()?.range != entry.range {
+        return None;
+    }
+    if matches!(icon, PictureIcon::Other(_)) {
+        // Any image makes room for one.
+        node.image = Some(nss_eval::Value::Null);
+    }
+    let mut open = chain_to(&tree, &path);
+    open.retain(|menu| *menu != path);
+    let mut list = p.with_env(system, |env| {
+        layout_with_icons(&tree, theme, &open, (0.0, 0.0), measure, &mut |n| {
+            tree.image_decl(n, env)
+        })
+    });
+    let mut panel = list.panels.pop()?;
+    let row = panel.rows.iter().position(|r| r.path == path)?;
+    if let PictureIcon::Other(icon) = icon {
+        panel.rows[row].icon.clone_from(icon);
+    }
+    let left = panel.rect.x;
+    let top = panel.rect.y;
+    for r in &mut panel.rows {
+        for at in std::iter::once(&mut r.rect).chain(&mut r.icon_rect) {
+            at.x -= left;
+            at.y -= top;
+        }
+    }
+    (panel.rect.x, panel.rect.y) = (0.0, 0.0);
+    Some((panel, list.theme, row))
 }
 
 /// The drop slot under `pos` (content coordinates) in the topmost panel there: before or after
@@ -854,8 +1135,23 @@ struct RowStyle<'a> {
     font_size: f32,
     /// Hovered, the parent of an open submenu, or the selected entry.
     active: bool,
-    /// The focus ring colour of the selected entry.
-    ring: Option<Color32>,
+    /// The selected entry has a ring around it.
+    selected: bool,
+    /// For an SVG file's `@image.color1`..`3`, when not those of the Preview's theme.
+    image_colors: Option<[Rgba; 3]>,
+}
+
+impl<'a> RowStyle<'a> {
+    fn plain(theme: &'a ResolvedTheme, fonts: &'a Fonts) -> RowStyle<'a> {
+        RowStyle {
+            theme,
+            fonts,
+            font_size: list_font_size(theme),
+            active: false,
+            selected: false,
+            image_colors: None,
+        }
+    }
 }
 
 fn side_effect_rect(r: Rect) -> Rect {
@@ -910,6 +1206,7 @@ fn paint_row(
             s,
             icons,
             color(pick(&t.symbol)),
+            s.image_colors,
         );
     }
     if row.check != 0 {
@@ -938,7 +1235,7 @@ fn paint_row(
         0.0
     };
     let text_pos = Pos2::new(r.min.x + pad.left + slot, r.center().y);
-    let galley = painter.layout_no_wrap(row.text.clone(), font.clone(), text_color);
+    let galley = line(painter.ctx(), &row.text, font.clone(), text_color);
     let top_left = Pos2::new(text_pos.x, text_pos.y - galley.size().y / 2.0);
     if let Some(m) = row.mnemonic {
         let a = galley.pos_from_cursor(CCursor::new(m));
@@ -959,13 +1256,10 @@ fn paint_row(
     // Keys, right-aligned before the chevron.
     let chevron_w = if row.chevron { CHEVRON_W } else { 0.0 };
     if let Some(keys) = &row.keys {
-        painter.text(
-            Pos2::new(r.max.x - pad.right - chevron_w, r.center().y),
-            egui::Align2::RIGHT_CENTER,
-            keys,
-            font.clone(),
-            text_color,
-        );
+        let keys = line(painter.ctx(), keys, font.clone(), text_color);
+        let right = Pos2::new(r.max.x - pad.right - chevron_w, r.center().y);
+        let place = egui::Align2::RIGHT_CENTER.anchor_size(right, keys.size());
+        painter.galley(place.min, keys, text_color);
     }
     if row.chevron {
         let (text, id) = glyph_text(s.fonts, CHEVRON, "›", s.font_size * 0.8);
@@ -999,32 +1293,67 @@ fn paint_row(
             egui::Align2::CENTER_CENTER,
             "⚠",
             FontId::proportional(11.0),
-            Color32::from_rgb(230, 160, 0),
+            PREVIEW_WARNING,
         );
     }
-    if let Some(ring) = s.ring {
-        painter.rect_stroke(r, rad, Stroke::new(2.0, ring), StrokeKind::Outside);
+    if s.selected {
+        // Dark on both sides of the ring, so it shows on any menu and wallpaper.
+        let edge = Stroke::new(4.0, PREVIEW_RING_EDGE);
+        painter.rect_stroke(r.shrink(1.0), rad, edge, StrokeKind::Outside);
+        painter.rect_stroke(r, rad, Stroke::new(2.0, PREVIEW_RING), StrokeKind::Outside);
     }
 }
 
-/// Paints `icon` into `rect` as the preview's rows do (the inspector's image fields and the
-/// image picker). Nothing without a theme.
-pub(crate) fn paint_icon_at(app: &mut App, ui: &egui::Ui, rect: Rect, icon: &IconSource) {
+/// Paints `icon` into `rect` for a row on `back` with text in `text`, colours of the window's
+/// look: what the icon has in the menu's own colours is drawn in the row's where it would hardly
+/// show. Nothing without a theme.
+pub(crate) fn paint_icon_on(
+    app: &mut App,
+    ui: &egui::Ui,
+    rect: Rect,
+    icon: &IconSource,
+    back: Color32,
+    text: Color32,
+) {
     let fonts = resolve_fonts(ui.ctx(), &mut app.preview);
+    let Some((icon, colors)) = recolored(app, icon, [back, text], palette(ui.visuals())) else {
+        return;
+    };
     let Some(theme) = app.preview.theme.as_ref() else {
         return;
     };
     let style = RowStyle {
-        theme,
-        fonts: &fonts,
         font_size: rect.height(),
-        active: false,
-        ring: None,
+        ..RowStyle::plain(theme, &fonts)
     };
-    let symbol = color(theme.symbol.normal);
-    paint_icon(ui.painter(), rect, icon, &style, &mut app.icons, symbol);
+    let icons = &mut app.icons;
+    paint_icon(ui.painter(), rect, &icon, &style, icons, text, Some(colors));
 }
 
+/// `icon` as [`paint_icon_on`] draws it, and what an SVG's `@image.color1`..`3` are then.
+pub(crate) fn recolored(
+    app: &App,
+    icon: &IconSource,
+    [back, text]: [Color32; 2],
+    look: &Palette,
+) -> Option<(IconSource, [Rgba; 3])> {
+    let theme = app.preview.theme.as_ref()?;
+    let rgba = |c: Color32| {
+        let [r, g, b, a] = c.to_array();
+        Rgba { r, g, b, a }
+    };
+    let own = theme.image_colors.map(color);
+    let menu = theme.colors_of("background.color").first();
+    let menu = menu.map_or(back, |c| Color32::from_rgb(c.r, c.g, c.b));
+    let colors = icon_colors(own, menu, [back, text], look).map(rgba);
+    let mut icon = icon.clone();
+    if let IconSource::Glyph { color: Some(c), .. } = &mut icon {
+        *c = rgba(legible_mark(color(*c), back, text));
+    }
+    Some((icon, colors))
+}
+
+/// `colors`: for an SVG's `@image.color1`..`3`, when not the theme's.
 fn paint_icon(
     painter: &Painter,
     ir: Rect,
@@ -1032,6 +1361,7 @@ fn paint_icon(
     s: &RowStyle,
     icons: &mut IconCache,
     symbol: Color32,
+    colors: Option<[Rgba; 3]>,
 ) {
     let glyph = match icon {
         IconSource::Glyph {
@@ -1062,26 +1392,32 @@ fn paint_icon(
                 );
             }
             None => {
-                // No icon font: a muted box keeps the slot visible.
-                painter.rect_stroke(
-                    ir.shrink(2.0),
-                    2.0,
-                    Stroke::new(1.0, c.gamma_multiply(0.5)),
-                    StrokeKind::Inside,
-                );
+                // No icon font: a box keeps the slot visible.
+                painter.rect_stroke(ir.shrink(2.0), 2.0, Stroke::new(1.0, c), StrokeKind::Inside);
             }
         }
         return;
     }
     let ppp = painter.ctx().pixels_per_point();
     let px = (ir.width() * ppp).round().clamp(1.0, 256.0) as u32;
-    if let Some(tex) = icons.get(painter.ctx(), icon, px) {
-        painter.image(
-            tex.id(),
-            ir,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+    let look = match colors {
+        None => icons.look(painter.ctx(), icon, px),
+        _ => icons.look_in(painter.ctx(), icon, px, colors),
+    };
+    match look {
+        Look::Ready(tex) => {
+            painter.image(
+                tex.id(),
+                ir,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        Look::Drawing => {
+            let faint = Stroke::new(1.0, symbol.gamma_multiply(0.3));
+            painter.rect_stroke(ir.shrink(2.0), 2.0, faint, StrokeKind::Inside);
+        }
+        Look::Failed(_) => {}
     }
 }
 
@@ -1389,7 +1725,7 @@ mod tests {
         assert_eq!(slot(50.0, 35.0), Some((2, 40.0, (0.0, 100.0))));
     }
 
-    fn placed(root: PRect, sub: PRect, view: Rect) -> Panel {
+    fn placed(root: PRect, sub: PRect, room: f32) -> Panel {
         let mut list = DrawList {
             panels: vec![
                 panel(root, vec![]),
@@ -1400,30 +1736,28 @@ mod tests {
             ],
             theme: theme(),
         };
-        place(&mut list, view);
+        place(&mut list, room);
         list.panels.remove(1)
     }
 
     #[test]
-    fn place_flips_and_clamps() {
-        let view = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(300.0, 200.0));
-        let sub = r(0.0, 0.0, 100.0, 50.0);
-        // Room on the right: opens there, overlapping the parent.
-        let p = placed(r(10.0, 0.0, 100.0, 50.0), sub, view);
+    fn place_goes_right_and_stays_above_the_end() {
+        let root = r(10.0, 5.0, 100.0, 50.0);
+        // To the right, overlapping the parent, however narrow the room is.
+        let p = placed(root, r(0.0, 0.0, 100.0, 50.0), 200.0);
         assert_eq!(p.rect.x, 10.0 + 100.0 - SUBMENU_OVERLAP);
-        // No room on the right: flips to the left of the parent.
-        let p = placed(r(150.0, 0.0, 100.0, 50.0), sub, view);
-        assert_eq!(p.rect.x, 150.0 - 100.0 + SUBMENU_OVERLAP);
-        // Room on neither side: clamped inside the view.
-        let narrow = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(120.0, 200.0));
-        let p = placed(r(10.0, 0.0, 100.0, 50.0), sub, narrow);
-        assert_eq!(p.rect.x, 20.0);
-        // Running off the bottom: moves up, and its rows and icons move with it.
+        // Running off the end: moves up, and its rows and icons move with it.
         let low = r(0.0, 180.0, 100.0, 50.0);
-        let p = placed(r(10.0, 0.0, 100.0, 50.0), low, view);
+        let p = placed(root, low, 200.0);
         assert_eq!(p.rect.y, 150.0);
         assert_eq!(p.rows[0].rect.y, 150.0);
         assert_eq!(p.rows[0].icon_rect.unwrap().y, 150.0);
         assert_eq!(p.rows[0].rect.x, p.rect.x);
+        // The right-click menu is higher than the room: beside its last row there is room.
+        let p = placed(r(10.0, 5.0, 100.0, 400.0), low, 200.0);
+        assert_eq!(p.rect.y, 180.0);
+        // Never above the right-click menu.
+        let p = placed(root, r(0.0, 30.0, 100.0, 300.0), 200.0);
+        assert_eq!(p.rect.y, 5.0);
     }
 }

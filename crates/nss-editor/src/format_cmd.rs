@@ -6,10 +6,10 @@ use std::time::Instant;
 
 use nss_model::edit::{EditError, TextEdit};
 use nss_model::format::{FormatError, FormatOptions, format};
-use nss_model::project::SourceFile;
+use nss_model::links::leads_to_share;
+use nss_model::project::{SourceFile, relative};
 
-use crate::app::App;
-use crate::document::EditKind;
+use crate::app::{App, Tab};
 
 /// Why a file was not formatted.
 enum NotFormatted {
@@ -17,6 +17,8 @@ enum NotFormatted {
     Refused(FormatError),
     /// Its edits did not apply to the document.
     NotApplied(EditError),
+    /// The page that is open could not go on in the formatted text.
+    PageOpen,
 }
 
 impl NotFormatted {
@@ -33,6 +35,7 @@ impl NotFormatted {
                 "the indent must be at least one space".into()
             }
             NotFormatted::NotApplied(e) => format!("could not apply the edits: {e}"),
+            NotFormatted::PageOpen => "close the open page first".into(),
         }
     }
 }
@@ -57,23 +60,53 @@ impl App {
         if edits.is_empty() {
             return Ok(false);
         }
-        self.apply_planned(file, &edits, EditKind::Other, now)
-            .map_err(NotFormatted::NotApplied)?;
+        self.formatted(file, &edits, now)?;
         Ok(true)
     }
 
-    /// Edit → Format document: formats the active file as one undo step. A file that cannot be
-    /// formatted (parse errors) is left as it is; the status bar says why.
+    fn formatted(
+        &mut self,
+        file: &Path,
+        edits: &[TextEdit],
+        now: Instant,
+    ) -> Result<(), NotFormatted> {
+        match self.apply_format(file, edits, now) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(NotFormatted::PageOpen),
+            Err(e) => Err(NotFormatted::NotApplied(e)),
+        }
+    }
+
+    /// What Edit → Format document formats: the open text; in the other tabs, where that is out of
+    /// sight, what Save is for.
+    pub(crate) fn to_format(&self) -> Vec<PathBuf> {
+        match self.tab() {
+            Tab::Text => self.active.iter().cloned().collect(),
+            _ => self.acts_on(),
+        }
+    }
+
+    /// Edit → Format document (see [`Self::to_format`]), one undo step for each file.
     pub fn format_document(&mut self) {
-        let Some(path) = self.active.clone() else {
-            return;
-        };
-        self.format_note = match self.format_file(&path, Instant::now()) {
+        self.format_files(&self.to_format());
+    }
+
+    /// Formats `files`. One that cannot be formatted (parse errors) is left as it is; the status bar
+    /// says why.
+    pub(crate) fn format_files(&mut self, files: &[PathBuf]) {
+        let mut notes: Vec<String> = files.iter().filter_map(|f| self.format_one(f)).collect();
+        notes.dedup();
+        self.format_note = (!notes.is_empty()).then(|| notes.join("; "));
+    }
+
+    /// Formats `file` as one undo step; what there is to say of it.
+    fn format_one(&mut self, file: &Path) -> Option<String> {
+        match self.format_file(file, Instant::now()) {
             Ok(true) => None,
             Ok(false) => Some("Already formatted".into()),
             Err(NotFormatted::Refused(e)) => Some(e.to_string()),
             Err(e) => Some(format!("Not formatted: {}", e.why())),
-        };
+        }
     }
 
     /// Edit → Format all project files: every file the workspace holds, each as one undo step.
@@ -92,11 +125,7 @@ impl App {
         let (mut changed, mut skipped) = (Vec::new(), Vec::new());
         let mut wrote = false;
         for file in files {
-            let name = file
-                .strip_prefix(&root)
-                .unwrap_or(&file)
-                .display()
-                .to_string();
+            let name = relative(&root, &file);
             let edits = match self.format_edits(&file) {
                 Ok(edits) if edits.is_empty() => continue,
                 Ok(edits) => edits,
@@ -110,19 +139,18 @@ impl App {
             };
             let save = !doc.is_dirty();
             if save {
-                if !resolves_inside(real_root.as_deref(), &file) {
+                if !resolves_inside(&root, real_root.as_deref(), &file) {
                     skipped.push(format!("{name} (a link out of the project)"));
                     continue;
                 }
-                let on_disk = SourceFile::load(&file).ok().map(|sf| sf.text);
+                let on_disk = SourceFile::load_in(&root, &file).ok().map(|sf| sf.text);
                 if on_disk.as_deref() != doc.saved_text() {
                     skipped.push(format!("{name} (changed on disk)"));
                     continue;
                 }
             }
-            if let Err(e) = self.apply_planned(&file, &edits, EditKind::Other, now) {
-                let why = NotFormatted::NotApplied(e).why();
-                skipped.push(format!("{name} ({why})"));
+            if let Err(e) = self.formatting(|app| app.formatted(&file, &edits, now)) {
+                skipped.push(format!("{name} ({})", e.why()));
                 continue;
             }
             if save && let Some(ws) = self.ws.as_mut() {
@@ -162,15 +190,12 @@ impl App {
         let now = Instant::now();
         let mut refused = Vec::new();
         for file in files {
-            if let Err(e) = self.format_file(file, now) {
+            if let Err(e) = self.formatting(|app| app.format_file(file, now)) {
                 refused.push((file, e));
             }
         }
         let root = self.ws.as_ref().map(|ws| ws.root().to_path_buf());
-        let name = |f: &Path| {
-            let rel = root.as_deref().and_then(|r| f.strip_prefix(r).ok());
-            rel.unwrap_or(f).display().to_string()
-        };
+        let name = |f: &Path| relative(root.as_deref().unwrap_or(Path::new("")), f);
         self.format_note = match refused.as_slice() {
             [] => None,
             [(_, e)] if files.len() == 1 => Some(format!("Not formatted: {}", e.why())),
@@ -185,8 +210,12 @@ impl App {
     }
 }
 
-/// Whether `file`, links resolved, lies inside the project folder `real_root` (also resolved).
-fn resolves_inside(real_root: Option<&Path>, file: &Path) -> bool {
+/// Whether `file`, links resolved, lies inside the project folder `root` (`real_root` when
+/// resolved).
+fn resolves_inside(root: &Path, real_root: Option<&Path>, file: &Path) -> bool {
+    if leads_to_share(Some(root), file) {
+        return false;
+    }
     match (real_root, std::fs::canonicalize(file)) {
         (Some(root), Ok(real)) => real.starts_with(root),
         _ => false,

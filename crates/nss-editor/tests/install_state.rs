@@ -483,7 +483,7 @@ mod junctions {
 /// Read only: looks at this machine's registry and folder.
 #[cfg(windows)]
 #[test]
-#[ignore]
+#[ignore = "reads the real Shell install"]
 fn real_install_detected() {
     let found = detect(&Settings::default(), &nss_editor::install::RealReg).unwrap();
     assert_eq!(found.dir, PathBuf::from(r"C:\Program Files\Nilesoft Shell"));

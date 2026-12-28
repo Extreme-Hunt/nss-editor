@@ -1,29 +1,31 @@
 //! The row a field or key is drawn as. Set, it is the label, what it evaluates to, the other
-//! ways to write it, "ƒx" (value or expression) and "×" (clear). Unset, which only the fields
-//! that always show are, it is one quiet line: the label and "Set". The editor follows on the
-//! same line when it is small and fits, else below.
+//! ways to write it, "ƒx" (value or expression) and "×" (clear). The editor follows on the same
+//! line when it is small and fits, else below.
 //!
 //! The controls have ids of their own, so that they keep the focus while the row changes around
 //! them, and tab in the order they are read.
 
 use eframe::egui::{
-    self, Align, Button, Color32, Label, Layout, Pos2, Rect, Response, RichText, TextStyle,
-    TextWrapMode, UiBuilder, WidgetText, vec2,
+    self, Align, Button, Label, Layout, Pos2, Rect, Response, RichText, TextStyle, TextWrapMode,
+    UiBuilder, WidgetText, vec2,
 };
 use nss_model::form::{FieldState, Literal, Widget};
 use nss_preview::FieldValue;
 
 use super::fields::{Mode, Shown, shown_text, value_id};
-use super::widgets::Numbers;
+use super::widgets::{Numbers, choice_words, select_all};
 use super::{FieldKey, InspectorState};
 use crate::app::App;
+use crate::ui::direction::{self, cut};
+use crate::ui::style;
 
 /// The widths of the controls at the right end; both pairs are equally wide.
 const FX: f32 = 24.0;
-const CLEAR: f32 = 22.0;
-const SET: f32 = 28.0;
-const MORE: f32 = 18.0;
+const CLEAR: f32 = 24.0;
+const MORE: f32 = 24.0;
 const TAIL_GAP: f32 = 2.0;
+/// The height of the line a label has for itself.
+pub(super) const LABEL_LINE: f32 = 24.0;
 const TAIL: f32 = FX + TAIL_GAP + CLEAR;
 
 /// The part of a row that gets the focus once it is drawn.
@@ -31,7 +33,7 @@ const TAIL: f32 = FX + TAIL_GAP + CLEAR;
 pub(super) enum Part {
     /// Its editor.
     Editor,
-    /// "Set", or "×" when it is still set.
+    /// "×".
     Head,
 }
 
@@ -39,6 +41,15 @@ pub(super) enum Part {
 pub(super) struct Row<'a> {
     pub key: &'a FieldKey,
     pub label: &'a str,
+    /// What is drawn in place of the label, where a heading has that.
+    pub caption: Option<&'a str>,
+    /// The look of a menu entry's details: a small label, and the editor always below it.
+    pub stacked: bool,
+    /// Its empty editor shows while it is not set.
+    pub always: bool,
+    /// There is nothing to clear, as its value is not in the file yet ("Add property"), or
+    /// something else does it (a key's "Clear").
+    pub unwritten: bool,
     /// The name it is written with, when that is another one.
     pub alias: Option<&'a str>,
     /// The bare word it can be written as: `Flag` or `Default`, and the word.
@@ -91,10 +102,11 @@ impl Row<'_> {
         let full = ui.available_width();
         // A field that can be a bare word has a menu for it; as the word, its editor is that menu.
         let has_more = self.word.is_some() && matches!(self.mode, Mode::Value | Mode::Expr);
-        let tail_width = TAIL + if has_more { MORE + TAIL_GAP } else { 0.0 };
+        let tail_width = self.tail() + if has_more { MORE + TAIL_GAP } else { 0.0 };
         // Where the label, the value and a small editor go.
         let room = (full - if has_tail { tail_width + gap } else { 0.0 }).max(0.0);
-        let label_width = text_width(ui, self.label);
+        let caption = self.caption.unwrap_or(self.label);
+        let label_width = text_width(ui, caption);
         let alias_width = self.alias.map_or(0.0, |a| text_width(ui, a) + gap);
         // A colour button does not say its code, so that needs room as well.
         let code_width = match self.state {
@@ -103,11 +115,13 @@ impl Row<'_> {
         };
         let small = self
             .small_editor(ui)
+            .filter(|_| !self.stacked)
             .filter(|w| label_width + alias_width + gap + w + code_width <= room);
 
+        let label = RichText::new(caption);
         let label = Label::new(match self.mode {
-            Mode::Unset => RichText::new(self.label).weak(),
-            _ => RichText::new(self.label),
+            _ if self.stacked => label.small().weak(),
+            _ => label,
         })
         .wrap();
         let line = ui
@@ -115,11 +129,11 @@ impl Row<'_> {
             .interact_size
             .y
             .max(ui.text_style_height(&TextStyle::Body));
-        let height = WidgetText::from(self.label)
+        let height = WidgetText::from(caption)
             .into_galley(ui, Some(TextWrapMode::Wrap), room, TextStyle::Body)
             .size()
             .y
-            .max(line);
+            .max(if self.stacked { LABEL_LINE } else { line });
         let (_, rect) = ui.allocate_space(vec2(full, height));
         let slot = |from: f32, to: f32| {
             Rect::from_min_max(
@@ -138,7 +152,9 @@ impl Row<'_> {
             .scope(|ui| {
                 ui.add(label);
                 if let Some(alias) = self.alias {
-                    ui.add(Label::new(RichText::new(alias).weak()).truncate());
+                    let alias = RichText::new(alias).weak();
+                    let alias = if self.stacked { alias.small() } else { alias };
+                    ui.add(Label::new(alias).truncate());
                 }
             })
             .response
@@ -147,6 +163,7 @@ impl Row<'_> {
         let value_to = small.map_or(room, |w| room - w - gap);
         if let Some(shown) = shown {
             let (text, hover) = shown_text(ui.visuals(), shown);
+            let text = if self.stacked { text.small() } else { text };
             let width = WidgetText::from(text.clone())
                 .into_galley(
                     ui,
@@ -158,16 +175,13 @@ impl Row<'_> {
                 .x;
             // Beside a small editor, which says the same, it is left out rather than cut.
             if small.is_none() || width <= value_to - value_from {
-                let r = ui
-                    .new_child(
-                        UiBuilder::new()
-                            .id_salt("shown")
-                            .max_rect(slot(value_from, value_to))
-                            .layout(Layout::right_to_left(Align::Center)),
-                    )
-                    .add(Label::new(text).truncate());
+                let place = UiBuilder::new()
+                    .id_salt("shown")
+                    .max_rect(slot(value_from, value_to))
+                    .layout(Layout::right_to_left(Align::Center));
+                let r = cut(&mut ui.new_child(place), text);
                 if let Some(hover) = hover {
-                    r.on_hover_text(hover);
+                    r.on_hover_text(direction::shown(ui, hover));
                 }
             }
         }
@@ -188,8 +202,7 @@ impl Row<'_> {
         }
         let tail = slot(full - tail_width, full);
         let switch = match self.mode {
-            Mode::Unset => return self.unset_tail(app, ui, tail),
-            Mode::Block => None,
+            Mode::Unset | Mode::Block => None,
             _ => self.set_tail(app, ui, tail, has_more),
         };
         if switch.is_none()
@@ -206,29 +219,9 @@ impl Row<'_> {
         switch
     }
 
-    /// "Set", and a menu with every way to write the field when there are several.
-    fn unset_tail(&self, app: &mut App, ui: &mut egui::Ui, tail: Rect) -> Option<Switch> {
-        let ways = self.ways();
-        let (main, _) = ways.first()?;
-        let (set, more) = tail.split_left_right_at_x(tail.min.x + SET);
-        let r = self.control(ui, set, "set", quiet("Set"), None);
-        name(&r, format!("Set {}", self.label));
-        // An editor that was asked for and could not be opened leaves the focus here.
-        if app.inspector.take_focus(ui, self.key, None) {
-            r.request_focus();
-            r.scroll_to_me(None);
-        }
-        let mut to = r.clicked().then_some(*main);
-        if ways.len() > 1 {
-            let more = Rect::from_min_max(Pos2::new(more.max.x - MORE, more.min.y), more.max);
-            let r = self.control(ui, more, "more", quiet("▾"), None);
-            name(&r, format!("Other ways to set {}", self.label));
-            to = ways_menu(ui, &r, &ways, self.mode).or(to);
-        }
-        to.map(|to| Switch {
-            to,
-            focus: Some(Part::Editor),
-        })
+    /// The width of "ƒx" and "×".
+    fn tail(&self) -> f32 {
+        if self.unwritten { FX } else { TAIL }
     }
 
     /// The other ways to write the field (`has_more`), "ƒx" and "×".
@@ -239,7 +232,7 @@ impl Row<'_> {
         tail: Rect,
         has_more: bool,
     ) -> Option<Switch> {
-        let (more, tail) = tail.split_left_right_at_x(tail.max.x - TAIL);
+        let (more, tail) = tail.split_left_right_at_x(tail.max.x - self.tail());
         let mut other = None;
         if has_more {
             let more = more.with_max_x(more.min.x + MORE);
@@ -260,11 +253,16 @@ impl Row<'_> {
         };
         let (fx, clear) = tail.split_left_right_at_x(tail.min.x + FX);
         let clear = Rect::from_min_max(Pos2::new(clear.max.x - CLEAR, clear.min.y), clear.max);
-        let toggle = Button::selectable(on, "ƒx");
-        let r = self.control(ui, fx, "fx", toggle, why_not);
-        name(&r, format!("{} as expression", self.label));
+        let mut toggled = false;
+        // The details have no button for what can't be anything else.
+        if !self.stacked || self.widget != Widget::ExprOnly {
+            let toggle = Button::selectable(on, "ƒx");
+            let r = self.control(ui, fx, "fx", toggle, why_not);
+            name(&r, format!("{} as expression", self.label));
+            toggled = r.clicked();
+        }
         let mut to = None;
-        if r.clicked() {
+        if toggled {
             to = Some(match self.state {
                 _ if !on => Mode::Expr,
                 FieldState::Bare => Mode::Flag,
@@ -277,16 +275,25 @@ impl Row<'_> {
             focus: Some(Part::Editor),
         });
         let mut switch = to.map(|to| Switch { to, focus: None }).or(other);
+        if self.unwritten || (self.always && *self.state == FieldState::Unset) {
+            return switch;
+        }
         let r = self.control(ui, clear, "clear", quiet("×"), None);
         name(&r, format!("Clear {}", self.label));
-        if app.inspector.take_focus(ui, self.key, Some(Part::Head)) {
+        if app
+            .here
+            .inspector
+            .take_focus(ui, self.key, Some(Part::Head))
+        {
             r.request_focus();
-            r.scroll_to_me(None);
         }
         if r.clicked() {
             switch = Some(Switch {
                 to: Mode::Unset,
-                focus: Some(Part::Head),
+                focus: Some(match self.always {
+                    true => Part::Editor,
+                    false => Part::Head,
+                }),
             });
         }
         switch
@@ -311,6 +318,10 @@ impl Row<'_> {
         let weak = ui.visuals().weak_text_color();
         ui.visuals_mut().widgets.inactive.fg_stroke.color = weak;
         ui.spacing_mut().button_padding.x = 1.0;
+        if self.stacked {
+            ui.spacing_mut().button_padding.y = 0.0;
+            ui.spacing_mut().interact_size.y = LABEL_LINE;
+        }
         let r = ui.add_enabled(why_not.is_none(), button);
         let Some(why) = why_not else { return r };
         ui.ctx()
@@ -382,6 +393,7 @@ impl Row<'_> {
                 Widget::Choice(_) | Widget::ChoiceOrInt(_),
                 FieldState::Literal(Literal::Choice(text, _)),
             ) => {
+                let text = choice_words(self.key.name, text).unwrap_or(text);
                 let width = text_width(ui, text) + s.icon_spacing + s.icon_width + padding;
                 Some(width.max(s.combo_width))
             }
@@ -409,7 +421,8 @@ fn ways_menu(
         ctx.data_mut(|d| d.insert_temp(by_keyboard, true));
     }
     let mut picked = None;
-    egui::Popup::menu(button).show(|ui| {
+    egui::Popup::menu(button).style(style::menu).show(|ui| {
+        style::outline_marks(ui.style_mut());
         for (i, (mode, text)) in ways.iter().enumerate() {
             let r = ui.add(Button::selectable(*mode == current, text));
             if i == 0 && opening {
@@ -431,9 +444,14 @@ fn ways_menu(
 
 /// Gives `editor`, the first control of `key`'s editor, the focus if the row was just opened.
 pub(super) fn focus_editor(app: &mut App, ui: &egui::Ui, key: &FieldKey, editor: &Response) {
-    if app.inspector.take_focus(ui, key, Some(Part::Editor)) {
+    if editor.has_focus() {
+        app.here.inspector.editing = Some(editor.id);
+    }
+    if app.here.inspector.take_focus(ui, key, Some(Part::Editor)) {
         editor.request_focus();
-        editor.scroll_to_me(None);
+        if std::mem::take(&mut app.here.inspector.name_it) {
+            select_all(ui.ctx(), editor.id);
+        }
     }
 }
 
@@ -447,7 +465,6 @@ impl InspectorState {
             FieldState::Block(_) => Mode::Block,
             FieldState::Expr(_) => Mode::Expr,
             _ if self.expr_mode.contains(key) => Mode::Expr,
-            FieldState::Unset if self.opened.contains(key) => Mode::Value,
             FieldState::Unset => Mode::Unset,
             FieldState::Bare => Mode::Flag,
             FieldState::Literal(Literal::Default(_)) => Mode::Default,
@@ -468,7 +485,6 @@ impl InspectorState {
     ) -> bool {
         self.drafts.remove(key);
         self.expr_mode.remove(key);
-        self.opened.remove(key);
         if let Some(part) = switch.focus {
             // The control used goes with the change.
             ui.memory_mut(|m| {
@@ -485,23 +501,16 @@ impl InspectorState {
                 false
             }
             Mode::Value if matches!(widget, Widget::Text | Widget::Image) => {
-                let unset = *state == FieldState::Unset;
-                if unset {
-                    self.opened.insert(key.clone());
-                }
-                !unset && self.mode_of(key, state) != Mode::Value
+                *state != FieldState::Unset && self.mode_of(key, state) != Mode::Value
             }
             to => self.mode_of(key, state) != to,
         }
     }
 
-    /// Whether `key` shows a row though it is unset: its editor is open, or holds text that is
-    /// not written.
+    /// Whether `key` shows a row though it is unset: it is written as an
+    /// expression, or holds text that is not in the file.
     pub(super) fn in_use(&self, key: &FieldKey) -> bool {
-        self.drafts.contains_key(key)
-            || self.opened.contains(key)
-            || self.expr_mode.contains(key)
-            || self.picker.as_ref().is_some_and(|p| p.field == *key)
+        self.drafts.contains_key(key) || self.expr_mode.contains(key)
     }
 
     /// Whether the editor of `key` is waiting to get the focus.
@@ -529,41 +538,6 @@ impl InspectorState {
     }
 }
 
-/// A group of rows under a header, which says while closed how many of them are set.
-/// `open`: opens it now.
-pub(super) fn group(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    title: &str,
-    set: usize,
-    default_open: bool,
-    open: bool,
-    rows: impl FnOnce(&mut egui::Ui),
-) {
-    let was_open = id.with("open");
-    let closed = !ui
-        .data(|d| d.get_temp::<bool>(was_open))
-        .unwrap_or(default_open);
-    let mut text = egui::text::LayoutJob::default();
-    let font = TextStyle::Button.resolve(ui.style());
-    let format = |color| egui::TextFormat::simple(font.clone(), color);
-    text.append(title, 0.0, format(Color32::PLACEHOLDER));
-    if closed && set > 0 {
-        let weak = ui.visuals().weak_text_color();
-        text.append(&format!(" · {set} set"), 0.0, format(weak));
-    }
-    let r = egui::CollapsingHeader::new(text)
-        .id_salt(id)
-        .default_open(default_open)
-        .open(open.then_some(true))
-        .show(ui, rows);
-    let now_closed = r.fully_closed();
-    if now_closed != closed {
-        ui.data_mut(|d| d.insert_temp(was_open, !now_closed));
-        ui.ctx().request_repaint();
-    }
-}
-
 fn quiet(text: &str) -> Button<'_> {
     Button::new(text).frame_when_inactive(false)
 }
@@ -573,7 +547,7 @@ fn name(r: &Response, name: String) {
         .accesskit_node_builder(r.id, |node| node.set_label(name));
 }
 
-fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+pub(super) fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     WidgetText::from(text)
         .into_galley(
             ui,

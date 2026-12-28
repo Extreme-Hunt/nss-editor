@@ -3,6 +3,7 @@
 //! - `cargo xtask icons`: renders `crates/nss-editor/assets/icon.svg` to `icon.png` (the window
 //!   icon) and `icon.ico` (the exe and the installer). Both are committed.
 //! - `cargo xtask notices`: writes the Rust crates' licence texts (see [`notices`]).
+//! - `cargo xtask check-notices`: fails when those are not for exactly the crates that ship.
 //! - `cargo xtask licence-rtf <out.rtf>`: writes the installer's licence page (see [`licence`]).
 
 use std::path::{Path, PathBuf};
@@ -25,10 +26,13 @@ fn main() -> ExitCode {
     let outcome = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["icons"] => icons(),
         ["notices"] => notices::notices(),
+        ["check-notices"] => notices::check(),
         ["licence-rtf", out] => {
             licence::write_rtf(workspace_dir(), Path::new(out)).map_err(Into::into)
         }
-        _ => Err("usage: cargo xtask icons | notices | licence-rtf <out.rtf>".into()),
+        _ => {
+            Err("usage: cargo xtask icons | notices | check-notices | licence-rtf <out.rtf>".into())
+        }
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

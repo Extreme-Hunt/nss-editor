@@ -1,97 +1,101 @@
 //! Opening projects and files, saving, and the copy kept for after a crash.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use eframe::egui::{self};
+use eframe::egui;
 
 use crate::config::push_recent;
 use crate::preview_state::PreviewState;
-use crate::recovery::{self};
+use crate::recovery;
 use crate::ui;
+use crate::watcher::WatchDirs;
 use crate::workspace::Workspace;
+use nss_model::project::relative;
 
-use super::{App, Pending, SaveError};
+use super::busy::Then;
+use super::columns::ColumnsState;
+use super::{App, SaveError, Tab, TabState};
 
 /// The nearest folder above `file` that holds a `shell.nss`.
 fn project_root_of(file: &Path) -> Option<&Path> {
     file.ancestors()
         .skip(1)
-        .find(|dir| dir.join("shell.nss").is_file())
+        // Not where it leads: that is checked when it is opened.
+        .find(|dir| {
+            let shell = dir.join("shell.nss").symlink_metadata();
+            shell.is_ok_and(|m| !m.is_dir())
+        })
 }
 
 impl App {
     /// Opens what the command line names: a project folder, or a file (as "Open with" passes it)
-    /// with the project it belongs to. A failure is shown in the status bar.
-    pub(super) fn open_argument(&mut self, path: &Path) {
+    /// with the project it belongs to. A failure is shown in the status bar, after what is said
+    /// there of the start itself.
+    pub fn open_argument(&mut self, path: &Path) {
+        let said = self.status_error.take();
         if !path.is_file() {
-            let _ = self.open_project(path);
-            return;
-        }
-        let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        match project_root_of(&file) {
-            Some(root) => {
-                if self.open_project(root).is_ok() {
-                    self.open_file(&file);
+            self.open_project(path);
+        } else {
+            let file = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            match project_root_of(&file).map(Path::to_path_buf) {
+                Some(root) => {
+                    let file = Some(file);
+                    self.open_and(
+                        &root,
+                        Then {
+                            file,
+                            ..Then::default()
+                        },
+                    );
+                }
+                None => {
+                    self.status_error = Some(format!(
+                        "Could not open {}: it belongs to no project (no shell.nss in its folder or above)",
+                        file.display()
+                    ));
                 }
             }
-            None => {
-                self.status_error = Some(format!(
-                    "Could not open {}: it belongs to no project (no shell.nss in its folder or above)",
-                    file.display()
-                ));
-            }
+        }
+        if let Some(said) = said {
+            let more = self.status_error.replace(said);
+            more.into_iter().for_each(|why| self.add_error(why));
         }
     }
 
-    /// Opens `root` as the project, replacing the current one. While the
-    /// current project has unsaved changes it first asks (Save all, Discard,
-    /// Cancel) and opens after the answer; `Ok` then means the question is up.
-    /// Errors also go to the status bar.
-    pub fn open_project(&mut self, root: &Path) -> io::Result<()> {
-        if self.dirty_count() > 0 {
-            self.dialogs.unsaved = Some(Pending::Open(root.to_path_buf()));
-            return Ok(());
-        }
-        self.open_project_now(root)
-    }
-
-    /// Opens `root`, dropping any unsaved changes of the current project.
-    pub(super) fn open_project_now(&mut self, root: &Path) -> io::Result<()> {
-        let result = self.try_open_project(root);
-        if let Err(e) = &result {
-            self.status_error = Some(format!("Could not open {}: {e}", root.display()));
-        }
-        result
-    }
-
-    pub(super) fn try_open_project(&mut self, root: &Path) -> io::Result<()> {
-        let ws = Workspace::open(root)?;
-        self.status_error = None;
+    /// Replaces the current project, and any unsaved changes of it, with `ws`.
+    pub(super) fn opened(&mut self, ws: Workspace, then: Then) {
         self.save_errors.clear();
         self.watch_error = None;
         if let Some(dir) = &self.config_dir {
             match push_recent(dir, ws.root()) {
                 Ok(list) => self.recent = list,
-                Err(e) => self.status_error = Some(format!("Could not save the recent list: {e}")),
+                Err(e) => self.add_error(format!("Could not save the recent list: {e}")),
             }
         }
         let budget = self.preview.build_budget();
         self.preview = PreviewState::new(Some(ws.root()));
         self.preview.set_build_budget(budget);
         self.icons.clear();
-        self.status_note = None;
+        self.status_note = then.note;
         self.format_note = None;
         self.ws = Some(ws);
         self.refresh_active();
         self.watcher = None;
-        self.watched = None;
+        self.watched = WatchDirs::default();
+        (self.scan, self.scan_due, self.scanned_for) = (None, None, None);
         self.watch_retry = None;
         self.tabs.clear();
         self.active = None;
-        self.selection = None;
-        self.windows_item = None;
+        self.drop_over();
+        self.here = TabState::default();
+        self.away.clear();
+        self.column_path.clear();
+        self.columns = ColumnsState::default();
+        self.left_title = None;
+        self.text = Default::default();
+        self.search.forget();
         self.pending_cursor = None;
         self.pending_anchor = None;
         self.pending_focus = false;
@@ -99,25 +103,40 @@ impl App {
         self.caret = None;
         self.synced_cursor = None;
         self.cursor_fix = None;
+        self.changed.clear();
         self.typing_target = None;
-        self.inspector = ui::inspector::InspectorState::default();
-        self.key_form = None;
         self.key_targets.clear();
-        self.revealed = None;
         self.dialogs.diff = None;
-        Ok(())
+        self.start = Default::default();
+        if self.tab == Tab::Text {
+            self.open_some_file();
+        }
+        if let Some((from, kept)) = then.restore {
+            ui::recover::put_back(self, &from, &kept);
+            // To restore another one would close this: the next start offers it.
+            self.dialogs.recover.clear();
+        }
+        if let Some(file) = then.file {
+            self.open_file(&file);
+        }
     }
 
-    /// Opens a tab for a project file (or activates its tab).
+    /// Opens a tab for a project file (or activates its tab), as the user's choice: Undo, Redo and
+    /// Save are for it then.
     pub fn open_file(&mut self, path: &Path) {
-        let Some(doc) = self.ws.as_ref().and_then(|ws| ws.doc(path)) else {
-            return;
-        };
-        let path = doc.path().to_path_buf();
+        if let Some(path) = self.show_file(path) {
+            self.turn_to(&path);
+        }
+    }
+
+    /// [`Self::open_file`] on the way to something else. The file, if there is one.
+    pub(super) fn show_file(&mut self, path: &Path) -> Option<PathBuf> {
+        let path = self.ws.as_ref()?.doc(path)?.path().to_path_buf();
         if !self.tabs.contains(&path) {
             self.tabs.push(path.clone());
         }
-        self.active = Some(path);
+        self.active = Some(path.clone());
+        Some(path)
     }
 
     pub(crate) fn close_tab(&mut self, path: &Path) {
@@ -127,6 +146,12 @@ impl App {
         self.tabs.remove(i);
         self.pending_cursor.take_if(|(file, _)| file == path);
         self.pending_anchor.take_if(|(file, _)| file == path);
+        // Opened again later, it is not what another tab goes back to.
+        for state in self.away.values_mut() {
+            if state.active.take_if(|file| file == path).is_some() {
+                state.caret = None;
+            }
+        }
         if self.active.as_deref() == Some(path) {
             self.active = self
                 .tabs
@@ -135,13 +160,11 @@ impl App {
         }
     }
 
-    pub(super) fn write_active(&mut self) {
-        let (Some(ws), Some(path)) = (self.ws.as_mut(), self.active.clone()) else {
-            return;
-        };
-        let dirty = ws.doc(&path).is_some_and(|d| d.is_dirty());
-        let order = ws.save_order(&path);
-        match ws.save(&path) {
+    fn write_file(&mut self, path: &Path) {
+        let Some(ws) = self.ws.as_mut() else { return };
+        let dirty = ws.doc(path).is_some_and(|d| d.is_dirty());
+        let order = ws.save_order(path);
+        match ws.save(path) {
             Ok(()) => {
                 self.save_errors
                     .retain(|e| e.file != path && !order.contains(&e.file));
@@ -162,14 +185,14 @@ impl App {
                     ));
                 }
             }
-            Err(e) => self.save_failed(&path, &e),
+            Err(e) => self.save_failed(path, &e),
         }
     }
 
     /// Records that saving `path` failed; it shows until the file is saved.
     pub(crate) fn save_failed(&mut self, path: &Path, why: &io::Error) {
         let Some(ws) = &self.ws else { return };
-        let shown = ui::shown_path(path.strip_prefix(ws.root()).unwrap_or(path));
+        let shown = relative(ws.root(), path);
         let doc = ws.doc(path);
         let file = doc.map_or(path, |d| d.path()).to_path_buf();
         let version = doc.map(|d| d.version());
@@ -187,37 +210,77 @@ impl App {
         (!list.is_empty()).then(|| format!("Could not save {}", list.join("; ")))
     }
 
-    /// Save (or Save all) as the user asked for it: when that saved changes of the project
-    /// Shell loads, the Reload Shell prompt opens (unless ticked off for the session).
+    /// Save (the files of the last change) or Save all as the user asked for it: when that saved
+    /// changes of the project Shell loads, the Reload Shell prompt opens (unless ticked off for the
+    /// session).
     pub(crate) fn user_save(&mut self, all: bool) {
+        let before = self.status_note.clone();
+        // What is meant: a title that is written is the last change then, in the file with its rule.
+        let mut meant = self.acts_on();
+        // Refused, it stays in its field with the reason, and the rest is saved.
+        let refused = !ui::inspector::finish_title(self);
+        let refused = self.status_note.clone().filter(|_| refused);
+        let mut others = self.acts_on();
+        others.retain(|f| !meant.contains(f));
+        meant.extend(others);
         // Formatted first, so a file only formatting changed counts as saved changes.
         let files = match &self.ws {
             Some(ws) if all => ws.dirty_files(),
-            Some(ws) => self
-                .active
-                .as_ref()
-                .map(|f| ws.save_order(f))
-                .unwrap_or_default(),
+            Some(ws) => meant.iter().flat_map(|f| ws.save_order(f)).collect(),
             None => Vec::new(),
         };
         self.format_for_save(&files);
-        let dirty = match (&self.ws, &self.active) {
-            _ if all => self.dirty_count() > 0,
-            (Some(ws), Some(path)) => ws.doc(path).is_some_and(|d| d.is_dirty()),
-            _ => false,
+        let is_dirty = |f: &PathBuf| {
+            let doc = self.ws.as_ref().and_then(|ws| ws.doc(f));
+            doc.is_some_and(|d| d.is_dirty())
         };
+        let dirty = match all {
+            true => self.dirty_count() > 0,
+            false => meant.iter().any(is_dirty),
+        };
+        // Saving clears the notes about what went before.
+        let mut notes: Vec<String> = refused.into_iter().collect();
         let saved = if all {
-            self.write_all()
+            let saved = self.write_all();
+            notes.extend(self.status_note.take());
+            saved
         } else {
-            self.write_active();
-            !self
-                .save_errors
-                .iter()
-                .any(|e| self.active.as_ref() == Some(&e.file))
+            for file in &meant {
+                self.write_file(file);
+                notes.extend(self.status_note.take());
+            }
+            !self.save_errors.iter().any(|e| meant.contains(&e.file))
         };
+        notes.dedup();
+        // What a click before this did is no answer to it.
+        let is_new = notes.iter().any(|n| Some(n) != before.as_ref());
+        if !all
+            && !dirty
+            && !is_new
+            && let Some(note) = self.nothing_to_save(&meant)
+        {
+            notes = vec![note];
+        }
+        self.status_note = (!notes.is_empty()).then(|| notes.join("; "));
         if dirty && saved {
             self.offer_reload();
         }
+    }
+
+    /// What Save says when none of `meant` had changes, but other files do.
+    fn nothing_to_save(&self, meant: &[PathBuf]) -> Option<String> {
+        let others = match self.dirty_count() {
+            0 => return None,
+            1 => "1 other file is".to_string(),
+            n => format!("{n} other files are"),
+        };
+        let nothing = match meant {
+            [] => "Nothing to save here".to_string(),
+            meant => format!("Nothing to save in {}", self.named(meant)),
+        };
+        Some(format!(
+            "{nothing}. {others} unsaved: Save all (Ctrl+Shift+S)"
+        ))
     }
 
     /// Changes of the project Shell loads were saved: the Reload Shell prompt opens (unless

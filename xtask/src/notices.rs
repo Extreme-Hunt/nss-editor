@@ -3,7 +3,8 @@
 //! Adapted from ReasonCraft's `xtask/src/notices.rs`. Runs cargo-about over the app's run-time
 //! dependencies (see `xtask/about.toml`) and writes `crates/nss-editor/assets/licences/crates.txt`,
 //! which ships with the app: each distinct licence text once, with the crates under it, then the
-//! `NOTICE` file of each crate that has one. Regenerate it whenever `Cargo.lock` changes.
+//! `NOTICE` file of each crate that has one. Regenerate it before a release when the crates or
+//! their versions changed: `cargo xtask check-notices` says so, and packaging runs that.
 
 use std::collections::BTreeSet;
 use std::process::Command;
@@ -11,6 +12,9 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::{Result, workspace_dir, write};
+
+/// The licence texts, from the workspace's folder.
+const CRATES: &str = "crates/nss-editor/assets/licences/crates.txt";
 
 /// The line that opens each licence in `crates.txt`.
 const RULE: &str = "========================================================================";
@@ -77,11 +81,62 @@ pub fn notices() -> Result<()> {
             text.trim_matches('\n')
         );
     }
-    let path = root.join("crates/nss-editor/assets/licences/crates.txt");
+    let path = root.join(CRATES);
     std::fs::create_dir_all(path.parent().ok_or("no parent folder")?)?;
     write(&path, file.as_bytes())?;
     println!("{} licence texts for the crates", entries.len());
     Ok(())
+}
+
+/// Fails when `crates.txt` is not about exactly the crates that ship in the Windows exe.
+pub fn check() -> Result<()> {
+    let root = workspace_dir();
+    let notices = std::fs::read_to_string(root.join(CRATES))?;
+    let differ = differences(&notices, &shipped()?);
+    if differ.is_empty() {
+        return Ok(());
+    }
+    let differ = differ.join("\n");
+    Err(format!("{CRATES} is out of date:\n{differ}\nrun `cargo xtask notices`").into())
+}
+
+/// `cargo tree`'s list of what the app needs at run time, as `xtask/about.toml` has it.
+fn shipped() -> Result<String> {
+    let out = Command::new("cargo")
+        .current_dir(workspace_dir())
+        .args(["tree", "--offline", "--locked", "-p", "nss-editor"])
+        .args(["-e", "normal", "--target", "x86_64-pc-windows-gnu"])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .output()?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(
+            format!("cargo tree failed (`cargo fetch` gets missing crates):\n{err}").into(),
+        );
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+/// What only one of the two has: `notices` is `crates.txt`, `tree` a list of `name v1.2.3 …`.
+fn differences(notices: &str, tree: &str) -> Vec<String> {
+    let used = notices.lines().filter_map(|l| l.strip_prefix("Used by: "));
+    let named: BTreeSet<String> = used
+        .flat_map(|crates| crates.split(", ").map(str::to_owned))
+        .collect();
+    let shipped: BTreeSet<String> = tree
+        .lines()
+        .filter_map(|line| line.split_once(" v"))
+        .filter(|(name, _)| !is_workspace_crate(name))
+        .map(|(name, rest)| {
+            let version = rest.split(' ').next().unwrap_or(rest);
+            format!("{name} {version}")
+        })
+        .collect();
+    let missing = shipped.difference(&named).map(|c| format!("missing: {c}"));
+    let old = named
+        .difference(&shipped)
+        .map(|c| format!("not used any more: {c}"));
+    missing.chain(old).collect()
 }
 
 /// The workspace's own crates, which are NSS Editor, not third-party.
@@ -126,4 +181,28 @@ fn notice_files(about: &Value) -> Result<Vec<(String, Vec<String>, String)>> {
         ));
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::differences;
+
+    #[test]
+    fn a_crate_that_only_one_list_has_is_noticed() {
+        let notices = "MIT\nUsed by: one 1.0.0, two 2.1.0\n\ntext\n\nMIT\nUsed by: one 1.0.0\n";
+        let tree = |two: &str| {
+            format!(
+                "nss-editor v0.1.0 (C:\\nss-editor)\none v1.0.0\ntwo v{two} (proc-macro)\none v1.0.0 (*)\n"
+            )
+        };
+        assert!(differences(notices, &tree("2.1.0")).is_empty());
+        assert_eq!(
+            differences(notices, &tree("2.2.0")),
+            ["missing: two 2.2.0", "not used any more: two 2.1.0"]
+        );
+        let added = tree("2.1.0") + "three v3.0.0\n";
+        assert_eq!(differences(notices, &added), ["missing: three 3.0.0"]);
+        // As a tree that could not be read would have it.
+        assert_eq!(differences(notices, "").len(), 2);
+    }
 }

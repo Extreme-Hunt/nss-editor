@@ -4,11 +4,10 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::Selection;
 use nss_model::ast::{HasProps, PropValue};
@@ -63,13 +62,13 @@ fn entry_in(text: &str, needle: &str) -> Entry {
 /// Scrolls the control `label` of the field row `row` into view, then clicks it.
 fn click_in_row(harness: &mut H, row: &str, label: &str) {
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(label)
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(label)
         .click();
@@ -77,18 +76,18 @@ fn click_in_row(harness: &mut H, row: &str, label: &str) {
 }
 
 fn type_in_row(harness: &mut H, row: &str, field: &str, text: &str) {
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let node = inspector.get_by_label(row).get_by_label(field);
     node.scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .focus();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label(row)
         .get_by_label(field)
         .type_text(text);
@@ -100,12 +99,6 @@ fn file_scenario() -> (tempfile::TempDir, H) {
     harness.state_mut().set_scenario("File");
     harness.run();
     (td, harness)
-}
-
-/// Waits out the workspace refresh (and the preview rebuild after it).
-fn settle(harness: &mut H) {
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
 }
 
 fn all_nodes(nodes: &[OutlineNode], out: &mut Vec<OutlineNode>) {
@@ -194,8 +187,7 @@ fn edit_title_keeps_quotes() {
     );
     settle(&mut harness);
     assert!(
-        harness
-            .get_by_label("Preview")
+        region(&mut harness, "Menu preview")
             .query_by_label("DevelopTools")
             .is_some()
     );
@@ -230,7 +222,7 @@ fn undo_while_typing_shows_the_undone_value() {
     assert_eq!(text_of(&harness, &path), before);
     // The focused field drops its draft for the text as it now is.
     let value = harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("title")
         .get_by_label("title value")
         .value();
@@ -293,7 +285,7 @@ fn clear_and_flag() {
         &path,
         "item(mode=\"single\" type='file|dir|back.dir|drive'",
     );
-    add_property(&mut harness, "Run as admin, Command");
+    add_property(&mut harness, "Run as admin, Command", "");
     click_in_row(&mut harness, "admin", "Other ways to write Run as admin");
     harness.get_by_label("The word admin").click();
     harness.run();
@@ -317,7 +309,7 @@ fn expr_mode_is_kept() {
         &path,
         "item(vis=key.shift() title=title.exit_explorer",
     );
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let row = inspector.get_by_label("vis");
     let fx = row.get_by_label("Visibility as expression");
     assert_eq!(fx.accesskit_node().toggled(), Some(Toggled::True));
@@ -343,6 +335,8 @@ fn type_grid_writes_list() {
     let path = develop(&td);
     let needle = "item(mode=\"single\" type='file|dir|back.dir|drive'";
     select_at(&mut harness, &path, needle);
+    harness.get_by_label("Other places").click();
+    harness.run();
     click_in_row(&mut harness, "type", "usb");
     assert!(text_of(&harness, &path).contains("type='file|dir|back.dir|drive|usb'"));
     // A second click excludes, a third removes.
@@ -353,15 +347,83 @@ fn type_grid_writes_list() {
 }
 
 #[test]
+fn a_new_build_moves_nothing_from_under_a_pointer_that_clicks() {
+    let (td, mut harness) = file_scenario();
+    let path = develop(&td);
+    let needle = "item(mode=\"single\" type='file|dir|back.dir|drive'";
+    select_at(&mut harness, &path, needle);
+    harness.get_by_label("Other places").click();
+    harness.run();
+    let file = |h: &H| {
+        let row = h.get_by_label("Details panel").get_by_label("type");
+        row.get_by_label("file").rect().left_top()
+    };
+    click_in_row(&mut harness, "type", "file");
+    let before = file(&harness);
+    let at = before + vec2(10.0, 10.0);
+    settle(&mut harness);
+    // The entry is out of the menu now. Its picture above the form goes when the pointer does.
+    assert_eq!(file(&harness), before);
+    click_as_refresh_comes(&mut harness, at, false);
+    assert!(text_of(&harness, &path).contains("type='dir|back.dir|drive'"));
+    assert_eq!(file(&harness), before);
+    harness.hover_at(at - vec2(300.0, 0.0));
+    harness.run();
+    assert!(file(&harness).y < before.y - 100.0);
+}
+
+/// After a tap there is no pointer until the next one.
+#[test]
+fn a_new_build_moves_nothing_between_two_taps() {
+    let (td, mut harness) = file_scenario();
+    let path = develop(&td);
+    let needle = "item(mode=\"single\" type='file|dir|back.dir|drive'";
+    select_at(&mut harness, &path, needle);
+    harness.get_by_label("Other places").click();
+    harness.run();
+    let file = |h: &H| {
+        let row = h.get_by_label("Details panel").get_by_label("type");
+        row.get_by_label("file").rect().left_top()
+    };
+    let tap = |h: &mut H, at| {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.event(Event::PointerMoved(at));
+        h.event(button(true));
+        h.step();
+        h.event(button(false));
+        h.event(Event::PointerGone);
+        h.run();
+    };
+    let before = file(&harness);
+    let at = before + vec2(10.0, 10.0);
+    tap(&mut harness, at);
+    assert!(text_of(&harness, &path).contains("type='~file|dir|back.dir|drive'"));
+    settle(&mut harness);
+    assert_eq!(file(&harness), before);
+    tap(&mut harness, at);
+    assert!(text_of(&harness, &path).contains("type='dir|back.dir|drive'"));
+    assert_eq!(file(&harness), before);
+    // A tap beside the form.
+    let beside = eframe::egui::pos2(500.0, status_top(&harness) + 8.0);
+    tap(&mut harness, beside);
+    settle(&mut harness);
+    assert!(file(&harness).y < before.y - 100.0);
+}
+
+#[test]
 fn where_shows_evaluated() {
     let (td, mut harness) = file_scenario();
     let path = file(&td, "file-manage.nss");
     select_at(&mut harness, &path, "menu(where=sel.count>0");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     assert!(
         inspector
-            .get_by_label("where")
-            .query_by_label("✓")
+            .query_by_label("True for the current right-click.")
             .is_some()
     );
     // Cached: further frames evaluate nothing.
@@ -377,7 +439,7 @@ fn alias_label_shown() {
     let (td, mut harness) = file_scenario();
     let path = file(&td, "file-manage.nss");
     select_at(&mut harness, &path, "menu(separator=\"after\"");
-    let inspector = harness.get_by_label("Inspector");
+    let inspector = harness.get_by_label("Details panel");
     let row = inspector.get_by_label("sep");
     assert!(row.query_by_label("Separator").is_some());
     assert!(row.query_by_label("separator").is_some());
@@ -390,11 +452,15 @@ fn modify_shows_subset() {
     select_at(&mut harness, &path, "modify(find=\"unpin*\"");
     assert!(
         harness
-            .get_by_label("Inspector")
+            .get_by_label("Details panel")
             .query_by_label("find")
             .is_some()
     );
     harness.get_by_label("Add property").click();
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::ListBoxOption, "Command")
+        .click();
     harness.run();
     let has = |label: &str| harness.query_by_label(label).is_some();
     assert!(has("Invoke, Command"));
@@ -425,8 +491,11 @@ fn undo(harness: &mut H, path: &Path) -> bool {
 }
 
 #[test]
-fn outline_click_never_flickers_back_to_the_caret() {
+fn row_click_never_flickers_back_to_the_caret() {
+    const VS_CODE: &str = "Open with VS Code";
     let (td, mut harness) = file_scenario();
+    // Its row is far down, and only those in sight are drawn.
+    harness.set_size(vec2(1200.0, 1600.0));
     let path = develop(&td);
     open_develop(&mut harness);
     // The caret sits in the Develop menu (X), which becomes the selection.
@@ -440,15 +509,13 @@ fn outline_click_never_flickers_back_to_the_caret() {
     )
     .syntax()
     .text_range();
-    harness
-        .get_by_label("Outline")
-        .get_by_label("Open with VS Code")
+    region(&mut harness, "Columns")
+        .get_by_label(VS_CODE)
         .scroll_to_me();
     harness.run();
     assert_eq!(selected_range(&harness), Some(x));
-    harness
-        .get_by_label("Outline")
-        .get_by_label("Open with VS Code")
+    region(&mut harness, "Columns")
+        .get_by_label(VS_CODE)
         .click();
     let mut seen = Vec::new();
     for _ in 0..10 {
@@ -480,13 +547,13 @@ fn edit_in_text_selects_the_block() {
         TextSize::of("{ 'y' }"),
     );
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("args")
         .get_by_label("Edit in text")
         .scroll_to_me();
     harness.run();
     harness
-        .get_by_label("Inspector")
+        .get_by_label("Details panel")
         .get_by_label("args")
         .get_by_label("Edit in text")
         .click();
@@ -553,7 +620,8 @@ fn typing_in_the_editor_then_a_field_is_two_undo_steps() {
     open_develop(&mut harness);
     harness.state_mut().set_cursor_byte(0);
     harness.run();
-    type_in_editor(&mut harness, "x");
+    // Nothing that is an error: the form of a file with errors writes nothing.
+    type_in_editor(&mut harness, " ");
     select_at(
         &mut harness,
         &path,
@@ -564,7 +632,7 @@ fn typing_in_the_editor_then_a_field_is_two_undo_steps() {
     assert!(undo(&mut harness, &path));
     let text = text_of(&harness, &path);
     assert!(
-        text.starts_with('x') && !text.contains("DevelopZ"),
+        text.starts_with(' ') && !text.contains("DevelopZ"),
         "{text}"
     );
     assert!(undo(&mut harness, &path));

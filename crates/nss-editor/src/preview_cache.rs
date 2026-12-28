@@ -1,5 +1,5 @@
 //! What is worked out once per preview build and looked up after: the inspector's field values
-//! and icons (cached per entry and name, so a repaint evaluates nothing) and the outline's marks.
+//! and icons (cached per entry and name, so a repaint evaluates nothing) and the marks of the entries.
 
 use std::collections::{BTreeMap, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -43,6 +43,22 @@ impl BuildView<'_> {
         };
         f(self.tree, &env)
     }
+
+    /// The icon that the image `value` finds is, if any.
+    fn icon(
+        &self,
+        system: &dyn System,
+        value: impl FnOnce(&MenuTree, &PreviewEnv) -> Option<Value>,
+    ) -> Option<IconSource> {
+        self.with_env(system, |tree, env| {
+            catch_unwind(AssertUnwindSafe(|| match value(tree, env) {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(icon_source(&v, &mut |n| tree.image_decl(n, env))),
+            }))
+            .ok()
+            .flatten()
+        })
+    }
 }
 
 /// The inspector's evaluated fields and icons, for the current build only.
@@ -50,6 +66,8 @@ impl BuildView<'_> {
 pub(crate) struct PreviewCache {
     fields: HashMap<FieldKey, Option<FieldValue>>,
     icons: HashMap<FieldKey, Option<IconSource>>,
+    /// The icons of the menu's nodes, by their path.
+    node_icons: HashMap<Vec<usize>, Option<IconSource>>,
     /// How many fields and icons were evaluated (cache misses).
     evaluations: u64,
 }
@@ -59,6 +77,7 @@ impl PreviewCache {
     pub fn clear(&mut self) {
         self.fields.clear();
         self.icons.clear();
+        self.node_icons.clear();
     }
 
     pub fn evaluations(&self) -> u64 {
@@ -106,23 +125,29 @@ impl PreviewCache {
             return hit.clone();
         }
         let icon = build.and_then(|b| {
-            b.with_env(system, |tree, env| {
-                catch_unwind(AssertUnwindSafe(|| {
-                    let value = match decl {
-                        Some(name) => tree.image_decl(name, env),
-                        None => shown_node(&tree.root, source).and_then(|n| n.image.clone()),
-                    };
-                    match value {
-                        None | Some(Value::Null) => None,
-                        Some(v) => Some(icon_source(&v, &mut |n| tree.image_decl(n, env))),
-                    }
-                }))
-                .ok()
-                .flatten()
+            b.icon(system, |tree, env| match decl {
+                Some(name) => tree.image_decl(name, env),
+                None => shown_node(&tree.root, source).and_then(|n| n.image.clone()),
             })
         });
         self.evaluations += 1;
         self.icons.insert(key, icon.clone());
+        icon
+    }
+
+    /// The icon of the node at `path`. Cached like [`Self::field_value`].
+    pub fn node_icon(
+        &mut self,
+        build: Option<&BuildView>,
+        system: &dyn System,
+        path: &NodePath,
+    ) -> Option<IconSource> {
+        if let Some(hit) = self.node_icons.get(&path.0) {
+            return hit.clone();
+        }
+        let icon = build.and_then(|b| b.icon(system, |tree, _| node_at(tree, path)?.image.clone()));
+        self.evaluations += 1;
+        self.node_icons.insert(path.0.clone(), icon.clone());
         icon
     }
 }
@@ -222,14 +247,12 @@ impl System for FontsPending<'_> {
     }
 }
 
-/// How the outline shows an entry of the current tree.
+/// What is known of an entry that is in the menu.
 #[derive(Debug, Default)]
 struct Mark {
-    /// Why the entry is left out of the menu.
-    hidden: Option<String>,
-    /// Why the entry's expressions could not be decided (it is shown).
+    /// Why the entry's expressions could not be decided.
     undetermined: Vec<String>,
-    /// The title in the menu, of a shown entry whose title could be decided.
+    /// The title in the menu, when it could be decided.
     title: Option<String>,
 }
 
@@ -238,17 +261,15 @@ pub(crate) fn mark_key(file: &Path, start: rowan::TextSize) -> (String, u32) {
     (norm(file), u32::from(start))
 }
 
-/// What the outline marks, by entry, as one build of the tree shows it.
+/// The marks of the entries, as one build of the tree shows it.
 #[derive(Debug, Default)]
 pub(crate) struct BuildMarks {
     marks: HashMap<(String, u32), Mark>,
-    /// The user's hidden menus (normalised file, range, reason for the entries inside them).
-    hidden_menus: Vec<(String, rowan::TextRange, String)>,
 }
 
 impl BuildMarks {
-    /// The same rule as [`nss_preview::explain`]: the first entry with a source, depth first,
-    /// and a shown node wins over a hidden one, so the outline and the inspector agree.
+    /// The same rule as [`nss_preview::explain`]: the first entry with a source, depth first, so
+    /// the columns and the details agree.
     pub fn of(tree: &MenuTree) -> BuildMarks {
         fn walk(nodes: &[MenuNode], marks: &mut HashMap<(String, u32), Mark>) {
             for n in nodes {
@@ -256,7 +277,6 @@ impl BuildMarks {
                     marks
                         .entry(mark_key(&s.file, s.range.start()))
                         .or_insert_with(|| Mark {
-                            hidden: None,
                             undetermined: n.undetermined.clone(),
                             title: (!n.undetermined.iter().any(|r| r.starts_with("title: ")))
                                 .then(|| n.title.clone()),
@@ -267,42 +287,7 @@ impl BuildMarks {
         }
         let mut marks = HashMap::new();
         walk(&tree.root, &mut marks);
-        // A system item hidden by a rule is counted under the rule; the rule itself is not hidden.
-        for h in tree.hidden.iter().filter(|h| !h.system) {
-            marks
-                .entry(mark_key(&h.source.file, h.source.range.start()))
-                .or_insert_with(|| Mark {
-                    hidden: Some(h.reason.clone()),
-                    undetermined: Vec::new(),
-                    title: None,
-                });
-        }
-        let hidden_menus = tree
-            .hidden
-            .iter()
-            .filter(|h| !h.system)
-            .map(|h| {
-                let why = format!("inside hidden menu '{}'", h.title);
-                (norm(&h.source.file), h.source.range, why)
-            })
-            .collect();
-        BuildMarks {
-            marks,
-            hidden_menus,
-        }
-    }
-
-    /// Why the entry at `file`/`range` is left out of the menu. An entry the tree has no trace
-    /// of, inside a hidden menu, is left out with it (as the inspector says).
-    pub fn hidden_reason(&self, file: &Path, range: rowan::TextRange) -> Option<&str> {
-        let key = mark_key(file, range.start());
-        if let Some(mark) = self.marks.get(&key) {
-            return mark.hidden.as_deref();
-        }
-        self.hidden_menus
-            .iter()
-            .find(|(f, r, _)| *f == key.0 && r.contains_inclusive(range.start()))
-            .map(|(_, _, why)| why.as_str())
+        BuildMarks { marks }
     }
 
     /// Why the shown entry's expressions could not be decided (empty when they could).
@@ -330,6 +315,15 @@ pub(crate) fn node_at<'a>(tree: &'a MenuTree, path: &NodePath) -> Option<&'a Men
         nodes = &nodes.get(i)?.children;
     }
     nodes.get(*last)
+}
+
+pub(crate) fn node_at_mut<'a>(tree: &'a mut MenuTree, path: &NodePath) -> Option<&'a mut MenuNode> {
+    let (last, parents) = path.0.split_last()?;
+    let mut nodes = &mut tree.root;
+    for &i in parents {
+        nodes = &mut nodes.get_mut(i)?.children;
+    }
+    nodes.get_mut(*last)
 }
 
 /// The submenus to open to show the node at `path`: every enclosing menu that is not spliced

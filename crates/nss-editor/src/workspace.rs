@@ -7,12 +7,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nss_model::Root;
 use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
-use nss_model::outline::{OutlineNode, ProjectOutline, file_outline, project_outline};
-use nss_model::project::{Encoding, Project, SourceFile, read_files, remove_stale_temps};
+use nss_model::files::remove_stale_temps;
+use nss_model::links::{is_folder, leads_to_share};
+use nss_model::outline::{ProjectOutline, project_outline};
+use nss_model::project::{Encoding, Project, SourceFile, not_there};
+use nss_model::{Root, SourceText};
 
-use crate::document::{DiskChange, Document, EditKind, History, MoveHalf, next_version};
+use crate::document::{
+    DiskChange, Document, EditKind, History, MoveHalf, TYPING_PAUSE, next_version,
+};
 use crate::import_places::ImportPlaces;
 
 /// Quiet time after the last edit before diagnostics and outline are recomputed.
@@ -43,17 +47,13 @@ pub enum ConflictKind {
 pub enum Resolution {
     Reload,
     KeepMine,
+    /// Goes on in the file that [`Workspace::moved_to`] says.
+    Move,
 }
 
 /// [`key_of`](nss_model::project::key_of) as a string, for map keys.
 pub(crate) fn norm(p: &Path) -> String {
     nss_model::project::key_of(p).to_string_lossy().into_owned()
-}
-
-/// One file's parse and outline, cached until its project text changes.
-struct Parsed {
-    root: Root,
-    outline: Vec<OutlineNode>,
 }
 
 /// A file or folder that could not be read.
@@ -68,9 +68,9 @@ impl Unreadable {
     fn new(e: &io::Error) -> Unreadable {
         Unreadable {
             error: e.to_string(),
-            // Waiting does not change what a file contains.
+            // Waiting does not change what a file contains or where a link leads.
             retries: match e.kind() {
-                io::ErrorKind::InvalidData => 0,
+                io::ErrorKind::InvalidData | io::ErrorKind::Unsupported => 0,
                 _ => MAX_RETRIES,
             },
         }
@@ -99,15 +99,19 @@ pub struct Workspace {
     /// Time of the last edit, while a refresh is owed.
     pending: Option<Instant>,
     refresh_delay: Duration,
+    typing_pause: Duration,
     conflicts: Vec<(PathBuf, ConflictKind)>,
     /// Parses of the project's text, made on demand and dropped when it changes.
-    parsed: BTreeMap<PathBuf, Parsed>,
+    parsed: BTreeMap<PathBuf, Root>,
     /// Per file, its last text without parse errors (as of a refresh).
-    last_good: BTreeMap<PathBuf, String>,
+    last_good: BTreeMap<PathBuf, SourceText>,
     /// Files whose current text has parse errors and that have a last good text.
     stale: Vec<PathBuf>,
     /// Counts refreshes: what the preview was built from.
     generation: u64,
+    /// The sections that files are imported into, as far as they were asked for since the last
+    /// refresh (see `inspector::keys`).
+    pub(crate) import_prefixes: BTreeMap<PathBuf, Option<Vec<String>>>,
     /// Documents whose text a reload from disk replaced, with the text before and after, in
     /// order, until the app takes them (see [`Self::take_reloads`]).
     reloads: Vec<TextChange>,
@@ -121,12 +125,43 @@ pub struct Workspace {
     unsaved_moves: BTreeMap<u64, UnsavedMove>,
     /// Counts files joining and leaving.
     file_set: u64,
+    /// The files that were read or written on their own since [`Self::start_look`], by [`norm`].
+    looked_at: BTreeMap<String, PathBuf>,
+    /// The project folder, or a linked one in it, when it wasn't there at the last look. That says
+    /// nothing about its files: they stay open.
+    missing: Option<PathBuf>,
+    /// Files that are gone, and where the same file joined at the same time: their folder was renamed.
+    moved: BTreeMap<PathBuf, PathBuf>,
+    /// The documents that went along since the last [`Self::take_moves`].
+    moves: Vec<(PathBuf, PathBuf)>,
 }
 
+/// The folders of the open files, found out once for a look at many files.
+#[derive(Default)]
+struct Folders {
+    /// Each with the one its files are listed under.
+    listed: BTreeMap<PathBuf, PathBuf>,
+    /// By where they really are, once that is asked for.
+    real: Option<BTreeMap<PathBuf, PathBuf>>,
+}
+
+/// A project as it was read, to become a [`Workspace`].
+pub struct FromDisk(Project);
+
+/// What [`read_files`](nss_model::project::read_files) says.
+pub type Files = io::Result<(BTreeMap<PathBuf, SourceFile>, Vec<(PathBuf, io::Error)>)>;
+
 impl Workspace {
-    /// Opens the project folder `root` and removes what a crash during a save left in it.
+    /// Opens the project folder `root`: [`Self::read`] and [`Self::new`] in one.
     pub fn open(root: &Path) -> io::Result<Workspace> {
+        Workspace::read(root).map(Workspace::new)
+    }
+
+    /// Reads the project folder `root` and removes what a crash during a save left in it. That is
+    /// what can take long in opening one, and can be done on another thread.
+    pub fn read(root: &Path) -> io::Result<FromDisk> {
         let project = Project::open(root)?;
+        let own = root.join(".nss-editor");
         let dirs: BTreeSet<PathBuf> = project
             .files
             .keys()
@@ -137,8 +172,13 @@ impl Workspace {
                     .parent()
                     .map(Path::to_path_buf)
             })
+            .chain(Some(own).filter(|dir| !leads_to_share(Some(root), dir)))
             .collect();
         dirs.iter().for_each(|d| remove_stale_temps(d));
+        Ok(FromDisk(project))
+    }
+
+    pub fn new(FromDisk(project): FromDisk) -> Workspace {
         let docs: BTreeMap<PathBuf, Document> = project
             .files
             .iter()
@@ -156,23 +196,29 @@ impl Workspace {
             imports: ImportPlaces::default(),
             pending: None,
             refresh_delay: REFRESH_DELAY,
+            typing_pause: TYPING_PAUSE,
             conflicts: Vec::new(),
             parsed: BTreeMap::new(),
             last_good: BTreeMap::new(),
             stale: Vec::new(),
             generation: 0,
+            import_prefixes: BTreeMap::new(),
             reloads: Vec::new(),
             unreadable: BTreeMap::new(),
             retry_at: None,
             overwritable: BTreeMap::new(),
             unsaved_moves: BTreeMap::new(),
             file_set: 0,
+            looked_at: BTreeMap::new(),
+            missing: None,
+            moved: BTreeMap::new(),
+            moves: Vec::new(),
         };
         for (path, e) in std::mem::take(&mut ws.project.errors) {
             ws.note_unreadable(&path, &e);
         }
         ws.refresh();
-        Ok(ws)
+        ws
     }
 
     pub fn root(&self) -> &Path {
@@ -278,6 +324,19 @@ impl Workspace {
         self.refresh_delay = delay;
     }
 
+    /// Ends an undo step of typing after `pause` instead of `TYPING_PAUSE`, in every file (tests:
+    /// what is one step must not depend on the machine's speed).
+    pub fn set_typing_pause(&mut self, pause: Duration) {
+        self.typing_pause = pause;
+        for doc in self.docs.values_mut() {
+            doc.set_typing_pause(pause);
+        }
+    }
+
+    pub fn refresh_delay(&self) -> Duration {
+        self.refresh_delay
+    }
+
     /// Whether a refresh is owed (the UI keeps repainting until `tick` runs it).
     pub fn refresh_pending(&self) -> bool {
         self.pending.is_some()
@@ -291,10 +350,10 @@ impl Workspace {
     fn retry_unreadable(&mut self) {
         self.retry_at = None;
         for (path, was) in self.unreadable.clone() {
-            if was.retries == 0 || path.is_dir() {
+            if was.retries == 0 || is_folder(self.root(), &path) {
                 continue;
             }
-            self.handle_fs_change(FsChange::Modified(path.clone()));
+            self.look_at(&path);
             if let Some(still) = self.unreadable.get_mut(&path) {
                 still.retries = still.retries.min(was.retries - 1);
             }
@@ -309,7 +368,7 @@ impl Workspace {
     pub fn refresh(&mut self) {
         for (path, doc) in &self.docs {
             if self.synced.get(path) != Some(&doc.version()) {
-                self.project.set_text(path, doc.text().to_string());
+                self.project.set_text(path, doc.source().clone());
                 self.synced.insert(path.clone(), doc.version());
                 self.parsed.remove(path);
             }
@@ -318,11 +377,14 @@ impl Workspace {
         self.outline = project_outline(&self.project);
         self.reachable = self.project.reachable().iter().map(|p| norm(p)).collect();
         // A folder can't be read either, but has no row.
-        let unreadable = self.unreadable.keys().filter(|f| !f.is_dir()).cloned();
+        let root = self.root();
+        let is_file = |f: &&PathBuf| !is_folder(root, f);
+        let unreadable = self.unreadable.keys().filter(is_file).cloned();
         self.imports = ImportPlaces::of(&self.project, &self.reachable, unreadable);
         self.track_last_good();
         self.pending = None;
         self.generation += 1;
+        self.import_prefixes.clear();
     }
 
     /// Records each error-free file's text as its last good one, and lists the files with
@@ -360,28 +422,18 @@ impl Workspace {
     /// diagnostics and outline describe. It equals the document's text
     /// unless `refresh_pending()`.
     pub fn parsed(&mut self, path: &Path) -> Option<Root> {
-        self.parsed_entry(path).map(|p| p.root.clone())
+        let key = self.key(path)?;
+        if !self.parsed.contains_key(&key) {
+            let root = self.project.file(&key)?.text.root();
+            self.parsed.insert(key.clone(), root);
+        }
+        self.parsed.get(&key).cloned()
     }
 
     /// A file's text as of the last refresh: the text `parsed`, the
     /// diagnostics and the outline describe.
     pub fn refreshed_text(&self, path: &Path) -> Option<&str> {
         self.project.file(path).map(|sf| sf.text.as_str())
-    }
-
-    /// `file_outline` of the same text as `parsed`.
-    pub fn file_outline(&mut self, path: &Path) -> Option<&[OutlineNode]> {
-        self.parsed_entry(path).map(|p| p.outline.as_slice())
-    }
-
-    fn parsed_entry(&mut self, path: &Path) -> Option<&Parsed> {
-        let key = self.key(path)?;
-        if !self.parsed.contains_key(&key) {
-            let root = Root::parse(&self.project.file(&key)?.text).0;
-            let outline = file_outline(&key, &root);
-            self.parsed.insert(key.clone(), Parsed { root, outline });
-        }
-        self.parsed.get(&key)
     }
 
     /// The files saving `path` writes, in order: first the ones an unsaved move put an entry
@@ -430,19 +482,29 @@ impl Workspace {
     }
 
     fn save_one(&mut self, key: &Path) -> io::Result<()> {
+        self.looked_at.insert(norm(key), key.to_path_buf());
         let conflict = self.conflict(key);
         // Saving now would overwrite an external edit the user hasn't decided on.
         if conflict == Some(ConflictKind::Modified) {
             return Err(io::Error::other("unresolved external change"));
         }
         let refused = |why: &str| Err(io::Error::other(why.to_string()));
-        match SourceFile::load(key) {
+        match SourceFile::load_in(self.root(), key) {
             Ok(disk) => {
                 if self.take_disk(key, disk) == DiskChange::Conflict {
                     return refused("another program changed it");
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Else a new folder with one file would be made beside the renamed one.
+                if let Some(dir) = self.missing_folder(key) {
+                    let why = format!("{}. It can be saved once that is back", not_there(&dir));
+                    self.missing = Some(dir);
+                    if !self.docs.get(key).is_some_and(Document::is_dirty) {
+                        return Ok(());
+                    }
+                    return refused(&why);
+                }
                 let knows = conflict.is_some()
                     || self.docs.get(key).is_some_and(|d| d.saved_text().is_none());
                 if knows {
@@ -530,9 +592,10 @@ impl Workspace {
                         .insert(half.id, UnsavedMove { into, out_of });
                 }
                 Some((other, _)) => {
-                    let name = other.file_name().unwrap_or_default().to_string_lossy();
+                    let [this, name] =
+                        [&key, other].map(|f| f.file_name().unwrap_or_default().to_string_lossy());
                     return Err(format!(
-                        "An entry was moved between this file and {name}; {verb} the later changes in {name} first"
+                        "An entry was moved between {this} and {name}; {verb} the later changes in {name} first"
                     ));
                 }
                 None if gains => {
@@ -563,14 +626,15 @@ impl Workspace {
     }
 
     /// Puts back `text`, an unsaved text of `path` kept from an earlier session, as an unsaved
-    /// edit; nothing is written. `base` is what the disk held then: when it holds something
-    /// else now, the conflict prompt is queued. A file that is gone comes back unsaved. False
-    /// when the file can't take it (not in the project, or not readable).
+    /// edit; nothing is written. `base` is what the disk held then: when it holds something else
+    /// now, the conflict prompt is queued. A file that is gone comes back unsaved, in `encoding`.
+    /// False when the file can't take it (not in the project, or not readable).
     pub(crate) fn restore(
         &mut self,
         path: &Path,
         text: &str,
         base: Option<&str>,
+        encoding: Encoding,
         now: Instant,
     ) -> bool {
         if let Some(key) = self.key(path) {
@@ -586,13 +650,18 @@ impl Workspace {
             let is_nss = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("nss"));
-            if !is_nss || !path.starts_with(self.root()) || path.exists() {
+            if !is_nss
+                || !path.starts_with(self.root())
+                || leads_to_share(Some(self.root()), path)
+                || path.symlink_metadata().is_ok()
+            {
                 return false;
             }
+            self.looked_at.insert(norm(path), path.to_path_buf());
             self.insert(SourceFile {
                 path: path.to_path_buf(),
-                text: text.to_string(),
-                encoding: Encoding::Utf8,
+                text: text.into(),
+                encoding,
             });
             if let Some(doc) = self.docs.get_mut(path) {
                 doc.acknowledge_disk(None);
@@ -647,7 +716,8 @@ impl Workspace {
     }
 
     fn insert(&mut self, sf: SourceFile) {
-        let doc = Document::from_source(&sf);
+        let mut doc = Document::from_source(&sf);
+        doc.set_typing_pause(self.typing_pause);
         self.synced.insert(sf.path.clone(), doc.version());
         self.docs.insert(sf.path.clone(), doc);
         self.unreadable.remove(&sf.path);
@@ -664,20 +734,106 @@ impl Workspace {
             self.queue_conflict(path, ConflictKind::Modified);
         }
         let entry = Unreadable::new(e);
-        if entry.retries > 0 && !path.is_dir() {
+        if entry.retries > 0 && !is_folder(self.root(), path) {
             self.retry_at.get_or_insert(Instant::now() + RETRY_DELAY);
         }
         self.unreadable.insert(path.to_path_buf(), entry);
     }
 
+    /// The folder that `file`, which can't be found, is missing with: the project's, or one that a link
+    /// in it leads to.
+    fn missing_folder(&self, file: &Path) -> Option<PathBuf> {
+        let root = self.root();
+        if !root.is_dir() {
+            return Some(root.to_path_buf());
+        }
+        let leads_nowhere = |dir: &&Path| {
+            let is_link = dir.symlink_metadata().is_ok_and(|m| m.is_symlink());
+            is_link && !dir.exists()
+        };
+        let dirs = file.ancestors().skip(1).take_while(|dir| *dir != root);
+        dirs.filter(leads_nowhere).last().map(Path::to_path_buf)
+    }
+
+    /// What to say while the folder of open files is not there.
+    pub fn missing(&self) -> Option<String> {
+        let why = not_there(self.missing.as_deref()?);
+        let why = why.replacen("the", "The", 1);
+        Some(format!(
+            "{why}. Its files stay open here, and can be saved once it is back"
+        ))
+    }
+
+    /// Where the file of the document `path` is after its folder was renamed, as far as that can be
+    /// told: the same file joined when it left.
+    pub fn moved_to(&self, path: &Path) -> Option<&Path> {
+        let (mine, new) = (self.docs.get(path)?, self.moved.get(path)?);
+        let there = self.docs.get(new)?;
+        let is_same = !there.is_dirty() && there.saved_text() == mine.saved_text();
+        is_same.then_some(new)
+    }
+
+    /// The document `old` goes on as the one of the file `new`, with its history.
+    fn move_doc(&mut self, old: &Path, new: &Path) {
+        let Some(mut doc) = self.docs.remove(old) else {
+            return;
+        };
+        for m in self.unsaved_moves.values_mut() {
+            for file in [&mut m.into, &mut m.out_of] {
+                if file == old {
+                    *file = new.to_path_buf();
+                }
+            }
+        }
+        self.close(old);
+        doc.moved(new);
+        self.docs.insert(new.to_path_buf(), doc);
+        // The project has the text of the file.
+        self.synced.remove(new);
+        self.moved.remove(old);
+        self.moves.push((old.to_path_buf(), new.to_path_buf()));
+    }
+
+    /// The documents whose file is another one since the last call: (before, now).
+    pub(crate) fn take_moves(&mut self) -> Vec<(PathBuf, PathBuf)> {
+        std::mem::take(&mut self.moves)
+    }
+
+    /// Pairs files that left with the same ones that `joined` at once: same name and content, and no
+    /// other could be meant.
+    fn pair_moved(&mut self, left: &BTreeSet<PathBuf>, joined: &[PathBuf]) {
+        let docs = &self.docs;
+        self.moved.retain(|old, _| docs.contains_key(old));
+        let is_same = |a: &Path, b: &Path| {
+            let text = |f: &Path| docs.get(f).and_then(Document::saved_text);
+            a.file_name() == b.file_name() && text(a) == text(b)
+        };
+        for old in left {
+            let mut same = joined.iter().filter(|new| is_same(old, new));
+            if let (Some(new), None) = (same.next(), same.next())
+                && left.iter().filter(|other| is_same(other, new)).count() == 1
+            {
+                self.moved.insert(old.clone(), new.clone());
+            }
+        }
+    }
+
     /// Applies the external-change rules for a document whose file is gone.
     fn file_gone(&mut self, key: &Path) {
         self.unreadable.remove(key);
+        if let Some(dir) = self.missing_folder(key) {
+            self.missing = Some(dir);
+            return;
+        }
+        let moved_to = self.moved_to(key).map(Path::to_path_buf);
         match self.docs.get(key) {
             // The user knows, and kept their text.
             Some(doc) if doc.saved_text().is_none() => {}
             Some(doc) if doc.is_dirty() => self.queue_conflict(key, ConflictKind::Deleted),
-            _ => self.close(key),
+            _ => match moved_to {
+                Some(new) => self.move_doc(key, &new),
+                None => self.close(key),
+            },
         }
     }
 
@@ -706,7 +862,8 @@ impl Workspace {
 
     /// Reads a document's file from disk and applies the external-change rules.
     fn sync(&mut self, key: &Path) {
-        match SourceFile::load(key) {
+        self.looked_at.insert(norm(key), key.to_path_buf());
+        match SourceFile::load_in(self.root(), key) {
             Ok(disk) => {
                 self.take_disk(key, disk);
             }
@@ -716,84 +873,126 @@ impl Workspace {
     }
 
     /// The path the project lists `path` under: a folder reached both directly and through a
-    /// link is listed once, but changes in it are reported under either path.
-    fn listed(&self, path: &Path) -> PathBuf {
+    /// link is listed once, but changes in it are reported under either path. `folders` is what one
+    /// look at the disk has found out so far.
+    fn listed(&self, path: &Path, folders: &mut Folders) -> PathBuf {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             return path.to_path_buf();
         };
-        let dirs: BTreeSet<&Path> = self.docs.keys().filter_map(|k| k.parent()).collect();
-        if dirs.contains(dir) {
-            return path.to_path_buf();
+        if folders.listed.is_empty() {
+            let dirs = self.docs.keys().filter_map(|k| k.parent());
+            folders.listed = dirs.map(|d| (d.into(), d.into())).collect();
         }
-        let same = std::fs::canonicalize(dir).ok().and_then(|real| {
-            dirs.into_iter()
-                .find(|d| std::fs::canonicalize(d).is_ok_and(|r| r == real))
+        if let Some(dir) = folders.listed.get(dir) {
+            return dir.join(name);
+        }
+        let real = |d: &Path| {
+            let is_here = !leads_to_share(Some(self.root()), d);
+            is_here.then(|| std::fs::canonicalize(d).ok()).flatten()
+        };
+        let known = folders.real.get_or_insert_with(|| {
+            // The first of two that are the same.
+            let dirs = folders.listed.keys().rev();
+            dirs.filter_map(|d| Some((real(d)?, d.clone()))).collect()
         });
-        same.unwrap_or(dir).join(name)
+        let same = match real(dir) {
+            Some(here) => known.entry(here).or_insert_with(|| dir.into()).clone(),
+            None => dir.to_path_buf(),
+        };
+        folders.listed.insert(dir.into(), same.clone());
+        same.join(name)
     }
 
-    /// Looks at every file of the project folder again: the ones that changed, joined or left.
-    /// When the folder itself can't be read, the documents stay as they are.
-    pub fn rescan(&mut self) {
+    /// Every file of the folder is about to be read (on another thread), for
+    /// [`Self::take_files`].
+    pub fn start_look(&mut self) {
+        self.looked_at.clear();
+    }
+
+    /// Takes in every file of the project folder as it was read since [`Self::start_look`]: the ones
+    /// that changed, joined or left. A file that was read or written on its own meanwhile may have
+    /// been read here before or after that: it is read once more. When the folder itself can't be read,
+    /// the documents stay as they are.
+    pub fn take_files(&mut self, found: Files) {
         let root = self.root().to_path_buf();
-        let (files, errors) = match read_files(&root) {
+        let (files, errors) = match found {
             Ok(found) => found,
+            Err(_) if !root.is_dir() => {
+                self.missing = Some(root);
+                return;
+            }
             Err(e) => return self.note_unreadable(&root, &e),
         };
-        self.unreadable.clear();
-        for (path, e) in &errors {
+        self.missing = None;
+        let looked_at = std::mem::take(&mut self.looked_at);
+        let is_known = |path: &Path| looked_at.contains_key(&norm(path));
+        self.unreadable.retain(|path, _| is_known(path));
+        for (path, e) in errors.iter().filter(|(path, _)| !is_known(path)) {
             self.note_unreadable(path, e);
         }
         let mut missing: BTreeSet<PathBuf> = self.docs.keys().cloned().collect();
+        let (mut joined, mut folders) = (Vec::new(), Folders::default());
         for (path, sf) in files {
-            let listed = self.listed(&path);
-            match self.key(&listed) {
+            let listed = self.listed(&path, &mut folders);
+            let key = self.key(&listed);
+            if let Some(key) = &key {
+                missing.remove(key);
+            }
+            match key {
+                _ if is_known(&listed) => {}
                 Some(key) => {
-                    missing.remove(&key);
                     self.take_disk(&key, sf);
                 }
-                None => self.insert(sf),
+                None => {
+                    joined.push(sf.path.clone());
+                    self.insert(sf);
+                }
             }
         }
-        for key in missing {
-            self.sync(&key);
+        self.pair_moved(&missing, &joined);
+        for key in missing.iter().filter(|key| !is_known(key)) {
+            self.sync(key);
         }
+        looked_at.values().for_each(|path| self.look_at(path));
     }
 
     /// Takes in a change the watcher reported. The disk is read again for each, so duplicate,
-    /// late or reordered changes are harmless. True when folders may have changed, so the
-    /// watches must be set up again.
+    /// late or reordered changes are harmless. True, and nothing done, when folders may have
+    /// changed: all of the files have to be read again and the watches set up anew.
     pub fn handle_fs_change(&mut self, change: FsChange) -> bool {
-        let path = match change {
-            FsChange::Rescan => {
-                self.rescan();
-                return true;
-            }
+        match change {
+            FsChange::Rescan => true,
             FsChange::Folder(p)
             | FsChange::Modified(p)
             | FsChange::Created(p)
             | FsChange::Removed(p)
-                if p.is_dir() || self.lists_under(&p) =>
+                if is_folder(self.root(), &p) || self.lists_under(&p) =>
             {
-                self.rescan();
-                return true;
+                true
             }
-            FsChange::Folder(_) => return false,
-            FsChange::Modified(p) | FsChange::Created(p) | FsChange::Removed(p) => p,
-        };
-        let key = self.key(&path).or_else(|| self.key(&self.listed(&path)));
-        if let Some(key) = key {
-            self.sync(&key);
-            return false;
+            FsChange::Folder(_) => false,
+            FsChange::Modified(p) | FsChange::Created(p) | FsChange::Removed(p) => {
+                self.look_at(&p);
+                false
+            }
         }
-        match SourceFile::load(&path) {
+    }
+
+    /// Takes in the file `path` as it is on disk now.
+    fn look_at(&mut self, path: &Path) {
+        let listed = |ws: &Self| ws.listed(path, &mut Folders::default());
+        let key = self.key(path).or_else(|| self.key(&listed(self)));
+        if let Some(key) = key {
+            return self.sync(&key);
+        }
+        self.looked_at.insert(norm(path), path.to_path_buf());
+        match SourceFile::load_in(self.root(), path) {
             Ok(sf) => self.insert(sf),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.unreadable.remove(&path);
+                self.unreadable.remove(path);
             }
-            Err(e) => self.note_unreadable(&path, &e),
+            Err(e) => self.note_unreadable(path, &e),
         }
-        false
     }
 
     /// Whether something the project lists is inside the folder `dir`.
@@ -820,11 +1019,18 @@ impl Workspace {
         let Some(kind) = self.conflict(&key) else {
             return Ok(());
         };
+        if r == Resolution::Move {
+            if let Some(new) = self.moved_to(&key).map(Path::to_path_buf) {
+                self.move_doc(&key, &new);
+            }
+            return Ok(());
+        }
+        self.looked_at.insert(norm(&key), key.clone());
         if (r, kind) == (Resolution::Reload, ConflictKind::Deleted) {
             self.close(&key);
             return Ok(());
         }
-        let disk = match SourceFile::load(&key) {
+        let disk = match SourceFile::load_in(self.root(), &key) {
             // A file that came back since is a new change to decide on.
             Ok(_) if kind == ConflictKind::Deleted => None,
             Ok(sf) => Some(sf),

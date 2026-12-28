@@ -1,0 +1,5 @@
+{
+  "question": "Which modes show for two files of one kind, at the top level and in a submenu?",
+  "target": "files",
+  "keys": ["DOWN", "RIGHT"]
+}

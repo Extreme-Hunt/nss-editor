@@ -122,7 +122,7 @@ fn decode_interpolated(s: &str) -> Option<String> {
         if let Some(after) = rest.strip_prefix("/*") {
             rest = after.find("*/").map_or("", |i| &after[i + 2..]);
         } else if c == '@' {
-            // Mirrors the lexer's `interpolation_len` dispatch: `@@` is a literal `@`; a quote,
+            // Mirrors the lexer's `interpolation` dispatch: `@@` is a literal `@`; a quote,
             // bracket or identifier start after `@` begins an interpolation; any other `@`
             // stands alone.
             match rest[1..].chars().next() {

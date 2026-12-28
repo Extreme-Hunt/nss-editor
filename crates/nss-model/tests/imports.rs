@@ -149,3 +149,34 @@ fn an_import_line_knows_its_file_on_or_off() {
     let want = [Some(dir.join("a.nss")), Some(dir.join("b.nss")), None, None];
     assert_eq!(targets, want);
 }
+
+#[test]
+fn an_import_is_removed_with_its_line() {
+    let remove = |src: &str, idx: usize| {
+        let (root, _) = Root::parse(src);
+        let ls = import_lines(&root);
+        apply_edits(src, &remove_import(&root, &ls[idx])).unwrap()
+    };
+    let src = "import 'a'\r\n  // import 'b'\r\n// kept\r\nimport 'c'\r\n";
+    assert_eq!(remove(src, 1), "import 'a'\r\n// kept\r\nimport 'c'\r\n");
+    assert_eq!(
+        remove(src, 0),
+        "  // import 'b'\r\n// kept\r\nimport 'c'\r\n"
+    );
+    assert_eq!(remove("import 'a'\n// import 'b'", 1), "import 'a'\n");
+    assert_eq!(
+        remove("menu(title='m')\n{\n\t// import 'b'\n}\n", 0),
+        "menu(title='m')\n{\n}\n"
+    );
+}
+
+#[test]
+fn only_a_comment_that_may_be_an_import_is_parsed() {
+    let comments = "// a note that is none\n".repeat(50);
+    let text = format!("{comments}// IMPORT 'a.nss'\n// /* why */ import 'b.nss'\n");
+    let root = Root::parse(&text).0;
+    let before = nss_syntax::parsed_bytes();
+    let paths: Vec<String> = import_lines(&root).into_iter().map(|l| l.path).collect();
+    assert_eq!(paths, ["a.nss", "b.nss"]);
+    assert!(nss_syntax::parsed_bytes() - before < 50);
+}

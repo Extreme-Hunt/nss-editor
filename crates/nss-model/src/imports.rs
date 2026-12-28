@@ -5,6 +5,8 @@
 
 use crate::ast::{AstNode, Entry, Import, Root, full_text};
 use crate::edit::TextEdit;
+use crate::edit_entries::delete_entry;
+use crate::locate::entry_at;
 use crate::project::resolve_import;
 use nss_syntax::SyntaxKind;
 use rowan::{TextRange, TextSize};
@@ -60,10 +62,19 @@ fn alone_before(text: &str, pos: usize) -> bool {
     text[ls..pos].chars().all(is_blank)
 }
 
+fn names_import(text: &str) -> bool {
+    let mut words = text.as_bytes().windows("import".len());
+    words.any(|word| word.eq_ignore_ascii_case(b"import"))
+}
+
 /// All imports in file order, including the ones commented out.
 pub fn import_lines(root: &Root) -> Vec<ImportLine> {
     let text = full_text(root.syntax());
     let mut out = Vec::new();
+    // Few files have any.
+    if !names_import(&text) {
+        return out;
+    }
     for el in root.syntax().descendants_with_tokens() {
         if let Some(node) = el.as_node() {
             if let Some(Entry::Import(imp)) = Entry::cast(node.clone()) {
@@ -97,6 +108,10 @@ pub fn import_lines(root: &Root) -> Vec<ImportLine> {
 /// The import a `//` comment hides, when its text is exactly one clean `import` entry.
 fn disabled_import(comment: &str) -> Option<Import> {
     let body = comment.strip_prefix("//")?.trim();
+    // Most comments are none, and parsing each one takes its time.
+    if !names_import(body) {
+        return None;
+    }
     let (parsed, errors) = Root::parse(body);
     if !errors.is_empty() {
         return None;
@@ -138,5 +153,26 @@ pub fn set_import_enabled(root: &Root, line: &ImportLine, enabled: bool) -> Vec<
     vec![TextEdit {
         range: TextRange::empty(line.range.start()),
         insert: "// ".to_string(),
+    }]
+}
+
+/// Edits that take `line` out: the entry, or the comment with its line when it is off.
+pub fn remove_import(root: &Root, line: &ImportLine) -> Vec<TextEdit> {
+    if line.enabled {
+        return entry_at(root, line.range.start())
+            .filter(|e| matches!(e, Entry::Import(_)))
+            .map_or_else(Vec::new, |e| delete_entry(&e));
+    }
+    // It is alone on its line, or it would be no import.
+    let text = full_text(root.syntax());
+    let start = text[..offset(line.range.start())]
+        .rfind('\n')
+        .map_or(0, |i| i + 1);
+    let end = offset(line.range.end());
+    let end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
+    let at = |i: usize| TextSize::try_from(i).expect("in the text");
+    vec![TextEdit {
+        range: TextRange::new(at(start), at(end)),
+        insert: String::new(),
     }]
 }

@@ -1,5 +1,7 @@
 # Plan 7: Preview fidelity and backdrops (implementation plan)
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The preview looks like the real Shell menu on the user's Windows 11 machine. The right
@@ -34,7 +36,7 @@ used by `fonts.rs`).
   the preview; no per-frame re-evaluation; no UI-thread panics on user data; at most 16 new image
   rasterisations per frame.
 - **Tests** never touch the real install or registry, except read-only `#[ignore]` tests. The user
-  fixture `crates/nss-syntax/tests/fixtures/user` is the user's live config (identical files).
+  fixture `crates/nss-syntax/tests/fixtures/user` is a real config.
 - **Golden menus from the user's screenshots** (Windows 11, build 22631+, this config) are the
   acceptance tests; titles in order, `—` for a separator:
   - Taskbar: `Terminal >, Go To >, Apps >, Settings, —, Task Manager, —, Taskbar settings`.

@@ -62,16 +62,26 @@ fn text(h: &H) -> String {
     text.into_iter().collect()
 }
 
+/// The rows of the open list; the files and the problems are lists too.
+fn completions(h: &H) -> Vec<egui_kittest::Node<'_>> {
+    let list = h.query_by_role_and_label(Role::ListBox, "Completions");
+    let nodes = list.iter().flat_map(|l| l.children_recursive());
+    nodes
+        .filter(|n| n.accesskit_node().role() == Role::ListBoxOption)
+        .collect()
+}
+
 fn options(h: &H) -> Vec<String> {
-    h.query_all_by_role(Role::ListBoxOption)
+    completions(h)
+        .into_iter()
         .filter_map(|n| n.accesskit_node().label())
         .map(|l| l.split(", ").next().unwrap().to_string())
         .collect()
 }
 
 fn chosen(h: &H) -> String {
-    let all: Vec<_> = h
-        .query_all_by_role(Role::ListBoxOption)
+    let all: Vec<_> = completions(h)
+        .into_iter()
         .filter(|n| n.accesskit_node().is_selected() == Some(true))
         .filter_map(|n| n.accesskit_node().label())
         .collect();
@@ -148,7 +158,7 @@ fn assistive_technology_follows_the_chosen_option() {
     let list = h.get_by_label("Completions");
     assert_eq!(list.accesskit_node().role(), Role::ListBox);
     // Where the field with the focus names an option, that is what is read out.
-    let second = h.query_all_by_role(Role::ListBoxOption).nth(1).unwrap();
+    let second = completions(&h)[1];
     assert!(second.accesskit_node().is_focused());
     let editor = h.get_by_role(Role::MultilineTextInput);
     let active = editor.accesskit_node().active_descendant().unwrap();
@@ -259,11 +269,7 @@ fn a_click_accepts_and_keeps_the_focus() {
     let (_td, mut h) = open("$a = str.|\n");
     press(&mut h, Modifiers::CTRL, Key::Space);
     let second = options(&h)[1].clone();
-    let rect = h
-        .query_all_by_role(Role::ListBoxOption)
-        .nth(1)
-        .unwrap()
-        .rect();
+    let rect = completions(&h)[1].rect();
     h.hover_at(rect.center());
     h.run();
     for pressed in [true, false] {
@@ -281,7 +287,7 @@ fn a_click_accepts_and_keeps_the_focus() {
     // A click elsewhere takes the focus as always.
     press(&mut h, Modifiers::CTRL, Key::Space);
     assert!(is_open(&h));
-    h.get_by_role_and_label(Role::Button, "Edit").click();
+    h.get_by_role_and_label(Role::Button, "More").click();
     h.run();
     assert!(!is_open(&h));
 }
@@ -325,7 +331,7 @@ fn the_list_stays_in_a_small_window() {
         // The last option can be reached and is in the list's view.
         press(&mut h, NONE, Key::ArrowUp);
         h.run();
-        let last = h.query_all_by_role(Role::ListBoxOption).last().unwrap();
+        let last = completions(&h).pop().unwrap();
         assert!(rect.expand(1.0).contains_rect(last.rect()));
     }
 }
@@ -368,7 +374,7 @@ fn a_panel_that_grows_over_the_caret_does_not_close_the_list() {
 }
 
 fn inspector_field(h: &H) -> egui_kittest::Node<'_> {
-    h.get_by_label("Inspector").get_by_label("vis value")
+    h.get_by_label("Details panel").get_by_label("vis value")
 }
 
 /// An item whose `vis` is an expression, in the inspector, with that field focused and the
@@ -420,4 +426,18 @@ fn escape_in_an_expression_field_only_closes_the_list() {
     assert!(!is_open(&h));
     assert!(inspector_field(&h).accesskit_node().is_focused());
     assert_eq!(active_text(&h), before);
+}
+
+/// The chosen row's fill alone is too faint to see.
+#[test]
+fn the_chosen_row_has_a_line() {
+    let (_td, mut h) = open("item(title='a' |)\n");
+    press(&mut h, Modifiers::CTRL, Key::Space);
+    let line = h.ctx.global_style().visuals.widgets.inactive.bg_stroke;
+    let rows = completions(&h);
+    assert!(rows.len() > 1);
+    for row in rows {
+        let chosen = row.accesskit_node().is_selected() == Some(true);
+        assert_eq!(outlines(&h, row.rect()).contains(&line), chosen);
+    }
 }

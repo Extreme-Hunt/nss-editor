@@ -1,6 +1,8 @@
 use nss_eval::{FakeSystem, Rgba, Scenario, builtin_scenarios};
 use nss_model::project::Project;
-use nss_preview::{GradientShape, ResolvedTheme, Sides, View, resolve_theme};
+use nss_preview::{
+    GradientShape, ResolvedTheme, Sides, View, resolve_theme, resolve_theme_with_budget,
+};
 use std::path::Path;
 
 fn scenario(dark: bool, build: u32) -> Scenario {
@@ -402,4 +404,56 @@ fn heavy_theme_values_share_one_time_budget() {
     let t = resolve(&project, &Scenario::default());
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert!(!t.notes.is_empty());
+}
+
+#[test]
+fn only_a_time_budget_leaves_a_theme_value_out() {
+    let sc = Scenario::default();
+    let within =
+        |budget| resolve_theme_with_budget(&user_project(), &sc, &FakeSystem::new(), budget);
+    let none_left = within(Some(std::time::Duration::ZERO));
+    assert!(none_left.notes.iter().any(|n| n.contains("time budget")));
+    let unlimited = within(None);
+    assert!(unlimited.notes.is_empty(), "{:?}", unlimited.notes);
+    assert_ne!(unlimited.background, none_left.background);
+}
+
+/// Every key of a colour has the ones the menu shows, as they are before the opacity beside them.
+#[test]
+fn colours_by_key() {
+    let sc = scenario(true, 22631);
+    let keys = nss_model::keys::key_fields("theme").iter();
+    let t = theme_of("theme{ item.text = #112233 }", &sc);
+    for field in keys {
+        let n = match field.widget {
+            nss_model::form::Widget::Color => 1,
+            nss_model::form::Widget::ColorList(n) => usize::from(n),
+            _ => 0,
+        };
+        assert_eq!(t.colors_of(field.key).len(), n, "{}", field.key);
+    }
+    assert_eq!(t.colors_of("item.text"), [hex("#112233")]);
+    assert_eq!(t.colors_of("item.text.select.disabled"), [hex("#112233")]);
+
+    let all = [
+        ("background.color", "background.opacity", "#112233"),
+        ("border.color", "border.opacity", "#112233"),
+        ("shadow.color", "shadow.opacity", "#112233"),
+        ("separator.color", "separator.opacity", "#112233"),
+        ("item.back.select", "item.opacity", "#112233"),
+        ("tip.border", "tip.opacity", "#112233"),
+        // Of a colour with some of its own.
+        ("tip.border", "tip.opacity", "#11223344"),
+    ];
+    for (key, opacity, color) in all {
+        let t = theme_of(&format!("theme{{ {key} = {color} {opacity} = 30 }}"), &sc);
+        assert_eq!(t.colors_of(key), [hex(color)], "{key}");
+    }
+    let t = theme_of(
+        "theme{ border.enabled = false tip.info = [#111111, #222222] tip.opacity = 0 }",
+        &sc,
+    );
+    let plain = theme_of("", &sc);
+    assert_eq!(t.colors_of("border.color"), plain.colors_of("border.color"));
+    assert_eq!(t.colors_of("tip.info"), [hex("#111111"), hex("#222222")]);
 }

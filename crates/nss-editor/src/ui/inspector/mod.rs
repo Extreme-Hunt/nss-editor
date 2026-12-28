@@ -1,99 +1,96 @@
-//! The inspector: the selected entry as a form. It has the fields that are set, each a bare flag,
-//! a literal value in a fitting widget or a raw expression (ƒx), with what it evaluates to in the
-//! preview's scenario next to it. "Add property" lists the others. Every change is a minimal text
-//! edit through [`App::edit_file`], planned on the live text; looking never edits.
+//! The inspector: the selected entry as a form (that of a menu entry is in `details`). It has the
+//! fields that are set, each a bare flag, a literal value in a fitting widget or a raw expression
+//! (ƒx), with what it evaluates to in the preview's scenario next to it. "Add property" lists the
+//! others, on a page. Every change is a minimal text edit through [`App::edit_file`], planned on
+//! the live text; looking never edits.
 
 mod add;
+mod details;
 mod fields;
 mod gradient;
+mod icon;
 mod keys;
-mod lists;
+mod places;
 mod rows;
+mod rules;
+mod when;
 mod widgets;
+mod windows;
+mod windows_facts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use eframe::egui;
 use eframe::egui::text_edit::TextEditState;
-use nss_model::aliases::aliases_of;
 use nss_model::ast::AstNode;
-use nss_model::edit::{EditError, TextEdit, map_range};
-use nss_model::form::{FieldSpec, Section, fields_for};
+use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
+use nss_model::form::{FieldSpec, Section, label_of};
 use nss_model::imports::import_lines;
 use nss_model::locate::entry_starting_at;
-use nss_model::outline::entry_label;
 use nss_model::{Entry, Root};
-use nss_preview::Explain;
+use nss_preview::columns::Nesting;
+use nss_preview::{Explain, ONLY_REAL, SourceRef, capitalised};
 use rowan::{TextRange, TextSize};
 
-use crate::app::{App, Selection};
+use crate::app::lists::RuleKind;
+use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
-use crate::ui::image_picker::ImagePicker;
+use crate::ui::direction::{cut, shown};
+use crate::ui::over::Over;
+use crate::ui::shown_name;
+use crate::ui::style::subheading;
 use crate::workspace::norm;
-use fields::{Mode, Shown, add_field, decl_form, field_row, value_id};
+pub(crate) use add::AddPage;
+use add::AddTo;
+use fields::{Mode, Shown, value_id};
+pub(crate) use icon::IconFor;
+pub(crate) use keys::{
+    KeyList, KeyRow, add_page, field as key_field, focus_editor, form as key_form, keys_of,
+    list as key_list, section_of, selected_statement, statement_at, target_picker, text_line,
+    winner,
+};
+pub(crate) use windows::{
+    WindowsAction, finish_title, look_at, needs_a_look, row_menu_entries, start as start_windows,
+    write_left_title,
+};
 
 /// What the form remembers between frames, for one entry.
 #[derive(Default)]
 pub(crate) struct InspectorState {
-    /// The entry (file, start) and the section form the rest belongs to. While a section's form
-    /// (or a list) is shown, only the section: an edit above the selected assignment moves its
-    /// start, and must not reset the form.
+    /// The entry (file, start) the rest belongs to; of a theme or settings statement only the
+    /// section: an edit above it moves its start, and must not reset the form.
     entry: (Option<(PathBuf, TextSize)>, Option<&'static str>),
-    /// The canonical key whose row was last scrolled to, as the selected assignment's.
-    key_revealed: Option<String>,
     /// What is typed into the text-like fields (see [`Draft`]).
     drafts: HashMap<FieldKey, Draft>,
     /// The ids a focused field had and has, after an edit above its entry moved it.
     refocus: Option<(egui::Id, egui::Id)>,
     /// Fields switched to ƒx whose text is still a literal or unset (nothing written yet).
     expr_mode: HashSet<FieldKey>,
-    /// Unset text-like fields whose editor "Set" opened: nothing is written until something is
-    /// typed.
-    opened: HashSet<FieldKey>,
-    /// What gets the focus once it is drawn, after "Set" or "×".
+    /// What gets the focus once it is drawn, after a change of the way it is written or "×".
     focus_next: Option<(FieldKey, rows::Part)>,
-    /// The list of "Add property".
-    add: add::AddList,
-    /// The image picker, while open.
-    picker: Option<OpenPicker>,
-    /// The filter box of the variables and images lists.
-    list_filter: String,
-}
-
-/// The open image picker, and what it was opened for.
-struct OpenPicker {
-    field: FieldKey,
-    /// The document's version then: any other means the text changed behind the picker, and the
-    /// field may be another entry's now.
-    version: Option<u64>,
-    picker: ImagePicker,
-    /// Its field was drawn (and so the picker) since `close_lost_picker` last looked.
-    drawn: bool,
+    /// All of that field's text is selected then.
+    name_it: bool,
+    /// The control of a field's editor that has the focus, as last drawn.
+    editing: Option<egui::Id>,
+    /// The submenus around the entry, as of the last build that saw it.
+    nesting: Option<Nesting>,
+    /// What "Shows on" says of the entry as last drawn.
+    shows: Option<Rc<places::ShowsOn>>,
+    /// "Shows on" has all of `type` below its five places.
+    all_places: bool,
+    /// While one of Windows' entries is selected.
+    windows: windows::WindowsState,
 }
 
 impl InspectorState {
-    pub(crate) fn picker_open(&self) -> bool {
-        self.picker.is_some()
-    }
-
-    /// Closes a picker whose field was not drawn this frame (its entry is gone, or no longer
-    /// selected): it would stay open unseen and keep swallowing the shortcuts. Call once a frame,
-    /// after the panels.
-    pub(crate) fn close_lost_picker(&mut self) {
-        self.picker.take_if(|p| !std::mem::take(&mut p.drawn));
-    }
-}
-
-/// Closes the image picker when the document changed behind it (another program wrote the file):
-/// its field may be another entry's now, and OK would write there. Call before the panels.
-pub(crate) fn close_stale_picker(app: &mut App) {
-    if let Some(p) = &app.inspector.picker
-        && p.version != doc_version(app, &p.field.file)
-    {
-        app.inspector.picker = None;
-        app.status_note =
-            Some("The file changed, so the image picker closed; nothing was written".into());
+    /// Its tab is left: no field has the focus then, so Undo is not for one out of sight. What is
+    /// half typed stays.
+    pub(crate) fn leave(&mut self) {
+        self.drafts.values_mut().for_each(|d| d.focused = false);
+        self.focus_next = None;
+        self.windows.leave();
     }
 }
 
@@ -127,10 +124,13 @@ struct Draft {
 
 /// What the status bar says when the unapplied `draft` of `key` goes.
 fn dropped_note(key: &FieldKey, draft: &Draft) -> Option<String> {
-    draft
-        .unapplied
-        .is_some()
-        .then(|| format!("{}: unfinished text dropped: {}", key.name, draft.text))
+    draft.unapplied.is_some().then(|| {
+        format!(
+            "{}: unfinished text dropped: {}",
+            label_of(key.name),
+            draft.text
+        )
+    })
 }
 
 impl InspectorState {
@@ -156,6 +156,7 @@ impl InspectorState {
                 None => self.entry = (None, None),
             }
         }
+        self.windows.follow(file, edits);
         let mut note = None;
         for (key, draft) in std::mem::take(&mut self.drafts) {
             let old = key.clone();
@@ -169,28 +170,33 @@ impl InspectorState {
                 None => note = dropped_note(&old, &draft).or(note),
             }
         }
-        for keys in [&mut self.expr_mode, &mut self.opened] {
-            *keys = std::mem::take(keys)
-                .into_iter()
-                .filter_map(moved_key)
-                .collect();
-        }
+        let expr_mode = std::mem::take(&mut self.expr_mode);
+        self.expr_mode = expr_mode.into_iter().filter_map(moved_key).collect();
         self.focus_next = self
             .focus_next
             .take()
             .and_then(|(key, part)| Some((moved_key(key)?, part)));
-        self.picker = self.picker.take().and_then(|p| {
-            Some(OpenPicker {
-                field: moved_key(p.field)?,
-                ..p
-            })
-        });
         note
+    }
+
+    /// Forgets what is typed into `key`, which is about to be written another way.
+    fn drop_draft(&mut self, key: &FieldKey) {
+        self.drafts.remove(key);
+        self.expr_mode.remove(key);
+    }
+
+    /// Whether [`Self::discard_unapplied`] has something to drop.
+    pub(crate) fn has_unapplied(&self) -> bool {
+        let is_open = |d: &Draft| d.focused && d.unapplied.is_some();
+        self.windows.shows_title() || self.drafts.values().any(is_open)
     }
 
     /// Drops the unapplied text of the focused field, which then shows the value in the file
     /// again: what Undo does first. False when there is none.
     pub(crate) fn discard_unapplied(&mut self) -> bool {
+        if self.windows.discard_title() {
+            return true;
+        }
         let before = self.drafts.len();
         self.drafts
             .retain(|_, d| !d.focused || d.unapplied.is_none());
@@ -198,8 +204,16 @@ impl InspectorState {
     }
 }
 
-fn doc_version(app: &App, file: &Path) -> Option<u64> {
+pub(crate) fn doc_version(app: &App, file: &Path) -> Option<u64> {
     app.ws.as_ref()?.doc(file).map(|d| d.version())
+}
+
+/// The text field `from` goes by the id `to` now: focus and caret move along.
+fn move_focus(ctx: &egui::Context, from: egui::Id, to: egui::Id) {
+    if let Some(state) = TextEditState::load(ctx, from) {
+        state.store(ctx, to);
+    }
+    ctx.memory_mut(|m| m.request_focus(to));
 }
 
 /// Called before the field `key` is drawn, with its value's source in the live text (`None`:
@@ -207,15 +221,12 @@ fn doc_version(app: &App, file: &Path) -> Option<u64> {
 /// field has lost focus.
 fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<String>) {
     let id = value_id(key);
-    if let Some((old, _)) = app.inspector.refocus.take_if(|(_, new)| *new == id) {
-        // The entry moved while its field was typed into: focus and caret move along.
-        if let Some(state) = TextEditState::load(ui.ctx(), old) {
-            state.store(ui.ctx(), id);
-        }
-        ui.memory_mut(|m| m.request_focus(id));
+    if let Some((old, _)) = app.here.inspector.refocus.take_if(|(_, new)| *new == id) {
+        // The entry moved while its field was typed into.
+        move_focus(ui.ctx(), old, id);
     }
     let version = doc_version(app, &key.file);
-    let Some(draft) = app.inspector.drafts.get_mut(key) else {
+    let Some(draft) = app.here.inspector.drafts.get_mut(key) else {
         return;
     };
     let written = Some(written);
@@ -224,7 +235,7 @@ fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<Stri
     draft.written = written;
     draft.focused = ui.memory(|m| m.has_focus(id));
     if (changed || (!draft.focused && draft.unapplied.is_none()))
-        && let Some(draft) = app.inspector.drafts.remove(key)
+        && let Some(draft) = app.here.inspector.drafts.remove(key)
         && let Some(note) = dropped_note(key, &draft)
     {
         app.status_note = Some(note);
@@ -235,8 +246,13 @@ fn keep_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, written: Option<Stri
 /// until [`settle_draft`] says otherwise.
 fn set_draft(app: &mut App, key: &FieldKey, mode: Mode, text: String) {
     let version = doc_version(app, &key.file);
-    let written = app.inspector.drafts.remove(key).and_then(|d| d.written);
-    app.inspector.drafts.insert(
+    let written = app
+        .here
+        .inspector
+        .drafts
+        .remove(key)
+        .and_then(|d| d.written);
+    app.here.inspector.drafts.insert(
         key.clone(),
         Draft {
             mode,
@@ -253,9 +269,9 @@ fn set_draft(app: &mut App, key: &FieldKey, mode: Mode, text: String) {
 /// marked with the reason. Without a draft (a button, a drag) a refusal goes to the status bar.
 fn settle_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, result: Result<(), EditError>) {
     let version = doc_version(app, &key.file);
-    let Some(draft) = app.inspector.drafts.get_mut(key) else {
+    let Some(draft) = app.here.inspector.drafts.get_mut(key) else {
         if let Err(e) = result {
-            app.status_error = Some(format!("Could not change {}: {e}", key.name));
+            app.status_error = Some(format!("Could not change {}: {e}", label_of(key.name)));
         }
         return;
     };
@@ -272,8 +288,31 @@ fn settle_draft(app: &mut App, ui: &egui::Ui, key: &FieldKey, result: Result<(),
 
 /// What to show in place of the evaluated value while the field holds unapplied text.
 fn unapplied(app: &App, key: &FieldKey) -> Option<Shown> {
-    let draft = app.inspector.drafts.get(key)?;
-    draft.unapplied.clone().map(Shown::NotApplied)
+    unapplied_text(app, key).map(Shown::NotApplied)
+}
+
+/// Why the text typed into the field is not applied.
+fn unapplied_text(app: &App, key: &FieldKey) -> Option<String> {
+    app.here.inspector.drafts.get(key)?.unapplied.clone()
+}
+
+/// The file's text as it is now, parsed.
+fn live_root(app: &mut App, file: &Path) -> Option<Root> {
+    let doc = app.ws.as_mut()?.doc_mut(file)?;
+    Some(doc.parsed().root.clone())
+}
+
+/// What [`edit`] would do with this plan, on a copy: the text with it, parsed, and the edits.
+fn trial(
+    app: &mut App,
+    file: &Path,
+    plan: impl FnOnce(&Root) -> Result<Vec<TextEdit>, EditError>,
+) -> Result<(Root, Vec<TextEdit>), EditError> {
+    let doc = app.ws.as_mut().and_then(|ws| ws.doc_mut(file));
+    let doc = doc.ok_or(EditError::UnknownFile)?;
+    let edits = plan(&doc.parsed().root)?;
+    let text = apply_edits(doc.text(), &edits)?;
+    Ok((Root::parse(&text).0, edits))
 }
 
 /// [`App::edit_file`] for a plan that can be refused.
@@ -294,6 +333,7 @@ fn edit(
 }
 
 /// The entry the form shows, as the live text has it.
+#[derive(Clone)]
 struct FormCx {
     file: PathBuf,
     /// The selection's start: edits re-find the entry at it in the live parse.
@@ -316,32 +356,87 @@ impl FormCx {
             name,
         }
     }
+
+    /// The entry in the text the preview is built from now, which may be newer than `refreshed`.
+    fn in_menu(&self, app: &mut App) -> InMenu {
+        in_menu(app, &self.file, &self.entry)
+    }
+
+    /// Finds the entry again in `root`, the file's text after `edits`. `false`: it isn't there,
+    /// and nothing changed here.
+    fn follow(&mut self, root: &Root, edits: &[TextEdit]) -> bool {
+        let moved = |at| map_range(TextRange::empty(at), edits).map(|r| r.start());
+        let kind = std::mem::discriminant(&self.entry);
+        let Some(entry) = moved(self.start())
+            .and_then(|start| entry_starting_at(root, start))
+            .filter(|e| std::mem::discriminant(e) == kind)
+        else {
+            return false;
+        };
+        let range = entry.syntax().text_range();
+        let at = moved(self.at).filter(|at| range.contains(*at));
+        self.at = at.unwrap_or(range.start());
+        self.entry = entry;
+        self.refreshed = None;
+        true
+    }
 }
 
-pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+/// Whether what a page is about is something the menu can have, and where.
+pub(crate) enum InMenu {
+    No,
+    /// The preview is not built from the live text yet.
+    Pending,
+    At(SourceRef),
+}
+
+/// `entry` of `file`, as the live text has it, in the text the preview is built from.
+pub(crate) fn in_menu(app: &mut App, file: &Path, entry: &Entry) -> InMenu {
+    if !details::is_menu_entry(entry) {
+        return InMenu::No;
+    }
+    match refreshed_entry(app, file, entry.syntax().text_range().start()) {
+        None => InMenu::Pending,
+        Some(entry) => InMenu::At(SourceRef {
+            file: file.to_path_buf(),
+            range: entry.syntax().text_range(),
+        }),
+    }
+}
+
+/// The entry's name in the lists.
+fn entry_name(app: &mut App, cx: &FormCx) -> String {
+    shown_name(app, &cx.file, &cx.entry, cx.refreshed.as_ref())
+}
+
+const NOTHING: &str = "Choose an entry to see and change it.";
+const NOTHING_AT_CARET: &str = "Put the cursor in an entry to see its form.";
+
+/// The form for what is selected.
+pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
+    windows::follow_selection(app);
     // The entry at the selection's start in the live text: the selected entry itself, or for a
     // problem's range the entry the problem is in.
-    let at = app.selection.as_ref().map(|s| s.range.start());
+    let at = app.here.selection.as_ref().map(|s| s.range.start());
     let current = app.current_entry();
     let here = current
         .as_ref()
         .map(|(f, e)| (f.clone(), e.syntax().text_range().start()));
-    // A theme or settings section or assignment shows its section's form, as does the section's
-    // outline group with nothing selected.
-    let key_form = match &current {
-        Some((file, entry)) => keys::section_of(app, file, entry),
-        None if app.selection.is_none() => app.key_form,
-        None => None,
-    };
-    let state_for = match key_form {
-        Some(_) => (None, key_form),
+    // Of a theme or settings statement the keys are shown.
+    let key_form = current
+        .as_ref()
+        .and_then(|(file, entry)| keys::keys_of(app, file, entry));
+    let state_for = match &key_form {
+        Some((section, _)) => (None, Some(*section)),
         None => (here, None),
     };
-    if app.inspector.entry != state_for {
+    if app.here.inspector.entry != state_for {
+        let windows = std::mem::take(&mut app.here.inspector.windows);
         let old = std::mem::replace(
-            &mut app.inspector,
+            &mut app.here.inspector,
             InspectorState {
                 entry: state_for,
+                windows,
                 ..InspectorState::default()
             },
         );
@@ -349,37 +444,77 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             app.status_note = Some(note);
         }
     }
-    app.key_form_shown = key_form.is_some();
+    // The text cursor says what is meant while the text has the focus.
+    let windows = app.here.windows.clone();
+    let windows = windows.filter(|_| current.is_none() && app.cursor_byte().is_none());
+    if windows.is_some() && std::mem::take(&mut app.columns.to_fields) {
+        app.here.inspector.windows.focus_first();
+    }
+    // Enter on its row, which has the focus still.
+    if std::mem::take(&mut app.columns.to_fields)
+        && let (Some((file, start)), _) = &app.here.inspector.entry
+        && let Some((_, entry)) = &current
+    {
+        let key = FieldKey {
+            file: file.clone(),
+            start: Some(*start),
+            name: details::first_field(entry),
+        };
+        app.here.inspector.focus_next = Some((key, rows::Part::Editor));
+        app.here.inspector.name_it = std::mem::take(&mut app.columns.name_it);
+        ui.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
     ui.scope_builder(
-        egui::UiBuilder::new().accessibility_label("Inspector"),
+        egui::UiBuilder::new().accessibility_label("Details panel"),
         |ui| {
-            ui.horizontal(|ui| {
-                ui.strong("INSPECTOR");
-                crate::ui::add_button(app, ui);
-            });
-            ui.separator();
-            if let Some(group @ (lists::VARIABLES | lists::IMAGES)) = key_form {
-                lists::show(app, ui, group);
+            // A panel gets as narrow as what is in it.
+            ui.set_min_width(ui.available_width());
+            if app.here.new_rule.is_some() {
+                scrolled(ui, |ui| rules::new_rule(app, ui));
                 return;
             }
-            if let Some(section) = key_form {
-                let assign = match &current {
-                    Some((file, Entry::Assign(a))) => {
-                        Some((file.clone(), a.syntax().text_range().start()))
-                    }
-                    _ => None,
-                };
-                keys::form(app, ui, section, assign);
+            let own_heading = match &current {
+                Some((_, e)) => key_form.is_none() && has_form(e),
+                None => windows.is_some() || app.tab() == Tab::Rules,
+            };
+            // Files has it in a column, which says what it is of; the columns have their own Add.
+            if !own_heading && !matches!(app.tab(), Tab::Files | Tab::Menu) {
+                ui.horizontal(|ui| {
+                    ui.label(subheading("Details"));
+                    crate::ui::add_button(app, ui);
+                });
+                ui.separator();
+            }
+            if let Some((section, names)) = &key_form
+                && let Some((file, _)) = &current
+            {
+                keys::statement(app, ui, section, file, names);
+                return;
+            }
+            if let Some(key) = &windows {
+                scrolled(ui, |ui| windows::show(app, ui, key));
                 return;
             }
             let (Some((file, entry)), Some(at)) = (current, at) else {
-                ui.weak("Nothing selected.");
+                let why = app.refused_note();
+                let nothing = match app.list_kind() {
+                    Some(RuleKind::Rules) => "Choose a rule to see and change it.",
+                    Some(RuleKind::Variables) => "Choose a variable to see and change it.",
+                    Some(RuleKind::Images) => "Choose an image to see and change it.",
+                    None if app.tab() == Tab::Text => NOTHING_AT_CARET,
+                    None => NOTHING,
+                };
+                ui.label(shown(
+                    ui,
+                    egui::RichText::new(why.unwrap_or_else(|| nothing.into())).weak(),
+                ));
                 return;
             };
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());
-            let name = crate::ui::outline::shown_name(app, &file, refreshed.as_ref())
-                .unwrap_or_else(|| entry_label(&entry));
-            ui.heading(format!("{}  \"{name}\"", entry.kind_name()));
             // What the preview's current scenario does with the entry (cached; not recomputed
             // per frame). Only once the preview was built from the live text: before that the
             // range would name what used to be there.
@@ -392,17 +527,33 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 entry,
                 refreshed,
             };
-            egui::ScrollArea::vertical()
-                .id_salt("inspector_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    clear_scroll_bar(ui);
-                    form(app, ui, &cx);
-                    ui.separator();
-                    preview_section(ui, explain.as_ref().map(Option::as_ref));
-                });
+            if !own_heading {
+                let name = entry_name(app, &cx);
+                let heading = egui::RichText::new(format!("{}  \"{name}\"", cx.entry.kind_name()));
+                ui.label(shown(ui, heading.heading()));
+            }
+            scrolled(ui, |ui| {
+                let explain = explain.as_ref().map(Option::as_ref);
+                match () {
+                    () if details::is_menu_entry(&cx.entry) => {
+                        details::form(app, ui, &cx, explain);
+                    }
+                    () if has_form(&cx.entry) => rules::form(app, ui, &cx),
+                    () => plain_form(app, ui, &cx),
+                }
+            });
         },
     );
+}
+
+fn scrolled(ui: &mut egui::Ui, form: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt("inspector_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            clear_scroll_bar(ui);
+            form(ui);
+        });
 }
 
 /// Keeps the form clear of the scroll bar, which floats over its right edge.
@@ -411,26 +562,23 @@ fn clear_scroll_bar(ui: &mut egui::Ui) {
     ui.set_max_width(width);
 }
 
-/// The form for the entry's kind.
-fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
+/// Whether `entry` has a form with its own heading: a menu entry, a rule or a declaration.
+fn has_form(entry: &Entry) -> bool {
+    details::is_menu_entry(entry) || RuleKind::of(entry).is_some()
+}
+
+/// What there is of an entry of another kind.
+fn plain_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     match &cx.entry {
-        Entry::Item(_)
-        | Entry::Menu(_)
-        | Entry::Separator(_)
-        | Entry::Modify(_)
-        | Entry::Remove(_) => {
-            property_form(app, ui, cx);
-        }
-        Entry::VarDecl(_) | Entry::ImageDecl(_) => decl_form(app, ui, cx),
         Entry::Import(import) => {
             egui::Grid::new("inspector_import")
                 .num_columns(2)
                 .show(ui, |ui| {
                     ui.label("Path");
-                    match import.path_literal() {
-                        Some(p) => ui.monospace(p),
-                        None => ui.monospace(collapse(&import.syntax().text().to_string())),
-                    };
+                    let path = import.path_literal();
+                    let path =
+                        path.unwrap_or_else(|| collapse(&import.syntax().text().to_string()));
+                    cut(ui, egui::RichText::new(path).monospace());
                     ui.end_row();
                 });
             // The entry is in the live parse, so it is an enabled import there: its place among
@@ -461,83 +609,35 @@ fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
         Entry::Section(_) | Entry::Assign(_) | Entry::Error(_) => {
             read_only_grid(ui, &cx.entry);
         }
+        // These have a form.
+        _ => {}
     }
 }
 
-/// Items, menus, separators and rules: the fields that are set, by section, and the rest in a
-/// list to add from.
-fn property_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
-    let mut sections: Vec<(Section, Vec<&'static FieldSpec>)> = Vec::new();
-    let mut unset = Vec::new();
-    for spec in fields_for(cx.entry.kind_name()) {
-        let set = cx.entry.prop(spec.name).is_some();
-        if !(set || always_shown(&cx.entry, spec) || app.inspector.in_use(&cx.key(spec.name))) {
-            unset.push(spec);
-            continue;
-        }
-        match sections.last_mut() {
-            Some((s, list)) if *s == spec.section => list.push(spec),
-            _ => sections.push((spec.section, vec![spec])),
-        }
-    }
-    for (section, specs) in sections {
-        let set = specs.iter().filter(|s| cx.entry.prop(s.name).is_some());
-        let set = set.count();
-        let open = specs.iter().any(|s| app.inspector.opens(&cx.key(s.name)));
-        let id = egui::Id::unique(("inspector_section", &cx.file, cx.start(), section));
-        rows::group(ui, id, section_name(section), set, true, open, |ui| {
-            for spec in specs {
-                field_row(app, ui, cx, spec);
-            }
-        });
-    }
-    let choices: Vec<_> = unset
-        .iter()
-        .map(|spec| add::Choice {
-            name: spec.name,
-            label: spec.label,
-            group: section_name(spec.section),
-            about: spec.about(),
-            aliases: aliases_of(spec.name).collect(),
-        })
-        .collect();
-    if let Some(i) = add::show(app, ui, &choices) {
-        add_field(app, ui, cx, unset[i]);
-    }
-    if let Entry::Item(item) = &cx.entry {
-        let groups = item.command_groups();
-        if !groups.is_empty() {
-            ui.separator();
-            ui.strong("Body commands");
-            for group in groups {
-                let (Some(first), Some(last)) = (group.first(), group.last()) else {
-                    continue;
-                };
-                let range = TextRange::new(
-                    first.syntax().text_range().start(),
-                    last.syntax().text_range().end(),
-                );
-                let text: Vec<String> = group
-                    .iter()
-                    .map(|p| p.syntax().text().to_string())
-                    .collect();
-                read_only_value(app, ui, &cx.file, &text.join(" "), range);
-            }
-        }
-    }
+/// The button that opens the page `what`. The id it gets the focus back by goes neither by the
+/// place of its entry nor by what is drawn before it: both can change while the page is open.
+fn opener(ui: &mut egui::Ui, what: &str, enabled: bool, text: &str) -> egui::Response {
+    let s = ui.spacing();
+    let (padding, height) = (2.0 * s.button_padding.x, s.interact_size.y);
+    let size = egui::vec2((rows::text_width(ui, text) + padding).ceil(), height);
+    let (_, rect) = ui.allocate_space(size);
+    let place = egui::UiBuilder::new()
+        .scope_id(egui::Id::unique(("opener", what)))
+        .max_rect(rect)
+        .layout(egui::Layout::centered_and_justified(
+            egui::Direction::TopDown,
+        ));
+    let button = egui::Button::new(text).wrap_mode(egui::TextWrapMode::Extend);
+    ui.new_child(place).add_enabled(enabled, button)
 }
 
-/// What an entry is known by, and what an item does, show before they are set.
-fn always_shown(entry: &Entry, spec: &FieldSpec) -> bool {
-    match (spec.name, entry) {
-        ("title" | "image", _) => true,
-        ("cmd", Entry::Item(item)) => {
-            item.command_groups().is_empty()
-                && !fields_for("item")
-                    .iter()
-                    .any(|s| s.name.starts_with("cmd-") && entry.prop(s.name).is_some())
-        }
-        _ => false,
+/// "Add property", which opens the page with the `unset` ones.
+fn add_property(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, unset: Vec<&'static FieldSpec>) {
+    let offers = |name: &str| unset.iter().any(|s| s.name == name);
+    if let Some(opener) = add::button(app, ui, !unset.is_empty(), offers) {
+        let name = entry_name(app, cx);
+        let page = AddPage::new(AddTo::Entry(cx.clone(), unset), name);
+        app.open_over(Over::AddProperty(Box::new(page)), opener);
     }
 }
 
@@ -554,7 +654,7 @@ fn section_name(section: Section) -> &'static str {
 /// A value the form cannot edit: its text, and a button that selects it in the text.
 fn read_only_value(app: &mut App, ui: &mut egui::Ui, file: &Path, text: &str, range: TextRange) {
     ui.horizontal_wrapped(|ui| {
-        ui.monospace(collapse(text));
+        ui.label(shown(ui, egui::RichText::new(collapse(text)).monospace()));
         if ui.button("Edit in text").clicked() {
             app.select_text(Selection {
                 file: file.to_path_buf(),
@@ -588,7 +688,7 @@ fn read_only_grid(ui: &mut egui::Ui, entry: &Entry) {
         .show(ui, |ui| {
             for (key, value) in rows {
                 ui.monospace(key);
-                ui.monospace(value);
+                cut(ui, egui::RichText::new(value).monospace());
                 ui.end_row();
             }
         });
@@ -613,10 +713,9 @@ fn refreshed_entry(app: &mut App, file: &Path, start: TextSize) -> Option<Entry>
     entry_starting_at(&root, start)
 }
 
-/// "In the preview": whether the entry is in the menu for the current scenario, and why.
+/// Whether the entry is in the menu for the current scenario, and why.
 /// `None` while the preview is not built from the live text yet.
 fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
-    ui.strong("In the preview");
     let Some(explain) = explain else {
         ui.weak("…");
         return;
@@ -625,27 +724,83 @@ fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
         ui.weak("No preview information for this entry");
         return;
     };
-    if e.rule {
-        for r in &e.reasons {
-            ui.label(r);
-        }
-    } else if e.shown {
+    if e.shown {
         ui.label("Shown");
         for r in &e.reasons {
-            ui.weak(format!("Can't tell: {r}"));
+            ui.label(shown(
+                ui,
+                egui::RichText::new(format!("Can't tell: {r}")).weak(),
+            ));
         }
     } else {
-        ui.label(format!("Hidden: {}", e.reasons.join("; ")));
+        ui.label(shown(ui, format!("Hidden: {}", e.reasons.join("; "))));
     }
     for (name, value) in &e.evaluated {
-        ui.monospace(format!("{name}: {value}"));
+        let text = format!("{}: {value}", label_of(name));
+        ui.label(shown(ui, egui::RichText::new(text).weak()));
     }
     if e.side_effect {
-        ui.weak("side effect skipped");
+        ui.weak(capitalised(ONLY_REAL));
     }
 }
 
 /// Whitespace runs (multi-line values) as single spaces.
 fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// What a page is about can't be found again: nothing is formatted, and the page stays as it
+    /// was.
+    #[test]
+    fn a_page_that_can_not_follow_an_edit_is_left_alone() {
+        const TEXT: &str = "separator\nitem(title='x')\n";
+        let td = tempfile::tempdir().unwrap();
+        let file = td.path().join("shell.nss");
+        std::fs::write(&file, TEXT).unwrap();
+        let mut app = App::new(Some(td.path().to_path_buf()), None);
+        app.finish_work();
+        let start = TextSize::new(10);
+        let entry = entry_starting_at(&Root::parse(TEXT).0, start).unwrap();
+        let cx = FormCx {
+            file: file.clone(),
+            at: start,
+            entry,
+            refreshed: None,
+        };
+        let page = AddPage::new(AddTo::Entry(cx, Vec::new()), "x".into());
+        app.open_over(
+            Over::AddProperty(Box::new(page)),
+            egui::Id::unique("opener"),
+        );
+        let edit = |from: u32, to: u32, insert: &str| TextEdit {
+            range: TextRange::new(from.into(), to.into()),
+            insert: insert.into(),
+        };
+        // Over the item's start.
+        let over = [edit(9, 12, "\n\nit")];
+        assert_eq!(app.apply_format(&file, &over, Instant::now()), Ok(false));
+        let text = |app: &App| {
+            app.workspace()
+                .unwrap()
+                .doc(&file)
+                .unwrap()
+                .text()
+                .to_string()
+        };
+        assert_eq!(text(&app), TEXT);
+        crate::ui::over::close_stale(&mut app);
+        assert!(app.over.is_some());
+        // Before it.
+        let before = [edit(9, 9, "\n")];
+        assert_eq!(app.apply_format(&file, &before, Instant::now()), Ok(true));
+        assert_eq!(text(&app), "separator\n\nitem(title='x')\n");
+        crate::ui::over::close_stale(&mut app);
+        assert!(app.over.is_some());
+    }
 }

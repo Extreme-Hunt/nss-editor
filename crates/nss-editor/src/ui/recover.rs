@@ -7,7 +7,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 
 use crate::app::App;
-use crate::recovery;
+use crate::app::busy::Then;
+use crate::recovery::{self, Kept};
+use crate::ui::dialog;
+use crate::ui::direction::shown;
+use crate::ui::over::main_button;
+use nss_model::project::relative;
 
 /// How long ago `time` (seconds since 1970) was.
 fn ago(time: u64) -> String {
@@ -24,63 +29,77 @@ fn ago(time: u64) -> String {
 }
 
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
-    let Some((file, kept)) = &app.dialogs.recover else {
+    let Some((_, kept)) = app.dialogs.recover.first() else {
         return;
     };
-    let file = file.clone();
-    let (mut restore, mut discard, mut later) = (false, false, false);
-    let modal = egui::Modal::new(egui::Id::unique("recover_prompt")).show(ctx, |ui| {
-        ui.set_max_width(640.0);
-        ui.heading("Restore unsaved changes?");
-        ui.label(format!(
-            "NSS Editor ended before these changes in {} were saved ({}):",
-            kept.root.display(),
-            ago(kept.time)
-        ));
-        egui::ScrollArea::vertical()
-            .id_salt("recover_files")
-            .max_height(160.0)
-            .show(ui, |ui| {
+    let ((restore, later, discard), dismissed) = dialog::show(
+        ctx,
+        "recover_prompt",
+        "Restore unsaved changes?",
+        520.0,
+        |ui| {
+            dialog::scroll(ui, |ui| {
+                ui.label(shown(
+                    ui,
+                    format!(
+                        "NSS Editor ended before these changes in {} were saved ({}):",
+                        kept.root.display(),
+                        ago(kept.time)
+                    ),
+                ));
                 for f in &kept.files {
-                    let rel = f.path.strip_prefix(&kept.root).unwrap_or(&f.path);
-                    ui.label(rel.display().to_string());
+                    let file = egui::RichText::new(relative(&kept.root, &f.path));
+                    ui.label(shown(ui, file.monospace()));
                 }
+                ui.weak("Restore opens the project with them as unsaved changes; no file is written until you save. If a file has changed since, you are asked which version to keep. Discard can't be undone.");
             });
-        ui.label("Restore opens the project with them as unsaved changes; no file is written until you save. If a file has changed since, you are asked which version to keep. Discard can't be undone.");
-        ui.horizontal(|ui| {
-            restore = ui.button("Restore").clicked();
-            discard = ui.button("Discard").clicked();
-            later = ui
-                .button("Not now")
-                .on_hover_text("Asks again at the next start")
-                .clicked();
-        });
-    });
+            dialog::footer(ui, |ui| {
+                let restore = main_button(ui, "Restore", None);
+                dialog::focus_safe(ui, &restore);
+                let later = ui
+                    .button("Not now")
+                    .on_hover_text("Asks again at the next start");
+                let discard = dialog::danger(ui, "Discard");
+                (restore.clicked(), later.clicked(), discard.clicked())
+            })
+        },
+    );
+    if !(restore || discard || later || dismissed) {
+        return;
+    }
+    // When it was not restored, the next one is offered.
+    let (file, kept) = app.dialogs.recover.remove(0);
     if restore {
-        restore_kept(app, &file);
+        let root = kept.root.clone();
+        let unopened = format!(
+            "The unsaved text is still in {}, and is offered again at the next start. If the \
+             project's folder was renamed or moved, put it back to {} first",
+            file.display(),
+            root.display()
+        );
+        let restore = Some((file, kept));
+        // When that fails, the copy stays for the next start.
+        app.open_and(
+            &root,
+            Then {
+                restore,
+                unopened: Some(unopened),
+                ..Then::default()
+            },
+        );
     } else if discard {
         recovery::discard(&file);
     }
-    if restore || discard || later || modal.should_close() {
-        app.dialogs.recover = None;
-    }
 }
 
-/// Opens the project of the offered copy and puts its texts back as unsaved edits. The copy in
-/// `file` is deleted once this session's own copy holds them.
-fn restore_kept(app: &mut App, file: &Path) {
-    let Some((_, kept)) = app.dialogs.recover.take() else {
-        return;
-    };
-    // The status bar says why; the copy stays for the next start.
-    if app.open_project(&kept.root).is_err() || app.dirty_count() > 0 {
-        return;
-    }
+/// Puts the texts `kept` back into their project, which was just opened, as unsaved edits. The copy
+/// in `file` is deleted once this session's own copy holds them.
+pub(crate) fn put_back(app: &mut App, file: &Path, kept: &Kept) {
     let now = Instant::now();
     let Some(ws) = app.ws.as_mut() else { return };
     let mut failed = Vec::new();
     for f in &kept.files {
-        if !ws.restore(&f.path, &f.text, f.base.as_deref(), now) {
+        if !ws.restore(&f.path, &f.text, f.base.as_deref(), f.encoding, now) {
             failed.push(f.path.display().to_string());
         }
     }
@@ -92,7 +111,7 @@ fn restore_kept(app: &mut App, file: &Path) {
         app.open_file(&first.path);
     }
     if !failed.is_empty() {
-        app.status_error = Some(format!(
+        app.add_error(format!(
             "Could not put back {}; the text is still in {}",
             failed.join(", "),
             file.display()

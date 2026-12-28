@@ -3,6 +3,7 @@
 use super::Install;
 use super::plan::{links_to, wanted_link};
 use crate::projects::same_folder;
+use nss_model::links::leads_to_share;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,37 @@ pub fn is_linkable(name: &str, dir: bool) -> bool {
         }
 }
 
+/// The files beside a config that it can use, by their endings: pictures and scripts.
+const BESIDE_CONFIG: [&str; 11] = [
+    ".ico", ".png", ".svg", ".jpg", ".jpeg", ".bmp", ".ps1", ".cmd", ".bat", ".vbs", ".js",
+];
+
+/// Whether an entry of the install of this name is of the config: what Apply would link, and what
+/// it leaves there that the config can use. The rest is Shell's own.
+pub fn is_of_config(name: &str, dir: bool) -> bool {
+    let n = name.to_ascii_lowercase();
+    let beside = !dir && !n.starts_with('.') && BESIDE_CONFIG.iter().any(|end| n.ends_with(end));
+    is_linkable(name, dir) || beside
+}
+
+/// Whether the install's entry `name` is a link that the app may make (see [`is_linkable`]). One
+/// that isn't is never removed: "Switch back" could not put it back.
+pub fn can_be_made_again(name: &str, state: &EntryState) -> bool {
+    matches!(state, EntryState::Link { dir, .. } if is_linkable(name, *dir))
+}
+
+/// Whether Apply may link the project's entry `e` (see [`is_linkable`]). One that is a link to
+/// another machine is not followed to see what it is, and not linked.
+fn is_linkable_entry(project_root: &Path, e: &std::fs::DirEntry) -> bool {
+    let path = e.path();
+    let is_link = e.file_type().is_ok_and(|t| t.is_symlink());
+    if is_link && leads_to_share(Some(project_root), &path) {
+        return false;
+    }
+    let dir = std::fs::metadata(&path).is_ok_and(|m| m.is_dir());
+    is_linkable(&e.file_name().to_string_lossy(), dir)
+}
+
 /// The install entries a project owns: the four standard names, every other linkable
 /// top-level entry of the project (see [`is_linkable`]), and every link in the install (even
 /// one the project lacks). Protected names are never listed. Sorted, without duplicates (names
@@ -103,10 +135,8 @@ pub fn managed_names(project_root: &Path, install: &Path) -> Vec<String> {
     }
     if let Ok(rd) = std::fs::read_dir(project_root) {
         for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
-            if is_linkable(&name, dir) {
-                add(name);
+            if is_linkable_entry(project_root, &e) {
+                add(e.file_name().to_string_lossy().into_owned());
             }
         }
     }
@@ -130,8 +160,7 @@ pub fn unlinkable_entries(project_root: &Path) -> Vec<String> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let dir = std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir());
-            (!name.starts_with('.') && !is_linkable(&name, dir)).then_some(name)
+            (!name.starts_with('.') && !is_linkable_entry(project_root, &e)).then_some(name)
         })
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
@@ -148,8 +177,13 @@ fn active_with(install: &Install, state: &dyn Fn(&Path) -> EntryState) -> Option
     if let Some(file) = &install.config_override {
         return file.parent().map(Path::to_path_buf);
     }
-    match state(&install.dir.join("shell.nss")) {
-        EntryState::Link { target, .. } => project_of(&install.dir, &target),
+    linked_project(&install.dir, state)
+}
+
+/// The project that the `shell.nss` in the install folder `dir` is linked to.
+pub(crate) fn linked_project(dir: &Path, state: &dyn Fn(&Path) -> EntryState) -> Option<PathBuf> {
+    match state(&dir.join("shell.nss")) {
+        EntryState::Link { target, .. } => project_of(dir, &target),
         _ => None,
     }
 }

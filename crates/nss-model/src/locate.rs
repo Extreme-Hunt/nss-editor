@@ -41,14 +41,9 @@ pub fn entry_starting_at(root: &Root, start: TextSize) -> Option<Entry> {
     entry_at(root, start).filter(|e| e.syntax().text_range().start() == start)
 }
 
-/// The container the entry starting at `entry_start` sits directly in, and its index there, as
-/// `insert_entry` counts: inserting at that index puts a new entry right before it. `None` when
-/// there is no such entry or it sits in neither the root nor a menu body (a section).
-pub fn container_of(root: &Root, entry_start: TextSize) -> Option<(Container, usize)> {
-    container_holding(&entry_starting_at(root, entry_start)?)
-}
-
-/// [`container_of`] for an entry already in hand.
+/// The container `entry` sits directly in, and its index there, as `insert_entry` counts: inserting
+/// at that index puts a new entry right before it. `None` when it sits in neither the root nor a
+/// menu body (a section).
 pub fn container_holding(entry: &Entry) -> Option<(Container, usize)> {
     let parent = entry.syntax().parent()?;
     let container = match parent.kind() {

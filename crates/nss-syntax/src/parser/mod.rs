@@ -6,6 +6,8 @@ mod props;
 
 use crate::lexer::lex;
 use crate::{SyntaxKind, SyntaxNode};
+use std::cell::Cell;
+
 use rowan::{Checkpoint, GreenNode, GreenNodeBuilder, TextRange, TextSize};
 
 /// A parse error with the byte range it applies to.
@@ -36,8 +38,19 @@ impl Parse {
     }
 }
 
+thread_local! {
+    static PARSED_BYTES: Cell<usize> = Cell::default();
+}
+
+/// How much text [`parse`] was given on this thread so far, for tests: how often a file is parsed
+/// again.
+pub fn parsed_bytes() -> usize {
+    PARSED_BYTES.get()
+}
+
 /// Parses `.nss` source text. Never fails: problems become `ERROR` nodes.
 pub fn parse(text: &str) -> Parse {
+    PARSED_BYTES.set(PARSED_BYTES.get() + text.len());
     let mut p = Parser::new(text);
     p.builder.start_node(SyntaxKind::ROOT.into());
     entries::entries(&mut p, false);

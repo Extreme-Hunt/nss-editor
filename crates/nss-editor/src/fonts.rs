@@ -325,10 +325,14 @@ fn is_font_file(p: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc"))
 }
 
+fn windows_fonts() -> PathBuf {
+    std::env::var_os("WINDIR")
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join("Fonts")
+}
+
 fn default_dirs() -> Vec<PathBuf> {
-    let windir =
-        std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), Into::into);
-    let mut dirs = vec![windir.join("Fonts")];
+    let mut dirs = vec![windows_fonts()];
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
     }
@@ -620,6 +624,42 @@ pub fn ensure_font(
         .by_request
         .insert(request.to_string(), Some(named.clone()));
     (named, None)
+}
+
+/// Draws the window in Segoe UI, as the rest of Windows, and returns the family of its headings,
+/// Segoe UI Semibold. egui's own fonts stay behind both for what they lack, and in place of a
+/// file that can't be read. The two files are read once, without the index: that is not ready
+/// for the first frame.
+pub(crate) fn set_ui_fonts(ctx: &egui::Context) -> egui::FontFamily {
+    static FILES: OnceLock<[Option<egui::epaint::text::Blob>; 2]> = OnceLock::new();
+    let [regular, heading] = FILES.get_or_init(|| {
+        ["segoeui.ttf", "seguisb.ttf"].map(|file| {
+            let bytes = std::fs::read(windows_fonts().join(file)).ok()?;
+            Some(Arc::new(bytes) as egui::epaint::text::Blob)
+        })
+    });
+    let body = egui::FontFamily::Proportional;
+    let semibold = egui::FontFamily::Name("semibold".into());
+    let mut fonts = egui::FontDefinitions::default();
+    let fallbacks = fonts.families[&body].clone();
+    fonts.families.insert(semibold.clone(), fallbacks);
+    for (name, bytes, families) in [
+        ("Segoe UI", regular, &[&body, &semibold][..]),
+        ("Segoe UI Semibold", heading, &[&semibold][..]),
+    ] {
+        let Some(bytes) = bytes else { continue };
+        let data = egui::FontData::from_blob(bytes.clone(), 0);
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        for family in families {
+            fonts
+                .families
+                .entry((*family).clone())
+                .or_default()
+                .insert(0, name.into());
+        }
+    }
+    ctx.set_fonts(fonts);
+    semibold
 }
 
 /// Makes `font` Shell's glyph font for this context (`None`: there is none, and glyphs use the

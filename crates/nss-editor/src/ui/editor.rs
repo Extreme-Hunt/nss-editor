@@ -14,6 +14,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection};
 use crate::document::{EditKind, keep_crlf};
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
+use crate::ui::direction::{lay_out_split, shown};
 use crate::ui::gutter::{self, Behind};
 use crate::ui::problems::describe;
 use crate::ui::{complete, find};
@@ -26,9 +27,30 @@ pub(crate) fn id(path: &Path) -> egui::Id {
     egui::Id::unique(("nss_editor", path))
 }
 
+/// Brings `cursor` into view. The text goes back to the start of its lines wherever that has the
+/// cursor in sight: scrolled a little sideways, every line lacks its first letters.
+fn scroll_to(
+    ui: &egui::Ui,
+    output: &egui::text_edit::TextEditOutput,
+    cursor: CCursor,
+    align: Option<egui::Align>,
+) {
+    let rect = output.galley.pos_from_cursor(cursor);
+    let mut rect = rect.translate(output.galley_pos.to_vec2());
+    let start = ui.min_rect().left();
+    let end = start + ui.clip_rect().width();
+    if rect.right() + TEXT_PADDING <= end {
+        rect.min.x = start;
+        if align.is_some() {
+            rect.max.x = end;
+        }
+    }
+    ui.scroll_to_rect(rect, align);
+}
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let Some(path) = app.active.clone() else {
-        ui.weak("Open a file from the project tree.");
+        ui.weak("Open a file from the list of files.");
         return;
     };
     find::bar(app, ui);
@@ -51,7 +73,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     );
     let text_rect = area.with_min_x(gutter_rect.max.x);
 
-    // A requested cursor move (e.g. from the outline) for this file. Not in a
+    // A requested cursor move (e.g. from a link) for this file. Not in a
     // frame with a click: egui takes focus away from the editor on a click
     // elsewhere, which is how the move was requested. The next frame does it.
     let clicking = ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released());
@@ -101,14 +123,15 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     }
 
     let highlighter = &mut app.highlighter;
+    let before = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
     let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap_width: f32| {
         let mut job = highlighter.job(text.as_str(), &diags, &theme, font.clone());
         // Code doesn't wrap; the scroll area scrolls horizontally instead.
         job.wrap.max_width = f32::INFINITY;
-        ui.ctx().fonts_mut(|f| f.layout_job(job))
+        lay_out_split(ui.ctx(), job)
     };
     let text_ui = egui::UiBuilder::new().max_rect(text_rect);
-    let (output, behind) = ui
+    let (output, behind, went) = ui
         .scope_builder(text_ui, |ui| {
             egui::ScrollArea::both()
                 .id_salt(("nss_editor_scroll", &path))
@@ -125,20 +148,28 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
                             .layouter(&mut layouter)
                             .show(ui)
                     });
+                    let moved = output.response.changed() || output.cursor_range != before;
+                    let caret = output.cursor_range.filter(|_| moved).map(|r| r.primary);
+                    // A click where the caret is already moves nothing.
+                    let clicked = output.response.is_pointer_button_down_on();
+                    let went = jump.is_none() && (caret.is_some() || clicked);
                     if let Some(cursor) = jump {
-                        let rect = output.galley.pos_from_cursor(cursor);
-                        ui.scroll_to_rect(
-                            rect.translate(output.galley_pos.to_vec2()),
-                            Some(egui::Align::Center),
-                        );
+                        scroll_to(ui, &output, cursor, Some(egui::Align::Center));
+                    } else if let Some(cursor) = caret {
+                        scroll_to(ui, &output, cursor, None);
                     }
                     // Scrolling goes half a page past the last line.
                     ui.add_space(behind.viewport.height() / 2.0);
-                    (output, behind)
+                    (output, behind, went)
                 })
                 .inner
         })
         .inner;
+
+    if output.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.text.leave_editor = true;
+        ui.ctx().request_repaint();
+    }
 
     // Diagnostic hover: the messages of the diagnostics under the pointer.
     // Only over text: `cursor_from_pos` snaps blank space to the nearest row
@@ -159,7 +190,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
                 .response
                 .response
                 .clone()
-                .on_hover_text(messages.join("\n"));
+                .on_hover_text(shown(ui, messages.join("\n")));
         }
     }
 
@@ -212,8 +243,12 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
     let byte_of = |r: CCursorRange| (path.clone(), char_to_byte(&buf, r.primary.index.0));
     app.cursor = range.map(byte_of);
     app.caret = caret.map(byte_of);
+    if went {
+        app.turn_to(&path);
+    }
     if edited {
         app.typing_into(&path, id);
+        app.changed_in(vec![path.clone()]);
         let mut edits = Vec::new();
         if let Some(ws) = app.ws.as_mut()
             && let Some(doc) = ws.doc_mut(&path)

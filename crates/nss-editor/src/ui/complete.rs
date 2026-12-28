@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use eframe::egui::accesskit::{self, Role};
-use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use eframe::egui::text_edit::TextEditOutput;
 use eframe::egui::{
     self, Area, Event, EventFilter, FontId, Id, Key, LayerId, Modifiers, Order, Rect, ScrollArea,
@@ -24,6 +24,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{byte_to_char, char_to_byte};
+use crate::ui::direction::fit;
 
 /// The list's width, and the most rows it shows at once.
 const WIDTH: f32 = 340.0;
@@ -639,15 +640,23 @@ fn candidate_row(
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, 2.0, fill);
     }
+    if selected {
+        // The fill alone is too faint to see.
+        let line = ui.visuals().widgets.inactive.bg_stroke;
+        ui.painter()
+            .rect_stroke(rect, 2.0, line, egui::StrokeKind::Inside);
+    }
     let layout = |text: &str, font: FontId, color, max_width: f32| {
         let format = TextFormat {
             font_id: font,
             color,
             ..Default::default()
         };
-        let mut job = LayoutJob::single_section(text.to_string(), format);
-        job.wrap = TextWrapping::truncate_at_width(max_width);
-        ui.fonts_mut(|f| f.layout_job(job))
+        fit(
+            ui.ctx(),
+            LayoutJob::single_section(text.to_string(), format),
+            max_width,
+        )
     };
     let inner = rect.shrink2(vec2(6.0, 0.0));
     let label = layout(&c.label, font.clone(), text, inner.width());

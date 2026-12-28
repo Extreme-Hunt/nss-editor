@@ -70,7 +70,7 @@ fn templates_parse_alone() {
 fn template_text() {
     let (root, _) = Root::parse("");
     let t = |k| entry_template(k, &root);
-    assert_eq!(t(NewEntry::Item), "item(title='New item')");
+    assert_eq!(t(NewEntry::Item), "item(title='New entry')");
     assert_eq!(t(NewEntry::Menu), "menu(title='New menu') {}");
     assert_eq!(t(NewEntry::Separator), "separator");
     assert_eq!(t(NewEntry::Modify), "modify(find='' vis=normal)");
@@ -80,7 +80,7 @@ fn template_text() {
     let (root, _) = Root::parse("item(title=\"a\")\nitem(title=\"b\")\n");
     assert_eq!(
         entry_template(NewEntry::Item, &root),
-        "item(title=\"New item\")"
+        "item(title=\"New entry\")"
     );
     assert_eq!(entry_template(NewEntry::Variable, &root), "$new_var = \"\"");
 }

@@ -146,4 +146,3 @@ impl rowan::Language for NssLang {
 
 pub type SyntaxNode = rowan::SyntaxNode<NssLang>;
 pub type SyntaxToken = rowan::SyntaxToken<NssLang>;
-pub type SyntaxElement = rowan::SyntaxElement<NssLang>;

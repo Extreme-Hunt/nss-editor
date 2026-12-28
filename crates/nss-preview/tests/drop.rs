@@ -3,7 +3,7 @@ use nss_model::project::Project;
 use nss_model::{Entry, Root};
 use nss_preview::{
     Dragged, DropPlan, DropTarget, MenuNode, MenuTree, NodePath, Placement, PreviewEnv, RuleAt,
-    RuleItem, SourceRef, build_menu_with_budget, describe,
+    RuleChange, RuleItem, SourceRef, build_menu_with_budget, describe,
 };
 use rowan::TextSize;
 use std::path::{Path, PathBuf};
@@ -117,6 +117,10 @@ fn set(s: &str) -> Placement {
     Placement::Set(s.to_string())
 }
 
+fn place(menu: Placement, pos: Placement) -> RuleChange {
+    RuleChange::Place { menu, pos }
+}
+
 fn refused(plan: &DropPlan) -> bool {
     matches!(plan, DropPlan::Refused(why) if why.starts_with("Can't drop here: "))
 }
@@ -178,7 +182,8 @@ fn outline_move_with_menu_prop_notes() {
     };
     assert_eq!(from, &a);
     assert!(
-        note.as_deref().is_some_and(|n| n.contains("menu=/pos=")),
+        note.as_deref()
+            .is_some_and(|n| n.contains("from Parent menu and Place")),
         "{note:?}"
     );
 
@@ -334,8 +339,7 @@ fn system_item_new_modify_goes_to_modify_nss() {
     let DropPlan::NewModify {
         at,
         filter,
-        menu,
-        pos,
+        change: RuleChange::Place { menu, pos },
     } = &plan
     else {
         panic!("{plan:?}")
@@ -390,8 +394,7 @@ fn system_item_with_rule_edits_rule() {
         plan,
         DropPlan::EditRule {
             rule: rule.clone(),
-            menu: set("Terminal"),
-            pos: set("1"),
+            change: place(set("Terminal"), set("1")),
         }
     );
     let plan = plan_drop(&project, &tree, &dragged, &preview(&tree, "", 0));
@@ -399,10 +402,22 @@ fn system_item_with_rule_edits_rule() {
         plan,
         DropPlan::EditRule {
             rule,
-            menu: Placement::Remove,
-            pos: set("top"),
+            change: place(Placement::Remove, set("top")),
         }
     );
+}
+
+/// It finds the title in every menu, so it is not this item's own.
+#[test]
+fn system_item_with_a_rule_for_every_menu_gets_its_own() {
+    let td = tempfile::tempdir().unwrap();
+    let text = "modify(find='\"cut\"' in='*' title='Snip')\n";
+    std::fs::write(td.path().join("shell.nss"), text).unwrap();
+    let project = Project::open(td.path()).unwrap();
+    let tree = build(&project);
+    let dragged = system(&tree, "Snip");
+    let plan = plan_drop(&project, &tree, &dragged, &preview(&tree, "", 0));
+    assert!(matches!(plan, DropPlan::NewModify { .. }), "{plan:?}");
 }
 
 #[test]
@@ -562,7 +577,11 @@ fn describe_names_the_rule() {
                     index: 0,
                 },
             ),
-            vec!["Open with VS Code", "imports/terminal.nss", "menu=/pos="],
+            vec![
+                "Open with VS Code",
+                "imports/terminal.nss",
+                "from Parent menu and Place",
+            ],
         ),
         (
             plan_drop(
@@ -571,7 +590,11 @@ fn describe_names_the_rule() {
                 &Dragged::Entry(source(&tree, "Go To")),
                 &preview(&tree, "Open with", 1),
             ),
-            vec!["menu='Open with'", "pos=1", "Go To", "imports/goto.nss"],
+            vec![
+                "Set Parent menu to 'Open with' and Place to 1",
+                "Go To",
+                "imports/goto.nss",
+            ],
         ),
         (
             plan_drop(
@@ -580,7 +603,11 @@ fn describe_names_the_rule() {
                 &system(&tree, "Copy as path"),
                 &preview(&tree, "", 0),
             ),
-            vec!["menu=", "pos=top", "modify", "imports/modify.nss"],
+            vec![
+                "Remove Parent menu and set Place to top",
+                "modify",
+                "imports/modify.nss",
+            ],
         ),
         (
             plan_drop(

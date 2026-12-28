@@ -1,13 +1,105 @@
 //! `modify` and `remove`: reading them and running them over the items.
 
+use crate::columns::name_of;
+use crate::layout::shown_title;
 use crate::matchers::{FindPattern, TypeFilter, in_matches, menu_path, mode_matches};
+use crate::places::{Does, inside_hidden, mode_reason, type_reason};
 use crate::tree::{MenuNode, NodeKind, RuleLog, SourceRef};
 use nss_eval::Value;
 use nss_model::Entry;
 
+use std::collections::HashSet;
+
 use super::decls::literal_text;
-use super::props::{prop_of, raw, target_label};
+use super::props::{prop_of, raw};
 use super::{Applied, B, Builder, Cond, Decl, Info, Inherit, Prop, Rule, RuleState, Saved, join};
+
+pub(super) const RIGHT_CLICK_MENU: &str = "the right-click menu";
+
+/// An entry of Windows that a rule took out of the menu it was in.
+#[derive(Clone)]
+pub(super) struct Gone {
+    n: MenuNode,
+    info: Info,
+    /// The rule: `shell.nss:3`.
+    by: String,
+    /// The menu it moved to, as written; `None` when it was hidden.
+    dest: Option<String>,
+}
+
+impl Gone {
+    fn new(n: &MenuNode, rule: &Rule, info: Info, dest: Option<String>) -> Gone {
+        Gone {
+            n: n.clone(),
+            info,
+            by: rule.label.clone(),
+            dest,
+        }
+    }
+
+    /// What became of it, as `<rule> hides <title>` or `<rule> moved <title> to 'Mine'`.
+    fn told(&self, title: &str, no_menu: &HashSet<String>) -> String {
+        let by = format!("an earlier rule ({})", self.by);
+        let Some(dest) = &self.dest else {
+            return format!("{by} hides{title}");
+        };
+        let path = menu_path(dest);
+        match dest.trim().trim_matches('/') {
+            "" => format!("{by} moved{title} to {RIGHT_CLICK_MENU}"),
+            dest if no_menu.contains(&path) => {
+                format!("{by} moved{title} to '{dest}', which isn't in this menu")
+            }
+            dest => format!("{by} moved{title} to '{dest}'"),
+        }
+    }
+
+    /// Why a rule that would change it comes too late.
+    pub(super) fn why(&self, no_menu: &HashSet<String>) -> String {
+        let title = shown(original_title(&self.n));
+        self.told(&format!(" '{title}'"), no_menu)
+    }
+
+    /// Why a rule whose `where` leaves it out doesn't change it.
+    pub(super) fn why_unmet(&self, no_menu: &HashSet<String>) -> String {
+        let title = shown(original_title(&self.n));
+        let told = self.told("", no_menu);
+        format!("Only when isn't met for '{title}', which {told}")
+    }
+}
+
+/// The title Windows gave `n`, which is what a rule sees.
+fn original_title(n: &MenuNode) -> &str {
+    n.origin.as_ref().map_or(&n.title, |o| &o.title)
+}
+
+fn shown(title: &str) -> String {
+    shown_title(title).trim().to_string()
+}
+
+/// Why `find` doesn't find what has such a name among `nodes`: an entry of the user, or one that
+/// was renamed.
+fn other_with_name(find: &FindPattern, nodes: &[MenuNode]) -> Option<String> {
+    nodes.iter().find_map(|n| {
+        let is_named = n.kind != NodeKind::Separator && find.matches(&n.title);
+        // One of Windows that `find` does match is no other.
+        if is_named && (n.source.is_some() || !find.matches(original_title(n))) {
+            let title = shown(&n.title);
+            return Some(match n.source.is_some() {
+                true => {
+                    format!("'{title}' is an entry of your own; rules only change Windows' entries")
+                }
+                false => {
+                    let windows = shown(original_title(n));
+                    format!(
+                        "another rule renames '{windows}' to '{title}'; rules find it as \
+                         '{windows}'"
+                    )
+                }
+            });
+        }
+        other_with_name(find, &n.children)
+    })
+}
 
 impl<'a> Builder<'a> {
     /// Starts the log of the rule at `source`; returns its index.
@@ -17,11 +109,19 @@ impl<'a> Builder<'a> {
                 source: source.clone(),
                 skipped,
                 applied: Vec::new(),
+                idle: None,
                 evaluated: Vec::new(),
+                on: None,
             },
             has_find: false,
             has_where: false,
+            in_pattern: String::new(),
             find_hits: 0,
+            reached: false,
+            needs_find: false,
+            too_late: None,
+            too_late_unmet: None,
+            unreachable: None,
             where_counts: [0; 3],
         });
         self.rules.len() - 1
@@ -108,11 +208,8 @@ impl<'a> Builder<'a> {
                 .or_else(|| outer.and_then(|o| o.type_text.clone())),
             mode: mode.clone().or_else(|| outer.and_then(|o| o.mode.clone())),
         };
-        let type_ok = match (&own_type, outer) {
-            (Some(t), _) => TypeFilter::parse(t).matches(&self.scenario.target),
-            (None, Some(_)) => true,
-            (None, None) => TypeFilter::default().matches(&self.scenario.target),
-        };
+        let filter = TypeFilter::written(own_type.as_deref(), outer.is_some());
+        let type_ok = filter.matches(&self.scenario.target);
         let mode_ok = match (&mode, outer) {
             (Some(m), _) => mode_matches(Some(m), self.scenario),
             (None, Some(_)) => true,
@@ -146,14 +243,17 @@ impl<'a> Builder<'a> {
             self.notes.push(format!(
                 "rules inside the menu at {label} were skipped: the menu is filtered out"
             ));
-            let which = if !type_ok {
-                "type"
+            let why = if !type_ok {
+                type_reason(&filter, self.scenario.target, Does::Show)
             } else if !mode_ok {
-                "mode"
+                // Without one at the top level, it is for one thing.
+                let mode = mode.as_deref().unwrap_or("single");
+                mode_reason(mode, self.scenario, Does::Show)
             } else {
-                "where"
+                "is left out by Only when".to_string()
             };
-            self.skip_rules(&d.kids, &format!("its menu is filtered out by {which}"));
+            let why = inside_hidden(&name_of(entry), &format!("it {why}"));
+            self.skip_rules(&d.kids, &why);
             return;
         }
         self.read_rules(&d.kids, count, Some(&inherit), out);
@@ -194,9 +294,9 @@ impl<'a> Builder<'a> {
         // A rule needs a `find` or a `where`; otherwise it would change every item.
         if find.is_none() && where_node.is_none() {
             self.notes.push(format!(
-                "`{kind}` at {label} was skipped: it has neither `find` nor `where`"
+                "`{kind}` at {label} was skipped: it has neither Find nor Only when"
             ));
-            self.rules[log].log.skipped = Some("it has neither find nor where".to_string());
+            self.rules[log].log.skipped = Some("it has neither Find nor Only when".to_string());
             return None;
         }
         let own_type = match prop_of(entry, "type") {
@@ -216,22 +316,25 @@ impl<'a> Builder<'a> {
             .map_or_else(TypeFilter::default, |t| TypeFilter::parse(&t));
         let mode = mode.or_else(|| inherit.and_then(|i| i.mode.clone()));
         if !type_filter.matches(&self.scenario.target) {
-            let why = format!("type doesn't match {}", target_label(self.scenario.target));
+            let why = type_reason(&type_filter, self.scenario.target, Does::Apply);
+            let why = format!("it {why}");
             self.rules[log].log.skipped = Some(why);
             return None;
         }
+        if inherit.is_none() && mode.is_none() {
+            self.rules[log].log.on = Some(type_filter);
+        }
         // Unlike a new entry, a rule without `mode` runs for any selection.
-        if mode.is_some() && !mode_matches(mode.as_deref(), self.scenario) {
-            let why = format!(
-                "mode '{}' doesn't match selection ({})",
-                mode.as_deref().unwrap_or_default(),
-                self.scenario.sel_mode()
-            );
+        if let Some(mode) = &mode
+            && !mode_matches(Some(mode), self.scenario)
+        {
+            let why = format!("it {}", mode_reason(mode, self.scenario, Does::Apply));
             self.rules[log].log.skipped = Some(why);
             return None;
         }
         self.rules[log].has_find = find.is_some();
         self.rules[log].has_where = where_node.is_some();
+        self.rules[log].in_pattern = in_pattern.clone().unwrap_or_default();
         Some(Rule {
             log,
             entry: entry.clone(),
@@ -264,11 +367,13 @@ impl<'a> Builder<'a> {
         if level == 0 {
             list.append(&mut self.to_root);
         }
+        let mut gone = Vec::new();
         for rule in rules {
             let mut saved = Saved::new();
             for (name, value) in &rule.vars {
                 self.declare(&mut saved, name, value.clone());
             }
+            let earlier = gone.len();
             let mut i = 0;
             while i < list.len() {
                 let info = Info {
@@ -277,15 +382,18 @@ impl<'a> Builder<'a> {
                     level,
                     parent_title: parent.map(|(title, _)| title.to_string()),
                 };
-                match self.rule_node(rule, &mut list[i], &info, parent.map(|(_, path)| path)) {
+                match self.rule_node(rule, &mut list[i], &info, parent) {
                     Applied::Stays => i += 1,
                     Applied::Hide(reason) => {
                         let b = list.remove(i);
+                        gone.push(Gone::new(&b.n, rule, info, None));
                         self.hide(rule.source.clone(), reason, &b.n);
                     }
-                    Applied::Move(dest) => {
+                    Applied::Move { dest, written } => {
                         let b = list.remove(i);
+                        gone.push(Gone::new(&b.n, rule, info, Some(written)));
                         if dest.is_empty() {
+                            self.listing.land(&b.n, None);
                             self.to_root.push(b);
                         } else {
                             self.moved.push((dest, b));
@@ -293,26 +401,111 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+            self.look_in_gone(rule, &gone[..earlier], parent);
             self.restore(saved);
         }
     }
 
+    /// Notes when `rule` would have found one of `gone`, which earlier rules took out of the menu
+    /// `parent`.
+    fn look_in_gone(&mut self, rule: &Rule, gone: &[Gone], parent: Option<(&str, &str)>) {
+        let state = &self.rules[rule.log];
+        if gone.is_empty() || !state.log.applied.is_empty() || state.too_late.is_some() {
+            return;
+        }
+        // Its `where` may set variables, which only counts when Shell asks it.
+        let ev = rule.where_node.is_some().then(|| self.ev.clone());
+        for g in gone {
+            let title = original_title(&g.n);
+            if rule.find.as_ref().is_some_and(|f| !f.matches(title)) {
+                continue;
+            }
+            let was_here = in_matches(&rule.in_pattern, parent.map(|(_, path)| path));
+            let dest = g.dest.as_deref().map(menu_path);
+            let is_there = dest
+                .is_some_and(|d| in_matches(&rule.in_pattern, Some(&*d).filter(|d| !d.is_empty())));
+            if !was_here && !is_there {
+                self.note_unreachable(rule, title, parent);
+                continue;
+            }
+            self.set_this(&g.n, &g.info);
+            if let Some(this) = self.ctx.this.borrow_mut().as_mut() {
+                this.title = title.to_string();
+            }
+            let met = match &rule.where_node {
+                Some(w) => self.cond(w),
+                None => Cond::Yes,
+            };
+            let state = &mut self.rules[rule.log];
+            match met {
+                Cond::Yes => {
+                    state.too_late = Some(g.clone());
+                    break;
+                }
+                // Without a `find` it isn't about this entry.
+                Cond::No if state.has_find && state.too_late_unmet.is_none() => {
+                    state.too_late_unmet = Some(g.clone());
+                }
+                // It is gone whatever the `where` says.
+                Cond::Unknown(_) | Cond::SideEffect if state.has_find => {
+                    state.too_late = Some(g.clone());
+                }
+                _ => {}
+            }
+        }
+        if let Some(ev) = ev {
+            self.ev = ev;
+        }
+    }
+
+    /// Notes that `rule` names the entry `title` of the menu `parent`, where it doesn't look.
+    fn note_unreachable(&mut self, rule: &Rule, title: &str, parent: Option<(&str, &str)>) {
+        let state = &mut self.rules[rule.log];
+        if rule.find.is_none() || state.unreachable.is_some() {
+            return;
+        }
+        let title = shown(title);
+        let home = match parent {
+            Some((menu, _)) => format!("the submenu '{}'", shown(menu)),
+            None => RIGHT_CLICK_MENU.to_string(),
+        };
+        let place = rule.in_pattern.trim();
+        state.unreachable = Some(match menu_path(place).is_empty() {
+            true => format!(
+                "Windows has '{title}' in {home}; a rule without In only finds entries of \
+                 {RIGHT_CLICK_MENU}"
+            ),
+            false => format!("Windows has '{title}' in {home}, not in '{place}'"),
+        });
+    }
+
+    /// For the rules that found nothing: what else in the finished menu has such a name.
+    pub(super) fn look_for_names(&mut self, rules: &[Rule], root: &[MenuNode]) {
+        for rule in rules {
+            let state = &mut self.rules[rule.log];
+            if let Some(find) = &rule.find
+                && state.find_hits == 0
+                && state.unreachable.is_none()
+            {
+                state.unreachable = other_with_name(find, root);
+            }
+        }
+    }
+
     /// Applies the rule to `b` when it matches. Its filters see the item as Windows named it, not
-    /// as an earlier rule renamed it. `parent` is the path of the menu it is in.
+    /// as an earlier rule renamed it. `menu` is the title and path of the one it is in.
     pub(super) fn rule_node(
         &mut self,
         rule: &Rule,
         b: &mut B,
         info: &Info,
-        parent: Option<&str>,
+        menu: Option<(&str, &str)>,
     ) -> Applied {
+        let parent = menu.map(|(_, path)| path);
         if b.n.kind == NodeKind::Separator {
             return Applied::Stays;
         }
-        let title = match &b.n.origin {
-            Some(o) => o.title.clone(),
-            None => b.n.title.clone(),
-        };
+        let title = original_title(&b.n).to_string();
         if let Some(f) = &rule.find {
             if !f.matches(&title) {
                 return Applied::Stays;
@@ -320,13 +513,16 @@ impl<'a> Builder<'a> {
             self.rules[rule.log].find_hits += 1;
         }
         if !in_matches(&rule.in_pattern, parent) {
+            self.note_unreachable(rule, &title, menu);
             return Applied::Stays;
         }
+        self.rules[rule.log].reached = true;
         // Below the top level Shell only moves what a `find` named.
         if parent.is_some()
             && rule.find.is_none()
             && !matches!(prop_of(&rule.entry, "menu"), Prop::Absent)
         {
+            self.rules[rule.log].needs_find = true;
             return Applied::Stays;
         }
         self.set_this(&b.n, info);
@@ -342,7 +538,7 @@ impl<'a> Builder<'a> {
                 }
                 Cond::Unknown(r) => {
                     self.rules[rule.log].where_counts[2] += 1;
-                    b.n.undetermined.push(format!("where: {r}"));
+                    b.n.undetermined.push(format!("Only when: {r}"));
                     return Applied::Stays;
                 }
                 Cond::SideEffect => {
@@ -356,15 +552,17 @@ impl<'a> Builder<'a> {
             .log
             .applied
             .push(title.replace('&', ""));
-        if rule.is_remove {
-            return Applied::Hide(format!("removed by `remove` ({})", rule.label));
-        }
         b.n.modified_by.push(rule.source.clone());
-        if self.apply_props(&rule.entry, b, true, false).is_some() {
-            return Applied::Hide(format!("hidden by modify ({})", rule.label));
+        if rule.is_remove {
+            return Applied::Hide(format!("removed by a rule ({})", rule.label));
         }
-        match b.place.menu.take().map(|m| menu_path(&m)) {
-            Some(dest) if dest != parent.unwrap_or_default() => Applied::Move(dest),
+        if self.apply_props(&rule.entry, b, true, false).is_some() {
+            return Applied::Hide(format!("hidden by a rule ({})", rule.label));
+        }
+        match b.place.menu.take().map(|m| (menu_path(&m), m)) {
+            Some((dest, written)) if dest != parent.unwrap_or_default() => {
+                Applied::Move { dest, written }
+            }
             _ => Applied::Stays,
         }
     }

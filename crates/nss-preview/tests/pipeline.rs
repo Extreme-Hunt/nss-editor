@@ -1,7 +1,8 @@
-use nss_eval::{FakeSystem, Keys, Rgba, Scenario, builtin_scenarios};
+use nss_eval::{DriveKind, FakeSystem, Keys, Rgba, Scenario, Target, builtin_scenarios};
 use nss_model::project::Project;
 use nss_preview::{
-    BUILD_BUDGET, MenuNode, MenuTree, NodeKind, PreviewEnv, VisState, build_menu_with_budget,
+    BUILD_BUDGET, MenuNode, MenuTree, NodeKind, PreviewEnv, SourceRef, VisState,
+    build_menu_with_budget, explain,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -106,11 +107,15 @@ fn new_items_follow_type_and_where() {
     );
     assert_eq!(user_titles(&t), ["a"]);
     let h = t.hidden.iter().find(|h| h.title == "b").expect("b hidden");
-    assert!(h.reason.contains("type"), "{}", h.reason);
+    assert_eq!(h.reason, "it only shows on folders");
 
     let t = build("item(title='c' where=sel.count>5)", "File");
     assert!(user_titles(&t).is_empty());
-    assert!(t.hidden[0].reason.contains("where: sel.count>5 is false"));
+    assert!(
+        t.hidden[0]
+            .reason
+            .contains("Only when: sel.count>5 is false")
+    );
 }
 
 #[test]
@@ -130,10 +135,25 @@ fn undetermined_vis_shows_item_and_side_effects_never_hide() {
         "File",
     );
     let v = find(&t.root, "v").unwrap();
-    assert!(!v.undetermined.is_empty());
+    assert!(v.undetermined[0].starts_with("Visibility: "));
     assert_eq!(v.state, VisState::Normal);
     let s = find(&t.root, "s").expect("side effect does not hide");
     assert!(s.side_effect);
+}
+
+#[test]
+fn what_cant_be_told_is_said_in_the_words_of_the_form() {
+    let t = build(
+        "item(title='w' where=nope.fn())\nmodify(where=nope.fn() title='x')\nmodify(title='x')\n",
+        "File",
+    );
+    let w = find(&t.root, "w").unwrap();
+    assert!(w.undetermined[0].starts_with("Only when: "));
+    let cut = t.root.iter().find(|n| n.source.is_none()).unwrap();
+    assert!(cut.undetermined[0].starts_with("Only when: "));
+    let skipped = t.notes.iter().find(|n| n.contains("was skipped"));
+    let why = "it has neither Find nor Only when";
+    assert!(skipped.unwrap().ends_with(why), "{:?}", t.notes);
 }
 
 #[test]
@@ -151,7 +171,7 @@ fn remove_and_modify_rules() {
         .find(|h| h.title == "Cut")
         .expect("Cut hidden");
     assert!(
-        cut.reason.starts_with("removed by `remove` (shell.nss:1)"),
+        cut.reason.starts_with("removed by a rule (shell.nss:1)"),
         "{}",
         cut.reason
     );
@@ -165,7 +185,7 @@ fn modify_vis_variants() {
     );
     let h = t.hidden.iter().find(|h| h.title == "Delete").unwrap();
     assert!(
-        h.reason.starts_with("hidden by modify (shell.nss:1)"),
+        h.reason.starts_with("hidden by a rule (shell.nss:1)"),
         "{}",
         h.reason
     );
@@ -386,14 +406,14 @@ fn what_removed_an_entry_is_told_from_the_entry() {
     assert_eq!(u32::from(dup.source.range.start()), 53, "the second item");
     let e = nss_preview::explain(&t, &dup.source).unwrap();
     assert!(!e.shown && e.reasons[0].contains("remove.duplicate"));
-    // This Windows item has no id; the rule that removed it still is not "hidden".
+    // This Windows item has no id; the rule that removed it still is not explained by it.
     let bt = t
         .hidden
         .iter()
         .find(|h| h.title == "Bluetooth device")
         .unwrap();
     assert!(bt.system && bt.sys_id.is_none());
-    assert!(nss_preview::explain(&t, &bt.source).unwrap().rule);
+    assert_eq!(nss_preview::explain(&t, &bt.source), None);
 }
 
 #[test]
@@ -653,7 +673,7 @@ fn user_file_scenario() {
             .find(|h| h.sys_id.as_deref() == Some(id))
             .unwrap_or_else(|| panic!("{id} hidden"));
         assert!(
-            h.reason.starts_with("hidden by modify (modify.nss:"),
+            h.reason.starts_with("hidden by a rule (modify.nss:"),
             "{}",
             h.reason
         );
@@ -663,7 +683,7 @@ fn user_file_scenario() {
     assert!(
         t.hidden
             .iter()
-            .any(|h| h.reason == "type 'taskbar' doesn't match File")
+            .any(|h| h.reason == "it only shows on the taskbar")
     );
     // Nothing is dashed except where the empty FakeSystem cannot answer (user.name, sys.name, ...).
     fn assert_determined(nodes: &[MenuNode]) {
@@ -691,11 +711,11 @@ fn user_taskbar_scenario() {
     let reason = t
         .hidden
         .iter()
-        .find(|h| h.source.file.ends_with("taskbar.nss") && h.reason.starts_with("vis:"))
+        .find(|h| h.source.file.ends_with("taskbar.nss") && h.reason.starts_with("Visibility:"))
         .expect("taskbar menu hidden without a key")
         .reason
         .clone();
-    assert_eq!(reason, "vis: key.shift() or key.lbutton() is false");
+    assert_eq!(reason, "Visibility: key.shift() or key.lbutton() is false");
     assert!(find(&t.root, "Shell").is_none());
     // terminal.nss and goto.nss use type='*' and a where that is true on the taskbar.
     let top = titles(&t.root);
@@ -810,7 +830,7 @@ fn find_on_new_items_without_selection_or_value() {
     let t = build("item(title='a' find=nope.fn())", "File");
     let a = t.root.iter().find(|n| n.title == "a").expect("a shown");
     assert!(
-        a.undetermined.iter().any(|r| r.starts_with("find")),
+        a.undetermined.iter().any(|r| r.starts_with("Find: ")),
         "{:?}",
         a.undetermined
     );
@@ -1059,4 +1079,469 @@ fn this_count_and_duplicates_after_new_entries() {
     // Inside a new menu: the entries already added to it.
     let m = t.root.iter().find(|n| n.title == "M").unwrap();
     assert_eq!(titles(&m.children), ["a", "b"]);
+}
+
+/// Why an entry with these properties doesn't show, in words.
+#[test]
+fn type_and_mode_say_in_words_why_not() {
+    let build_with = |text: &str, sc: &Scenario| build_with(&tmp_project(text, &[]).1, sc);
+    let two = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
+    let file = scenario("File");
+    let same = Scenario {
+        paths: two(r"C:\a.txt", r"C:\b.txt"),
+        ..file.clone()
+    };
+    let mixed = Scenario {
+        paths: two(r"C:\a.txt", r"C:\b.png"),
+        ..file.clone()
+    };
+    let on = |target| Scenario {
+        target,
+        ..file.clone()
+    };
+    let nothing = Scenario {
+        paths: Vec::new(),
+        ..file.clone()
+    };
+    let folder = on(Target::Dir);
+    let usb = on(Target::Drive(DriveKind::Usb));
+    let taskbar = scenario("Taskbar");
+    let bin = on(Target::RecycleBin);
+    let start = on(Target::Start);
+    for (props, sc, why) in [
+        ("type='taskbar'", &file, "it only shows on the taskbar"),
+        (
+            "type='file|dir'",
+            &taskbar,
+            "it only shows on files and folders",
+        ),
+        ("type='drive'", &file, "it only shows on drives"),
+        ("type='usb'", &file, "it only shows on USB drives"),
+        ("type='fixed'", &usb, "it only shows on fixed drives"),
+        ("", &taskbar, "it doesn't show on the taskbar"),
+        ("type='~file'", &file, "it doesn't show on files"),
+        ("type='~drive'", &usb, "it doesn't show on drives"),
+        ("type='~usb'", &usb, "it doesn't show on USB drives"),
+        (
+            "type='~recyclebin'",
+            &bin,
+            "it doesn't show on the recycle bin",
+        ),
+        ("type='~start'", &start, "it doesn't show on Start"),
+        ("type='nonsense'", &file, "it doesn't show anywhere"),
+        ("", &same, "it isn't shown when more than one is selected"),
+        (
+            "mode='single'",
+            &mixed,
+            "it isn't shown when more than one is selected",
+        ),
+        (
+            "mode='none'",
+            &same,
+            "it only shows when nothing is selected",
+        ),
+        (
+            "mode='none'",
+            &file,
+            "it only shows when nothing is selected",
+        ),
+        (
+            "mode='multi_single'",
+            &file,
+            "it only shows when several are selected",
+        ),
+        (
+            "mode='multi_unique'",
+            &file,
+            "it only shows when several files of one type, or several folders, are selected",
+        ),
+        (
+            "mode='multi_unique'",
+            &mixed,
+            "it only shows when several files of one type, or several folders, are selected",
+        ),
+        (
+            "mode='multiple'",
+            &nothing,
+            "it only shows when something is selected",
+        ),
+        (
+            "mode='none|multi_single'",
+            &file,
+            "it isn't shown when only one is selected",
+        ),
+        (
+            "mode='single|multi_unique'",
+            &mixed,
+            "it isn't shown when several of different types are selected",
+        ),
+        // An expression, of which the value counts.
+        (
+            "mode=if(true, 'none', 'single')",
+            &folder,
+            "it only shows when nothing is selected",
+        ),
+    ] {
+        let t = build_with(&format!("item(title='x' {props})"), sc);
+        let h = t.hidden.iter().find(|h| h.title == "x");
+        assert_eq!(
+            h.map(|h| h.reason.as_str()),
+            Some(why),
+            "{props}, {}",
+            sc.name
+        );
+    }
+    // Drives are never of one type.
+    let drives = Scenario {
+        paths: two(r"D:\", r"E:\"),
+        ..on(Target::Drive(DriveKind::Fixed))
+    };
+    for (mode, why) in [
+        (
+            "multi_unique",
+            "it only shows when several files of one type, or several folders, are selected",
+        ),
+        (
+            "single|multi_unique",
+            "it isn't shown when more than one is selected",
+        ),
+    ] {
+        let t = build_with(&format!("item(title='x' mode='{mode}')"), &drives);
+        assert_eq!(t.hidden[0].reason, why, "{mode}");
+    }
+    // A submenu around it is named.
+    for (text, why) in [
+        (
+            "menu(title='M' type='taskbar') { item(title='x') }",
+            "the submenu 'M' only shows on the taskbar",
+        ),
+        (
+            "menu(title='M' where=false) { item(title='x') }",
+            "the submenu 'M' is left out by Only when",
+        ),
+        (
+            "menu(title='M' vis=key.shift()) { item(title='x') }",
+            "the submenu 'M' is left out by Visibility",
+        ),
+        (
+            "menu(title='M' menu='Nowhere') { item(title='x') }",
+            "the submenu 'M' isn't shown: its Parent menu names 'Nowhere', which isn't in this menu",
+        ),
+    ] {
+        let t = build_with(text, &file);
+        let at = text.find("item").unwrap() as u32;
+        let source = SourceRef {
+            file: t.hidden[0].source.file.clone(),
+            range: rowan::TextRange::empty(at.into()),
+        };
+        assert_eq!(explain(&t, &source).unwrap().reasons, [why]);
+    }
+    // A rule does something, instead of showing.
+    for (props, sc, why) in [
+        ("type='dir'", &file, "it only applies on folders"),
+        ("type='~file'", &file, "it doesn't apply on files"),
+        (
+            "mode='single'",
+            &same,
+            "it isn't applied when more than one is selected",
+        ),
+        (
+            "mode='multi_single'",
+            &file,
+            "it only applies when several are selected",
+        ),
+    ] {
+        let t = build_with(&format!("remove({props} find='cut')"), sc);
+        assert_eq!(t.rules[0].skipped.as_deref(), Some(why), "{props}");
+        let t = build_with(
+            &format!("menu(title='M' {props}) {{ remove(find='cut') }}"),
+            sc,
+        );
+        let why = why
+            .replace("it ", "the submenu 'M' ")
+            .replace("applies", "shows");
+        let why = why.replace("applied", "shown").replace("apply", "show");
+        assert_eq!(t.rules[0].skipped.as_deref(), Some(why.as_str()), "{props}");
+    }
+}
+
+/// Why a rule changes nothing, in short and as a sentence.
+#[test]
+fn an_idle_rule_says_why() {
+    let build_with = |text: &str| build_with(&tmp_project(text, &[]).1, &scenario("File"));
+    for (rule, says) in [
+        ("remove(find='cut')", None),
+        (
+            "remove(find='nothing like it')",
+            Some((
+                "Changes nothing here",
+                "No entry of this menu has such a name",
+            )),
+        ),
+        (
+            "remove(find='\"cut\"' where=false)",
+            Some((
+                "Left out by Only when",
+                "It finds 1, but Only when isn't met for any",
+            )),
+        ),
+        (
+            "remove(where=this.title=='nothing')",
+            Some((
+                "Changes nothing here",
+                "Only when isn't met for any entry of Windows in the right-click menu",
+            )),
+        ),
+        (
+            "remove(type='dir' find='cut')",
+            Some(("Only applies on folders", "")),
+        ),
+        (
+            "remove(vis=remove)",
+            Some(("Has neither Find nor Only when", "")),
+        ),
+        (
+            "menu(title='M' where=false) { remove(find='cut') }",
+            Some((
+                "Changes nothing here",
+                "The submenu 'M' is left out by Only when",
+            )),
+        ),
+    ] {
+        let t = build_with(rule);
+        let idle = t.rules[0].idle.as_ref();
+        let idle = idle.map(|i| (i.short.as_str(), i.why.as_deref().unwrap_or_default()));
+        assert_eq!(idle, says, "{rule}");
+    }
+}
+
+/// Why the last rule of `text` changes nothing, on a file.
+fn why_idle(text: &str) -> (String, String) {
+    let t = build(text, "File");
+    let rule = t.rules.last().unwrap();
+    assert!(rule.applied.is_empty(), "{:?}", rule.applied);
+    let idle = rule.idle.clone().unwrap();
+    (idle.short, idle.why.unwrap_or_default())
+}
+
+fn check_idle(text: &str, why: &str) {
+    let (short, said) = why_idle(text);
+    assert_eq!((&*short, &*said), ("Changes nothing here", why), "{text}");
+}
+
+#[test]
+fn an_idle_rule_names_the_menu_its_entry_is_in() {
+    check_idle(
+        "remove(find='print' in='Nope')",
+        "Windows has 'Print' in the right-click menu, not in 'Nope'",
+    );
+    check_idle(
+        "remove(find='bluetooth device' in='Nope')",
+        "Windows has 'Bluetooth device' in the submenu 'Send to', not in 'Nope'",
+    );
+    check_idle(
+        "remove(find='bluetooth device')",
+        "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without In only finds \
+         entries of the right-click menu",
+    );
+}
+
+#[test]
+fn an_idle_rule_says_that_its_menu_has_no_entries() {
+    check_idle(
+        "remove(where=true in='Nope')",
+        "Windows has no entries in 'Nope'",
+    );
+}
+
+#[test]
+fn an_idle_rule_names_the_rule_that_was_first() {
+    let menu = "menu(title='Mine') { item(title='x') }\n";
+    check_idle(
+        &format!("{menu}modify(find='share' menu='Mine')\nremove(find='share')"),
+        "An earlier rule (shell.nss:2) moved 'Share' to 'Mine'",
+    );
+    // Nor where it is now.
+    check_idle(
+        &format!("{menu}modify(find='share' menu='Mine')\nremove(find='share' in='Mine')"),
+        "An earlier rule (shell.nss:2) moved 'Share' to 'Mine'",
+    );
+    check_idle(
+        "remove(find='share')\nmodify(find='share' title='x')",
+        "An earlier rule (shell.nss:1) hides 'Share'",
+    );
+    check_idle(
+        "modify(find='share' vis=hidden)\nmodify(where=this.id==id.share title='x')",
+        "An earlier rule (shell.nss:1) hides 'Share'",
+    );
+    check_idle(
+        "remove(find='bluetooth device' in='send to')\n\
+         modify(find='bluetooth device' in='send to' title='x')",
+        "An earlier rule (shell.nss:1) hides 'Bluetooth device'",
+    );
+}
+
+/// A `where` that can't be told changes nothing about that.
+#[test]
+fn what_is_gone_is_gone_for_an_unknown_where_too() {
+    check_idle(
+        "remove(find='share')\nmodify(find='share' where=nothing.known() tip='t')",
+        "An earlier rule (shell.nss:1) hides 'Share'",
+    );
+}
+
+/// Where the entry is, what the `where` says and where the rule looks, in every combination.
+#[test]
+fn the_reason_fits_where_the_entry_is() {
+    const CHANGES: &str = "changes it";
+    const LEFT_OUT: &str = "It finds 1, but Only when isn't met for any";
+    const ELSEWHERE: &str = "Windows has 'Share' in the right-click menu, not in 'Elsewhere'";
+    let moved = "An earlier rule (shell.nss:3) moved 'Share' to 'Mine'";
+    let moved_unmet =
+        "Only when isn't met for 'Share', which an earlier rule (shell.nss:3) moved to 'Mine'";
+    let hidden = "An earlier rule (shell.nss:3) hides 'Share'";
+    let hidden_unmet = "Only when isn't met for 'Share', which an earlier rule (shell.nss:3) hides";
+    let nowhere = "An earlier rule (shell.nss:3) moved 'Share' to 'Nope', which isn't in this menu";
+    let nowhere_unmet = "Only when isn't met for 'Share', which an earlier rule (shell.nss:3) \
+                         moved to 'Nope', which isn't in this menu";
+    let renamed = "Another rule renames 'Share' to 'Pass on'; rules find it as 'Share'";
+    let own = "'My tool' is an entry of your own; rules only change Windows' entries";
+    let deep = "Windows has 'Bluetooth device' in the submenu 'Send to'; a rule without In only \
+                finds entries of the right-click menu";
+    let deep_elsewhere =
+        "Windows has 'Bluetooth device' in the submenu 'Send to', not in 'Elsewhere'";
+    let rename = "modify(find='\"share\"' title='Pass on')";
+    // The earlier rule, what the later one finds and the menu that is in; then the sentence
+    // without `in`, also when its `where` isn't met, with the `in` that matches, the same, and
+    // with one that doesn't.
+    #[rustfmt::skip]
+    let table = [
+        ("", "\"share\"", "/", [CHANGES, LEFT_OUT, CHANGES, LEFT_OUT, ELSEWHERE]),
+        ("modify(find='\"share\"' menu='Mine')", "\"share\"", "/",
+            [moved, moved_unmet, moved, moved_unmet, ELSEWHERE]),
+        ("modify(find='\"share\"' menu='Mine')", "\"share\"", "mine",
+            [moved, moved_unmet, moved, moved_unmet, ELSEWHERE]),
+        ("remove(find='\"share\"')", "\"share\"", "/",
+            [hidden, hidden_unmet, hidden, hidden_unmet, ELSEWHERE]),
+        ("modify(find='\"share\"' menu='Nope')", "\"share\"", "/",
+            [nowhere, nowhere_unmet, nowhere, nowhere_unmet, ELSEWHERE]),
+        (rename, "\"share\"", "/", [CHANGES, LEFT_OUT, CHANGES, LEFT_OUT, ELSEWHERE]),
+        (rename, "pass on", "/", [renamed; 5]),
+        ("", "bluetooth device", "send to",
+            [deep, deep, CHANGES, LEFT_OUT, deep_elsewhere]),
+        ("", "my tool", "/", [own; 5]),
+    ];
+    for (earlier, find, home, says) in table {
+        for (i, says) in [says[0], says[1], says[2], says[3], says[4], says[4]]
+            .into_iter()
+            .enumerate()
+        {
+            let place = ["".into(), format!("in='{home}'"), "in='Elsewhere'".into()];
+            let wheres: &[&str] = match i % 2 {
+                0 => &["", "where=true"],
+                _ => &["where=false", "where=key.shift()"],
+            };
+            for condition in wheres {
+                let rule = format!("modify(find='{find}' {} {condition} tip='t')", place[i / 2]);
+                let text = format!(
+                    "item(title='My tool')\nmenu(title='Mine') {{ item(title='x') }}\n{earlier}\n\
+                     {rule}"
+                );
+                let t = build(&text, "File");
+                let log = t.rules.last().unwrap();
+                let said = match &log.idle {
+                    Some(idle) => idle.why.clone().unwrap_or_default(),
+                    None => CHANGES.into(),
+                };
+                assert_eq!(said, says, "{earlier} {rule}");
+                assert_eq!(log.applied.is_empty(), log.idle.is_some(), "{rule}");
+            }
+        }
+    }
+}
+
+/// Asking why evaluates nothing that counts.
+#[test]
+fn looking_for_the_reason_changes_no_variable() {
+    let t = build(
+        "$n = 0\nremove(find='share')\nmodify(where={n=n+1; this.id==id.share} title='x')\n\
+         item(title=n)",
+        "File",
+    );
+    let with = user_titles(&t)[0].to_string();
+    let t = build(
+        "$n = 0\nmodify(find='share' tip='t')\nmodify(where={n=n+1; false} title='x')\n\
+         item(title=n)",
+        "File",
+    );
+    let without: u32 = user_titles(&t)[0].parse().unwrap();
+    // One entry less was looked at.
+    assert_eq!(with.parse::<u32>().unwrap() + 1, without);
+}
+
+#[test]
+fn a_rule_does_not_find_your_own_entries() {
+    let own = "item(title='My tool')\nmenu(title='Mine') { item(title='Deep tool') }\n";
+    for title in ["My tool", "Deep tool"] {
+        check_idle(
+            &format!("{own}remove(find='{title}')"),
+            &format!("'{title}' is an entry of your own; rules only change Windows' entries"),
+        );
+    }
+}
+
+#[test]
+fn a_rule_does_not_find_a_name_another_rule_gave() {
+    check_idle(
+        "modify(find='share' title='Pass on')\nremove(find='pass on')",
+        "Another rule renames 'Share' to 'Pass on'; rules find it as 'Share'",
+    );
+}
+
+#[test]
+fn an_idle_rule_says_that_its_where_was_not_met() {
+    check_idle(
+        "remove(where=this.title=='nothing')",
+        "Only when isn't met for any entry of Windows in the right-click menu",
+    );
+    check_idle(
+        "remove(where=false in='send to')",
+        "Only when isn't met for any entry of Windows in 'send to'",
+    );
+    check_idle(
+        "remove(where=false in='*')",
+        "Only when isn't met for any entry of Windows",
+    );
+    let (short, why) = why_idle("remove(find='\"share\"' where=false)");
+    assert_eq!(short, "Left out by Only when");
+    assert_eq!(why, "It finds 1, but Only when isn't met for any");
+}
+
+#[test]
+fn an_idle_rule_says_that_a_submenu_wants_a_find() {
+    check_idle(
+        "modify(where=true in='send to' menu='/')",
+        "In a submenu a rule that moves needs a Find",
+    );
+    // At the top level it was asked.
+    check_idle(
+        "modify(where=false in='*' menu='/')",
+        "Only when isn't met for any entry of Windows in the right-click menu, and in a submenu \
+         a rule that moves needs a Find",
+    );
+}
+
+/// What a variable is to every rule, wherever it stands.
+#[test]
+fn variables_with_one_value_are_fixed() {
+    let (_td, project) = tmp_project(
+        "$a = 'A'\n$b = a + '!'\n$c = sel.count\n$d = c\n$e = 1\n$f = 1\n$g = title.copy\n\
+         $h = h\n$i = '@sel.name'\n\
+         menu(title='M') { $e = 2\n item(title='x' where={f=2; f}) }",
+        &[],
+    );
+    let fixed = nss_preview::fixed_variables(&project);
+    let mut fixed: Vec<_> = fixed.into_iter().collect();
+    fixed.sort();
+    assert_eq!(fixed, ["a", "b", "g"]);
 }

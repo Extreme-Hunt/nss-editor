@@ -53,6 +53,8 @@ pub enum EditError {
     SameFile,
     /// The editor has no such document open.
     UnknownFile,
+    /// More than two files in one step.
+    TooManyFiles,
 }
 
 impl std::fmt::Display for EditError {
@@ -74,6 +76,7 @@ impl std::fmt::Display for EditError {
             }
             EditError::SameFile => write!(f, "the entry and the target are in the same file"),
             EditError::UnknownFile => write!(f, "the file is not part of the project"),
+            EditError::TooManyFiles => write!(f, "it would change more than two files at once"),
         }
     }
 }
@@ -446,8 +449,64 @@ pub fn set_decl_value(entry: &Entry, raw: &str) -> Result<Vec<TextEdit>, EditErr
     }
 }
 
+/// Rename a variable (`$x`), or the names of an image declaration to those in `new`
+/// (`a, b`), touching only the names. What uses the old name stays as it is.
+pub fn set_decl_name(entry: &Entry, new: &str) -> Result<Vec<TextEdit>, EditError> {
+    let is_name = |n: &str| {
+        let mut chars = n.chars();
+        let start = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        start && chars.all(is_word)
+    };
+    let new: Vec<&str> = new.split(',').map(str::trim).collect();
+    let new: Vec<&str> = new
+        .iter()
+        .map(|n| n.trim_start_matches(['$', '@']))
+        .collect();
+    if !new.iter().all(|n| is_name(n)) {
+        let why = "a name has letters, digits and _, and starts with a letter";
+        return Err(EditError::InvalidValue(why.into()));
+    }
+    let (range, same) = match entry {
+        Entry::VarDecl(d) if new.len() == 1 => {
+            let name = token_of(d.syntax(), &[SyntaxKind::IDENT]);
+            (name.map(|t| t.text_range()), d.name() == new[0])
+        }
+        Entry::VarDecl(_) => {
+            let why = "a variable has one name";
+            return Err(EditError::InvalidValue(why.into()));
+        }
+        Entry::ImageDecl(d) => {
+            let mut parts = d.syntax().children();
+            let names = parts.find(|n| n.kind() == SyntaxKind::IMAGE_NAMES);
+            let same = d.names() == new;
+            (names.map(|n| trimmed_range(&n)), same)
+        }
+        _ => (None, true),
+    };
+    Ok(match range {
+        Some(r) if !same => vec![TextEdit::new(r.start(), r.end(), new.join(", "))],
+        _ => Vec::new(),
+    })
+}
+
+/// The range of `node` without the spaces and comments around it.
+fn trimmed_range(node: &SyntaxNode) -> TextRange {
+    let tokens = node.children_with_tokens().filter_map(|e| e.into_token());
+    let mut own = tokens.filter(|t| !t.kind().is_trivia());
+    let first = own.next().map_or(node.text_range(), |t| t.text_range());
+    own.last().map_or(first, |t| first.cover(t.text_range()))
+}
+
+/// Whether the entry `node` is only an entry with its `( )`: at the top level `menu {` and
+/// `item {` are settings sections.
+pub(crate) fn needs_list(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::MENU || child_of_kind(node, SyntaxKind::ITEM_BODY).is_some()
+}
+
 /// Remove every property matching `canonical` (alias-aware). Returns no edits
-/// when none match.
+/// when none match. The empty `( )` goes too, unless the entry needs it.
 pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> {
     let want = canonical_prop(canonical);
     let all = entry.props();
@@ -460,6 +519,7 @@ pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> 
 
     if let Some(list) = child_of_kind(node, SyntaxKind::PROP_LIST)
         && matched.len() == all.len()
+        && !needs_list(node)
         && list_holds_only(&list, &matched)
     {
         // Nothing else lives in `( ... )`: drop the list, and the gap before it.
@@ -472,7 +532,11 @@ pub fn remove_property(entry: &impl HasProps, canonical: &str) -> Vec<TextEdit> 
             start = p.text_range().start();
             prev = p.prev_sibling_or_token();
         }
-        return vec![TextEdit::new(start, list.text_range().end(), "")];
+        let end = list.text_range().end();
+        // The word of this entry and that of the next one stay two.
+        let joins = src[..usize::from(start)].ends_with(is_word)
+            && src[usize::from(end)..].starts_with(is_word);
+        return vec![TextEdit::new(start, end, if joins { " " } else { "" })];
     }
 
     let mut ranges: Vec<(usize, usize)> = matched
@@ -557,12 +621,7 @@ pub enum QuoteStyle {
     Double,
 }
 
-/// Quote `s` as an `.nss` string literal, preferring `'`, then backtick, then `"`.
-pub fn string_literal(s: &str) -> String {
-    string_literal_styled(s, QuoteStyle::Single)
-}
-
-/// Quote `s` with `preferred` when it can represent the text, otherwise fall
+/// Quote `s` as an `.nss` string literal: with `preferred` when it can represent the text, otherwise fall
 /// back to the first style that can (`'`, backtick, `"`).
 pub fn string_literal_styled(s: &str, preferred: QuoteStyle) -> String {
     // `'` and backtick strings strip `/* */` and expand `%ENV%`: any `%` counts, as it does for
