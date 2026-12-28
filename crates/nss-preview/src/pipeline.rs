@@ -204,7 +204,7 @@ struct Builder<'a> {
     /// The new submenus being filled, outermost first.
     popups: Vec<String>,
     /// Where the new top-level entries go, and how many items the top level holds while they
-    /// are evaluated (see [`Builder::add_top_level`]).
+    /// are evaluated (see [`Builder::top_level_entries`]).
     top_at: usize,
     top_count: usize,
 }

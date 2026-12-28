@@ -1,5 +1,5 @@
 //! Renderer-agnostic layout: a menu level plus a resolved theme become a [`DrawList`] of
-//! panels and rows in pixels, and [`hit`] maps a point back to a row.
+//! panels and rows in pixels.
 //!
 //! Geometry (all values are clamped to finite, bounded numbers first):
 //! - A panel is inset by the border size. Each column is as wide as its widest row:
