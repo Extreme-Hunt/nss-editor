@@ -1,6 +1,9 @@
 //! The top bar: the project, the tabs, the simulated right-click, and what is done most. What a
 //! narrow window has no room for moves into More.
 
+use std::fmt::Debug;
+use std::hash::Hash;
+
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{
     self, Button, Id, Label, Margin, Response, RichText, Sense, TextStyle, TextWrapMode, UiBuilder,
@@ -290,41 +293,47 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
     for tab in Tab::ALL {
         let part = Part::Tab(tab);
         if !plan.moved.contains(&part) {
-            part.button(app, ui);
+            by_name(ui, tab.name(), |ui| part.button(app, ui));
         }
     }
     ui.add_space(plan.space);
     at_most(ui, "situation", plan.situation, |ui| {
         situation_button(app, ui, &situation, suffix)
     });
-    for part in [Part::Find, Part::Look] {
+    for (part, name) in [(Part::Find, "find"), (Part::Look, "look")] {
         if !plan.moved.contains(&part) {
-            part.button(app, ui);
+            by_name(ui, name, |ui| part.button(app, ui));
         }
     }
     if let Some((short, sentence)) = live.as_ref().filter(|_| plan.says_live) {
         live_label(ui, short, sentence);
     }
     if unsaved > 0 {
-        save_button(app, ui, save, unsaved);
+        by_name(ui, "save", |ui| save_button(app, ui, save, unsaved));
     }
     let unsaid = live.filter(|_| !plan.says_live);
-    apply_button(app, ui, unsaid.map(|(_, sentence)| sentence));
+    let unsaid = unsaid.map(|(_, sentence)| sentence);
+    by_name(ui, "apply", |ui| apply_button(app, ui, unsaid));
     // In More they read as in the bar, whichever went first.
     let tabs = Tab::ALL.map(Part::Tab);
     let mut moved: Vec<Part> = [Part::Find, Part::Look].into_iter().chain(tabs).collect();
     moved.retain(|part| plan.moved.contains(part));
-    more_button(app, ui, &moved);
+    by_name(ui, "more", |ui| more_button(app, ui, &moved));
 }
 
-/// A part that is cut off at `width`. It keeps its id, by which it gets the focus back from its
-/// page, when what is before it goes to More.
+/// A part that is cut off at `width`.
 fn at_most(ui: &mut egui::Ui, name: &str, width: f32, part: impl FnOnce(&mut egui::Ui)) {
-    let place = UiBuilder::new().scope_id(Id::unique(("top_bar", name)));
-    ui.scope_builder(place, |ui| {
+    by_name(ui, name, |ui| {
         ui.set_max_width(width);
         part(ui);
     });
+}
+
+/// A part with an id of its own: by its place it would have that of another one when something
+/// before it goes to More, and give it the focus.
+fn by_name(ui: &mut egui::Ui, name: impl Hash + Debug, part: impl FnOnce(&mut egui::Ui)) {
+    let place = UiBuilder::new().scope_id(Id::unique(("top_bar", name)));
+    ui.scope_builder(place, part);
 }
 
 /// The project's name, which opens the page to open another one from, or closes it. Without a
