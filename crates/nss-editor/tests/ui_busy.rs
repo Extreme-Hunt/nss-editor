@@ -117,6 +117,25 @@ fn count(dir: &Path) -> usize {
     std::fs::read_dir(dir).unwrap().count()
 }
 
+/// 3000 files that take any machine seconds to copy or zip: 600 MB in all. A few on disk, the others
+/// are links to them, of which NTFS allows 1023 for each.
+fn fill(dir: &Path) {
+    // Without a pattern, as text that packs well is packed fast.
+    let mut seed = 1_u32;
+    let noise = |_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed.to_be_bytes()[0]
+    };
+    let content: Vec<u8> = (0..200_000).map(noise).collect();
+    for i in 0..3000 {
+        let file = |i: usize| dir.join(format!("{i}.txt"));
+        match i % 1000 {
+            0 => std::fs::write(file(i), &content).unwrap(),
+            _ => std::fs::hard_link(file(i / 1000 * 1000), file(i)).unwrap(),
+        }
+    }
+}
+
 #[test]
 fn the_window_goes_on_while_a_folder_is_chosen() {
     let mut s = setup();
@@ -270,9 +289,7 @@ fn opening_goes_on_while_the_window_is_minimised() {
 fn a_cancelled_copy_leaves_nothing_and_closing_waits_for_it() {
     for name in ["Copy project…", "Export to folder…", "Export to zip…"] {
         let mut s = setup();
-        for i in 0..3000 {
-            std::fs::write(s.first.join(format!("{i}.txt")), "x").unwrap();
-        }
+        fill(&s.first);
         wait(&mut s.h);
         let zip = name.contains("zip");
         let to = if zip {
@@ -310,9 +327,7 @@ fn a_cancelled_copy_leaves_nothing_and_closing_waits_for_it() {
 #[test]
 fn escape_cancels_a_copy_and_a_click_beside_it_does_not() {
     let mut s = setup();
-    for i in 0..3000 {
-        std::fs::write(s.first.join(format!("{i}.txt")), "x").unwrap();
-    }
+    fill(&s.first);
     wait(&mut s.h);
     s.h.state_mut().copy_and_open(&s.empty);
     while s.h.query_by_label_contains(" of 3001 files").is_none() {
