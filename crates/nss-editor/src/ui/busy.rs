@@ -6,6 +6,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Frame, Key, Modal};
 
 use crate::app::App;
+use crate::app::busy::What;
 use crate::ui::{dialog, shown_path};
 
 /// How long it can take before it is worth a word: a dialog for a moment only flickers.
@@ -30,15 +31,28 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         return;
     };
     ctx.request_repaint_after(COUNT_EVERY);
-    let (cancel, _) = dialog::show(ctx, "busy", about.heading, 480.0, |ui| {
+    // The dialog takes the key.
+    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    let (cancel, dismissed) = dialog::show(ctx, "busy", about.heading, 480.0, |ui| {
         ui.set_min_width(ui.available_width());
         dialog::scroll(ui, |ui| {
-            ui.monospace(shown_path(&about.path));
-            if about.is_copy {
-                ui.label(match about.files {
-                    Some((done, all)) => format!("{done} of {all} files"),
-                    None => "Counting the files…".into(),
-                });
+            match &about.what {
+                What::Dialog => {
+                    ui.label(
+                        "Windows has not opened its file dialog yet. A drive or network folder \
+                         that doesn't answer can hold it up. You can wait, or cancel and try again.",
+                    );
+                }
+                What::Opening(path) => {
+                    ui.monospace(shown_path(path));
+                }
+                What::Copying(to, files) => {
+                    ui.monospace(shown_path(to));
+                    ui.label(match files {
+                        Some((done, all)) => format!("{done} of {all} files"),
+                        None => "Counting the files…".into(),
+                    });
+                }
             }
             if keeps_open {
                 ui.label("The window can close once this is done or cancelled.");
@@ -51,7 +65,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         })
     });
     // Not by a click beside it: that would throw away what a long copy did.
-    if cancel || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if cancel || (dismissed && escape) {
         app.cancel_busy();
     }
 }

@@ -4,8 +4,8 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use common::raster::shot;
 use common::*;
@@ -13,9 +13,11 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{self, Key, Modifiers, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Selection, Tab};
+use nss_editor::ask::{AskPath, Question};
 use nss_editor::config::Look;
 use nss_editor::install::history::LinkSet;
 use nss_editor::install::{Elevate, Elevation, ExecReport, FoundBy, Install, PlanFile, RelinkPlan};
+use nss_editor::work::Progress;
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
@@ -416,6 +418,23 @@ impl Elevate for Told {
 }
 
 /// A made-up project and install beside each other in `target`, whose path has no name in it.
+/// Windows' dialog, which never comes.
+struct NoDialog;
+
+impl AskPath for NoDialog {
+    fn ask(
+        &self,
+        _: Question,
+        _: Option<isize>,
+        progress: &Arc<Progress>,
+    ) -> std::io::Result<Option<PathBuf>> {
+        while progress.go_on().is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Ok(None)
+    }
+}
+
 struct Stage {
     root: PathBuf,
     inst: PathBuf,
@@ -695,6 +714,20 @@ fn dialogs() {
         drop(kept);
         let (mut h, _tx) = stage.app(look, FoundBy::Registry);
         at_sizes(&mut h, "recover");
+
+        let stage = Stage::new();
+        let app = App::new(Some(stage.root.clone()), None).with_ask(Box::new(NoDialog));
+        let mut h = harness_with_icons(app);
+        h.state_mut().set_look(look);
+        h.run();
+        open_more(&mut h, &["File", "Open folder…"]);
+        while h.query_by_label("Waiting for Windows").is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            h.step();
+        }
+        at_sizes(&mut h, "waiting");
+        h.get_by_label("Cancel").click();
+        h.run();
 
         // Long enough to be seen, and then cancelled.
         let stage = Stage::new();

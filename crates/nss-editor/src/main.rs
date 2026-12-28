@@ -70,11 +70,23 @@ fn show_failure(what: &str, data_dir: Option<&std::path::Path>) {
         let log = nss_editor::crash::log_path(dir);
         text.push_str(&format!("\n\nDetails are in {}.", log.display()));
     }
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title("NSS Editor")
-        .set_description(text)
-        .show();
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+        let (text, title) = (wide(&text), wide("NSS Editor"));
+        // SAFETY: both are NUL-terminated and outlive the call; it has no owner window.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("{text}");
 }
 
 fn main() -> std::process::ExitCode {

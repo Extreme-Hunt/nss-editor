@@ -5,7 +5,7 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Relaxed, SeqCst};
-use std::sync::atomic::{AtomicU8, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,6 +25,7 @@ pub struct Progress {
     state: AtomicU8,
     done: AtomicUsize,
     all: AtomicUsize,
+    in_sight: AtomicBool,
 }
 
 impl Progress {
@@ -50,6 +51,15 @@ impl Progress {
         self.state
             .compare_exchange(RUNNING, STOPPED, SeqCst, SeqCst)
             .is_ok()
+    }
+
+    /// Whether the user sees a window of its own, and so what it waits for.
+    pub fn set_in_sight(&self, is: bool) {
+        self.in_sight.store(is, Relaxed);
+    }
+
+    pub(crate) fn is_in_sight(&self) -> bool {
+        self.in_sight.load(Relaxed)
     }
 
     /// There are `all` steps to do.
@@ -80,7 +90,7 @@ impl<T: Send + 'static> Work<T> {
     /// Runs `run` on a thread and has a frame drawn when it is done.
     pub(crate) fn start(
         ctx: &Context,
-        run: impl FnOnce(&Progress) -> T + Send + 'static,
+        run: impl FnOnce(&Arc<Progress>) -> T + Send + 'static,
     ) -> Work<T> {
         let (send, coming) = channel();
         let progress = Arc::new(Progress::default());
