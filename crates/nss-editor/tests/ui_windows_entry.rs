@@ -883,6 +883,145 @@ fn another_action_writes_the_title_first() {
     );
 }
 
+/// Leaving the title writes it into the rule, which is longer then: what is clicked to leave it
+/// still means that rule.
+#[test]
+fn what_is_clicked_while_a_title_is_typed_happens_too() {
+    let rule = "modify(where=this.id==id.cut title='Snip')\n";
+    let start = || {
+        let mut e = entry(rule, "Snip, Windows");
+        e.half_rename("New name");
+        e
+    };
+    let mut e = start();
+    e.press("Only on files");
+    let text = e.text();
+    assert!(
+        text.contains("title='New name'") && text.contains("type='file'"),
+        "{text}"
+    );
+    assert!(e.says("Applies only on files") && !status_note(&e));
+
+    let mut e = start();
+    e.press("Hide it");
+    let text = e.text();
+    assert!(
+        text.contains("title='New name'") && text.contains("vis=hidden"),
+        "{text}"
+    );
+
+    let mut e = start();
+    e.press("Move it");
+    assert!(e.text().contains("title='New name'"));
+    e.details().get_by_role_and_label(Role::ComboBox, "Place");
+
+    let mut e = start();
+    e.details().get_by_label("Rename to 'Snip'").click();
+    e.h.run();
+    settle(&mut e.h);
+    assert!(e.text().contains("title='New name'"));
+    assert_eq!(e.h.state().tab(), Tab::Rules);
+    let opened = e.h.state().selection().map(|s| s.range);
+    let len = u32::try_from(e.text().trim_end().len()).unwrap();
+    assert_eq!(opened, Some(TextRange::new(0.into(), len.into())));
+}
+
+/// The same with a rule before it that the title is written into, which moves the other.
+#[test]
+fn the_rule_clicked_is_the_one_changed() {
+    let rules = "modify(where=this.id==id.cut title='Snip')\n\
+                 modify(where=this.id==id.cut image=icon.cut)\n";
+    let mut e = entry(rules, "Snip, Windows");
+    e.half_rename("New name");
+    let buttons = e.details().query_all_by_label("Only on files").count();
+    assert_eq!(buttons, 2);
+    let last = e.details().query_all_by_label("Only on files").last();
+    last.unwrap().click();
+    e.h.run();
+    settle(&mut e.h);
+    let text = e.text();
+    let (first, second) = text.split_once('\n').unwrap();
+    assert!(first.contains("title='New name'"), "{text}");
+    assert!(
+        !first.contains("type") && second.contains("type='file'"),
+        "{text}"
+    );
+}
+
+/// Tab out of a new title goes on where Enter does: that the rule is written leaves nothing else
+/// at its place. Back it goes to the button before it.
+#[test]
+fn tab_out_of_a_title_stays_in_the_details() {
+    for (modifiers, new, to) in [
+        (Modifiers::NONE, true, "Rename it"),
+        (Modifiers::SHIFT, true, "Move it"),
+        (Modifiers::NONE, false, "Rename it"),
+    ] {
+        let mut e = entry(
+            "modify(where=this.id==id.cut title='Snip')\n",
+            "Snip, Windows",
+        );
+        e.press("Rename it");
+        if new {
+            e.type_title("New name");
+        }
+        e.h.key_press_modifiers(modifiers, Key::Tab);
+        e.h.run();
+        settle(&mut e.h);
+        assert_eq!(e.text().contains("title='New name'"), new);
+        let focus = e.h.root().children_recursive().find(|n| n.is_focused());
+        let focus = focus.and_then(|n| n.accesskit_node().label());
+        assert_eq!(focus.as_deref(), Some(to), "{modifiers:?}, new: {new}");
+    }
+
+    // One that is refused is to be corrected; the next Tab leaves it as it is.
+    let mut e = entry(PLAIN, "Cut, Windows");
+    e.press("Rename it");
+    e.key(Key::Backspace);
+    e.key(Key::Tab);
+    assert!(e.says("a title can't be empty"));
+    assert!(e.title().is_focused());
+    e.key(Key::Tab);
+    assert!(e.has_title_field() && !e.title().is_focused());
+}
+
+/// In the smallest window the title field is below what there is room for.
+#[test]
+fn the_title_field_is_in_sight() {
+    let mut e = entry(
+        "modify(where=this.id==id.cut title='Snip')\n",
+        "Snip, Windows",
+    );
+    for size in [vec2(480.0, 320.0), vec2(640.0, 400.0)] {
+        e.h.set_size(size);
+        e.h.run();
+        if e.h.query_by_label("Details panel").is_none() {
+            e.key(Key::Enter);
+        }
+        e.button("Rename it").scroll_to_me();
+        e.h.run();
+        e.press("Rename it");
+        let bar = status_top(&e.h);
+        let field = e.title().rect();
+        assert!(
+            field.bottom() <= bar && field.top() >= 40.0,
+            "{size:?}: {field:?}, bar at {bar}"
+        );
+        // So is why it is refused.
+        e.key(Key::Backspace);
+        e.key(Key::Enter);
+        let why = e
+            .details()
+            .get_by_label_contains("a title can't be empty")
+            .rect();
+        assert!(
+            why.bottom() <= bar && why.top() >= 40.0,
+            "{size:?}: {why:?}, bar at {bar}"
+        );
+        e.key(Key::Escape);
+    }
+}
+
 const PLAIN: &str = "item(title='a')\n";
 
 fn on_disk(e: &Entry) -> String {

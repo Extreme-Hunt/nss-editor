@@ -28,7 +28,8 @@ use crate::app::busy::Ask;
 use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{Look, is_text};
 use crate::shell_font::SHELL_FONT_FAMILY;
-use crate::ui::direction::in_field;
+use crate::ui::direction::{cut, in_box, in_field, shown};
+use crate::ui::drop_down;
 use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, Item, Listed, Next, Over};
@@ -518,13 +519,13 @@ impl IconPage {
             Some(ImageChoice::Swatch { color, .. }) => color.clone(),
             None => "Nothing chosen".into(),
         };
-        ui.add(egui::Label::new(RichText::new(title).heading()).truncate());
+        cut(ui, RichText::new(title).heading());
         ui.add_space(12.0);
         self.options(ui);
         // The options may just have changed it.
         match (self.why_not(app, ui), &self.written) {
             (Some((why, color)), _) => {
-                ui.label(RichText::new(why).color(color));
+                ui.label(shown(ui, RichText::new(why).color(color)));
             }
             (None, Some((_, Ok(text)))) => over::source_text(ui, text),
             _ => {}
@@ -756,9 +757,6 @@ fn grid(
                     }
                     let r = ui.interact(rect, id(i), sense);
                     r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &name));
-                    if r.gained_focus() {
-                        ui.scroll_to_rect(rect, None);
-                    }
                     let colors = paint_cell(ui, rect, &r, selected);
                     if ui.is_rect_visible(rect) {
                         paint(ui, i, rect, colors);
@@ -779,7 +777,7 @@ fn grid(
                         out.chosen = Some(i);
                     }
                     out.enter |= r.double_clicked();
-                    r.on_hover_text(tip);
+                    r.on_hover_text(shown(ui, tip));
                 }
             });
     });
@@ -939,17 +937,18 @@ fn glyphs(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
     let mut field = |ui: &mut egui::Ui, i: usize| {
         if i == 0 {
             ui.name_inputs("glyph font", |ui| {
-                ComboBox::from_id_salt("image_picker_font")
-                    .selected_text(&p.font)
+                let width = ui.available_width();
+                let combo = ComboBox::from_id_salt("image_picker_font")
+                    .selected_text(in_box(ui, &p.font, width))
                     .truncate()
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for f in p.fonts.iter().flatten() {
-                            if ui.selectable_label(f == &p.font, f).clicked() {
-                                picked = Some(f.clone());
-                            }
+                    .width(width);
+                drop_down(ui, combo, |ui| {
+                    for f in p.fonts.iter().flatten() {
+                        if ui.selectable_label(f == &p.font, shown(ui, f)).clicked() {
+                            picked = Some(f.clone());
                         }
-                    });
+                    }
+                });
             });
         } else {
             ui.name_inputs("glyph code", |ui| {
@@ -1136,7 +1135,8 @@ fn svg(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Liste
     if !p.svg.trim().is_empty()
         && let Some(why) = live_preview(app, ui, p, IconSource::Svg(svg.into()))
     {
-        ui.label(RichText::new(format!("Can't be drawn: {why}")).color(ui.visuals().warn_fg_color));
+        let why = RichText::new(format!("Can't be drawn: {why}"));
+        ui.label(shown(ui, why.color(ui.visuals().warn_fg_color)));
     }
     Listed::default()
 }
@@ -1190,16 +1190,16 @@ fn swatch(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
             return;
         }
         ui.name_inputs("named color", |ui| {
-            ComboBox::from_id_salt("image_picker_named")
+            let combo = ComboBox::from_id_salt("image_picker_named")
                 .selected_text("Choose…")
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for (name, c) in nss_eval::css_color_names() {
-                        if ui.selectable_label(false, *name).clicked() {
-                            chosen = Some(Color32::from_rgb(c.r, c.g, c.b));
-                        }
+                .width(ui.available_width());
+            drop_down(ui, combo, |ui| {
+                for (name, c) in nss_eval::css_color_names() {
+                    if ui.selectable_label(false, *name).clicked() {
+                        chosen = Some(Color32::from_rgb(c.r, c.g, c.b));
                     }
-                });
+                }
+            });
         });
     });
     if let Some(c) = chosen {

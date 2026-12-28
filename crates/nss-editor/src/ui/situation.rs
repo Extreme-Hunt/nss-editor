@@ -14,7 +14,8 @@ use nss_eval::{Named, Scenario, builtin_scenarios, scenario_named};
 
 use crate::app::App;
 use crate::preview_state::{PreviewState, set_path};
-use crate::ui::direction::in_field;
+use crate::ui::direction::{cut, in_field, short, shown};
+use crate::ui::drop_down;
 use crate::ui::inspector::finish_title;
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Next, Over, TALL_ROW};
@@ -139,12 +140,13 @@ impl SituationPage {
     }
 
     /// Whether `focus` is next to get the keyboard focus. Not in the frame of a click on something
-    /// else, which would take it away again.
+    /// else, which would take it away again, nor in that of the key that opened the page, which
+    /// would go to what gets it.
     fn takes_focus(&mut self, ui: &egui::Ui, focus: Focus) -> bool {
         if self.focus != Some(focus) {
             return false;
         }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click() || i.key_pressed(egui::Key::Enter)) {
             ui.ctx().request_repaint();
             return false;
         }
@@ -262,7 +264,7 @@ impl SituationPage {
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(MARGIN);
-            ui.add(Label::new(subheading(title)).truncate());
+            cut(ui, subheading(title));
         });
     }
 
@@ -287,7 +289,9 @@ impl SituationPage {
             }
             if p.is_unsaved() {
                 let name = &p.scenarios[p.current].name;
-                let back = Button::new(format!("Return to '{name}'")).truncate();
+                let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+                let back = short(ui, format!("Return to '{name}'"), room);
+                let back = Button::new(back).truncate();
                 if ui.add(back).clicked() {
                     self.typed_count = None;
                     app.preview.select_scenario(app.preview.current);
@@ -334,7 +338,7 @@ impl SituationPage {
                     Named::Builtin(name) => format!("'{name}' is one of the app's own."),
                 };
                 let text = format!("{what} Replace it with these settings?");
-                ui.add(Label::new(text).wrap());
+                ui.add(Label::new(shown(ui, text)).wrap());
             }
             enter
         });
@@ -587,20 +591,19 @@ fn paths(p: &mut PreviewState, ui: &mut egui::Ui, sc: &mut Scenario, delay: Dura
 
 fn windows(ui: &mut egui::Ui, sc: &mut Scenario) {
     let label = over::field_label(ui, "Windows");
-    ComboBox::from_id_salt("nss_situation_windows")
+    let combo = ComboBox::from_id_salt("nss_situation_windows")
         .width(ui.available_width())
-        .selected_text(windows_name(sc.windows_build))
-        .show_ui(ui, |ui| {
-            // A saved one may have another build: keep it selectable.
-            let mut builds = vec![WINDOWS_10, WINDOWS_11];
-            if !builds.contains(&sc.windows_build) {
-                builds.push(sc.windows_build);
-            }
-            for b in builds {
-                ui.selectable_value(&mut sc.windows_build, b, windows_name(b));
-            }
-        })
-        .response
-        .labelled_by(label);
+        .selected_text(windows_name(sc.windows_build));
+    drop_down(ui, combo, |ui| {
+        // A saved one may have another build: keep it selectable.
+        let mut builds = vec![WINDOWS_10, WINDOWS_11];
+        if !builds.contains(&sc.windows_build) {
+            builds.push(sc.windows_build);
+        }
+        for b in builds {
+            ui.selectable_value(&mut sc.windows_build, b, windows_name(b));
+        }
+    })
+    .labelled_by(label);
     ui.add_space(GAP);
 }

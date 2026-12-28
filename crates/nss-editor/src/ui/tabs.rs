@@ -3,6 +3,7 @@
 use eframe::egui::{self, Align, Layout};
 
 use crate::app::App;
+use crate::ui::direction::shown;
 use crate::ui::text_tab::{self, Beside};
 use crate::ui::{file_label, file_name, shown_path};
 
@@ -29,8 +30,8 @@ fn open_files(app: &mut App, ui: &mut egui::Ui) {
             for tab in &app.tabs {
                 let selected = app.active.as_ref() == Some(tab);
                 let label = ui
-                    .selectable_label(selected, file_label(app, tab))
-                    .on_hover_text(shown_path(tab));
+                    .selectable_label(selected, shown(ui, file_label(app, tab)))
+                    .on_hover_text(shown(ui, shown_path(tab)));
                 if label.clicked() {
                     activate = Some(tab.clone());
                 }

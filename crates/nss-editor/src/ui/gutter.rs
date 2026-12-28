@@ -21,6 +21,7 @@ use rowan::{TextRange, TextSize};
 
 use crate::document::Document;
 use crate::highlight::{HighlightTheme, byte_to_char};
+use crate::ui::direction::shown;
 use crate::ui::focus_ring;
 use crate::ui::problems::describe;
 
@@ -317,7 +318,10 @@ fn gutter(
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
             focus_ring(ui, &response);
-            if response.on_hover_text(m.messages.join("\n")).clicked() {
+            if response
+                .on_hover_text(shown(ui, m.messages.join("\n")))
+                .clicked()
+            {
                 clicked = Some(m.range);
             }
         }

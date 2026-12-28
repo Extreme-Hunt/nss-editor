@@ -12,7 +12,7 @@ use crate::drop_check::{Expect, Verdict, check_rule};
 use crate::drop_edits::DropEdits;
 use crate::layout::{NodePath, shown_title};
 use crate::pipeline::{PreviewEnv, Prop, literal_text, prop_of};
-use crate::places::{Reach, reach};
+use crate::places::{Reach, ignored_type, reach};
 use crate::tree::{
     Hidden, MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry, same_file,
 };
@@ -250,6 +250,12 @@ impl<'a> Planner<'a> {
         rule: &SourceRef,
         on: Option<&String>,
     ) -> Result<DropPlan, String> {
+        let entry = entry_of(self.project, rule).map(|(_, entry)| entry);
+        let entry = entry.filter(|e| e.syntax().text_range() == rule.range);
+        let entry = entry.ok_or("the file changed; try again")?;
+        if let Some(why) = ignored_type(&entry) {
+            return Err(why.replacen("Its", "its", 1));
+        }
         self.reach(key, rule)
             .ok_or("it isn't only for this entry")?;
         let plan = DropPlan::EditRule {
@@ -278,7 +284,12 @@ impl<'a> Planner<'a> {
             Prop::Val(value) => literal_text(&value).unwrap_or_default(),
             _ => String::new(),
         };
-        Some(reach(log.on.as_ref()?, &text, self.env.scenario.target))
+        let mut reach = reach(log.on.as_ref()?, &text, self.env.scenario.target);
+        if ignored_type(&own.1).is_some() {
+            // Any choice would write over it.
+            reach.others.clear();
+        }
+        Some(reach)
     }
 
     /// Where `key` shows.

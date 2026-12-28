@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use eframe::egui::accesskit::{Action, Role};
-use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, Color32, EventFilter, FontId, FontSelection, Galley, Id, Key, Layout, Modifiers,
     Pos2, Rangef, Rect, ScrollArea, Sense, Shape, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo,
@@ -23,7 +23,7 @@ use crate::app::{App, Selection, Tab};
 use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot, system_item};
 use crate::preview_cache::node_at;
 use crate::preview_state::ShownTitle;
-use crate::ui::direction::{by_direction, shown};
+use crate::ui::direction::{cut, fit, short, shown};
 use crate::ui::inspector::WindowsAction;
 use crate::ui::preview::paint_icon_on;
 use crate::ui::style::{self, Palette, palette, subheading};
@@ -222,7 +222,8 @@ pub(crate) fn named(button: egui::Response, name: String) -> egui::Response {
 }
 
 pub(crate) fn back_button(ui: &mut egui::Ui, menu: &str) -> egui::Response {
-    let button = flat(format!("← {menu}")).truncate();
+    let room = ui.available_width() - 2.0 * ui.spacing().button_padding.x;
+    let button = flat(short(ui, format!("← {menu}"), room)).truncate();
     named(ui.add(button), format!("Back to {menu}"))
 }
 
@@ -311,9 +312,7 @@ impl<'a> Column<'a> {
         let title_place = UiBuilder::new()
             .max_rect(title)
             .layout(Layout::left_to_right(Align::Center));
-        let name = shown(ui, subheading(&self.name));
-        ui.new_child(title_place)
-            .add(egui::Label::new(name).truncate());
+        cut(&mut ui.new_child(title_place), subheading(&self.name));
         let place = Rect::from_x_y_ranges(end..=inner.right(), inner.y_range());
         let mut right = ui.new_child(
             UiBuilder::new()
@@ -550,7 +549,7 @@ impl<'a> Column<'a> {
         }
         response.on_hover_ui(|ui| {
             for line in lines {
-                ui.label(line);
+                ui.label(shown(ui, line));
             }
         })
     }
@@ -866,9 +865,8 @@ impl Paint {
     }
 
     fn line(&self, ui: &egui::Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> {
-        let mut job = LayoutJob::simple_singleline(text.to_string(), font, self.text);
-        job.wrap = TextWrapping::truncate_at_width(width);
-        ui.painter().layout_job(by_direction(job))
+        let job = LayoutJob::simple_singleline(text.to_string(), font, self.text);
+        fit(ui.ctx(), job, width)
     }
 
     fn chevron(&self, ui: &egui::Ui, at: Pos2) {

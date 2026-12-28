@@ -10,6 +10,7 @@ use crate::app::App;
 use crate::app::busy::Then;
 use crate::recovery::{self, Kept};
 use crate::ui::dialog;
+use crate::ui::direction::shown;
 use crate::ui::over::main_button;
 use nss_model::project::relative;
 
@@ -39,13 +40,17 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         520.0,
         |ui| {
             dialog::scroll(ui, |ui| {
-                ui.label(format!(
-                    "NSS Editor ended before these changes in {} were saved ({}):",
-                    kept.root.display(),
-                    ago(kept.time)
+                ui.label(shown(
+                    ui,
+                    format!(
+                        "NSS Editor ended before these changes in {} were saved ({}):",
+                        kept.root.display(),
+                        ago(kept.time)
+                    ),
                 ));
                 for f in &kept.files {
-                    ui.monospace(relative(&kept.root, &f.path));
+                    let file = egui::RichText::new(relative(&kept.root, &f.path));
+                    ui.label(shown(ui, file.monospace()));
                 }
                 ui.weak("Restore opens the project with them as unsaved changes; no file is written until you save. If a file has changed since, you are asked which version to keep. Discard can't be undone.");
             });

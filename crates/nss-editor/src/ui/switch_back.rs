@@ -10,9 +10,10 @@ use eframe::egui;
 use crate::app::App;
 use crate::install::history::{self, LinkSet};
 use crate::install::plan::is_timestamp;
-use crate::install::state::shown;
+use crate::install::state;
 use crate::install::{Action, build_restore_plan};
 use crate::projects::same_folder;
+use crate::ui::direction::shown;
 use crate::ui::over::{self, INSET, Item, Over, TALL_ROW, main_button};
 use crate::ui::top_bar::flat;
 use crate::ui::{apply, dialog, file_name, page_error, reload};
@@ -64,7 +65,7 @@ pub(crate) fn open(app: &mut App) {
             }
             Err(e) => format!("Can't be restored: {e}"),
         };
-        let project = project_of(&install.dir, set).map(|dir| shown(&dir).to_path_buf());
+        let project = project_of(&install.dir, set).map(|dir| state::shown(&dir).to_path_buf());
         Summary {
             short: match &project {
                 Some(dir) => format!("{} · {diff}", file_name(dir)),
@@ -142,8 +143,8 @@ fn earlier(d: &mut SwitchBack, ui: &mut egui::Ui) -> bool {
     let did = over::list(&mut place, "Earlier links", &items, Some(d.chosen), false);
     d.chosen = did.chosen.unwrap_or(d.chosen);
     if let Some((_, s)) = rows.get(d.chosen) {
-        ui.label(&s.project);
-        ui.weak(&s.diff);
+        ui.label(shown(ui, &s.project));
+        ui.label(shown(ui, egui::RichText::new(&s.diff).weak()));
     }
     did.enter
 }

@@ -5,6 +5,7 @@ use eframe::egui::accesskit::Live;
 use eframe::egui::{self, Color32, Label, RichText, TextStyle};
 
 use crate::app::App;
+use crate::ui::direction::{cut, shown};
 use crate::ui::{announced, number, shown_path};
 
 /// The project path keeps this share of the line when there are notes.
@@ -45,7 +46,7 @@ fn line(app: &App, ui: &mut egui::Ui) {
             let short = shorten_path(ui, &path, path_width);
             let label = narrow_label(ui, path_width, &short);
             if short != path {
-                label.on_hover_text(path);
+                label.on_hover_text(shown(ui, path));
             }
         }
         None => {
@@ -64,7 +65,7 @@ fn line(app: &App, ui: &mut egui::Ui) {
 fn narrow_label(ui: &mut egui::Ui, width: f32, text: &str) -> egui::Response {
     ui.scope(|ui| {
         ui.set_max_width(width);
-        ui.add(Label::new(text).truncate())
+        cut(ui, text)
     })
     .inner
 }
@@ -102,7 +103,7 @@ fn errors(app: &mut App, ui: &mut egui::Ui) {
                     ui.scope(|ui| {
                         ui.set_max_width(ui.available_width() - 32.0);
                         let text = RichText::new(error).color(ui.visuals().error_fg_color);
-                        let label = Label::new(text).wrap();
+                        let label = Label::new(shown(ui, text)).wrap();
                         announced(ui, name, Live::Assertive, |ui| ui.add(label));
                     });
                     if name == DISMISSABLE {

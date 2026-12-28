@@ -3,13 +3,17 @@
 //! where the direction changes, each word reads right. The order of the words in such a line stays
 //! that of the text: that is egui's to lay out.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use eframe::egui::cache::CacheTrait;
 use eframe::egui::epaint::text::{ByteIndex, Row};
-use eframe::egui::text::{LayoutJob, LayoutSection};
+use eframe::egui::epaint::util::hash;
+use eframe::egui::text::{LayoutJob, LayoutSection, TextWrapping};
 use eframe::egui::{
-    self, Align, Color32, FontId, FontSelection, Galley, RichText, TextBuffer, Ui, WidgetText,
+    self, Align, Color32, FontId, FontSelection, Galley, Label, Response, RichText, TextBuffer, Ui,
+    WidgetText,
 };
 
 /// `job` with a section for each change of direction.
@@ -148,9 +152,154 @@ pub(crate) fn shown(ui: &Ui, text: impl Into<RichText>) -> WidgetText {
     if right_to_left(text.text()).is_empty() {
         return text.into();
     }
+    by_direction(job_of(ui, text)).into()
+}
+
+fn job_of(ui: &Ui, text: RichText) -> LayoutJob {
     let mut job = LayoutJob::default();
     text.append_to(&mut job, ui.style(), FontSelection::Default, Align::Center);
-    by_direction(job).into()
+    job
+}
+
+/// `job` on one line of `width`, cut off at the end of its text where there is no more room. What
+/// it is of stays the whole text.
+///
+/// egui cuts at the right, where text from right to left has its beginning. Where such a one is to
+/// be cut is worked out once, not in every frame.
+pub(crate) fn fit(ctx: &egui::Context, mut job: LayoutJob, width: f32) -> Arc<Galley> {
+    job.wrap = TextWrapping::truncate_at_width(width);
+    job = by_direction(job);
+    let galley = ctx.fonts_mut(|f| f.layout_job(job.clone()));
+    let runs = right_to_left(&job.text);
+    if !galley.elided || runs.is_empty() || job.text.contains('\n') {
+        return galley;
+    }
+    // Other fonts give another width.
+    let key = hash((&job, galley.size().x.to_bits()));
+    job.wrap = TextWrapping::no_max_width();
+    let known = ctx.memory_mut(|m| m.caches.cache::<Cuts>().get(key));
+    let end = known.unwrap_or_else(|| place_of_cut(ctx, &job, &runs, width));
+    ctx.memory_mut(|m| m.caches.cache::<Cuts>().now.insert(key, end));
+    let cut = ctx.fonts_mut(|f| f.layout_job(shortened(&job, &runs, end)));
+    let mut cut = Galley::clone(&cut);
+    (cut.job, cut.elided) = (galley.job.clone(), true);
+    Arc::new(cut)
+}
+
+/// The places of the cuts drawn in this frame and in the one before; the rest is forgotten.
+#[derive(Default)]
+struct Cuts {
+    now: HashMap<u64, usize>,
+    before: HashMap<u64, usize>,
+}
+
+impl Cuts {
+    fn get(&self, key: u64) -> Option<usize> {
+        self.now.get(&key).or(self.before.get(&key)).copied()
+    }
+}
+
+impl CacheTrait for Cuts {
+    fn update(&mut self) {
+        self.before = std::mem::take(&mut self.now);
+    }
+
+    fn len(&self) -> usize {
+        self.now.len() + self.before.len()
+    }
+}
+
+/// How much of the text of `job` goes in `width`, with "…" after it.
+fn place_of_cut(ctx: &egui::Context, job: &LayoutJob, runs: &[Range<usize>], width: f32) -> usize {
+    let width_to = |end| {
+        let job = shortened(job, runs, end);
+        ctx.fonts_mut(|f| f.layout_job(job)).size().x
+    };
+    let whole = lay_out(ctx, job.clone());
+    let room = width - width_to(0);
+    let end = end_within(&whole, runs, room);
+    // A letter can be wider as the last one.
+    match width_to(end) - width {
+        over if over > 0.0 => end_within(&whole, runs, room - over),
+        _ => end,
+    }
+}
+
+/// How far the text of `whole` goes in `room`: where in it the first letter is that doesn't fit.
+fn end_within(whole: &Galley, runs: &[Range<usize>], room: f32) -> usize {
+    let text = whole.text();
+    let glyphs = &whole.rows[0].glyphs;
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let nth = |byte: usize| starts.partition_point(|at| *at < byte);
+    for (i, at) in starts.iter().enumerate().take(glyphs.len()) {
+        // The end of the line up to and with this letter.
+        let end = match runs.iter().find(|r| r.contains(at)) {
+            Some(run) => {
+                let (first, last) = (nth(run.start), nth(run.end) - 1);
+                let glyph = |i: usize| &glyphs[i.min(glyphs.len() - 1)];
+                // The first letter is the last one from the left.
+                let right = glyph(last).pos.x + glyph(last).advance_width;
+                glyph(first).pos.x + right - glyph(first + last - i).pos.x
+            }
+            None => glyphs[i].pos.x + glyphs[i].advance_width,
+        };
+        if end > room {
+            return *at;
+        }
+    }
+    text.len()
+}
+
+/// `job` with its text up to `end` and "…". In text from right to left that is at its left.
+fn shortened(job: &LayoutJob, runs: &[Range<usize>], end: usize) -> LayoutJob {
+    let is_inside = runs.iter().any(|r| r.start < end && end < r.end);
+    let end = match is_inside {
+        true => job.text[..end].trim_end().len(),
+        false => end,
+    };
+    let mut job = job.clone();
+    job.text.truncate(end);
+    job.text.push('…');
+    job.sections
+        .retain(|s| s.byte_range.start.0 == 0 || s.byte_range.start.0 < end);
+    if let Some(last) = job.sections.last_mut() {
+        last.byte_range.end = ByteIndex(job.text.len());
+    }
+    job
+}
+
+/// `text` for a button or a list's box that has `room` for it.
+pub(crate) fn short(ui: &Ui, text: impl Into<RichText>, room: f32) -> WidgetText {
+    let text = text.into();
+    if right_to_left(text.text()).is_empty() {
+        return text.into();
+    }
+    fit(ui.ctx(), job_of(ui, text), room).into()
+}
+
+/// [`short`] for the box of a list that is `width` wide, with its arrow.
+pub(crate) fn in_box(ui: &Ui, text: impl Into<RichText>, width: f32) -> WidgetText {
+    let s = ui.spacing();
+    let room = width - 2.0 * s.button_padding.x - s.icon_width - s.icon_spacing;
+    short(ui, text, room)
+}
+
+/// A label on one line, cut off where there is no more room; the whole of it is in the tooltip,
+/// which egui would give as it does any text.
+pub(crate) fn cut(ui: &mut Ui, text: impl Into<RichText>) -> Response {
+    let text = text.into();
+    if right_to_left(text.text()).is_empty() {
+        return ui.add(Label::new(text).truncate());
+    }
+    let whole = text.text().to_string();
+    let galley = fit(ui.ctx(), job_of(ui, text), ui.available_width());
+    let is_cut = galley.elided;
+    let label = ui.add(Label::new(galley).show_tooltip_when_elided(false));
+    if is_cut {
+        let whole = shown(ui, whole);
+        return label.on_hover_text(whole);
+    }
+    label
 }
 
 #[cfg(test)]

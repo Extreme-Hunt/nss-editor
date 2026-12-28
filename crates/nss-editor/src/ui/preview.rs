@@ -42,7 +42,7 @@ use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::columns::evaluated_title;
-use crate::ui::direction::{line, shown};
+use crate::ui::direction::{cut, line, shown};
 use crate::ui::project_picture::ProjectMenu;
 use crate::ui::scenario_bar;
 use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
@@ -92,7 +92,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn said(ui: &mut egui::Ui, line: RichText) {
-    ui.add(egui::Label::new(line).wrap());
+    ui.add(egui::Label::new(shown(ui, line)).wrap());
 }
 
 /// What is said above the menu: that the selected entry isn't in it and why, and why the chosen
@@ -240,8 +240,8 @@ fn note_lines(ui: &mut egui::Ui, p: &mut PreviewState) {
     let (build, other): (Vec<&String>, Vec<&String>) =
         p.notes.iter().partition(|n| from_build.contains(n));
     let line = |ui: &mut egui::Ui, note: &str| {
-        ui.add(egui::Label::new(egui::RichText::new(note).small()).truncate())
-            .on_hover_text(note);
+        let r = cut(ui, egui::RichText::new(note).small());
+        r.on_hover_text(shown(ui, note));
     };
     let mut toggled = false;
     match build.as_slice() {
@@ -256,7 +256,7 @@ fn note_lines(ui: &mut egui::Ui, p: &mut PreviewState) {
             let all = many.iter().map(|n| n.as_str()).collect::<Vec<_>>();
             toggled = ui
                 .link(egui::RichText::new(text).small())
-                .on_hover_text(all.join("\n"))
+                .on_hover_text(shown(ui, all.join("\n")))
                 .clicked();
             if p.notes_open {
                 // Bottom-up: the last one first. The link's tooltip has any beyond these.
@@ -682,7 +682,8 @@ fn paint_menu(
                             });
                     }
                     for why in &reasons {
-                        ui.weak(format!("undetermined: {why}"));
+                        let why = RichText::new(format!("undetermined: {why}"));
+                        ui.label(shown(ui, why.weak()));
                     }
                 })
             } else {
@@ -1253,13 +1254,10 @@ fn paint_row(
     // Keys, right-aligned before the chevron.
     let chevron_w = if row.chevron { CHEVRON_W } else { 0.0 };
     if let Some(keys) = &row.keys {
-        painter.text(
-            Pos2::new(r.max.x - pad.right - chevron_w, r.center().y),
-            egui::Align2::RIGHT_CENTER,
-            keys,
-            font.clone(),
-            text_color,
-        );
+        let keys = line(painter.ctx(), keys, font.clone(), text_color);
+        let right = Pos2::new(r.max.x - pad.right - chevron_w, r.center().y);
+        let place = egui::Align2::RIGHT_CENTER.anchor_size(right, keys.size());
+        painter.galley(place.min, keys, text_color);
     }
     if row.chevron {
         let (text, id) = glyph_text(s.fonts, CHEVRON, "›", s.font_size * 0.8);

@@ -780,6 +780,20 @@ fn open_active_project_without_an_install() {
     assert!(h.query_by_label_contains("holds real files").is_none());
 }
 
+/// With Shell's own files in use it says where the way to a copy of them is.
+#[test]
+fn open_active_project_with_shells_own_files() {
+    let td = tempfile::tempdir().unwrap();
+    let install = install_at(td.path());
+    let mut h = harness_for(App::new(None, None).with_install(Some(install)));
+    menu_item(&mut h, "Open active project");
+    let said = common::status_text(&h);
+    assert!(
+        said.contains("choose More > File > Start from Shell's current menu"),
+        "{said}"
+    );
+}
+
 // The Install folder setting ---------------------------------------------------------------
 
 #[test]

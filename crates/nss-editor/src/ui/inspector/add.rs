@@ -1,6 +1,6 @@
 //! "Add property": a page (see `ui::over`) with what a form does not show, by group or by a
 //! search, and the value the chosen one is to get. The form's own code plans what is written, on a
-//! copy of the text (see [`trial`]), so the page shows it before "Add" writes it.
+//! copy of the text (see [`AddPage::trial`]), so the page shows it before "Add" writes it.
 
 use std::path::Path;
 
@@ -19,6 +19,7 @@ use super::widgets::{self, Numbers};
 use super::{FieldKey, FormCx, InMenu, collapse, keys, live_root, section_name, unapplied_text};
 use crate::app::App;
 use crate::document::EditKind;
+use crate::ui::direction::{cut, shown};
 use crate::ui::image_picker::IconPage;
 use crate::ui::keys_tab;
 use crate::ui::over::{self, Item, Listed, Next, Over};
@@ -42,7 +43,6 @@ pub(super) fn button(
     // A cleared field's row is gone: the focus comes here.
     if app.here.inspector.take_gone(ui, offers) {
         button.request_focus();
-        button.scroll_to_me(None);
     }
     button.clicked().then_some(button.id)
 }
@@ -613,7 +613,7 @@ impl AddPage {
                 } else {
                     look.danger
                 };
-                ui.label(RichText::new(why).color(color));
+                ui.label(shown(ui, RichText::new(why).color(color)));
             }
             (None, Err(_)) => {}
         }
@@ -690,7 +690,7 @@ impl AddPage {
         };
         if text.contains('\n') {
             // Only a picture that was picked has several lines.
-            ui.add(egui::Label::new(RichText::new(collapse(text)).monospace()).truncate());
+            cut(ui, RichText::new(collapse(text)).monospace());
             return None;
         }
         expr_field(app, ui, key, widget, text.clone(), None, key.name.into())

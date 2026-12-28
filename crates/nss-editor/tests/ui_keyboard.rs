@@ -101,17 +101,45 @@ fn tab_to(h: &mut H, role: Role, name: &str) {
     go_to(h, Key::Tab, role, name);
 }
 
+/// Opens the tab, or presses the button of the bar, by its name: More has it when the bar has no
+/// room, by one that starts with `short`.
+fn open_from_bar(h: &mut H, role: Role, name: &str, short: &str) {
+    if h.query_by_role_and_label(role, name).is_some() {
+        tab_to(h, role, name);
+    } else {
+        tab_to(h, Role::Button, "More");
+        press(h, Key::Enter);
+        let entries = h.query_all_by_role(Role::Button);
+        let names: Vec<_> = entries.filter_map(|n| n.accesskit_node().label()).collect();
+        let name = names.into_iter().find(|n| n.starts_with(short)).unwrap();
+        tab_to(h, Role::Button, &name);
+    }
+    press(h, Key::Enter);
+}
+
+/// On to the details of the row with the focus.
+fn to_details(h: &mut H, size: egui::Vec2) {
+    if is_narrow(size) {
+        press(h, Key::Enter);
+    }
+}
+
 /// The whole of a round with Tab, from the focus back to it.
 fn round(h: &mut H) -> Vec<(Role, String)> {
-    let start = focused(h).map(|(r, n, at)| (r, n, at.min.round()));
+    let id = |h: &H| {
+        let mut all = h.root().children_recursive();
+        all.find(|n| n.is_focused())
+            .map(|n| n.accesskit_node().id())
+    };
+    let start = id(h);
     let mut all = Vec::new();
     for _ in 0..400 {
         h.key_press(Key::Tab);
         h.run();
         check_focus(h, &format!("Tab after {:?}", all.last()));
-        let (r, n, at) = focused(h).unwrap();
-        all.push((r, n.clone()));
-        if Some((r, n, at.min.round())) == start {
+        let (role, name, _) = focused(h).unwrap();
+        all.push((role, name));
+        if id(h) == start {
             return all;
         }
     }
@@ -132,8 +160,16 @@ const TOOLS: &str =
     "item(title='Notes' cmd='notepad.exe')\nitem(titel='Wrong' title='Calc' cmd='calc.exe')\n";
 const THEME: &str = "theme\n{\n\tbackground.color=#112233\n}\n";
 
+/// The size the window opens in, what 200 % zoom leaves of it, and the smallest it can be made: in
+/// the last two a page has one of its columns, and most forms are longer than the window.
+const SIZES: [egui::Vec2; 3] = [vec2(1280.0, 800.0), vec2(640.0, 400.0), vec2(480.0, 320.0)];
+
+fn is_narrow(size: egui::Vec2) -> bool {
+    size.x < 1000.0
+}
+
 /// The project in its folder, opened in Menu as the app starts.
-fn opened() -> (tempfile::TempDir, H) {
+fn opened(size: egui::Vec2) -> (tempfile::TempDir, H) {
     let td = tempfile::tempdir().unwrap();
     write(
         td.path(),
@@ -144,7 +180,7 @@ fn opened() -> (tempfile::TempDir, H) {
         ],
     );
     let mut h = harness_as_started(App::new(Some(td.path().to_path_buf()), None));
-    h.set_size(vec2(1280.0, 800.0));
+    h.set_size(size);
     h.run();
     (td, h)
 }
@@ -155,27 +191,35 @@ fn on_disk(td: &tempfile::TempDir, file: &str) -> String {
 
 #[test]
 fn a_project_is_opened_from_start() {
-    let td = tempfile::tempdir().unwrap();
-    let cfg = td.path().join("cfg");
-    for name in ["one", "two"] {
-        let root = td.path().join(name);
-        write(&root, &[("shell.nss", SHELL)]);
-        nss_editor::config::push_recent(&cfg, &root).unwrap();
+    for size in SIZES {
+        let td = tempfile::tempdir().unwrap();
+        let cfg = td.path().join("cfg");
+        for name in ["one", "two"] {
+            let root = td.path().join(name);
+            write(&root, &[("shell.nss", SHELL)]);
+            nss_editor::config::push_recent(&cfg, &root).unwrap();
+        }
+        let mut h = harness_as_started(App::new(None, Some(cfg)));
+        h.set_size(size);
+        h.run();
+        if is_narrow(size) {
+            tab_to(&mut h, Role::ListBoxOption, "Recent");
+            press(&mut h, Key::Enter);
+        }
+        tab_to(&mut h, Role::ListBoxOption, "two");
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(focused(&h).unwrap().1, "one");
+        if !is_narrow(size) {
+            tab_to(&mut h, Role::Button, "Open");
+        }
+        h.key_press(Key::Enter);
+        common::wait(&mut h);
+        let root = h.state().workspace().unwrap().root().to_path_buf();
+        assert_eq!(root.file_name().unwrap(), "one");
+        // On into the menu.
+        tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
+        go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
     }
-    let mut h = harness_as_started(App::new(None, Some(cfg)));
-    h.set_size(vec2(1280.0, 800.0));
-    h.run();
-    tab_to(&mut h, Role::ListBoxOption, "two");
-    press(&mut h, Key::ArrowDown);
-    assert_eq!(focused(&h).unwrap().1, "one");
-    tab_to(&mut h, Role::Button, "Open");
-    h.key_press(Key::Enter);
-    common::wait(&mut h);
-    let root = h.state().workspace().unwrap().root().to_path_buf();
-    assert_eq!(root.file_name().unwrap(), "one");
-    // On into the menu.
-    tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
-    go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
 }
 
 /// What had the focus on Start can go without a tab to go to: it stays on Start, and nothing jumps
@@ -233,54 +277,62 @@ fn start_keeps_the_focus() {
 
 #[test]
 fn an_item_is_added_named_given_a_command_and_saved() {
-    let (td, mut h) = opened();
-    tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
-    go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
-    tab_to(&mut h, Role::Button, "Add to Right-click menu");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::Button, "Entry");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::TextInput, "title value");
-    press_with(&mut h, COMMAND, Key::A);
-    typed(&mut h, "Mine");
-    tab_to(&mut h, Role::TextInput, "cmd value");
-    typed(&mut h, "mine.exe");
-    press_with(&mut h, COMMAND, Key::S);
-    let text = on_disk(&td, "shell.nss");
-    assert!(
-        text.contains("item(title='First' cmd='a.exe')\nitem(title='Mine' cmd='mine.exe')\n"),
-        "{text}"
-    );
+    for size in SIZES {
+        let (td, mut h) = opened(size);
+        tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
+        go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
+        tab_to(&mut h, Role::Button, "Add to Right-click menu");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::Button, "Entry");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::TextInput, "title value");
+        press_with(&mut h, COMMAND, Key::A);
+        typed(&mut h, "Mine");
+        tab_to(&mut h, Role::TextInput, "cmd value");
+        typed(&mut h, "mine.exe");
+        press_with(&mut h, COMMAND, Key::S);
+        let text = on_disk(&td, "shell.nss");
+        assert!(
+            text.contains("item(title='First' cmd='a.exe')\nitem(title='Mine' cmd='mine.exe')\n"),
+            "{text}"
+        );
+    }
 }
 
 #[test]
 fn a_windows_entry_is_hidden_for_files_only() {
-    let (td, mut h) = opened();
-    tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
-    go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "Cut, Windows");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::Button, "Hide it");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::Link, "Hide");
-    press(&mut h, Key::Enter);
-    assert_eq!(h.state().tab(), Tab::Rules);
-    round(&mut h);
-    tab_to(&mut h, Role::Button, "Add property");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::TextInput, "Search properties");
-    typed(&mut h, "type");
-    tab_to(&mut h, Role::ListBoxOption, "Applies on, Conditions");
-    press(&mut h, Key::Enter);
-    // It starts with files.
-    tab_to(&mut h, Role::Button, "Add");
-    press(&mut h, Key::Enter);
-    press_with(&mut h, COMMAND, Key::S);
-    let text = on_disk(&td, "shell.nss");
-    let rule = text.lines().last().unwrap();
-    assert!(
-        rule.contains("this.id==id.cut") && rule.contains("type='file'"),
-        "{text}"
-    );
+    for size in SIZES {
+        let (td, mut h) = opened(size);
+        tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
+        go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "Cut, Windows");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::Button, "Hide it");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::Link, "Hide");
+        press(&mut h, Key::Enter);
+        assert_eq!(h.state().tab(), Tab::Rules);
+        if is_narrow(size) {
+            tab_to(&mut h, Role::ListBoxOption, "Cut");
+            press(&mut h, Key::Enter);
+        }
+        round(&mut h);
+        tab_to(&mut h, Role::Button, "Add property");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::TextInput, "Search properties");
+        typed(&mut h, "type");
+        tab_to(&mut h, Role::ListBoxOption, "Applies on, Conditions");
+        press(&mut h, Key::Enter);
+        // It starts with files.
+        tab_to(&mut h, Role::Button, "Add");
+        press(&mut h, Key::Enter);
+        press_with(&mut h, COMMAND, Key::S);
+        let text = on_disk(&td, "shell.nss");
+        let rule = text.lines().last().unwrap();
+        assert!(
+            rule.contains("this.id==id.cut") && rule.contains("type='file'"),
+            "{text}"
+        );
+    }
 }
 
 /// The line between two panels has the focus like any widget, and the arrow keys drag it.
@@ -313,94 +365,329 @@ fn a_panel_is_resized() {
 /// Tab indents in the editor, so Escape leads out of it, to what comes next.
 #[test]
 fn the_editor_is_left_with_escape() {
-    let (_td, mut h) = opened();
-    tab_to(&mut h, Role::Button, "Find");
-    press_with(&mut h, COMMAND, Key::E);
-    go_to(&mut h, Key::Tab, Role::MultilineTextInput, "Editor");
-    press(&mut h, Key::Tab);
-    assert_eq!(focused(&h).unwrap().1, "Editor");
-    press(&mut h, Key::Escape);
-    assert_eq!(focused(&h).unwrap().1, "Format");
+    for size in SIZES {
+        let (_td, mut h) = opened(size);
+        tab_to(&mut h, Role::Button, "More");
+        press_with(&mut h, COMMAND, Key::E);
+        go_to(&mut h, Key::Tab, Role::MultilineTextInput, "Editor");
+        press(&mut h, Key::Tab);
+        assert_eq!(focused(&h).unwrap().1, "Editor");
+        press(&mut h, Key::Escape);
+        assert_eq!(focused(&h).unwrap().1, "Format");
+    }
 }
 
 /// The colour is typed in the picker's fields.
 #[test]
 fn a_theme_colour_is_changed() {
-    let (td, mut h) = opened();
-    tab_to(&mut h, Role::Tab, "Theme");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::ListBoxOption, "General");
-    go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "Background");
-    tab_to(&mut h, Role::ListBoxOption, "Color");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::ColorWell, "background.color value");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::SpinButton, "R");
-    typed(&mut h, "200");
-    press(&mut h, Key::Escape);
-    press_with(&mut h, COMMAND, Key::S);
-    let text = on_disk(&td, "imports/theme.nss");
-    assert!(
-        text.to_lowercase().contains("background.color=#c82233"),
-        "{text}"
-    );
+    for size in SIZES {
+        let (td, mut h) = opened(size);
+        open_from_bar(&mut h, Role::Tab, "Theme", "Theme");
+        tab_to(&mut h, Role::ListBoxOption, "General");
+        go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "Background");
+        to_details(&mut h, size);
+        tab_to(&mut h, Role::ListBoxOption, "Color");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::ColorWell, "background.color value");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::SpinButton, "R");
+        typed(&mut h, "200");
+        press(&mut h, Key::Escape);
+        press_with(&mut h, COMMAND, Key::S);
+        let text = on_disk(&td, "imports/theme.nss");
+        assert!(
+            text.to_lowercase().contains("background.color=#c82233"),
+            "{text}"
+        );
+    }
 }
 
 #[test]
 fn a_problem_is_fixed_in_text() {
-    let (td, mut h) = opened();
-    tab_to(&mut h, Role::Tab, "Text, 1 problem");
-    press(&mut h, Key::Space);
-    tab_to(&mut h, Role::Button, "Change to “title”");
-    press(&mut h, Key::Enter);
-    press_with(&mut h, COMMAND | Modifiers::SHIFT, Key::S);
-    assert!(!on_disk(&td, "imports/tools.nss").contains("titel"));
-    tab_to(&mut h, Role::Tab, "Text");
+    for size in SIZES {
+        let (td, mut h) = opened(size);
+        open_from_bar(&mut h, Role::Tab, "Text, 1 problem", "Text");
+        tab_to(&mut h, Role::Button, "Change to “title”");
+        press(&mut h, Key::Enter);
+        press_with(&mut h, COMMAND | Modifiers::SHIFT, Key::S);
+        assert!(!on_disk(&td, "imports/tools.nss").contains("titel"));
+        tab_to(&mut h, Role::Tab, "Text");
+    }
 }
 
 #[test]
 fn a_match_is_found_and_opened() {
-    let (_td, mut h) = opened();
-    tab_to(&mut h, Role::Button, "Find");
-    press(&mut h, Key::Enter);
-    typed(&mut h, "calc.exe");
-    press(&mut h, Key::Enter);
-    assert_eq!(focused(&h).unwrap().0, Role::ListBoxOption);
-    press(&mut h, Key::Enter);
-    assert_eq!(h.state().tab(), Tab::Text);
-    assert_eq!(focused(&h).unwrap().1, "Editor");
-    assert!(has_tab(&h, "tools.nss"));
+    for size in SIZES {
+        let (_td, mut h) = opened(size);
+        open_from_bar(&mut h, Role::Button, "Find", "Find");
+        typed(&mut h, "calc.exe");
+        press(&mut h, Key::Enter);
+        assert_eq!(focused(&h).unwrap().0, Role::ListBoxOption);
+        press(&mut h, Key::Enter);
+        assert_eq!(h.state().tab(), Tab::Text);
+        assert_eq!(focused(&h).unwrap().1, "Editor");
+        assert!(has_tab(&h, "tools.nss"));
+    }
 }
 
 #[test]
 fn the_situation_is_changed() {
-    let (_td, mut h) = opened();
-    tab_to(&mut h, Role::Button, "Right-click on: File");
-    press(&mut h, Key::Enter);
-    tab_to(&mut h, Role::ListBoxOption, "File");
-    press(&mut h, Key::ArrowDown);
-    assert_eq!(focused(&h).unwrap().1, "Folder");
-    tab_to(&mut h, Role::CheckBox, "Shift");
-    press(&mut h, Key::Space);
+    for size in SIZES {
+        let (_td, mut h) = opened(size);
+        tab_to(&mut h, Role::Button, "Right-click on: File");
+        press(&mut h, Key::Enter);
+        tab_to(&mut h, Role::ListBoxOption, "File");
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(focused(&h).unwrap().1, "Folder");
+        to_details(&mut h, size);
+        // To the last of them, and round.
+        round(&mut h);
+        tab_to(&mut h, Role::CheckBox, "Shift");
+        press(&mut h, Key::Space);
+        press(&mut h, Key::Escape);
+        if is_narrow(size) {
+            assert_eq!(focused(&h).unwrap().1, "Folder");
+            press(&mut h, Key::Escape);
+        }
+        // Back where it was opened from.
+        assert_eq!(focused(&h).unwrap().1, "Right-click on: Folder, not saved");
+    }
+}
+
+/// An entry of the user's and one of Windows', from the first control of the details to the last.
+#[test]
+fn every_control_of_the_details_is_in_sight() {
+    for size in SIZES {
+        for name in ["First", "Cut, Windows"] {
+            let (_td, mut h) = opened(size);
+            tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
+            go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, name);
+            press(&mut h, Key::Enter);
+            let all: Vec<String> = round(&mut h).into_iter().map(|(_, name)| name).collect();
+            let last = match name {
+                "First" => "Delete",
+                _ => "Move it",
+            };
+            assert!(all.iter().any(|n| n.starts_with(last)), "{size:?}: {all:?}");
+        }
+    }
+}
+
+/// A click on something that is partly in sight leaves it where it is.
+#[test]
+fn nothing_moves_under_the_pointer() {
+    let (_td, mut h) = opened(SIZES[1]);
+    menu_row(&mut h, "First").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let bar = status_top(&h);
+    let field = |h: &H| {
+        let fields = h.query_all_by_role(Role::TextInput);
+        let mut cut = fields.filter(|n| {
+            let r = n.rect();
+            r.top() + 14.0 < bar && r.bottom() > bar
+        });
+        cut.next().map(|n| (n.rect(), n.accesskit_node().id()))
+    };
+    // Scrolls until one is cut off.
+    h.hover_at(egui::pos2(300.0, 200.0));
+    for _ in 0..60 {
+        if field(&h).is_some() {
+            break;
+        }
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -7.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: NONE,
+        });
+        h.run();
+    }
+    let (at, id) = field(&h).expect("a field that is cut off");
+    let on = egui::pos2(at.left() + 20.0, at.top() + 3.0);
+    h.drag_at(on);
+    h.run();
+    h.drop_at(on);
+    h.run();
+    let node = h
+        .root()
+        .children_recursive()
+        .find(|n| n.accesskit_node().id() == id);
+    let node = node.unwrap();
+    assert!(node.is_focused());
+    assert_eq!(node.rect(), at);
+}
+
+/// The list of what was saved is lower than one of its rows in the smallest window: that row then
+/// shows its top, not its middle.
+#[test]
+fn a_row_higher_than_its_list_shows_its_top() {
+    let td = tempfile::tempdir().unwrap();
+    let saved = "[[scenario]]\nname = 'Two photos'\ntarget = 'file'\n\n\
+[[scenario]]\nname = 'Old laptop'\ntarget = 'dir'\n";
+    write(
+        td.path(),
+        &[("shell.nss", SHELL), (".nss-editor/scenarios.toml", saved)],
+    );
+    let mut h = harness_as_started(App::new(Some(td.path().to_path_buf()), None));
+    let open = |h: &mut H| {
+        h.get_by_label_contains("Right-click on: ").click();
+        h.run();
+        settle(h);
+    };
+    open(&mut h);
+    h.get_by_role_and_label(Role::ListBoxOption, "Two photos")
+        .click();
+    h.run();
     press(&mut h, Key::Escape);
-    // Back where it was opened from.
-    assert_eq!(focused(&h).unwrap().1, "Right-click on: Folder, not saved");
+    h.set_size(SIZES[2]);
+    h.run();
+    open(&mut h);
+    let (_, name, at) = focused(&h).unwrap();
+    assert_eq!(name, "Two photos");
+    let mut list = h.output().shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Text(t) if t.galley.text() == name => Some(s.clip_rect),
+        _ => None,
+    });
+    let list = list.next().unwrap();
+    assert!(at.top() >= list.top(), "{at} in {list}");
+}
+
+/// Opens the list `name` and takes its second choice with the keyboard: it closes, and its box has
+/// the focus. So it has after Escape.
+fn choose_by_key(h: &mut H, name: &str) {
+    for key in [Key::Enter, Key::Space, Key::Escape] {
+        let list = h.get_by_role_and_label(Role::ComboBox, name);
+        list.scroll_to_me();
+        list.focus();
+        h.run();
+        for key in [Key::Enter, Key::Tab, Key::Tab] {
+            h.key_press(key);
+            h.run();
+            assert!(egui::Popup::is_any_open(&h.ctx), "{name} is open");
+        }
+        assert_ne!(focused(h).unwrap().1, name);
+        h.key_press(key);
+        h.run();
+        settle(h);
+        assert!(
+            !egui::Popup::is_any_open(&h.ctx),
+            "{name} stays open after {key:?}"
+        );
+        let focus = focused(h).map(|(role, name, _)| (role, name));
+        assert_eq!(focus, Some((Role::ComboBox, name.to_string())), "{key:?}");
+    }
+}
+
+/// egui closes a list for a click only.
+#[test]
+fn a_choice_by_key_closes_every_list() {
+    let td = tempfile::tempdir().unwrap();
+    let shell = "import 'theme.nss'\nimport 'other.nss'\n\
+menu(title='Group') { item(title='a') }\nitem(title='First' window='hidden' cmd='a.exe')\n";
+    let empty = "theme\n{\n\tbackground.color=#112233\n}\n";
+    write(
+        td.path(),
+        &[
+            ("shell.nss", shell),
+            ("theme.nss", empty),
+            ("other.nss", empty),
+        ],
+    );
+    let start = || {
+        let mut h = harness_as_started(App::new(Some(td.path().to_path_buf()), None));
+        h.set_size(SIZES[0]);
+        h.run();
+        h
+    };
+
+    let mut h = start();
+    choose_row(&mut h, "Cut, Windows");
+    click_in_form(&mut h, "Move it");
+    for name in ["Submenu", "Place"] {
+        choose_by_key(&mut h, name);
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Place").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Before…").click();
+    h.run();
+    choose_by_key(&mut h, "Entry");
+
+    let mut h = start();
+    choose_row(&mut h, "First");
+    choose_by_key(&mut h, "window value");
+    click_in_form(&mut h, "Change icon");
+    for (kind, name) in [("Glyphs", "glyph font"), ("Swatch", "named color")] {
+        h.get_by_label("Kinds of icons").get_by_label(kind).click();
+        h.run();
+        choose_by_key(&mut h, name);
+    }
+
+    let mut h = start();
+    open_tab(&mut h, Tab::Theme);
+    settle(&mut h);
+    for name in ["New keys go to", "Behind the menu"] {
+        choose_by_key(&mut h, name);
+    }
+
+    let mut h = start();
+    h.get_by_label("Right-click on: File").click();
+    h.run();
+    choose_by_key(&mut h, "Windows");
+}
+
+fn choose_row(h: &mut H, name: &str) {
+    h.set_size(vec2(1280.0, 1600.0));
+    h.run();
+    column_row(h, name).click();
+    h.run();
+    settle(h);
+}
+
+/// A button of the bar keeps the focus when others before it go to More.
+#[test]
+fn a_tab_keeps_the_focus_when_the_bar_gets_narrow() {
+    let (_td, mut h) = opened(SIZES[0]);
+    open_tab(&mut h, Tab::Files);
+    let focus = |h: &H| focused(h).map(|(role, name, _)| (role, name));
+    for name in ["Files", "Apply…", "More"] {
+        let is = |n: &egui_kittest::Node| n.accesskit_node().label().as_deref() == Some(name);
+        h.set_size(SIZES[0]);
+        h.run();
+        let node = h.root().children_recursive().find(is);
+        let Some(node) = node.filter(|n| !n.accesskit_node().is_disabled()) else {
+            continue;
+        };
+        node.focus();
+        h.run();
+        let before = focus(&h);
+        assert_eq!(before.as_ref().unwrap().1, name);
+        for size in [SIZES[1], SIZES[2]] {
+            h.set_size(size);
+            h.run();
+            assert_eq!(focus(&h), before, "{size}");
+        }
+    }
 }
 
 /// Menus and lists give the focus back when Escape closes them.
 #[test]
 fn escape_leads_back_from_menus() {
-    let (_td, mut h) = opened();
-    for (role, name) in [
-        (Role::Button, "More"),
-        (Role::Button, "Add to Right-click menu"),
-    ] {
-        tab_to(&mut h, role, name);
-        press(&mut h, Key::Enter);
-        press(&mut h, Key::Tab);
-        assert_ne!(focused(&h).unwrap().1, name);
-        press(&mut h, Key::Escape);
-        assert_eq!(focused(&h).unwrap().1, name);
+    for size in SIZES {
+        let (_td, mut h) = opened(size);
+        for (role, name) in [
+            (Role::Button, "More"),
+            (Role::Button, "Add to Right-click menu"),
+        ] {
+            tab_to(&mut h, role, name);
+            press(&mut h, Key::Enter);
+            press(&mut h, Key::Tab);
+            assert_ne!(focused(&h).unwrap().1, name);
+            press(&mut h, Key::Escape);
+            assert_eq!(focused(&h).unwrap().1, name);
+        }
     }
 }
 
@@ -418,7 +705,7 @@ impl Elevate for Never {
 }
 
 /// A project beside an install that Apply could change, and an earlier link to restore.
-fn beside_an_install() -> (tempfile::TempDir, H) {
+fn beside_an_install(size: egui::Vec2) -> (tempfile::TempDir, H) {
     let td = tempfile::tempdir().unwrap();
     let at = |name: &str| td.path().join(name);
     write(&at("project"), &[("shell.nss", SHELL)]);
@@ -443,26 +730,28 @@ fn beside_an_install() -> (tempfile::TempDir, H) {
         .with_elevator(Box::new(Never))
         .with_data_dir(at("data"));
     let mut h = harness_as_started(app);
-    h.set_size(vec2(1280.0, 800.0));
+    h.set_size(size);
     h.run();
     (td, h)
 }
 
 #[test]
 fn apply_is_reached_and_cancelled() {
-    let (td, mut h) = beside_an_install();
-    tab_to(&mut h, Role::Button, "Apply…");
-    press(&mut h, Key::Enter);
-    let all: Vec<String> = round(&mut h).into_iter().map(|(_, name)| name).collect();
-    assert!(
-        all.iter().any(|name| name == "Apply (administrator)"),
-        "{all:?}"
-    );
-    tab_to(&mut h, Role::Button, "Cancel");
-    press(&mut h, Key::Enter);
-    assert_eq!(focused(&h).unwrap().1, "Apply…");
-    let real = std::fs::symlink_metadata(td.path().join("shell/shell.nss")).unwrap();
-    assert!(real.is_file());
+    for size in SIZES {
+        let (td, mut h) = beside_an_install(size);
+        tab_to(&mut h, Role::Button, "Apply…");
+        press(&mut h, Key::Enter);
+        let all: Vec<String> = round(&mut h).into_iter().map(|(_, name)| name).collect();
+        assert!(
+            all.iter().any(|name| name == "Apply (administrator)"),
+            "{all:?}"
+        );
+        tab_to(&mut h, Role::Button, "Cancel");
+        press(&mut h, Key::Enter);
+        assert_eq!(focused(&h).unwrap().1, "Apply…");
+        let real = std::fs::symlink_metadata(td.path().join("shell/shell.nss")).unwrap();
+        assert!(real.is_file());
+    }
 }
 
 /// Every screen, by the ways that lead there; the dialogs are in `ui_shell.rs`. The states of each
@@ -473,10 +762,8 @@ fn every_widget_that_takes_the_focus_has_a_name() {
         let unnamed = unnamed_widgets(h);
         assert!(unnamed.is_empty(), "{screen}: {unnamed:#?}");
     };
-    for size in [vec2(1280.0, 800.0), vec2(640.0, 400.0)] {
-        let (_td, mut h) = opened();
-        h.set_size(size);
-        h.run();
+    for size in SIZES {
+        let (_td, mut h) = opened(size);
         for tab in Tab::ALL {
             open_tab(&mut h, tab);
             settle(&mut h);
@@ -498,13 +785,19 @@ fn every_widget_that_takes_the_focus_has_a_name() {
         check(&h, "More");
         press(&mut h, Key::Escape);
         for dialog in ["Install folder…", "Reload Shell…", "Switch back…"] {
+            // In a small window the submenu lies over the bar, where `open_more` doesn't look.
+            h.set_size(SIZES[0]);
+            h.run();
             open_more(&mut h, &["Shell", dialog]);
+            h.set_size(size);
+            h.run();
             check(&h, dialog);
             h.key_press(Key::Escape);
             h.run();
         }
         open_tab(&mut h, Tab::Menu);
-        menu_row(&mut h, "First").focus();
+        tab_to(&mut h, Role::ListBoxOption, "Open, Windows");
+        go_to(&mut h, Key::ArrowDown, Role::ListBoxOption, "First");
         press(&mut h, Key::Enter);
         check(&h, "the details");
         click_in_form(&mut h, "Add property");
@@ -516,16 +809,13 @@ fn every_widget_that_takes_the_focus_has_a_name() {
         assert!(icon_page(&h).is_some());
         check(&h, "Change icon");
 
-        let (_td, mut h) = beside_an_install();
-        h.set_size(size);
-        h.run();
+        let (_td, mut h) = beside_an_install(size);
         h.get_by_label("Apply…").click();
         h.run();
         h.get_by_label("Apply (administrator)");
         check(&h, "Apply");
         h.get_by_label("Cancel").click();
-        // In a small window the submenu lies over the bar, where `open_more` doesn't look.
-        h.set_size(vec2(1280.0, 800.0));
+        h.set_size(SIZES[0]);
         h.run();
         open_more(&mut h, &["Shell", "Switch back…"]);
         h.set_size(size);

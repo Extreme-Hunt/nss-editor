@@ -145,14 +145,16 @@ impl Widget for NumberField<'_> {
 }
 
 /// The number in `text`: digits with one comma or point at most. More of them could be meant either
-/// way.
+/// way, and so could "1,000" where only a whole number goes: a thousand, or one.
 fn parse(text: &str, whole: bool) -> Option<f64> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let text = text.replace('−', "-").replace(',', ".");
     let digits = text.strip_prefix(['-', '+']).unwrap_or(&text);
     let is_number = digits.contains(|c: char| c.is_ascii_digit())
         && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
-    let number = text.parse::<f64>().ok().filter(|_| is_number)?;
+    let is_unclear = whole && text.rsplit_once('.').is_some_and(|(_, end)| end.len() == 3);
+    let number = text.parse::<f64>().ok();
+    let number = number.filter(|_| is_number && !is_unclear)?;
     (!whole || number.fract() == 0.0).then_some(number)
 }
 
@@ -217,5 +219,12 @@ mod tests {
         }
         assert_eq!(parse("12,0", true), Some(12.0));
         assert_eq!(parse("12,5", true), None);
+        assert_eq!(parse("1 000", true), Some(1000.0));
+        assert_eq!(parse("1,00", true), Some(1.0));
+        // A thousand to whoever types it, not one.
+        for text in ["1,000", "1.000", "-1,000", "12.000"] {
+            assert_eq!(parse(text, true), None, "{text}");
+        }
+        assert_eq!(parse("1.000", false), Some(1.0));
     }
 }

@@ -12,11 +12,8 @@ use std::time::Instant;
 
 use eframe::egui::{
     self, Align, EventFilter, FontSelection, Id, Key, Label, Layout, Modifiers, Rangef, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo,
-    accesskit::Role,
-    pos2,
-    text::{LayoutJob, TextWrapping},
-    vec2,
+    RichText, ScrollArea, Sense, Stroke, TextStyle, UiBuilder, Vec2, WidgetInfo, accesskit::Role,
+    pos2, text::LayoutJob, vec2,
 };
 
 use nss_model::Root;
@@ -25,7 +22,7 @@ use nss_model::edit::{EditError, TextEdit, apply_edits};
 use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
 use crate::document::EditKind;
 use crate::ui::apply::ApplyPage;
-use crate::ui::direction::by_direction;
+use crate::ui::direction::{cut, fit, line, shown};
 use crate::ui::image_picker::IconPage;
 use crate::ui::inspector::{AddPage, doc_version};
 use crate::ui::situation::{self, SituationPage};
@@ -328,7 +325,7 @@ pub(crate) fn heading(ui: &mut egui::Ui, rect: Rect, text: &str, has_back: bool)
         back = button.clicked();
     }
     ui.add_space(if has_back { INSET } else { MARGIN });
-    ui.add(Label::new(subheading(text)).truncate());
+    cut(&mut ui, subheading(text));
     back
 }
 
@@ -370,8 +367,7 @@ pub(crate) fn column_heading(ui: &mut egui::Ui, text: &str) {
     let place = UiBuilder::new()
         .max_rect(place)
         .layout(Layout::left_to_right(Align::Center));
-    ui.new_child(place)
-        .add(Label::new(subheading(text)).truncate());
+    cut(&mut ui.new_child(place), subheading(text));
 }
 
 /// A small label above the field it names; its id.
@@ -387,7 +383,7 @@ pub(crate) fn source_text(ui: &mut egui::Ui, text: &str) {
         ui.spacing_mut().item_spacing.x = 5.0;
         ui.label(RichText::new("Written as").weak());
         if !text.contains('\n') {
-            ui.add(Label::new(RichText::new(text).monospace()).wrap());
+            ui.add(Label::new(shown(ui, RichText::new(text).monospace())).wrap());
         }
     });
     if text.contains('\n') {
@@ -395,7 +391,9 @@ pub(crate) fn source_text(ui: &mut egui::Ui, text: &str) {
         ScrollArea::vertical()
             .id_salt("written")
             .max_height(140.0)
-            .show(ui, |ui| ui.monospace(text));
+            .show(ui, |ui| {
+                ui.label(shown(ui, RichText::new(text).monospace()))
+            });
     }
 }
 
@@ -442,7 +440,7 @@ pub(crate) fn main_button(ui: &mut egui::Ui, text: &str, why_not: Option<&str>) 
         ui.ctx()
             .accesskit_node_builder(button.id, |n| n.set_description(why));
     }
-    button.on_disabled_hover_text(why_not.unwrap_or_default())
+    button.on_disabled_hover_text(shown(ui, why_not.unwrap_or_default()))
 }
 
 /// A row of a [`list`].
@@ -741,7 +739,7 @@ pub(crate) fn row(
     let mut right = inner.right();
     if let Some(aside) = &item.aside {
         let font = TextStyle::Small.resolve(ui.style());
-        let text = ui.painter().layout_no_wrap(aside.clone(), font, look.muted);
+        let text = line(ui.ctx(), aside, font, look.muted);
         right -= text.size().x;
         let at = pos2(right, back.center().y - text.size().y / 2.0);
         ui.painter().galley(at, text, look.muted);
@@ -751,18 +749,15 @@ pub(crate) fn row(
         true => FontSelection::Style(style::subheading_style()),
         false => FontSelection::Default,
     };
-    let line = |text: &str, font: FontSelection, color| {
+    let one_line = |text: &str, font: FontSelection, color| {
         LayoutJob::simple_singleline(text.into(), font.resolve(ui.style()), color)
     };
-    let fit = |mut job: LayoutJob| {
-        job.wrap = TextWrapping::truncate_at_width((right - inner.left()).max(0.0));
-        ui.painter().layout_job(by_direction(job))
-    };
+    let fit = |job: LayoutJob| fit(ui.ctx(), job, (right - inner.left()).max(0.0));
     let title = item.job.clone();
-    let title = fit(title.unwrap_or_else(|| line(item.title, font, look.text)));
+    let title = fit(title.unwrap_or_else(|| one_line(item.title, font, look.text)));
     let about = item
         .about
-        .map(|t| fit(line(t, TextStyle::Small.into(), look.muted)));
+        .map(|t| fit(one_line(t, TextStyle::Small.into(), look.muted)));
     let height = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y);
     let at = pos2(inner.left(), back.center().y - height / 2.0);
     let below = at + vec2(0.0, title.size().y);
@@ -779,6 +774,6 @@ pub(crate) fn row(
     let lines: Vec<&str> = whole.as_deref().into_iter().chain(item.hint).collect();
     match lines.is_empty() {
         true => r,
-        false => r.on_hover_text(lines.join("\n")),
+        false => r.on_hover_text(shown(ui, lines.join("\n"))),
     }
 }

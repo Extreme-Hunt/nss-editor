@@ -9,6 +9,7 @@ use eframe::egui;
 use crate::app::App;
 use crate::app::busy::Ask;
 use crate::install::FoundBy;
+use crate::ui::direction::shown;
 use crate::ui::top_bar::flat;
 use crate::ui::{dialog, page_error};
 
@@ -32,7 +33,8 @@ enum Act {
 fn about(app: &App, d: &InstallFolder, ui: &mut egui::Ui) {
     match &app.install {
         Some(install) => {
-            ui.monospace(install.dir.display().to_string());
+            let dir = install.dir.display().to_string();
+            ui.label(shown(ui, egui::RichText::new(dir).monospace()));
             ui.weak(match install.found_by {
                 FoundBy::Registry => "Found in the registry",
                 FoundBy::Default => "Found in the default folder",

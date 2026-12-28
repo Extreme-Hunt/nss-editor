@@ -171,6 +171,7 @@ impl App {
             self.focus_before_dialog = ctx.memory(|m| m.focused());
         }
         self.press.follow(&ctx);
+        self.focus_in_view.ask(&ctx);
         // A reload since the last frame (e.g. a conflict's "Reload") before any key acts.
         self.follow_reloads();
         // Before any TextEdit is drawn, so egui's own undo never sees these keys.
@@ -236,6 +237,7 @@ impl App {
             self.give_focus_back(&ctx);
         }
         self.keep_focus(&ctx);
+        self.focus_in_view.follow(&ctx);
 
         // What was typed in the same frame as Alt+F4 is asked about, too.
         self.handle_close_request(&ctx);

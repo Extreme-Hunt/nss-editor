@@ -31,7 +31,7 @@ use super::{MenuOf, file_name, problems, row_menu};
 use crate::app::columns::is_in;
 use crate::app::{App, Selection, Tab};
 use crate::import_places::{ImportAt, NoRow};
-use crate::ui::direction::in_field;
+use crate::ui::direction::{cut, in_field, shown};
 use crate::workspace::{Workspace, norm};
 use nss_model::project::relative;
 
@@ -859,7 +859,7 @@ fn go_to_buttons(ui: &mut egui::Ui, imports: &[ImportAt], focus: bool) -> Option
         if imports.len() > 1 {
             text = format!("{text}, line {}", at.line_number);
         }
-        let button = ui.button(text);
+        let button = ui.button(shown(ui, text));
         if focus && i == 0 {
             button.request_focus();
         }
@@ -963,7 +963,7 @@ fn add_menu(app: &mut App, ui: &mut egui::Ui, list: &Listing) {
                 let rows = ScrollArea::vertical().max_height(320.0);
                 rows.show(ui, |ui| {
                     for path in can.iter().filter_map(|row| row.path()) {
-                        if ui.button(relative(&root, path)).clicked() {
+                        if ui.button(shown(ui, relative(&root, path))).clicked() {
                             import = Some(path.to_path_buf());
                             ui.close();
                         }
@@ -1036,7 +1036,10 @@ fn new_file_form(app: &mut App, ui: &mut egui::Ui) {
         Ok(_) => "shell.nss imports it, after the imports it has. Save writes both.",
         Err(why) => why,
     };
-    ui.label(RichText::new(note).color(palette(ui.visuals()).muted));
+    ui.label(shown(
+        ui,
+        RichText::new(note).color(palette(ui.visuals()).muted),
+    ));
     let why_not = path.as_ref().err().map(String::as_str);
     let (create, cancel) = over::end_buttons(ui, "Create", why_not);
     match path {
@@ -1088,7 +1091,7 @@ fn file(app: &mut App, ui: &mut egui::Ui, list: &Listing, narrow: bool) {
                     back_button(ui, to).clicked()
                 });
                 if let Some((_, row)) = found.filter(|_| app.here.files.new_file.is_none()) {
-                    ui.add(Label::new(subheading(&row.name)).truncate());
+                    cut(ui, subheading(&row.name));
                 }
                 back.inner
             });
@@ -1139,14 +1142,14 @@ fn facts(app: &mut App, ui: &mut egui::Ui, row: &FileRow, title: bool) {
             Some(path) => relative(ws.root(), path),
             None => row.name.clone(),
         };
-        ui.add(Label::new(RichText::new(text).heading()).truncate());
+        cut(ui, RichText::new(text).heading());
     }
     if let Some(path) = row.path() {
         problems::link(app, ui, path);
     }
     let muted = palette(ui.visuals()).muted;
     let say = |ui: &mut egui::Ui, text: &str| {
-        ui.add(Label::new(RichText::new(text).color(muted)).wrap());
+        ui.add(Label::new(shown(ui, RichText::new(text).color(muted))).wrap());
     };
     match row.state {
         State::Main => say(ui, "Shell reads the project from this file."),
@@ -1179,7 +1182,7 @@ fn facts(app: &mut App, ui: &mut egui::Ui, row: &FileRow, title: bool) {
     let mut go_to = None;
     text_line(ui, |ui| {
         let holds = &row.holds;
-        ui.label(RichText::new(holds).color(muted));
+        ui.label(shown(ui, RichText::new(holds).color(muted)));
         let imports = row.imports.iter().enumerate();
         for (i, at) in imports {
             let before = match (i, holds.is_empty()) {
@@ -1219,7 +1222,7 @@ fn facts(app: &mut App, ui: &mut egui::Ui, row: &FileRow, title: bool) {
 
 fn import_box(app: &mut App, ui: &mut egui::Ui, at: &ImportAt, text: &str) {
     let mut on = at.line.enabled;
-    if ui.add(Checkbox::new(&mut on, text)).changed() {
+    if ui.add(Checkbox::new(&mut on, shown(ui, text))).changed() {
         app.toggle_import(&at.file, at.index, &at.line.path, on);
         if app.here.files.new_file.is_none() && !matches!(on_file(app), Some(true)) {
             // An import that is off is of no file when there is none.
@@ -1252,14 +1255,18 @@ fn buttons(app: &mut App, ui: &mut egui::Ui, row: &FileRow, shell: &str) {
             let button = ui.button("Remove the import");
             let place = app.ws.as_ref().map(|ws| place_of(ws, at));
             let place = place.unwrap_or_default();
-            if button.on_hover_text(place).clicked() {
+            if button.on_hover_text(shown(ui, place)).clicked() {
                 app.remove_import(at);
             }
         }
         return;
     }
     let Some(path) = row.path() else { return };
-    if row.state == State::NotImported && ui.button(format!("Import it in {shell}")).clicked() {
+    if row.state == State::NotImported
+        && ui
+            .button(shown(ui, format!("Import it in {shell}")))
+            .clicked()
+    {
         app.import_file(path);
     }
     let readable = row.state != State::Unreadable;

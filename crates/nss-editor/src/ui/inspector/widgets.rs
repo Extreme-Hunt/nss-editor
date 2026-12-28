@@ -30,7 +30,8 @@ use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
 use crate::ui::color_button;
 use crate::ui::complete;
-use crate::ui::direction::in_field;
+use crate::ui::direction::{in_field, lay_out};
+use crate::ui::drop_down;
 use crate::ui::number::NumberField;
 use crate::ui::preview;
 use crate::ui::style::add_slider;
@@ -396,7 +397,7 @@ pub(super) fn expr_edit(
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap: f32| {
         let job = expr_job(text.as_str(), &theme, font.clone());
-        ui.ctx().fonts_mut(|f| f.layout_job(job))
+        lay_out(ui.ctx(), job)
     };
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
@@ -537,25 +538,23 @@ fn choice(
     let words = |member: &str| choice_words(name, member).map(str::to_string);
     let selected = words(&shown).unwrap_or_else(|| shown.clone());
     let r = ui.name_inputs(label, |ui| {
-        ComboBox::from_id_salt(("inspector_combo", key))
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                for m in members {
-                    let text = words(m).unwrap_or_else(|| m.to_string());
-                    let r = ui.selectable_label(m.eq_ignore_ascii_case(&shown), text);
-                    if r.clicked() {
-                        picked = Some(m);
-                    }
-                    if words(m).is_some() {
-                        r.on_hover_text(format!("{name}={m}"));
-                    }
+        let combo = ComboBox::from_id_salt(("inspector_combo", key)).selected_text(selected);
+        drop_down(ui, combo, |ui| {
+            for m in members {
+                let text = words(m).unwrap_or_else(|| m.to_string());
+                let r = ui.selectable_label(m.eq_ignore_ascii_case(&shown), text);
+                if r.clicked() {
+                    picked = Some(m);
                 }
-                let number = words(NUMBER).unwrap_or_else(|| NUMBER.into());
-                if with_number && ui.selectable_label(style.is_none(), number).clicked() {
-                    picked = Some(NUMBER);
+                if words(m).is_some() {
+                    r.on_hover_text(format!("{name}={m}"));
                 }
-            })
-            .response
+            }
+            let number = words(NUMBER).unwrap_or_else(|| NUMBER.into());
+            if with_number && ui.selectable_label(style.is_none(), number).clicked() {
+                picked = Some(NUMBER);
+            }
+        })
     });
     focus_editor(app, ui, key, &r);
     if words(&shown).is_some() && style.is_some() {
