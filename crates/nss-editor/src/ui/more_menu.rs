@@ -140,8 +140,9 @@ pub(crate) fn open_active(app: &mut App) {
             app.status_note = Some(NO_INSTALL.into());
         }
         None => {
-            app.status_note =
-                Some("Shell uses its own files now. To edit them, choose File > Start from Shell's current menu…".into());
+            app.status_note = Some(format!(
+                "Shell uses its own files now. To edit them, choose More > File > {START_FROM_SHELL}"
+            ));
         }
     }
 }
