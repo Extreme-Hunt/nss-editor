@@ -89,7 +89,7 @@ Then:
    - **New project…** starts with an empty folder. It also works without Shell; to use the result, install Shell, or
      choose its folder in **More > Shell > Install folder…**.
 2. To try things out safely, use **More > File > Copy project** and work in the copy.
-3. Select an entry in the columns, change it, and save with Ctrl+S.
+3. Select an entry in the columns, change it, and save with Ctrl+S, or all files with Ctrl+Shift+S.
 4. The top bar says whether your project is **Live**. If it isn't, choose **Apply**. It lists what will
    change, then asks for administrator rights. Once it is live, saving is enough.
 5. Ctrl+right-click on the desktop makes Shell load the changes. **More > Shell > Switch back** undoes an Apply.
