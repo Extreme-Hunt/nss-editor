@@ -19,7 +19,7 @@ mod tab;
 mod watch;
 mod windows;
 
-use busy::{Busy, Then};
+use busy::{Answer, Busy, Then};
 pub(crate) use columns::Chosen;
 pub(crate) use entries::placement_point;
 pub(crate) use layout::MIN_WIDTH_WITH_COLUMNS;
@@ -48,7 +48,7 @@ use crate::recovery::Recovery;
 use crate::ui;
 use crate::ui::gutter::GutterCache;
 use crate::watcher::{WatchDirs, Watcher};
-use crate::work::Cancelled;
+use crate::work::{Cancelled, Work};
 use crate::workspace::Workspace;
 
 /// An entry selected in a list, the preview or the text: the lists, the inspector and the cursor
@@ -113,6 +113,8 @@ pub struct App {
     /// What the user waits for.
     pub(crate) busy: Option<Busy>,
     cancelled: Cancelled,
+    /// Questions that were given up while Windows was still opening its dialog.
+    late: Vec<Work<Answer>>,
     /// Has the user choose files and folders (`with_ask`; tests pass a fake).
     ask: Arc<dyn AskPath>,
     /// The tab that is open.
@@ -305,6 +307,7 @@ impl App {
             ctx: egui::Context::default(),
             busy: None,
             cancelled: Cancelled::default(),
+            late: Vec::new(),
             ask: Arc::new(RealAsk),
             tab: Tab::Menu,
             before_text: Tab::Menu,

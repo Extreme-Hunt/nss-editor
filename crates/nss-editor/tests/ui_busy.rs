@@ -4,6 +4,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -19,25 +20,33 @@ use nss_editor::app::App;
 use nss_editor::ask::{AskPath, Question};
 use nss_editor::document::EditKind;
 use nss_editor::install::{FoundBy, Install, build_plan};
+use nss_editor::work::Progress;
 use nss_editor::workspace::{FsChange, Workspace};
 
 /// Waits for its answer, as Windows' window does for the user.
 struct FakeAsk {
-    answers: Mutex<Receiver<Option<PathBuf>>>,
+    answers: Mutex<Receiver<Answer>>,
     asked: Arc<Mutex<Vec<Question>>>,
+    progress: Sender<Arc<Progress>>,
 }
 
+type Answer = io::Result<Option<PathBuf>>;
+
 impl AskPath for FakeAsk {
-    fn ask(&self, question: Question, _: Option<isize>) -> Option<PathBuf> {
+    fn ask(&self, question: Question, _: Option<isize>, progress: &Arc<Progress>) -> Answer {
         self.asked.lock().unwrap().push(question);
-        self.answers.lock().unwrap().recv().ok().flatten()
+        let _ = self.progress.send(progress.clone());
+        let answers = self.answers.lock().unwrap();
+        answers.recv().expect("nobody answers any more")
     }
 }
 
 struct Setup {
     h: H,
-    answer: Sender<Option<PathBuf>>,
+    answer: Sender<Answer>,
     asked: Arc<Mutex<Vec<Question>>>,
+    /// Of each question.
+    progress: Receiver<Arc<Progress>>,
     /// The open project, another one, and an empty folder.
     first: PathBuf,
     second: PathBuf,
@@ -63,9 +72,11 @@ fn setup_with(change: impl FnOnce(App, &Path) -> App) -> Setup {
     }
     let (answer, answers) = channel();
     let asked = Arc::default();
+    let (send_progress, progress) = channel();
     let ask = FakeAsk {
         answers: Mutex::new(answers),
         asked: Arc::clone(&asked),
+        progress: send_progress,
     };
     let app = App::new(Some(first.clone()), None).with_ask(Box::new(ask));
     let app = change(app, td.path());
@@ -73,6 +84,7 @@ fn setup_with(change: impl FnOnce(App, &Path) -> App) -> Setup {
         h: harness_for(app),
         answer,
         asked,
+        progress,
         first,
         second,
         empty,
@@ -120,7 +132,7 @@ fn the_window_goes_on_while_a_folder_is_chosen() {
     assert_eq!(text, "item(title='a')\n");
     // No second one either.
     s.h.state_mut().open_project(&s.empty);
-    s.answer.send(Some(s.second.clone())).unwrap();
+    s.answer.send(Ok(Some(s.second.clone()))).unwrap();
     wait(&mut s.h);
     assert_eq!(*s.asked.lock().unwrap(), [Question::Folder]);
     assert_eq!(root(&s.h), s.first);
@@ -138,13 +150,73 @@ fn choosing_nothing_changes_nothing() {
         ["File", "Export to zip…"],
     ] {
         open_more(&mut s.h, &path);
-        s.answer.send(None).unwrap();
+        s.answer.send(Ok(None)).unwrap();
         wait(&mut s.h);
         assert!(!s.h.state().is_busy());
         assert_eq!(root(&s.h), s.first);
     }
     assert_eq!(s.asked.lock().unwrap().len(), 3);
     assert_eq!(count(&s.empty), 0);
+}
+
+#[test]
+fn a_dialog_that_can_not_be_opened_is_said() {
+    let mut s = setup();
+    let said = "Windows could not open its file dialog: ";
+    open_more(&mut s.h, &["File", "Open folder…"]);
+    s.answer.send(Err(io::Error::other("no class"))).unwrap();
+    wait(&mut s.h);
+    assert!(status_text(&s.h).contains(&format!("{said}no class")));
+    // Where it was asked for: the status bar is behind this dialog.
+    open_more(&mut s.h, &["Shell", "Install folder…"]);
+    s.h.get_by_label("Choose folder…").click();
+    s.h.run();
+    // The thread panics.
+    drop(s.answer);
+    wait(&mut s.h);
+    s.h.get_by_label(&format!("{said}it stopped unexpectedly"));
+    assert_eq!(root(&s.h), s.first);
+}
+
+/// Windows can take for ever to open its dialog, and takes no input for the window meanwhile.
+#[test]
+fn a_dialog_that_does_not_come_is_said_and_can_be_given_up() {
+    let mut s = setup();
+    let title = "Waiting for Windows";
+    let start = std::time::Instant::now();
+    open_more(&mut s.h, &["File", "Export to folder…"]);
+    s.h.step();
+    assert!(s.h.query_by_label(title).is_none());
+    while s.h.query_by_label(title).is_none() {
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        s.h.step();
+    }
+    assert!(start.elapsed().as_secs() >= 5);
+    // It comes after all, and is in sight itself.
+    let progress = s.progress.recv().unwrap();
+    progress.set_in_sight(true);
+    s.h.step();
+    assert!(s.h.query_by_label(title).is_none() && s.h.state().is_busy());
+    progress.set_in_sight(false);
+    s.h.step();
+    s.h.get_by_label(title);
+    assert!(progress.go_on().is_ok());
+    s.h.get_by_label("Cancel").click();
+    s.h.step();
+    s.h.step();
+    assert!(!s.h.state().is_busy());
+    assert!(progress.go_on().is_err(), "the dialog is not told to close");
+    // Too late.
+    s.answer.send(Ok(Some(s.empty.clone()))).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    wait(&mut s.h);
+    assert_eq!(count(&s.empty), 0);
+    // And another try works.
+    open_more(&mut s.h, &["File", "Open folder…"]);
+    s.answer.send(Ok(Some(s.second.clone()))).unwrap();
+    wait(&mut s.h);
+    assert_eq!(root(&s.h), s.second);
 }
 
 /// The window was closed meanwhile, which asked about unsaved changes, and the user went on.
@@ -162,7 +234,7 @@ fn an_answer_nobody_waits_for_is_dropped() {
     s.h.get_by_label("Discard changes").click();
     wait(&mut s.h);
     assert_eq!(root(&s.h), s.second);
-    s.answer.send(Some(s.empty.clone())).unwrap();
+    s.answer.send(Ok(Some(s.empty.clone()))).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
     wait(&mut s.h);
     assert_eq!(count(&s.empty), 0);
@@ -208,7 +280,7 @@ fn a_cancelled_copy_leaves_nothing_and_closing_waits_for_it() {
         } else {
             s.empty.clone()
         };
-        s.answer.send(Some(to)).unwrap();
+        s.answer.send(Ok(Some(to))).unwrap();
         open_more(&mut s.h, &["File", name]);
         // It is said what is done, and how far it is.
         while s.h.query_by_label_contains(" of 3001 files").is_none() {
@@ -232,6 +304,62 @@ fn a_cancelled_copy_leaves_nothing_and_closing_waits_for_it() {
         drop(s.h);
         assert_eq!(count(&empty), 0, "{name}");
     }
+}
+
+/// A long copy isn't thrown away by a click beside the dialog, but Escape cancels it.
+#[test]
+fn escape_cancels_a_copy_and_a_click_beside_it_does_not() {
+    let mut s = setup();
+    for i in 0..3000 {
+        std::fs::write(s.first.join(format!("{i}.txt")), "x").unwrap();
+    }
+    wait(&mut s.h);
+    s.h.state_mut().copy_and_open(&s.empty);
+    while s.h.query_by_label_contains(" of 3001 files").is_none() {
+        assert!(s.h.state().is_busy(), "it was done before");
+        s.h.step();
+    }
+    let corner = eframe::egui::pos2(3.0, 3.0);
+    s.h.hover_at(corner);
+    s.h.drag_at(corner);
+    s.h.drop_at(corner);
+    s.h.step();
+    assert!(s.h.state().is_busy());
+    s.h.key_press(Key::Escape);
+    s.h.step();
+    assert!(!s.h.state().is_busy());
+    assert!(status_text(&s.h).contains("Cancelled"));
+    assert_eq!(root(&s.h), s.first);
+}
+
+/// A new project is made once it is clear that it will be opened.
+#[test]
+fn a_new_project_that_is_given_up_leaves_nothing() {
+    let mut s = setup();
+    edit(&mut s.h);
+    let new = |s: &mut Setup| {
+        open_more(&mut s.h, &["File", "New project…"]);
+        s.answer.send(Ok(Some(s.empty.clone()))).unwrap();
+        wait(&mut s.h);
+    };
+    new(&mut s);
+    s.h.get_by_label("Cancel").click();
+    wait(&mut s.h);
+    assert_eq!(count(&s.empty), 0);
+    assert_eq!(root(&s.h), s.first);
+    new(&mut s);
+    s.h.get_by_label("Discard changes").click();
+    wait(&mut s.h);
+    assert_eq!(root(&s.h), s.empty);
+    assert!(s.empty.join("shell.nss").exists());
+    // It is refused before the question about what is unsaved.
+    edit(&mut s.h);
+    let full = s.second.clone();
+    open_more(&mut s.h, &["File", "New project…"]);
+    s.answer.send(Ok(Some(full))).unwrap();
+    wait(&mut s.h);
+    assert!(status_text(&s.h).contains("Could not create a project"));
+    assert!(s.h.query_by_label("Discard changes").is_none());
 }
 
 /// Closing the minimised window during a copy brings it back to say why it stays.
@@ -318,7 +446,7 @@ fn shells_current_menu_becomes_a_project() {
     let mut s = setup_with(with_shell);
     let shell = s._td.path().join("Shell");
     open_more(&mut s.h, &["File", FROM_SHELL]);
-    s.answer.send(Some(s.empty.clone())).unwrap();
+    s.answer.send(Ok(Some(s.empty.clone()))).unwrap();
     wait(&mut s.h);
     assert_eq!(*s.asked.lock().unwrap(), [Question::Folder]);
     assert_eq!(root(&s.h), s.empty);
@@ -354,12 +482,12 @@ fn shells_current_menu_becomes_a_project() {
 fn starting_from_shell_can_be_left_and_can_fail() {
     let mut s = setup_with(with_shell);
     open_more(&mut s.h, &["File", FROM_SHELL]);
-    s.answer.send(None).unwrap();
+    s.answer.send(Ok(None)).unwrap();
     wait(&mut s.h);
     assert_eq!((root(&s.h), count(&s.empty)), (s.first.clone(), 0));
     std::fs::remove_file(s._td.path().join("Shell/shell.nss")).unwrap();
     open_more(&mut s.h, &["File", FROM_SHELL]);
-    s.answer.send(Some(s.empty.clone())).unwrap();
+    s.answer.send(Ok(Some(s.empty.clone()))).unwrap();
     wait(&mut s.h);
     let why = status_text(&s.h);
     assert!(why.contains("Could not copy Shell's current menu"), "{why}");

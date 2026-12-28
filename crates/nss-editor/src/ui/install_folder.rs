@@ -14,8 +14,8 @@ use crate::ui::{dialog, page_error};
 
 #[derive(Default)]
 pub(crate) struct InstallFolder {
-    /// Why the last choice wasn't saved.
-    error: Option<String>,
+    /// Why the last choice wasn't saved, or none could be made.
+    pub error: Option<String>,
 }
 
 pub(crate) fn open(app: &mut App) {

@@ -2,7 +2,9 @@
 //! read, and the rules both instances check before anything changes.
 
 use super::history::LinkSet;
-use super::{EntryState, Install, entry_state, is_linkable, is_protected, managed_names};
+use super::{
+    EntryState, Install, can_be_made_again, entry_state, is_linkable, is_protected, managed_names,
+};
 use nss_model::links::{is_elsewhere, leads_to_share, refused};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -250,8 +252,8 @@ pub(super) fn links_to(install_dir: &Path, state: &EntryState, target: &Path, di
 /// target becomes a link to it again (an entry already linking there is kept); each entry that
 /// was real then, and isn't now, is moved back from the backup that holds it (see
 /// [`LinkSet::backup_of`]); and each other entry that was no link then (or that the set doesn't
-/// name) loses its link now. Other entries are kept, so a real entry is never replaced by an
-/// older one. Real entries a link replaces go to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as
+/// name) loses its link now, if the app can make that again. Other entries are kept, so a real entry
+/// is never replaced by an older one. Real entries a link replaces go to `data_dir\backups\<YYYYMMDD-HHMMSS>` (UTC), as
 /// with [`build_plan`].
 pub fn build_restore_plan(
     install: &Install,
@@ -330,7 +332,8 @@ pub fn build_restore_plan(
             None if matches!(state, EntryState::RealFile | EntryState::RealDir) => Action::Keep,
             None => match set.backup_of(name, data_dir) {
                 Some((backup, dir)) if is_linkable(name, dir) => Action::PutBack { backup, dir },
-                _ if matches!(state, EntryState::Link { .. }) => Action::Unlink,
+                // One that could not be put back later stays.
+                _ if can_be_made_again(name, &state) => Action::Unlink,
                 _ => Action::Keep,
             },
         };
@@ -453,13 +456,16 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
         if plan.restore && is_elsewhere(target) {
             continue;
         }
+        let is_there = target.exists();
         let kind = |d: bool| if d { "a folder" } else { "a file" };
         // The way to its folder is one that the user chose, not the project.
         let why = if leads_to_share(target.parent(), target) {
             format!("{}: {}", target.display(), refused())
-        } else if !target.exists() {
+        } else if !is_there && !plan.restore {
             format!("{} does not exist", target.display())
-        } else if target.is_dir() != *dir {
+        // A restore's was there for the app, but the helper doesn't see the drive letters of the
+        // user's shares.
+        } else if is_there && target.is_dir() != *dir {
             format!(
                 "{} is {}, but the link is for {}",
                 target.display(),

@@ -108,6 +108,12 @@ pub fn config_dir(install: &Install) -> &Path {
     elsewhere.and_then(Path::parent).unwrap_or(&install.dir)
 }
 
+/// Whether the install's entry `name` is a link that the app may make (see [`is_linkable`]). One
+/// that isn't is never removed: "Switch back" could not put it back.
+pub fn can_be_made_again(name: &str, state: &EntryState) -> bool {
+    matches!(state, EntryState::Link { dir, .. } if is_linkable(name, *dir))
+}
+
 /// Whether Apply may link the project's entry `e` (see [`is_linkable`]). One that is a link to
 /// another machine is not followed to see what it is, and not linked.
 fn is_linkable_entry(project_root: &Path, e: &std::fs::DirEntry) -> bool {
