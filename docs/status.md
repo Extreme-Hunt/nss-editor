@@ -19,12 +19,23 @@ a made-up Shell install where one is needed.
 - **Not signed:** Windows SmartScreen warns about a downloaded copy.
 - **UTF-8 and UTF-16LE**, which Shell's own files use, are read and written back as they were. A UTF-16BE file is
   refused with a message.
-- **Right-to-left text** mixed with left-to-right text can show in the wrong order, in the text editor and the preview.
+- **Right-to-left text**: each word reads right, but in a line that also has left-to-right text the words stand in the
+  order of the file, and the caret moves in that order. The line under an access key can be off in such a title.
+- **Windows' contrast themes** are not followed: the app keeps its own light and dark colors, whose contrast is tested.
 - **Links to other computers** in a project are not followed, except on the share the project itself is on, and Apply
   leaves them out.
 - **SVG icons** are drawn by a second NSS Editor process with at most 512 MB of memory and 3 seconds for each, so the
   Task Manager can list two. An icon that needs more is not drawn.
 - The preview is close to Shell's menu, not the same to the pixel. It takes Shell for version 1.9.18.
+
+## Starting from the menu Shell shows
+
+- **Start from Shell's current menu…** copies the config from Shell's install folder: `shell.nss`, and the folders,
+  `.nss` files, pictures and scripts beside it. Shell's own program files are left out; a note names what was. The
+  install is only read. Files elsewhere that the config names by their whole path stay where they are.
+- When a project is linked already, open that one: it is the **Active project**.
+- Without Shell you can make a project and see its menu. To use it, install Shell, or choose its folder in
+  **More > Shell > Install folder…**.
 
 ## Known gaps
 

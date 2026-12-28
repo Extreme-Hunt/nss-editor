@@ -80,8 +80,12 @@ Get-FileHash .\nss-editor-<version>-windows-x64.msi
 
 Then:
 
-1. Start NSS Editor and open the **Active project**, the config Shell uses now, or choose **New project**.
-   A project is a folder with a `shell.nss` in it.
+1. Start NSS Editor and open a project, which is a folder with a `shell.nss` in it:
+   - **Start from Shell's current menu…** copies the menu you have now into a new folder. Shell keeps its own files until
+     you choose Apply.
+   - **Active project** is there when Shell already uses a project of yours.
+   - **New project…** starts with an empty folder. It also works without Shell; to use the result, install Shell, or
+     choose its folder in **More > Shell > Install folder…**.
 2. To try things out safely, use **More > File > Copy project** and work in the copy.
 3. Select an entry in the columns, change it, and save with Ctrl+S.
 4. The top bar says whether your project is **Live**. If it isn't, choose **Apply**. It lists what will

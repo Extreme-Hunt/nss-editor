@@ -5,6 +5,7 @@
 The first version.
 
 - Shows your Nilesoft Shell menu in columns, with your entries and the usual ones of Windows.
+- Starts from the menu Shell shows now, as a copy in a new folder.
 - Edits entries in forms: title, icon, command, where and when they show, and every other property.
 - Hides, renames and moves Windows' own entries by writing the rule for it.
 - Moves, copies, pastes and duplicates entries; their comments go along.
