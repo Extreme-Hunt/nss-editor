@@ -238,3 +238,116 @@ fn frames_of_the_largest_project() {
         }
     }
 }
+
+/// `n` entries with all that one usually has: about 240 bytes each.
+fn entries(n: usize, more: &str) -> String {
+    let entry = |i: usize| {
+        format!(
+            "\titem(mode=\"single\" type='file|dir|back.dir|drive' title='Open entry {i} with the editor'\n\t\timage=\\uE1{:02X} tip='The tip of entry number {i}'\n\t\tcmd='C:\\Program Files\\Made up\\bin\\editor.exe' args='--entry {i} \"@sel.path\"' {more})\n",
+            i % 100
+        )
+    };
+    (0..n).map(entry).collect()
+}
+
+/// A project folder with these files.
+fn project(files: &[(&str, String)]) -> tempfile::TempDir {
+    let td = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let path = td.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    td
+}
+
+fn in_a_submenu(entries: &str) -> tempfile::TempDir {
+    project(&[("shell.nss", format!("menu(title='Many') {{\n{entries}}}\n"))])
+}
+
+/// Projects of ten times the largest there is, each with much of one thing, and how many it has.
+fn large(times: usize) -> Vec<(&'static str, tempfile::TempDir)> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user");
+    let copies = tempfile::tempdir().unwrap();
+    let mut shell = String::new();
+    for i in 0..10 * times {
+        copy_dir(&fixture, &copies.path().join(format!("copy{i}")));
+        shell += &format!("import 'copy{i}/shell.nss'\n");
+    }
+    std::fs::write(copies.path().join("shell.nss"), shell).unwrap();
+    let rule = |i| format!("modify(find='Entry {i}' where=sel.count>0 title='Named {i}')\n");
+    let rules: String = (0..2000 * times).map(rule).collect();
+    let imported = |i: usize| format!("import 'parts/p{i}.nss'\n");
+    let imports: String = (0..100 * times).map(imported).collect();
+    let mut parts: Vec<(String, String)> = (0..100 * times)
+        .map(|i| (format!("parts/p{i}.nss"), entries(1, "")))
+        .collect();
+    parts.push(("shell.nss".into(), imports));
+    let parts: Vec<(&str, String)> = parts.iter().map(|(n, t)| (&**n, t.clone())).collect();
+    vec![
+        ("entries", in_a_submenu(&entries(1000 * times, ""))),
+        ("copies of the largest project", copies),
+        (
+            "unknown properties",
+            in_a_submenu(&entries(1000 * times, "foo=1")),
+        ),
+        ("rules", project(&[("shell.nss", rules)])),
+        ("imports", project(&parts)),
+    ]
+}
+
+/// The longest frame after an edit, with and without its build.
+fn measure_edits(times: usize, rounds: usize) {
+    for (what, td) in large(times) {
+        for tab in [Tab::Menu, Tab::Preview, Tab::Text] {
+            let mut app = App::new(Some(td.path().to_path_buf()), None);
+            app.set_system(Box::new(FakeSystem::new()));
+            app.set_build_budget(None);
+            let mut w = Window {
+                ctx: egui::Context::default(),
+                app,
+                time: 0.0,
+                height: HEIGHT,
+                texts: Vec::new(),
+            };
+            w.frames();
+            open(&mut w.app, tab);
+            let file = td.path().join("shell.nss");
+            w.app.open_file(&file);
+            w.frames();
+            let mut edit = |wait: Duration| {
+                let ws = w.app.workspace_mut().unwrap();
+                ws.set_refresh_delay(wait);
+                let doc = ws.doc_mut(&file).unwrap();
+                let text = match doc.text().strip_suffix(" // x") {
+                    Some(text) => text.to_string(),
+                    None => format!("{} // x", doc.text()),
+                };
+                let now = Instant::now();
+                doc.set_text(text, EditKind::Typing, now);
+                ws.edited(now);
+                (0..4).map(|_| w.frame(Vec::new())).max().unwrap()
+            };
+            let typing = (0..rounds).map(|_| edit(Duration::MAX)).collect();
+            let built = (0..rounds).map(|_| edit(Duration::ZERO)).collect();
+            let idle = (0..rounds).map(|_| w.frame(Vec::new())).collect();
+            println!("{what}, {tab:?}");
+            println!("  {:34}{}", "typing, longest frame", told(typing));
+            println!("  {:34}{}", "its build, longest frame", told(built));
+            println!("  {:34}{}", "nothing", told(idle));
+        }
+    }
+}
+
+#[test]
+#[ignore = "measures time; for a release build on a quiet machine"]
+fn edits_in_ten_times_the_largest_project() {
+    measure_edits(1, 20);
+}
+
+/// Nothing may hang here; it need not be quick.
+#[test]
+#[ignore = "measures time; for a release build on a quiet machine"]
+fn edits_in_a_hundred_times_the_largest_project() {
+    measure_edits(10, 3);
+}
