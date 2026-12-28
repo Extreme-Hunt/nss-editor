@@ -269,6 +269,49 @@ fn form_left(h: &H) -> f32 {
     h.get_by_label("title value").rect().left()
 }
 
+/// "×" is on the line of the file it closes: where there is no room for both, both go to the next.
+#[test]
+fn the_button_that_closes_a_file_is_beside_its_name() {
+    let names = [
+        "terminal",
+        "file-manage",
+        "develop",
+        "modify",
+        "theme",
+        "goto",
+    ];
+    let mut files = vec![("shell.nss".to_string(), String::new())];
+    files.extend(names.map(|n| (format!("{n}.nss"), "item(title='A' cmd='a')\n".to_string())));
+    files[0].1 = names.map(|n| format!("import '{n}.nss'\n")).concat();
+    let files: Vec<_> = files.iter().map(|(n, t)| (&n[..], t.as_bytes())).collect();
+    let (_td, mut h) = project(&files);
+    for name in names {
+        open_in_tree(&mut h, &format!("{name}.nss"));
+    }
+    let mut lines = 0;
+    for width in (480..1400).step_by(20) {
+        h.set_size(vec2(width as f32, 800.0));
+        h.run();
+        let Some(tabs) = h.query_by_label("Tabs") else {
+            continue;
+        };
+        let mut tops = Vec::new();
+        for name in names {
+            let file = tabs.get_by_label(&format!("{name}.nss")).rect();
+            let close = tabs.get_by_label(&format!("Close {name}.nss")).rect();
+            let gap = close.left() - file.right();
+            assert!(
+                (file.center().y - close.center().y).abs() < 2.0 && (0.0..12.0).contains(&gap),
+                "{name} at {width}: {file:?} {close:?}"
+            );
+            tops.push(file.top() as i32);
+        }
+        tops.dedup();
+        lines = lines.max(tops.len());
+    }
+    assert!(lines > 1, "it never took a second line");
+}
+
 /// The code and what is beside it, by the edges that a user sees.
 fn editor_width(h: &H) -> f32 {
     let files = h.query_by_role_and_label(Role::ListBox, "Project files");
