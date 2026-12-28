@@ -689,28 +689,34 @@ Installer's validation and the policy checks; the exe from the zip runs and open
   editor, where Tab indents. A splitter moves with the arrow keys.
 
 **Speed:** the user fixture (its `images.nss` has 110 KB), release build, 1280x800, the version before this one against
-this one. In ms, the median of five runs in turn, with the least and the most of them. A selection, typing and an edit are
+this one. In ms, the median of nine runs in turn, with the least and the most of them. A selection, typing and an edit are
 the time for the four frames after it. The old window has everything in one, so Menu and Preview are compared with it as it
-opens, Text with its text shown. `tests/speed.rs` measures it.
+opens, Text with its text shown. `tests/speed.rs` measures it. The scroll goes up and down so that every frame of it moves,
+in Menu and Preview in a window 480 high, for there to be enough to scroll; the outline is what scrolled in place of Menu.
 
 | | Menu: before | now | Preview: before | now | Text: before | now |
 |---|---|---|---|---|---|---|
-| A frame with nothing new | 0.49 (0.28-0.50) | 0.21 (0.21-0.23) | 0.48 (0.27-0.48) | 0.10 (0.10-0.18) | 0.90 (0.88-0.91) | 0.61 (0.60-0.64) |
-| A frame of a scroll | 0.50 (0.50-0.52) | 0.22 (0.22-0.23) | 0.50 (0.49-0.50) | 0.19 (0.10-0.19) | 0.91 (0.88-0.92) | 0.64 (0.62-0.65) |
-| A selection | 4.65 (4.61-4.74) | 4.50 (4.46-4.52) | 4.04 (3.94-4.09) | 3.49 (3.36-3.49) | 4.38 (4.36-4.42) | 4.33 (4.26-4.39) |
-| Typing | 4.34 (4.15-4.66) | 3.90 (3.73-4.26) | 3.73 (3.68-3.88) | 3.01 (2.98-3.04) | 6.24 (6.16-6.42) | 3.49 (3.44-3.71) |
-| An edit, with the new menu | 29.86 (29.59-31.16) | 29.78 (29.53-32.04) | 29.71 (28.98-30.11) | 29.22 (28.82-29.62) | 31.16 (30.96-31.53) | 28.43 (28.19-28.68) |
+| A frame with nothing new | 0.51 (0.27-0.54) | 0.22 (0.12-0.22) | 0.50 (0.30-0.52) | 0.18 (0.10-0.20) | 0.90 (0.86-0.95) | 0.63 (0.61-0.65) |
+| A frame of a scroll | 0.50 (0.47-0.54) | 0.19 (0.18-0.20) | 0.52 (0.50-0.61) | 0.19 (0.18-0.20) | 0.93 (0.91-0.94) | 0.66 (0.65-0.71) |
+| A selection | 4.58 (4.43-5.16) | 4.85 (2.95-5.03) | 4.09 (3.94-4.87) | 3.53 (3.41-3.73) | 4.51 (4.38-4.94) | 4.47 (4.23-4.90) |
+| Typing | 4.03 (3.78-4.53) | 4.24 (3.84-4.52) | 3.87 (2.30-4.24) | 3.06 (2.94-3.32) | 6.22 (6.13-6.61) | 3.62 (3.50-3.68) |
+| An edit, with the new menu | 29.87 (29.45-30.55) | 31.18 (30.66-32.58) | 29.69 (29.02-34.38) | 30.49 (29.80-30.94) | 31.79 (31.13-36.18) | 29.80 (29.22-34.06) |
 
+- On Menu a selection, typing and an edit take 4 to 6 % longer than before; a frame and a scroll take less than half.
 - The first measurement had a selection 19 % slower on Menu: "Shows on" was worked out in every frame.
 - Selecting one of Windows' entries takes 1.2 ms. Once it stays selected, trying what a rule would do takes about 22 ms, once
   per build.
 - Hidden entries with a plain `menu=` no longer cost a copy of all variables each: 400 of them with 120 KB of variables
   took 58 ms to build, now 7 ms.
 
+**The last review:** Undo, Redo and Save act on the file of the last change, whatever tab or row is open, until you open
+another file or select or type in one; the status bar names the file when it isn't in sight, More the one it saves.
+`ui_undo.rs` takes back every kind of edit with one Ctrl+Z.
+
 **Tests under load:** the preview tests that failed now and then had the theme's time limit of half a second run out,
 so the menu had other sizes. Without a limit for the build there is none for its theme now: 160 runs, 16 at once, passed.
 
-**Checked:** 1730 tests pass (35 ignored: links, pictures and measurements), clippy and fmt are clean. Every tab, page and dialog was looked at in pictures drawn off-screen: at
+**Checked:** 1743 tests pass (35 ignored: links, pictures and measurements), clippy and fmt are clean. Every tab, page and dialog was looked at in pictures drawn off-screen: at
 1280x800 light and dark, and at 900x700, 640x400 at 200 % and 1920x1080 in one look or the other.
 
 **Not checked**

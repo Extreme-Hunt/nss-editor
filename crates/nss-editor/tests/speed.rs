@@ -8,20 +8,28 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::copy_dir;
-use eframe::egui::{self, Event, Pos2, RawInput, Rect, Vec2, pos2, vec2};
+use eframe::egui::{self, Event, Pos2, RawInput, Rect, Shape, pos2, vec2};
 use nss_editor::app::{App, Selection, Tab};
 use nss_editor::document::EditKind;
 use nss_editor::workspace::REFRESH_DELAY;
 use nss_eval::FakeSystem;
 use nss_preview::columns::RowKey;
 
-/// What is open, and where the pointer is when it scrolls. In a version without tabs this is all
-/// of the window, scrolled at another place.
-const SCREENS: [(&str, Tab, Pos2); 3] = [
-    ("Menu", Tab::Menu, pos2(100.0, 400.0)),
-    ("Preview", Tab::Preview, pos2(200.0, 400.0)),
-    ("Text", Tab::Text, pos2(500.0, 300.0)),
+const HEIGHT: f32 = 800.0;
+
+/// What is open; for the scroll, where the pointer is and how high the window. The menu needs a low
+/// one to have something to scroll. In a version without tabs this is all of the window, scrolled at
+/// another place.
+const SCREENS: [(&str, Tab, Pos2, f32); 3] = [
+    ("Menu", Tab::Menu, pos2(100.0, 300.0), 480.0),
+    ("Preview", Tab::Preview, pos2(200.0, 300.0), 480.0),
+    ("Text", Tab::Text, pos2(500.0, 300.0), HEIGHT),
 ];
+
+/// How far the wheel goes in a frame, little enough for egui not to smooth it, and after how many
+/// frames it turns around: before the end is reached.
+const STEP: f32 = 6.0;
+const TURN: usize = 10;
 
 fn open(app: &mut App, tab: Tab) {
     app.set_tab(tab);
@@ -31,6 +39,18 @@ struct Window {
     ctx: egui::Context,
     app: App,
     time: f64,
+    height: f32,
+    /// Where the texts of the last frame are, by what they start with.
+    texts: Vec<(String, Pos2)>,
+}
+
+/// Adds the texts in `shape`.
+fn texts_in(shape: &Shape, to: &mut Vec<(String, Pos2)>) {
+    match shape {
+        Shape::Text(t) => to.push((t.galley.text().chars().take(40).collect(), t.pos)),
+        Shape::Vec(all) => all.iter().for_each(|s| texts_in(s, to)),
+        _ => {}
+    }
 }
 
 impl Window {
@@ -38,15 +58,46 @@ impl Window {
     fn frame(&mut self, events: Vec<Event>) -> Duration {
         self.time += 1.0 / 60.0;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, self.height))),
             time: Some(self.time),
             events,
             ..RawInput::default()
         };
         let start = Instant::now();
-        let out = self.ctx.run_ui(input, |ui| self.app.show(ui));
-        std::hint::black_box(self.ctx.tessellate(out.shapes, out.pixels_per_point));
-        start.elapsed()
+        let mut out = self.ctx.run_ui(input, |ui| self.app.show(ui));
+        let shapes = std::mem::take(&mut out.shapes);
+        let drawn = start.elapsed();
+        self.texts.clear();
+        for s in &shapes {
+            texts_in(&s.shape, &mut self.texts);
+        }
+        let start = Instant::now();
+        std::hint::black_box(self.ctx.tessellate(shapes, out.pixels_per_point));
+        let took = drawn + start.elapsed();
+        // There is no GPU to give them to.
+        out.textures_delta.clear();
+        took
+    }
+
+    /// A frame in which the wheel turns by `by`, and what the one before it scrolled is drawn.
+    fn scrolled(&mut self, by: f32) -> Duration {
+        self.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            source: egui::MouseWheelSource::Wheel,
+            delta: vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        }])
+    }
+
+    /// Whether the last frame drew a text a step up or down from where it was in `before`.
+    fn has_moved(&self, before: &[(String, Pos2)]) -> bool {
+        before.iter().any(|(text, at)| {
+            let is_it = |(t, p): &(String, Pos2)| {
+                t == text && ((p.y - at.y).abs() - STEP).abs() < 0.6 && p.x == at.x
+            };
+            !text.is_empty() && self.texts.iter().any(is_it)
+        })
     }
 
     /// The frames until nothing moves.
@@ -85,7 +136,7 @@ fn windows_entries(app: &App) -> Vec<RowKey> {
 #[ignore = "measures time; for a release build on a quiet machine"]
 fn frames_of_the_largest_project() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nss-syntax/tests/fixtures/user");
-    for (screen, tab, scrolled) in SCREENS {
+    for (screen, tab, pointer, height) in SCREENS {
         let td = tempfile::tempdir().unwrap();
         copy_dir(&fixture, td.path());
         println!("{screen}");
@@ -94,7 +145,13 @@ fn frames_of_the_largest_project() {
         app.set_build_budget(None);
         let time = 0.0;
         let ctx = egui::Context::default();
-        let mut w = Window { ctx, app, time };
+        let mut w = Window {
+            ctx,
+            app,
+            time,
+            height: HEIGHT,
+            texts: Vec::new(),
+        };
         w.frames();
         open(&mut w.app, tab);
         let images: PathBuf = td.path().join("imports/images.nss");
@@ -102,22 +159,23 @@ fn frames_of_the_largest_project() {
         w.frames();
         let idle: Vec<_> = (0..200).map(|_| w.frame(Vec::new())).collect();
 
-        w.frame(vec![Event::PointerMoved(scrolled)]);
-        let wheel = |i: usize| Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            source: egui::MouseWheelSource::Wheel,
-            delta: Vec2::new(
-                0.0,
-                if (i / 50).is_multiple_of(2) {
-                    -40.0
-                } else {
-                    40.0
-                },
-            ),
-            phase: egui::TouchPhase::Move,
-            modifiers: egui::Modifiers::NONE,
+        w.height = height;
+        w.frame(vec![Event::PointerMoved(pointer)]);
+        w.frames();
+        let by = |i: usize| match (i / TURN).is_multiple_of(2) {
+            true => -STEP,
+            false => STEP,
         };
-        let scroll: Vec<_> = (0..200).map(|i| w.frame(vec![wheel(i)])).collect();
+        w.scrolled(by(0));
+        let scroll: Vec<_> = (1..=200)
+            .map(|i| {
+                let before = w.texts.clone();
+                let took = w.scrolled(by(i));
+                assert!(w.has_moved(&before), "{screen}: frame {i} stands still");
+                took
+            })
+            .collect();
+        w.height = HEIGHT;
         w.frames();
 
         let develop = td.path().join("imports/develop.nss");

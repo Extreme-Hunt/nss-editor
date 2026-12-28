@@ -32,3 +32,9 @@ off; when it ran out, the menu had other sizes and a click missed its row.
 selected at that point, which the old one can't.
 
 **Rule:** before looking for a cause in the code, check that both versions are measured in the same state.
+
+## 2026-12-28: a measurement of nothing
+
+**What happened:** the scroll was timed over 200 frames, but the menu had reached its end after a few: 24 of them moved.
+
+**Rule:** a measurement asserts that what it measures happens, in every frame it counts.
