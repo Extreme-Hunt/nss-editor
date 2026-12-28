@@ -225,6 +225,23 @@ fn export_zip_lists_files() {
     );
 }
 
+/// One that was cancelled a moment ago may still hold its unfinished file, and deletes it.
+#[test]
+fn exports_to_the_same_zip_do_not_share_a_file() {
+    let src = source();
+    let out = tempfile::tempdir().unwrap();
+    let zip_path = out.path().join("project.zip");
+    // By the names of this process there can be, but for what tells the exports apart.
+    let part = format!("project.zip.{}.part", std::process::id());
+    let part = out.path().join(part);
+    std::fs::write(&part, "of the cancelled one").unwrap();
+    for _ in 0..2 {
+        export_zip(src.path(), &zip_path, &Progress::default()).unwrap();
+    }
+    let left = std::fs::read_to_string(part).unwrap();
+    assert_eq!(left, "of the cancelled one");
+}
+
 #[test]
 fn copy_matches_the_source_tree() {
     let src = source();

@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use nss_model::files::is_temp;
 use nss_model::links::leads_to_share;
@@ -74,12 +75,17 @@ pub fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Writes the template project into `dest` (created when missing); `dest` must be empty.
-pub fn new_project(dest: &Path) -> io::Result<()> {
+/// Writes the template project into `dest` (created when missing); `dest` must be empty. What it
+/// made, to be taken away when the project isn't wanted after all; it is when this fails.
+pub fn new_project(dest: &Path) -> io::Result<Made> {
     require_empty(dest)?;
-    fs::create_dir_all(dest.join("imports"))?;
-    fs::create_dir_all(dest.join("themes"))?;
-    fs::write(dest.join("shell.nss"), TEMPLATE)
+    let mut made = Made::default();
+    let result = made.template(dest);
+    if let Err(e) = result {
+        made.take_away();
+        return Err(e);
+    }
+    Ok(made)
 }
 
 /// Copies every file under `src` (but not the temp files of unfinished saves) into `dest` as
@@ -96,14 +102,34 @@ pub fn copy_project(src: &Path, dest: &Path, progress: &Progress) -> io::Result<
     result.map(|()| listing.report)
 }
 
-/// The files and folders a copy has made so far.
+/// The files and folders made so far.
 #[derive(Default)]
-struct Made {
+pub struct Made {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
 }
 
 impl Made {
+    /// Makes `dest` and what is missing on the way there.
+    fn folder(&mut self, dest: &Path) -> io::Result<()> {
+        let missing = dest.ancestors().take_while(|dir| !dir.exists());
+        let missing: Vec<_> = missing.map(Path::to_path_buf).collect();
+        for dir in missing.into_iter().rev() {
+            fs::create_dir(&dir)?;
+            self.dirs.push(dir);
+        }
+        Ok(())
+    }
+
+    fn template(&mut self, dest: &Path) -> io::Result<()> {
+        self.folder(&dest.join("imports"))?;
+        self.folder(&dest.join("themes"))?;
+        let file = dest.join("shell.nss");
+        let mut shell = fs::File::create_new(&file)?;
+        self.files.push(file);
+        shell.write_all(TEMPLATE.as_bytes())
+    }
+
     fn copy_of(
         &mut self,
         src: &Path,
@@ -111,10 +137,8 @@ impl Made {
         listing: &Listing,
         progress: &Progress,
     ) -> io::Result<()> {
-        let missing = dest.ancestors().take_while(|dir| !dir.exists());
-        let missing: Vec<_> = missing.map(Path::to_path_buf).collect();
-        let inside = listing.dirs.iter().map(|dir| dest.join(dir));
-        for dir in missing.into_iter().rev().chain(inside) {
+        self.folder(dest)?;
+        for dir in listing.dirs.iter().map(|dir| dest.join(dir)) {
             fs::create_dir(&dir)?;
             self.dirs.push(dir);
         }
@@ -133,7 +157,8 @@ impl Made {
         progress.finish()
     }
 
-    fn take_away(self) {
+    /// Deletes them, but no folder that holds something else.
+    pub(crate) fn take_away(self) {
         for file in &self.files {
             // The read-only attribute is copied along, and keeps a file from being deleted.
             if let Ok(meta) = fs::metadata(file)
@@ -146,7 +171,6 @@ impl Made {
             }
             let _ = fs::remove_file(file);
         }
-        // Only empty ones go.
         for dir in self.dirs.iter().rev() {
             let _ = fs::remove_dir(dir);
         }
@@ -162,7 +186,13 @@ pub fn export_zip(src: &Path, zip_path: &Path, progress: &Progress) -> io::Resul
         return Err(invalid("the zip would be inside the project"));
     }
     let listing = list(&src, progress)?;
-    let part = zip_path.with_added_extension(format!("{}.part", std::process::id()));
+    // One that was cancelled may not have deleted its own yet.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let part = zip_path.with_added_extension(format!(
+        "{}.{}.part",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = write_zip(&src, &listing.report.files, &part, progress)
         .and_then(|()| progress.finish())
         .and_then(|()| fs::rename(&part, zip_path));
@@ -189,7 +219,7 @@ fn write_zip(src: &Path, files: &[PathBuf], to: &Path, progress: &Progress) -> i
     zip.finish().map_err(io::Error::other)?.sync_all()
 }
 
-fn require_empty(dest: &Path) -> io::Result<()> {
+pub(crate) fn require_empty(dest: &Path) -> io::Result<()> {
     match fs::read_dir(dest) {
         Ok(mut entries) => {
             if entries.next().is_some() {
