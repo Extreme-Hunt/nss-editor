@@ -338,3 +338,14 @@ fn unusable_saved_sizes_are_ignored() {
     }
     assert!(load_settings(cfg.path()).format_on_save);
 }
+
+/// What 200 % zoom leaves of the smallest window has no room for much, but nothing fails.
+#[test]
+fn the_smallest_window_can_be_zoomed() {
+    let (_td, mut h) = fixture();
+    h.set_size(vec2(240.0, 160.0));
+    for tab in Tab::ALL {
+        open_tab(&mut h, tab);
+        h.run();
+    }
+}

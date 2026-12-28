@@ -35,9 +35,10 @@ const MIN_SIDE: f32 = 200.0;
 const MIN_WIDTH_WITH_FILES: f32 = MIN_SIDE + LEAST_TEXT + DETAILS_WIDTH;
 
 /// What the problems leave of the height for the text above them, and what they can have in a low
-/// window all the same: their heading and two rows, or half of it in the lowest.
+/// window all the same: their heading and two rows, but in the lowest not what the text needs.
 const MIN_ABOVE: f32 = 300.0;
 const LEAST_PROBLEMS: f32 = ui::problems::HEIGHT_OF_TWO;
+const LEAST_ABOVE: f32 = 114.0;
 
 /// Where the keyboard was, to go back to (`App::keep_focus`).
 #[derive(Default)]
@@ -252,12 +253,15 @@ impl App {
 
     fn show_problems(&mut self, ui: &mut egui::Ui) {
         let height = ui.available_height();
-        let max = (height - MIN_ABOVE).max(LEAST_PROBLEMS.min(height * 0.5));
+        let least = 20.0;
+        let max = (height - MIN_ABOVE)
+            .max(LEAST_PROBLEMS.min(height - LEAST_ABOVE))
+            .max(least);
         let panel = Sized {
             name: "problems",
             edge: Edge::Bottom,
             default: None,
-            range: Rangef::new(20.0, max),
+            range: Rangef::new(least, max),
             frame: Some(egui::Frame::new()),
         };
         self.show_sized(ui, panel, ui::problems::show);
