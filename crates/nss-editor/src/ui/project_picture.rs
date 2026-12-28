@@ -194,7 +194,7 @@ fn read(
 
 /// Why the project in `root` can't be opened, as a sentence.
 pub(crate) fn why_unreadable(root: &Path) -> Option<String> {
-    let e = SourceFile::load(&root.join("shell.nss")).err()?;
+    let e = SourceFile::load_in(root, &root.join("shell.nss")).err()?;
     Some(why_not(root, &e))
 }
 

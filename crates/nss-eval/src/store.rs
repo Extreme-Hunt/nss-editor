@@ -1,6 +1,7 @@
 //! Saved scenarios: `.nss-editor/scenarios.toml` under the project root.
 
 use crate::scenario::{Scenario, builtin_scenarios};
+use nss_model::links::{leads_to_share, refused};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -18,8 +19,12 @@ pub fn same_scenario_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// The scenarios file's tables, or why it is not one. A missing file is an empty table.
-fn read(path: &Path) -> io::Result<(String, Result<Table, String>)> {
+/// The tables of the scenarios file of the project in `root`, or why it is not one. A missing file
+/// is an empty table.
+fn read(root: &Path, path: &Path) -> io::Result<(String, Result<Table, String>)> {
+    if leads_to_share(Some(root), path) {
+        return Err(refused());
+    }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -51,7 +56,7 @@ fn name_of(entry: &Value) -> &str {
 pub fn load_scenarios(project_root: &Path) -> (Vec<Scenario>, Option<String>) {
     let mut list = builtin_scenarios();
     let path = project_root.join(DIR).join(FILE);
-    let mut table = match read(&path) {
+    let mut table = match read(project_root, &path) {
         Ok((_, Ok(t))) => t,
         Ok((_, Err(e))) => return (list, Some(format!("ignoring {}: {e}", path.display()))),
         Err(e) => return (list, Some(format!("cannot read {}: {e}", path.display()))),
@@ -100,7 +105,7 @@ pub enum Named {
 /// What [`save_scenario`] would replace under `name`, from the file as it is now. One that isn't
 /// valid TOML has nothing: it would be moved aside.
 pub fn scenario_named(project_root: &Path, name: &str) -> io::Result<Option<Named>> {
-    let table = read(&project_root.join(DIR).join(FILE))?.1;
+    let table = read(project_root, &project_root.join(DIR).join(FILE))?.1;
     let table = table.unwrap_or_default();
     let entries = table.get(LIST).and_then(Value::as_array);
     // The last one of a name is the one that is loaded.
@@ -127,7 +132,7 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
     let dir = project_root.join(DIR);
     let path = dir.join(FILE);
     let mut moved = None;
-    let (mut text, mut table) = match read(&path)? {
+    let (mut text, mut table) = match read(project_root, &path)? {
         (text, Ok(table)) => (text, table),
         (_, Err(_)) => {
             moved = Some(move_aside(&dir)?);
@@ -209,7 +214,7 @@ pub fn save_scenario(project_root: &Path, scenario: &Scenario) -> io::Result<Opt
 pub fn remove_scenario(project_root: &Path, name: &str) -> io::Result<()> {
     let dir = project_root.join(DIR);
     let path = dir.join(FILE);
-    let (mut text, table) = read(&path)?;
+    let (mut text, table) = read(project_root, &path)?;
     let mut table = table.map_err(io::Error::other)?;
     let Some(Value::Array(entries)) = table.get_mut(LIST) else {
         return Ok(());

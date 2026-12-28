@@ -19,7 +19,11 @@ use super::{App, Pending, SaveError, Tab, TabState};
 fn project_root_of(file: &Path) -> Option<&Path> {
     file.ancestors()
         .skip(1)
-        .find(|dir| dir.join("shell.nss").is_file())
+        // Not where it leads: that is checked when it is opened.
+        .find(|dir| {
+            let shell = dir.join("shell.nss").symlink_metadata();
+            shell.is_ok_and(|m| !m.is_dir())
+        })
 }
 
 impl App {

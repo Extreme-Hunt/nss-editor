@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use nss_model::Root;
 use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
+use nss_model::links::is_folder;
 use nss_model::outline::{ProjectOutline, project_outline};
 use nss_model::project::{Encoding, Project, SourceFile, read_files, remove_stale_temps};
 
@@ -62,9 +63,9 @@ impl Unreadable {
     fn new(e: &io::Error) -> Unreadable {
         Unreadable {
             error: e.to_string(),
-            // Waiting does not change what a file contains.
+            // Waiting does not change what a file contains or where a link leads.
             retries: match e.kind() {
-                io::ErrorKind::InvalidData => 0,
+                io::ErrorKind::InvalidData | io::ErrorKind::Unsupported => 0,
                 _ => MAX_RETRIES,
             },
         }
@@ -293,7 +294,7 @@ impl Workspace {
     fn retry_unreadable(&mut self) {
         self.retry_at = None;
         for (path, was) in self.unreadable.clone() {
-            if was.retries == 0 || path.is_dir() {
+            if was.retries == 0 || is_folder(self.root(), &path) {
                 continue;
             }
             self.handle_fs_change(FsChange::Modified(path.clone()));
@@ -320,7 +321,9 @@ impl Workspace {
         self.outline = project_outline(&self.project);
         self.reachable = self.project.reachable().iter().map(|p| norm(p)).collect();
         // A folder can't be read either, but has no row.
-        let unreadable = self.unreadable.keys().filter(|f| !f.is_dir()).cloned();
+        let root = self.root();
+        let is_file = |f: &&PathBuf| !is_folder(root, f);
+        let unreadable = self.unreadable.keys().filter(is_file).cloned();
         self.imports = ImportPlaces::of(&self.project, &self.reachable, unreadable);
         self.track_last_good();
         self.pending = None;
@@ -429,7 +432,7 @@ impl Workspace {
             return Err(io::Error::other("unresolved external change"));
         }
         let refused = |why: &str| Err(io::Error::other(why.to_string()));
-        match SourceFile::load(key) {
+        match SourceFile::load_in(self.root(), key) {
             Ok(disk) => {
                 if self.take_disk(key, disk) == DiskChange::Conflict {
                     return refused("another program changed it");
@@ -580,7 +583,7 @@ impl Workspace {
             let is_nss = path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("nss"));
-            if !is_nss || !path.starts_with(self.root()) || path.exists() {
+            if !is_nss || !path.starts_with(self.root()) || path.symlink_metadata().is_ok() {
                 return false;
             }
             self.insert(SourceFile {
@@ -658,7 +661,7 @@ impl Workspace {
             self.queue_conflict(path, ConflictKind::Modified);
         }
         let entry = Unreadable::new(e);
-        if entry.retries > 0 && !path.is_dir() {
+        if entry.retries > 0 && !is_folder(self.root(), path) {
             self.retry_at.get_or_insert(Instant::now() + RETRY_DELAY);
         }
         self.unreadable.insert(path.to_path_buf(), entry);
@@ -700,7 +703,7 @@ impl Workspace {
 
     /// Reads a document's file from disk and applies the external-change rules.
     fn sync(&mut self, key: &Path) {
-        match SourceFile::load(key) {
+        match SourceFile::load_in(self.root(), key) {
             Ok(disk) => {
                 self.take_disk(key, disk);
             }
@@ -767,7 +770,7 @@ impl Workspace {
             | FsChange::Modified(p)
             | FsChange::Created(p)
             | FsChange::Removed(p)
-                if p.is_dir() || self.lists_under(&p) =>
+                if is_folder(self.root(), &p) || self.lists_under(&p) =>
             {
                 self.rescan();
                 return true;
@@ -780,7 +783,7 @@ impl Workspace {
             self.sync(&key);
             return false;
         }
-        match SourceFile::load(&path) {
+        match SourceFile::load_in(self.root(), &path) {
             Ok(sf) => self.insert(sf),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.unreadable.remove(&path);
@@ -818,7 +821,7 @@ impl Workspace {
             self.close(&key);
             return Ok(());
         }
-        let disk = match SourceFile::load(&key) {
+        let disk = match SourceFile::load_in(self.root(), &key) {
             // A file that came back since is a new change to decide on.
             Ok(_) if kind == ConflictKind::Deleted => None,
             Ok(sf) => Some(sf),

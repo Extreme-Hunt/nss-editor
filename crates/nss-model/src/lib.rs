@@ -14,6 +14,7 @@ pub mod format;
 pub mod image_raw;
 pub mod imports;
 pub mod keys;
+pub mod links;
 pub mod literal;
 pub mod locate;
 pub mod outline;

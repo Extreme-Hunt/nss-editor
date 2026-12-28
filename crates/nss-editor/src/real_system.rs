@@ -1,9 +1,10 @@
 //! The real machine behind the evaluator's `System` trait. Every call is read-only, and every
-//! buffer the OS hands back is freed. Network and device paths, mapped drives included, are never
-//! queried ([`safe_to_read`]), and path checks use `GetFileAttributesW`, which opens no handle (opening
-//! `\\.\pipe\x` would connect to the pipe).
+//! buffer the OS hands back is freed. Network and device paths, mapped drives and links to them
+//! included, are never queried ([`safe_to_read`]), and path checks use `GetFileAttributesW`, which
+//! opens no handle (opening `\\.\pipe\x` would connect to the pipe).
 
 use nss_eval::{System, Value, is_network_path};
+use nss_model::links::{drive_type, leads_to_share};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, GetDriveTypeW, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    FILE_ATTRIBUTE_DIRECTORY, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
 };
 use windows_sys::Win32::Storage::Packaging::Appx::{
     GetPackagePathByFullName, GetPackagesByPackageFamily,
@@ -217,13 +218,7 @@ impl System for RealSystem {
     }
 
     fn attributes(&self, p: &str) -> Option<u32> {
-        if !safe_to_read(p) {
-            return None;
-        }
-        let w = wide(p)?;
-        // SAFETY: `w` is a NUL-terminated UTF-16 string that outlives the call; the call only reads.
-        let a = unsafe { GetFileAttributesW(w.as_ptr()) };
-        (a != INVALID_FILE_ATTRIBUTES).then_some(a)
+        safe_to_read(p).then(|| attributes(p)).flatten()
     }
 
     /// The install folder of an app package. `name` is a family name or part of one
@@ -463,25 +458,30 @@ pub fn place_of(path: &str, drive_type: impl Fn(u8) -> u32) -> Place {
     }
 }
 
-fn drive_type(letter: u8) -> u32 {
-    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
-    // SAFETY: `root` is a NUL-terminated UTF-16 string that outlives the call; the call only
-    // reads it and looks up the drive's type.
-    unsafe { GetDriveTypeW(root.as_ptr()) }
-}
-
-/// Whether the UI thread may open or query `path`: it is on a local drive that exists.
-pub fn safe_to_read(path: &str) -> bool {
+fn is_local(path: &str) -> bool {
     place_of(path, drive_type) == Place::Local
 }
 
-/// `path` when it is absolute and names an existing file (not a folder) on a local drive.
+/// Whether the UI thread may open or query `path`, which a project names: it is on a local drive
+/// that exists, and no link on the way leads elsewhere.
+pub fn safe_to_read(path: &str) -> bool {
+    is_local(path) && !leads_to_share(None, Path::new(path))
+}
+
+fn attributes(path: &str) -> Option<u32> {
+    let w = wide(path)?;
+    // SAFETY: `w` is a NUL-terminated UTF-16 string that outlives the call; the call only reads.
+    let a = unsafe { GetFileAttributesW(w.as_ptr()) };
+    (a != INVALID_FILE_ATTRIBUTES).then_some(a)
+}
+
+/// `path` when it is absolute and names an existing file (not a folder) on a local drive. Only for
+/// the machine's own lists of programs, whose links are not looked at: there are many to try.
 fn local_file(path: &str) -> Option<String> {
     let absolute = path.as_bytes().get(1) == Some(&b':');
     (absolute
-        && RealSystem
-            .attributes(path)
-            .is_some_and(|a| a & FILE_ATTRIBUTE_DIRECTORY == 0))
+        && is_local(path)
+        && attributes(path).is_some_and(|a| a & FILE_ATTRIBUTE_DIRECTORY == 0))
     .then(|| path.to_string())
 }
 
@@ -522,7 +522,7 @@ pub fn find_program(name: &str, path: &OsStr, exts: &str) -> Option<String> {
     let names: Vec<String> = as_given.clone().into_iter().chain(with_ext).collect();
     for dir in std::env::split_paths(path) {
         let dir = dir.to_string_lossy();
-        if !safe_to_read(&dir) {
+        if !is_local(&dir) {
             continue;
         }
         let dir = dir.trim_end_matches(['\\', '/']);

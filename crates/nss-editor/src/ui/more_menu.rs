@@ -382,10 +382,30 @@ impl App {
 fn report_note(verb: &str, to: &str, report: &CopyReport, unsaved: bool) -> String {
     let mut note = format!("{verb} {} files {to}", report.files.len());
     if !report.skipped.is_empty() {
-        note.push_str(&format!(", {} skipped", report.skipped.len()));
+        let left_out = few_names(&report.skipped);
+        note.push_str(&format!(
+            ", without {left_out} (links that lead back or can't be read)"
+        ));
     }
     if unsaved {
         note.push_str(" (unsaved changes are not included)");
     }
     note
+}
+    if !report.linked.is_empty() {
+        let linked = few_names(&report.linked);
+        note.push_str(&format!(
+            ". It holds files from outside the project, which these link to: {linked}"
+        ));
+    }
+
+/// The first of `paths` by name, and how many more there are.
+fn few_names(paths: &[PathBuf]) -> String {
+    const SHOWN: usize = 5;
+    let names = paths.iter().take(SHOWN).map(|p| p.display().to_string());
+    let mut out = names.collect::<Vec<_>>().join(", ");
+    if let Some(more) = paths.len().checked_sub(SHOWN).filter(|n| *n > 0) {
+        out.push_str(&format!(" and {more} more"));
+    }
+    out
 }

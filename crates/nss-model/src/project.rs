@@ -1,6 +1,7 @@
 //! Encoding-preserving source files and the project import graph.
 
 use crate::ast::{AstNode, Import, Root};
+use crate::links::{leads_to_share, refused};
 use rowan::TextRange;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -32,6 +33,15 @@ fn invalid(msg: &str) -> io::Error {
 }
 
 impl SourceFile {
+    /// [`Self::load`] for a file of the project in `root`, which may be someone else's: one that a
+    /// link takes to another machine is not looked at.
+    pub fn load_in(root: &Path, path: &Path) -> io::Result<SourceFile> {
+        if leads_to_share(Some(root), path) {
+            return Err(refused());
+        }
+        SourceFile::load(path)
+    }
+
     pub fn load(path: &Path) -> io::Result<SourceFile> {
         let bytes = std::fs::read(path)?;
         let (encoding, text) = if let Some(rest) = bytes.strip_prefix(&UTF8_BOM) {
@@ -265,18 +275,29 @@ pub(crate) fn resolve_import(importing_dir: &Path, literal: &str) -> Option<Path
 
 type WalkErrors = Vec<(PathBuf, io::Error)>;
 
-/// Every `.nss` file under the project folder `root` (links followed, each folder once), and
-/// what could not be read. Fails only when `root` itself can't be read.
+/// `file` as the app names it: by its place in the project, written as in an import
+/// (`imports/theme.nss`). One outside of the project keeps its whole path.
+pub fn relative(root: &Path, file: &Path) -> String {
+    let Ok(rel) = file.strip_prefix(root) else {
+        return file.display().to_string();
+    };
+    let parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    parts.collect::<Vec<_>>().join("/")
+}
+
+/// Every `.nss` file under the project folder `root` (links followed, but to no other machine; each
+/// folder once), and what could not be read. Fails only when `root` itself can't be read.
 pub fn read_files(root: &Path) -> io::Result<(BTreeMap<PathBuf, SourceFile>, WalkErrors)> {
     std::fs::read_dir(root)?;
     let mut visited = HashSet::from([std::fs::canonicalize(root)?]);
     let (mut files, mut errors) = (BTreeMap::new(), Vec::new());
-    walk(root, &mut visited, &mut files, &mut errors);
+    walk(root, root, &mut visited, &mut files, &mut errors);
     Ok((files, errors))
 }
 
 /// Collects `*.nss` files; per-entry failures are recorded and skipped.
 fn walk(
+    root: &Path,
     dir: &Path,
     visited: &mut HashSet<PathBuf>,
     files: &mut BTreeMap<PathBuf, SourceFile>,
@@ -298,6 +319,11 @@ fn walk(
             }
         };
         let path = entry.path();
+        let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
+        if is_link && leads_to_share(Some(root), &path) {
+            errors.push((path, refused()));
+            continue;
+        }
         // `metadata` follows symlinks; dangling links are skipped.
         let Ok(meta) = std::fs::metadata(&path) else {
             continue;
@@ -310,7 +336,7 @@ fn walk(
             match std::fs::canonicalize(&path) {
                 Ok(c) => {
                     if visited.insert(c) {
-                        walk(&path, visited, files, errors);
+                        walk(root, &path, visited, files, errors);
                     }
                 }
                 Err(e) => errors.push((path, e)),
@@ -343,10 +369,11 @@ fn share_of(p: &Path) -> Option<Prefix<'_>> {
 }
 
 /// Whether the import target `to` is on a network share (or device) other than the project's
-/// own. Looking there could freeze the window and would contact a server the project's author
-/// chose, so it is never done.
+/// own, or a link leads there. Looking there could freeze the window and would contact a server the
+/// project's author chose, so it is never done.
 pub fn is_unchecked_target(root: &Path, to: &Path) -> bool {
     share_of(to).is_some_and(|share| share_of(root) != Some(share))
+        || leads_to_share(Some(root), to)
 }
 
 /// An import target exists if it is a project file or a file on disk (see
@@ -426,7 +453,7 @@ impl Project {
         let root = std::path::absolute(root)?;
         let shell = root.join("shell.nss");
         let mut project = Project {
-            files: BTreeMap::from([(shell.clone(), SourceFile::load(&shell)?)]),
+            files: BTreeMap::from([(shell.clone(), SourceFile::load_in(&root, &shell)?)]),
             imports: Vec::new(),
             unresolved: Vec::new(),
             errors: Vec::new(),
@@ -449,7 +476,7 @@ impl Project {
                 if !looked_at.insert(key_of(to)) {
                     continue;
                 }
-                match SourceFile::load(to) {
+                match SourceFile::load_in(&project.root, to) {
                     Ok(file) => {
                         project.files.insert(to.clone(), file);
                         next.push(to.clone());
