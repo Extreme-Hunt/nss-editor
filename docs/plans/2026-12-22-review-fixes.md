@@ -1,7 +1,9 @@
 # Review fixes, 2026-12-22 (implementation plan)
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 **Goal:** fix the findings of the whole-codebase review of 2026-12-22
-(`~/playground/nss-editor-reviews/2026-12-22/`, reports 01–06; IDs below are from there), most severe first.
+(reports 01–06, which are not in the repository; IDs below are from there), most severe first.
 
 **Rules for every fix:** a failing test first, then the smallest root-cause fix; existing tests keep passing (a test
 that asserts the bug is corrected, and the commit says so); clippy and fmt clean; one commit per finding or tight group.

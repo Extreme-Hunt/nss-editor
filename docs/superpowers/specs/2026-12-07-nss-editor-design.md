@@ -1,5 +1,8 @@
 # NSS Editor — design
 
+> This is a record of the work as it was done. What holds now is in the [status](../../status.md).
+> The window it describes was replaced by the [columns design](2026-12-27-columns-design.md).
+
 Date: 2026-12-07 · Status: draft for approval (rev 2: symlink-based Apply)
 
 A Rust desktop app for visually editing Nilesoft Shell (`.nss`) context-menu configurations.
@@ -7,8 +10,8 @@ Language reference used throughout: [`docs/reference/nss-language.md`](../../ref
 
 ## 1. Intent and why
 
-The user customizes their Windows context menu with Nilesoft Shell 1.9.18 and wants to tinker with it
-without hand-editing `.nss` files in `C:\Program Files\Nilesoft Shell`. The tool is for his own use.
+People who customize their Windows context menu with Nilesoft Shell 1.9.18 want to change it without
+hand-editing `.nss` files in `C:\Program Files\Nilesoft Shell`.
 
 The main way of working: **click an item in a rendered preview of the menu and change it through a
 form.** A text editor sits alongside for when the form isn't the fastest route. The forms should reach
@@ -16,10 +19,9 @@ everything the `.nss` language can express. Hand-written files must survive: com
 blocks, formatting and expressions are kept exactly when saving.
 
 Work happens in a **project** (a folder anywhere), not in Program Files. A project can be exported, and
-can be **applied**: made the live Shell configuration. The user's install already works this way.
-`shell.nss`, `imports\`, `themes\` and `scripts\` in the install folder are symlinks into his dotfiles
-git repo (`~\.Dotfiles\dotfiles\Nilesoft Shell\`). Applying a project means pointing those links
-at it.
+can be **applied**: made the live Shell configuration. `shell.nss`, `imports\`,
+`themes\` and `scripts\` in the install folder then are symlinks to the project, which can be a git
+repository. Applying a project means pointing those links at it.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -32,7 +34,7 @@ at it.
    jumps to its source.
 4. Forms covering every entry type, property, `settings` key and `theme` key in the reference, with an
    expression escape hatch on every field.
-5. Projects: create, open (including the dotfiles folder the install already links to), save,
+5. Projects: create, open (including the folder the install already links to), save,
    export (folder or zip), and apply by switching the install's symlinks to the project. Switching
    back to the previous targets takes one click.
 
@@ -50,7 +52,7 @@ at it.
   editable as raw text.
 - Touching the install folder without an explicit Apply, or applying without a way back (the
   previous link targets, or a backup of replaced real files).
-- Breaking the dotfiles setup. Never replace a symlink with a real file (except when the user confirms
+- Breaking an install that already uses links. Never replace a symlink with a real file (except when the user confirms
   a Restore that moves the install's own file back), and never copy project files
   through a link into another project.
 - Making hand-editing worse: the files must remain normal `.nss` files that Shell and a text editor
@@ -65,9 +67,9 @@ at it.
   reload on file change; reload needs Ctrl+right-click or an Explorer restart.
 - The install folder is under Program Files, so creating or changing links there requires
   elevation. Editing the files behind the links does not, because they live in a user folder.
-- In the user's install the config entries are **symlinks** into a git working tree. Project files
+- In such an install the config entries are **symlinks** into a git working tree. Project files
   will also change outside the editor (VS Code, `git pull`, `git checkout`).
-- Real configs (the user's) hard-code paths like `C:\Program Files\Nilesoft Shell\scripts\git.bat` and
+- Real configs hard-code paths like `C:\Program Files\Nilesoft Shell\scripts\git.bat` and
   use `@app.dir`; these refer to the install location, not the project folder, and must keep working
   after Apply.
 
@@ -112,8 +114,7 @@ Cargo workspace, layered so the hard logic is testable without a GUI:
 - The app keeps a recent-projects list in `%APPDATA%\nss-editor\`.
 - **New project:** start from a minimal template, or **copy another project** (for example, duplicate
   the active one to experiment with).
-- **Open active project:** reads the install's links and opens the folder they point to (for the user,
-  the dotfiles folder). If the install holds real files instead, it offers to turn them into a
+- **Open active project:** reads the install's links and opens the folder they point to. If the install holds real files instead, it offers to turn them into a
   project (see §9).
 - The title bar shows whether the open project is the **active** one, meaning the install links point
   at it.

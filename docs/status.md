@@ -1,0 +1,35 @@
+# Status and known gaps
+
+NSS Editor 0.1.0 is not released yet. What it does is in the [README](../README.md). It is covered by automatic tests, with
+a made-up Shell install where one is needed.
+
+## Never tried on a real machine
+
+- A real **Apply**, **Switch back** or restart of Explorer. Tests run them on folders that stand in for the install.
+- The installer: install, update, uninstall, and "Open with" in Explorer. The file itself passes Windows Installer's
+  checks.
+- The preview against menus made for comparing it with Shell (`tools/shell-check`). Three real Windows 11 menus were
+  compared. Where Shell's documentation says nothing, such as the place of entries without `pos`, the preview follows
+  those and Shell's source.
+- A screen reader and an input method (IME). The names and roles that a screen reader gets are tested.
+
+## Limits
+
+- **Windows x64 only**, and the interface is in **English** only.
+- **Not signed:** Windows SmartScreen warns about a downloaded copy.
+- **UTF-8 and UTF-16LE**, which Shell's own files use, are read and written back as they were. A UTF-16BE file is
+  refused with a message.
+- **Right-to-left text** mixed with left-to-right text can show in the wrong order, in the text editor and the preview.
+- **Links to other computers** in a project are not followed, except on the share the project itself is on.
+- The preview is close to Shell's menu, not the same to the pixel. It takes Shell for version 1.9.18.
+
+## Known gaps
+
+- Entries that other programs add to the menu can be missing.
+- Imports outside the project folder, or of files that are not `.nss`, are reported but not opened.
+- An entry dragged in the preview is only checked for the situation that shows.
+- Hiding one of Windows' entries is refused when that would shift another one; the message names it.
+- Pasting an entry does not rename what it refers to when a variable or image in it gets a new name.
+- Saving replaces a file: its own permissions, alternate streams and hard links are not kept.
+- Signing out of Windows with unsaved changes asks nothing; the next start offers the recovery copy.
+- Three fields of the colour picker have no name for a screen reader; the numbers beside them do the same.

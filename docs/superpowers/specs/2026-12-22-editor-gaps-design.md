@@ -1,5 +1,8 @@
 # NSS Editor: closing the gaps (design)
 
+> This is a record of the work as it was done. What holds now is in the [status](../../status.md).
+> The window it describes was replaced by the [columns design](2026-12-27-columns-design.md).
+
 Approved by the user on 2026-12-22. Branch `worktree-editor-gaps`.
 
 ## Intent
