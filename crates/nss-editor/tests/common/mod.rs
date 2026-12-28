@@ -416,8 +416,8 @@ pub fn change_on_disk(harness: &mut H, path: &Path, text: &str) {
 }
 
 /// Fails with the reason when this process may not create symlinks. Tests that need a real
-/// symlink are `#[ignore]`d, so a run says it left them out; with Developer Mode on, run them
-/// with `cargo test -p nss-editor --test relink --test install_state --test ui_apply -- --ignored`.
+/// symlink are `#[ignore]`d, so a run says it left them out. CI runs them; the README has the
+/// command, for a machine with Developer Mode on.
 pub fn require_symlinks(dir: &Path) {
     assert!(
         can_symlink(dir),
@@ -427,7 +427,7 @@ pub fn require_symlinks(dir: &Path) {
 
 /// Whether this process may create symlinks inside `dir` (Windows needs developer mode or
 /// elevation). Creates and removes a probe link inside `dir`.
-pub fn can_symlink(dir: &Path) -> bool {
+fn can_symlink(dir: &Path) -> bool {
     let target = dir.join("symlink-probe-target");
     let link = dir.join("symlink-probe-link");
     if std::fs::create_dir_all(&target).is_err() {

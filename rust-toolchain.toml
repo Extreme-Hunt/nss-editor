@@ -1,5 +1,6 @@
-# rustup picks this toolchain for the project. GNU, not MSVC: .cargo/config.toml
-# links with the GNU toolchain's bundled rust-lld and CRT objects.
+# rustup picks this toolchain for the project, and CI installs the one named here: the version is written nowhere else
+# (docs/release.md says when it goes up). GNU, not MSVC: .cargo/config.toml links with the GNU toolchain's bundled
+# rust-lld and CRT objects.
 [toolchain]
-channel = "stable-x86_64-pc-windows-gnu"
+channel = "1.100.1-x86_64-pc-windows-gnu"
 components = ["clippy", "rustfmt"]

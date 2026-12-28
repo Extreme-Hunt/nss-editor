@@ -624,6 +624,7 @@ fn a_folder_also_reached_through_a_link_is_listed_once() {
 }
 
 #[test]
+#[ignore = "needs the symlink privilege (Developer Mode)"]
 fn watcher_follows_a_linked_file() {
     let td = tempfile::tempdir().unwrap();
     let (proj, dots) = (td.path().join("proj"), td.path().join("dots"));
@@ -632,13 +633,9 @@ fn watcher_follows_a_linked_file() {
     let (link, real) = (proj.join("shell.nss"), dots.join("shell.nss"));
     std::fs::write(&real, "// 1\n").unwrap();
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(&real, &link);
+    std::os::windows::fs::symlink_file(&real, &link).unwrap();
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(&real, &link);
-    if made.is_err() {
-        eprintln!("skipped: no symlink privilege");
-        return;
-    }
+    std::os::unix::fs::symlink(&real, &link).unwrap();
     let ws = Workspace::open(&proj).unwrap();
     let dirs = watch_dirs(&ws);
     let w = Watcher::new(&dirs, || {}).unwrap();
