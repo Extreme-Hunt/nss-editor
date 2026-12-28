@@ -570,6 +570,9 @@ fn a_config_elsewhere_is_copied_with_only_what_it_reaches() {
         let config = s._td.path().join("home").join(file);
         assert!(note.contains(&config.display().to_string()), "{note}");
         assert!(!note.contains("Apply"), "{note}");
+        let not_all = "Only the files that the config names by a relative path were copied; \
+                       others it needs may be missing";
+        assert!(note.contains(not_all), "{note}");
     }
 }
 

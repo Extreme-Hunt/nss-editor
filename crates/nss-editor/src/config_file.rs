@@ -10,15 +10,17 @@ use std::path::{Component, Path, PathBuf};
 use nss_model::links::leads_to_share;
 use nss_model::literal::string_value;
 use nss_model::project::{SourceFile, key_of};
-use nss_model::{Root, ast::AstNode};
+use nss_model::schema::{ValueKind, prop_spec, section_keys};
+use nss_model::{Assign, AstNode, ImageDecl, Import, PropValue, Property, Root, Section};
+use nss_syntax::{SyntaxKind, SyntaxNode};
 
 use crate::install::shown;
 use crate::projects::{CONFIG, CopyReport, Listing, leads_out, require_empty, write_copy};
 use crate::work::Progress;
 
 /// Copies the config `file` to `dest` as its `shell.nss`, with the files it names by a relative path,
-/// and what those that are `.nss` name in turn. Refused when a name would mean another file there, or
-/// none.
+/// and what those that are `.nss` name in turn. Refused when an import would mean another file there,
+/// and when a file outside the folder of the config is needed.
 pub fn copy_config_file(file: &Path, dest: &Path, progress: &Progress) -> io::Result<CopyReport> {
     require_empty(dest)?;
     let of_config = |e: io::Error| {
@@ -81,7 +83,8 @@ impl Reached<'_> {
 
     /// Adds the file that `name` means in a file of `folder`: it is one from there, or from the folder
     /// of the config. `None` when there is none, or it is known.
-    fn add(&mut self, folder: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    fn add(&mut self, folder: &Path, named: &Named) -> io::Result<Option<PathBuf>> {
+        let name = &named.path;
         for from in [folder, Path::new("")] {
             let Some(rel) = below(from, name) else {
                 // Not followed when it leads to another machine, also not to see whether it is there.
@@ -103,8 +106,11 @@ impl Reached<'_> {
             let (key, config) = (key_of(&rel), key_of(self.config));
             let is_renamed = config != key_of(Path::new(CONFIG));
             if is_renamed && (key == config || key == key_of(Path::new(CONFIG))) {
+                if !named.is_import {
+                    return Ok(None);
+                }
                 let why = format!(
-                    "can't become the {CONFIG} of a project: {name} is named in the config, too"
+                    "can't become the {CONFIG} of a project: {name} is named in an import, too"
                 );
                 return Err(refused(why));
             }
@@ -149,20 +155,90 @@ impl Reached<'_> {
     }
 }
 
-/// The texts in `source` that can name a file by a relative path. One that is put together when Shell
-/// runs it can't be known.
-fn names_in(source: &SourceFile) -> Vec<String> {
+/// A relative path that a config names.
+struct Named {
+    path: String,
+    /// By an import: the file is a part of the menu.
+    is_import: bool,
+}
+
+/// The files `source` names by a relative path, where a file can be named: its imports, images and
+/// commands. One that is put together when Shell runs it can't be known.
+fn names_in(source: &SourceFile) -> Vec<Named> {
     let (root, _) = Root::parse(&source.text);
-    let tokens = root.syntax().descendants_with_tokens();
-    let texts = tokens.filter_map(|t| string_value(t.into_token()?.text()));
-    let can_be = |text: &String| {
-        let path = Path::new(text);
-        !text.is_empty()
-            && !text.contains([':', '%', '*', '?', '"', '<', '>', '|', '\n'])
-            && !path.has_root()
-            && path.file_name().is_some()
+    let mut names = Vec::new();
+    for node in root.syntax().descendants() {
+        let import = Import::cast(node.clone());
+        let is_import = import.is_some();
+        let paths = match import {
+            Some(import) => import.path_literal().into_iter().collect(),
+            None => paths_of(node),
+        };
+        let paths = paths.into_iter().filter(|path| can_be_relative(path));
+        names.extend(paths.map(|path| Named { path, is_import }));
+    }
+    names
+}
+
+/// The texts in the value of `node` that can be the path of a file.
+fn paths_of(node: SyntaxNode) -> Vec<String> {
+    if let Some(prop) = Property::cast(node.clone()) {
+        let PropValue::Expr(value) = prop.value() else {
+            return Vec::new();
+        };
+        let name = prop.canonical();
+        return if prop_spec(&name).is_some_and(|spec| spec.value == ValueKind::Image) {
+            texts_in(&value)
+        } else if (name == "cmd" || name.starts_with("cmd-")) && value.kind() == SyntaxKind::LITERAL
+        {
+            // A text inside a function call can be anything.
+            texts_in(&value)
+        } else {
+            Vec::new()
+        };
+    }
+    let value = match ImageDecl::cast(node.clone()) {
+        Some(image) => image.value(),
+        None => Assign::cast(node).filter(is_image).and_then(|a| a.value()),
     };
-    texts.filter(can_be).collect()
+    value.map(|value| texts_in(&value)).unwrap_or_default()
+}
+
+fn texts_in(value: &SyntaxNode) -> Vec<String> {
+    let tokens = value.descendants_with_tokens();
+    tokens
+        .filter_map(|t| string_value(t.into_token()?.text()))
+        .collect()
+}
+
+/// Whether `assign` sets a picture of the theme. In an imported file the outer sections of its key can
+/// be those around the import.
+fn is_image(assign: &Assign) -> bool {
+    let sections = assign.syntax().ancestors().filter_map(Section::cast);
+    let mut sections: Vec<_> = sections.map(|section| section.key()).collect();
+    sections.reverse();
+    let mut key = sections.concat();
+    key.extend(assign.key());
+    if key.first().is_some_and(|first| first == "theme") {
+        key.remove(0);
+    }
+    let mut images = section_keys("theme")
+        .iter()
+        .filter(|spec| spec.value == ValueKind::Image);
+    images.any(|spec| {
+        let known: Vec<_> = spec.path.split('.').collect();
+        !key.is_empty() && known.ends_with(&key.iter().map(String::as_str).collect::<Vec<_>>())
+    })
+}
+
+fn can_be_relative(text: &str) -> bool {
+    let path = Path::new(text);
+    // Windows drops a space or dot at the end of a name, so that would be another name of a file.
+    let is_exact = |part: &str| matches!(part, "." | "..") || !part.ends_with([' ', '.']);
+    !text.contains([':', '%', '*', '?', '"', '<', '>', '|', '\n'])
+        && !path.has_root()
+        && path.file_name().is_some()
+        && text.split(['/', '\\']).all(is_exact)
 }
 
 /// The place `name` means in `folder`, both below the same folder. `None` when it leads out of that.

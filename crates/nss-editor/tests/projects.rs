@@ -558,6 +558,61 @@ fn a_config_elsewhere_takes_along_only_files_it_names() {
     ] {
         assert_eq!(copied_with(text, &files).unwrap(), expected, "{text}");
     }
-    let itself = copied_with("item(cmd='notepad' args='work.nss')", &files);
+    let itself = copied_with("import 'work.nss'", &files);
     assert!(itself.unwrap_err().contains("work.nss is named"));
+}
+
+/// A title, a filter or an argument that happens to be the name of a private file is no reason to copy
+/// it, nor to refuse the copy.
+#[test]
+fn a_config_elsewhere_takes_along_no_file_for_a_text_that_is_its_name() {
+    let files = [
+        "secret.txt",
+        "My Notes",
+        "shell.nss",
+        "a.png",
+        "b.png",
+        "c.png",
+    ];
+    for text in [
+        "remove(find='secret.txt')",
+        "item(title='My Notes' tip='secret.txt' where=str.equals(sel.name, 'secret.txt'))",
+        "item(cmd='notepad' args='secret.txt')",
+        "item(cmd=msg('secret.txt'))",
+        "item(cmd='notepad' args='shell.nss')",
+        "item(cmd='notepad' args='work.nss')",
+        // Only an import makes the other shell.nss a part of the menu.
+        "item(cmd='shell.nss')",
+        "$note = 'secret.txt'",
+    ] {
+        assert_eq!(copied_with(text, &files).unwrap(), ["shell.nss"], "{text}");
+    }
+    for text in [
+        "item(image='a.png')",
+        "item(image=['a.png', #ff0000])",
+        "item(image.sel='a.png')",
+        "@mine = 'a.png'",
+        "item(cmd='a.png')",
+        "item(cmd-line='a.png')",
+        "theme { background.image='a.png' }",
+        "theme { background { image='a.png' } }",
+        // In a file that is imported there.
+        "background.image='a.png'",
+    ] {
+        let copied = copied_with(text, &files).unwrap();
+        assert_eq!(copied, ["a.png", "shell.nss"], "{text}");
+    }
+}
+
+/// For Windows they are the same file.
+#[test]
+fn a_name_that_ends_in_a_space_or_dot_does_not_stop_the_copy() {
+    let files = ["a/b.png", "c.png"];
+    for name in ["c.png ", "c.png.", "a /b.png", "a./b.png"] {
+        let text = format!("item(image='c.png') item(image='a/b.png') item(image='{name}')");
+        let copied = copied_with(&text, &files).unwrap();
+        assert_eq!(copied, ["a/b.png", "c.png", "shell.nss"], "{name:?}");
+    }
+    let above = copied_with("item(image='./a/../c.png')", &files).unwrap();
+    assert_eq!(above, ["c.png", "shell.nss"]);
 }

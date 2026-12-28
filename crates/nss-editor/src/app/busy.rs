@@ -542,6 +542,12 @@ fn config_note(report: &CopyReport, file: Option<&Path>) -> String {
             few_names(&left_out)
         ));
     }
+    if file.is_some() {
+        note.push_str(
+            ". Only the files that the config names by a relative path were copied; others it needs \
+             may be missing",
+        );
+    }
     note
 }
 
