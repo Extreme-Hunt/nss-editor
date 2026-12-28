@@ -344,7 +344,8 @@ fn to_first(h: &mut H) {
 /// over; else its row.
 #[test]
 fn what_is_added_has_the_focus() {
-    let ways: [(&str, fn(&mut H, egui::Vec2, &str)); 3] = [
+    type Way = fn(&mut H, egui::Vec2, &str);
+    let ways: [(&str, Way); 3] = [
         ("the heading's Add", |h, _, kind| {
             tab_to(h, Role::Button, "Add to Right-click menu");
             press(h, Key::Enter);

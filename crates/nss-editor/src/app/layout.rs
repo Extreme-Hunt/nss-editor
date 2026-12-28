@@ -53,6 +53,8 @@ pub(super) struct KeptFocus {
     is_lost: bool,
     /// It was given to the rows, and nothing has it since.
     is_sent: bool,
+    /// A click took it away, and nothing has had it since.
+    by_click: bool,
 }
 
 /// A press of a button. What the window shows is not read or built anew until it is known what
@@ -447,7 +449,10 @@ impl App {
     fn keep_focus(&mut self, ctx: &egui::Context) {
         let clicked = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
         if clicked || self.modal_open() || self.restore_focus {
-            self.kept_focus = KeptFocus::default();
+            self.kept_focus = KeptFocus {
+                by_click: clicked || self.kept_focus.by_click,
+                ..KeptFocus::default()
+            };
             self.focus_tab = false;
             return;
         }
@@ -479,7 +484,7 @@ impl App {
                 };
             } else {
                 // It is about to lose it. Also what had it before a dialog, and went with that.
-                if kept.last.is_none() {
+                if kept.last.is_none() && !kept.by_click {
                     (kept.last, kept.tab) = (Some(id), Some(self.tab));
                 }
                 ctx.request_repaint();
