@@ -364,14 +364,14 @@ fn drops_land_where_they_say() {
             "File manage>Copy as path",
             "",
             "top",
-            &["modify rule at line 12", "Remove menu="],
+            &["modify rule at line 12", "Remove Parent menu"],
         ),
         (
             "File",
             "File manage>Copy as path",
             "File manage",
             "top",
-            &["Set pos=top on the modify rule"],
+            &["Set Place to top on the modify rule"],
         ),
         (
             "Folder background",
@@ -415,21 +415,21 @@ fn drops_land_where_they_say() {
             "Terminal>Git Bash",
             "",
             "Edit",
-            &["after 'Terminal' in imports/terminal.nss, then set pos="],
+            &["after 'Terminal' in imports/terminal.nss, then set Place to "],
         ),
         (
             "File",
             "Terminal>Git Bash",
             "",
             "top",
-            &["then set pos=top"],
+            &["then set Place to top"],
         ),
         (
             "File",
             "Terminal>Git Bash",
             "Open with",
             "top",
-            &["then set menu='Open with' and pos=top"],
+            &["then set Parent menu to 'Open with' and Place to top"],
         ),
         ("File", "Develop>git", "", "Cut", &["Move 'git'"]),
         (
@@ -445,22 +445,22 @@ fn drops_land_where_they_say() {
             "Open with VS Code",
             "Develop>git",
             "push",
-            &["menu='Develop/git'", "pos="],
+            &["Parent menu to 'Develop/git'", "Place to "],
         ),
         (
             "File",
             "Open with VS Code",
             "Pin/Unpin",
             "top",
-            &["menu='Pin//Unpin' and pos=top"],
+            &["Parent menu to 'Pin//Unpin' and Place to top"],
         ),
-        ("File", "Open with VS Code", "", "Cut", &["Set pos="]),
+        ("File", "Open with VS Code", "", "Cut", &["Set Place to "]),
         (
             "Folder background",
             "Open with VS Code",
             "View",
             "List",
-            &["menu='View' and pos=3"],
+            &["Parent menu to 'View' and Place to 3"],
         ),
         (
             "Folder",
@@ -542,7 +542,7 @@ fn drops_that_cannot_work_say_why() {
             "Terminal>Git Bash",
             "More options",
             "Rotate right",
-            &["no menu= or pos="],
+            &["no Parent menu or Place"],
         ),
     ];
     for (scenario, from, menu, at, says) in cases {
@@ -615,7 +615,8 @@ fn rules_only_name_what_they_can() {
     let w = world("modify(find='cut' pos=bottom)\n");
     let text = told(&w, "Cut", "", "top").unwrap();
     assert!(
-        text.starts_with("Add modify(where=this.id==id.cut"),
+        text.starts_with("Set Place to top with a new rule in shell.nss: ")
+            && text.contains("modify(where=this.id==id.cut"),
         "{text}"
     );
     for rule in [

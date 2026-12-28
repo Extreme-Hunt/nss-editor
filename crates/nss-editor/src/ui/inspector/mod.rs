@@ -26,7 +26,7 @@ use eframe::egui;
 use eframe::egui::text_edit::TextEditState;
 use nss_model::ast::AstNode;
 use nss_model::edit::{EditError, TextEdit, apply_edits, map_range};
-use nss_model::form::{FieldSpec, Section};
+use nss_model::form::{FieldSpec, Section, label_of};
 use nss_model::imports::import_lines;
 use nss_model::locate::entry_starting_at;
 use nss_model::{Entry, Root};
@@ -721,7 +721,7 @@ fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
         ui.label(format!("Hidden: {}", e.reasons.join("; ")));
     }
     for (name, value) in &e.evaluated {
-        ui.monospace(format!("{name}: {value}"));
+        ui.weak(format!("{}: {value}", label_of(name)));
     }
     if e.side_effect {
         ui.weak(capitalised(ONLY_REAL));

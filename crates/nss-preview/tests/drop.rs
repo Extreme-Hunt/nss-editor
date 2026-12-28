@@ -182,7 +182,8 @@ fn outline_move_with_menu_prop_notes() {
     };
     assert_eq!(from, &a);
     assert!(
-        note.as_deref().is_some_and(|n| n.contains("menu=/pos=")),
+        note.as_deref()
+            .is_some_and(|n| n.contains("from Parent menu and Place")),
         "{note:?}"
     );
 
@@ -576,7 +577,11 @@ fn describe_names_the_rule() {
                     index: 0,
                 },
             ),
-            vec!["Open with VS Code", "imports/terminal.nss", "menu=/pos="],
+            vec![
+                "Open with VS Code",
+                "imports/terminal.nss",
+                "from Parent menu and Place",
+            ],
         ),
         (
             plan_drop(
@@ -585,7 +590,11 @@ fn describe_names_the_rule() {
                 &Dragged::Entry(source(&tree, "Go To")),
                 &preview(&tree, "Open with", 1),
             ),
-            vec!["menu='Open with'", "pos=1", "Go To", "imports/goto.nss"],
+            vec![
+                "Set Parent menu to 'Open with' and Place to 1",
+                "Go To",
+                "imports/goto.nss",
+            ],
         ),
         (
             plan_drop(
@@ -594,7 +603,11 @@ fn describe_names_the_rule() {
                 &system(&tree, "Copy as path"),
                 &preview(&tree, "", 0),
             ),
-            vec!["menu=", "pos=top", "modify", "imports/modify.nss"],
+            vec![
+                "Remove Parent menu and set Place to top",
+                "modify",
+                "imports/modify.nss",
+            ],
         ),
         (
             plan_drop(

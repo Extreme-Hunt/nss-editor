@@ -4,7 +4,7 @@
 use eframe::egui::{self, Align, Align2, Id, Layout, RichText, TextEdit, UiBuilder, vec2};
 use nss_model::Entry;
 use nss_model::edit::{set_decl_name, set_decl_value};
-use nss_model::form::{FieldState, Widget, fields_for};
+use nss_model::form::{FieldState, Widget, fields_for, label_of};
 use nss_model::locate::entry_at;
 use nss_model::templates::NewEntry;
 use nss_preview::shown_title;
@@ -104,7 +104,10 @@ fn changes(app: &App, ui: &mut egui::Ui, cx: &FormCx) {
     let found: Vec<String> = log
         .evaluated
         .iter()
-        .map(|(name, value)| format!("{name}: {value}"))
+        .map(|(name, value)| {
+            let label = label(name).unwrap_or_else(|| label_of(name));
+            format!("{label}: {value}")
+        })
         .collect();
     let found = found.join("\n");
     let r = match &log.idle {

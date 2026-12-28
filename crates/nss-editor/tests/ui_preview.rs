@@ -263,7 +263,7 @@ fn inspector_explains_where() {
     select_entry(&mut harness, "File manage");
     let inspector = harness.get_by_label("Details panel");
     assert!(inspector.query_by_label_contains("Shown").is_some());
-    assert!(inspector.query_by_label_contains("where: ✓").is_some());
+    assert!(inspector.query_by_label_contains("Only when: ✓").is_some());
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn inspector_explains_rule_where() {
     let rule = rule_node(&harness);
     select_node(&mut harness, &rule);
     assert!(inspector_has(&harness, "Changes now: Copy"));
-    assert!(found_by(&harness, "Changes now").contains("where: ✓ for 1"));
+    assert!(found_by(&harness, "Changes now").contains("Only when: ✓ for 1"));
 }
 
 /// Of an entry in a file that Shell doesn't read.

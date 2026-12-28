@@ -15,6 +15,7 @@ use crate::pipeline::PreviewEnv;
 use crate::tree::{MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry, same_file};
 use nss_eval::{MemoSystem, Target};
 use nss_model::edit_entries::{Container, allowed_in};
+use nss_model::form::label_of;
 use nss_model::project::{Project, relative};
 use nss_model::{
     AstNode, Entry, Root, container_holding, entry_starting_at, plain_title, string_value,
@@ -150,7 +151,8 @@ pub enum DropPlan {
     Refused(String),
 }
 
-const PLACED_NOTE: &str = "its position comes from menu=/pos=, so the preview won't change";
+const PLACED_NOTE: &str =
+    "its position comes from Parent menu and Place, so the preview won't change";
 
 fn refuse(why: impl std::fmt::Display) -> DropPlan {
     DropPlan::Refused(format!("Can't drop here: {why}"))
@@ -474,7 +476,7 @@ pub(crate) fn no_way(does_it: &str) -> String {
 }
 
 fn no_place() -> String {
-    no_way("menu= or pos= puts it exactly there")
+    no_way("Parent menu or Place puts it exactly there")
 }
 
 pub(crate) const FENCED: &str =
@@ -942,19 +944,23 @@ fn slot_name(
     }
 }
 
-/// `Set menu='x' and pos=2`, `Remove menu= and set pos=top`.
+/// What it does in the words of the form: "Set Parent menu to 'x' and Place to 2", "Remove Parent
+/// menu and set Place to top".
 fn placement_text(menu: &Placement, pos: &Placement) -> String {
-    let part = |name: &str, p: &Placement| match p {
-        Placement::Keep => None,
-        Placement::Remove => Some(("remove", format!("{name}="))),
-        Placement::Set(v) if name == "menu" => Some(("set", format!("{name}='{v}'"))),
-        Placement::Set(v) => Some(("set", format!("{name}={v}"))),
+    let part = |name: &'static str, p: &Placement| {
+        let label = label_of(name);
+        match p {
+            Placement::Keep => None,
+            Placement::Remove => Some(("remove", label.to_string())),
+            Placement::Set(v) if name == "menu" => Some(("set", format!("{label} to '{v}'"))),
+            Placement::Set(v) => Some(("set", format!("{label} to {v}"))),
+        }
     };
     let text = match (part("menu", menu), part("pos", pos)) {
         (Some((a, m)), Some((b, p))) if a == b => format!("{a} {m} and {p}"),
         (Some((a, m)), Some((b, p))) => format!("{a} {m} and {b} {p}"),
         (Some((a, x)), None) | (None, Some((a, x))) => format!("{a} {x}"),
-        (None, None) => "keep menu= and pos=".to_string(),
+        (None, None) => "keep its place".to_string(),
     };
     capitalised(&text)
 }
@@ -964,7 +970,7 @@ fn change_text(change: &RuleChange) -> String {
     match change {
         RuleChange::Hide => "Set Visibility to hidden".to_string(),
         RuleChange::Show => "Remove Visibility".to_string(),
-        RuleChange::Title(title) => format!("Set title='{title}'"),
+        RuleChange::Title(title) => format!("Set Title to '{title}'"),
         RuleChange::Place { menu, pos } => placement_text(menu, pos),
     }
 }
@@ -1018,7 +1024,7 @@ pub fn describe(project: &Project, tree: &MenuTree, plan: &DropPlan) -> String {
         }
         DropPlan::SetPlacement { entry, menu, pos } => {
             format!(
-                "{} on {} in {} (its position will come from menu=/pos=)",
+                "{} on {} in {} (its position will come from Parent menu and Place)",
                 placement_text(menu, pos),
                 entry_name(project, tree, entry),
                 relative(&project.root, &entry.file)
@@ -1037,15 +1043,12 @@ pub fn describe(project: &Project, tree: &MenuTree, plan: &DropPlan) -> String {
             let rule = new_modify_text(&Root::parse(text).0, filter, change);
             let file = relative(&project.root, at.file());
             let line = |r| line_of(project, r).unwrap_or_default();
-            match at {
-                RuleAt::End(_) => format!("Add {rule} to {file}"),
-                RuleAt::Before(r) => {
-                    format!("Add {rule} before the rule at line {} in {file}", line(r))
-                }
-                RuleAt::After(r) => {
-                    format!("Add {rule} after the rule at line {} in {file}", line(r))
-                }
-            }
+            let place = match at {
+                RuleAt::End(_) => format!("in {file}"),
+                RuleAt::Before(r) => format!("before the rule at line {} in {file}", line(r)),
+                RuleAt::After(r) => format!("after the rule at line {} in {file}", line(r)),
+            };
+            format!("{} with a new rule {place}: {rule}", change_text(change))
         }
         DropPlan::Refused(why) => why.clone(),
     }

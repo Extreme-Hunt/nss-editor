@@ -98,7 +98,7 @@ const CHECKED: Widget = Widget::Number {
 };
 
 /// What the form calls the property `name`; the name itself when it has no field.
-pub fn label_of(name: &'static str) -> &'static str {
+pub fn label_of(name: &str) -> &str {
     let spec = CATALOG.iter().find(|spec| spec.name == name);
     spec.map_or(name, |spec| spec.label)
 }

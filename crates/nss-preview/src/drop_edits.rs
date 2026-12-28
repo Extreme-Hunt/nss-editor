@@ -10,8 +10,8 @@ use nss_model::edit_entries::{
     Container, delete_entry, insert_entry, move_entry, move_entry_between,
 };
 use nss_model::form::{
-    FieldSpec, FieldState, Literal, field_edits, field_state, fields_for, preferred_choice_style,
-    render_literal,
+    FieldSpec, FieldState, Literal, field_edits, field_state, fields_for, label_of,
+    preferred_choice_style, render_literal,
 };
 use nss_model::project::{Project, key_of};
 use nss_model::{AstNode, Entry, Property, Root, container_holding, entry_starting_at};
@@ -151,7 +151,7 @@ fn change_edits(
         (_, Some(literal)) => FieldState::Literal(literal),
         _ => FieldState::Literal(choice_literal(root, Some(&rule), spec, HIDDEN)),
     };
-    field_edits(root, &rule, spec, &new).map_err(|e| format!("{name}=: {e}"))
+    field_edits(root, &rule, spec, &new).map_err(|e| format!("{}: {e}", label_of(name)))
 }
 
 const HIDDEN: &str = "hidden";
@@ -255,7 +255,7 @@ fn placement_field(
         }
         Placement::Set(s) => FieldState::Literal(Literal::Text(s.clone())),
     };
-    field_edits(root, entry, spec, &new).map_err(|e| format!("{name}=: {e}"))
+    field_edits(root, entry, spec, &new).map_err(|e| format!("{}: {e}", label_of(name)))
 }
 
 /// `menu=` and `pos=` of the entry starting at `start`, as one list of edits (one undo step).
@@ -402,7 +402,7 @@ mod tests {
             let edits = placement_edits(&root, 0.into(), &set("M"), &set("top"));
             let why = edits.expect_err(text);
             assert!(
-                why.starts_with("pos=: ") || why.starts_with("menu=: "),
+                why.starts_with("Place: ") || why.starts_with("Parent menu: "),
                 "{why}"
             );
         }
