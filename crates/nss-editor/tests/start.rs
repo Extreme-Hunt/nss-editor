@@ -4,12 +4,14 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use common::*;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT as _, Queryable};
+use nss_editor::app::App;
 use nss_editor::config::{Settings, load_settings, save_settings};
 use nss_editor::document::EditKind;
 use nss_editor::install::{FoundBy, Install};
@@ -69,15 +71,29 @@ fn setup() -> Setup {
     s
 }
 
+impl Drop for Setup {
+    /// Takes the hook back: it would write its report into this folder again once that is gone.
+    fn drop(&mut self) {
+        // Not allowed while the test fails.
+        if !std::thread::panicking() {
+            let _ = std::panic::take_hook();
+        }
+    }
+}
+
 impl Setup {
     fn shell(&self) -> PathBuf {
         self.project.join("shell.nss")
     }
 
-    /// The app with the project named on the command line.
     fn start(&self) -> H {
+        harness_as_started(self.app(egui::Context::default()))
+    }
+
+    /// The app with the project named on the command line.
+    fn app(&self, ctx: egui::Context) -> App {
         let (found, for_helper) = (self.found.clone(), self.chosen.clone());
-        let app = nss_editor::start::app(
+        let build = nss_editor::start::app(
             Some(self.config.clone()),
             Some(self.data.clone()),
             Some(self.project.clone()),
@@ -87,7 +103,7 @@ impl Setup {
             },
             move || install(&for_helper, FoundBy::Registry),
         );
-        harness_as_started(app(egui::Context::default()))
+        build(ctx)
     }
 }
 
@@ -110,12 +126,30 @@ fn unsaved_text_that_a_crash_left_behind_is_offered() {
     assert_eq!(ws.doc(&s.shell()).unwrap().text(), "// mine\n");
 }
 
+/// The project is read from before the first frame on, and the window has to draw what was found.
+/// Until that frame egui passes on only the first of the requests for one.
+#[test]
+fn reading_the_project_wakes_the_window() {
+    let s = setup();
+    let ctx = egui::Context::default();
+    let (wake, woken) = channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = wake.send(());
+    });
+    let mut app = s.app(ctx);
+    app.finish_work();
+    assert!(app.workspace().is_some());
+    assert!(
+        woken.try_recv().is_ok(),
+        "nothing asks the window for a frame"
+    );
+}
+
 #[test]
 fn a_crash_is_reported() {
     let s = setup();
     let _h = s.start();
     let crash = std::panic::catch_unwind(|| panic!("the test's crash"));
-    let _ = std::panic::take_hook();
     assert!(crash.is_err());
     let log = std::fs::read_to_string(nss_editor::crash::log_path(&s.data)).unwrap();
     assert!(log.contains("the test's crash"), "{log}");
