@@ -1,4 +1,6 @@
-# NSS Editor: status
+# NSS Editor: the work so far
+
+> This is a record of the work as it was done. What holds now is in the [status](status.md).
 
 Spec: [docs/superpowers/specs/2026-12-07-nss-editor-design.md](superpowers/specs/2026-12-07-nss-editor-design.md)
 Language reference: [docs/reference/nss-language.md](reference/nss-language.md)
@@ -326,7 +328,7 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
     - a drive-root scenario faked the whole drive;
     - `find` on items was ignored.
   - 511 tests, clippy clean.
-- **Your config:** `imports/theme.nss` (imported after the catppuccin theme) sets
+- **The config used for testing:** `imports/theme.nss` (imported after the catppuccin theme) sets
   `background.color = default` and an opacity of `default` on Windows 11. So the catppuccin
   background never applies; only its item colors do.
 - **Plan 4 backlog (from reviews):**
@@ -374,7 +376,7 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
     add/delete, drag and drop in outline and preview, import checkboxes.
   - Plan 3 backlog items 1, 2, 3 and 9 are done, plus `hit_row`/`place` tests.
 - **Safety:**
-  - Selecting or inspecting never edits (checked over every entry and import of your config).
+  - Selecting or inspecting never edits (checked over every entry and import of the test config).
   - Strings a rewrite would change (`%VAR%` in `'…'`, unterminated strings, `/* */` inside
     strings) open as expressions.
   - Every action that turns outline/preview positions into edits checks they are current, else
@@ -481,17 +483,17 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
     the data folder, and refuses links anywhere on its paths.
   - Names Windows would alias (`shell.dll.`, `GIT~1`, `NUL`) are refused; only `.nss` files and
     folders (not `.local`, not dot-names) are ever linked.
-  - No test or manual run touched your install, the registry or elevation. The UAC launch and
+  - No test or manual run touched a real install, the registry or elevation. The UAC launch and
     `shell.exe -restart` were checked by reading only.
 - **Process:**
   - 5 tasks, each reviewed; every task needed one fix round, and Task 3 needed two.
-  - The whole-branch review (Opus) walked a real Apply and a Restore on your layout and found no
+  - The whole-branch review (Opus) walked a real Apply and a Restore on an install that uses links and found no
     wrong refusal and no way to lose a real file. It found 2 Important issues (the helper's
     registry lookup could be steered through `HKCU`; the backup folder wasn't tied to the data
     folder) and a log-reader panic. Fixed in one wave, re-reviewed clean.
   - 801 tests, clippy and fmt clean.
-- **Before your first Apply:**
-  - This machine has no symlink privilege, so tests with real file symlinks skipped themselves
+- **Before the first Apply:**
+  - The machine used has no symlink privilege, so tests with real file symlinks skipped themselves
     (junction tests ran). Run `cargo test --workspace` once with Developer Mode on.
   - "Restart Explorer" runs `shell.exe -restart` as administrator, as planned; the restarted
     Explorer may run elevated. Ctrl+right-click is the default.
@@ -521,14 +523,14 @@ those listed under [Review: fixes of 2026-12-22](#review-fixes-of-2026-12-22).
 
 Preview fidelity, 6 tasks, reviewed per task plus a final whole-branch review (2026-12-09).
 - **What changed:** see "Preview fidelity (Plan 7)" under Current. The preview was checked
-  against three of your real Windows 11 menus; they are tests now
+  against three real Windows 11 menus; they are tests now
   (`crates/nss-preview/tests/golden_user.rs`): taskbar, taskbar › Go To › Folder, and a folder
   background (third-party rows such as VS Code or Everything are not asserted).
 - **Decisions to check:**
   - The background screenshot was read as an Explorer folder background (it has Group by and
     Properties), not the desktop.
   - New top-level entries go after the first group of Windows items (after Refresh) when a
-    menu has Windows items, otherwise at the end. Derived from your screenshot; Shell's exact
+    menu has Windows items, otherwise at the end. Derived from a screenshot; Shell's exact
     rule is undocumented.
   - `this.count` at the top level counts Windows items only; inside your own menu it counts the
     entries already added (fits both screenshots). Inside a nested menu, `modify` rules still
@@ -538,7 +540,7 @@ Preview fidelity, 6 tasks, reviewed per task plus a final whole-branch review (2
     follows the scenario's Light/Dark. The wallpaper is read when you pick Wallpaper (and at
     start): pick it again after changing your Windows wallpaper.
   - On Windows 10 the results change too: new entries sit after the first Windows group, and
-    "Copy as path" / "Open PowerShell window here" need Shift (your Terminal menu shows the
+    "Copy as path" / "Open PowerShell window here" need Shift (the Terminal menu shows the
     PowerShell row only with Shift, as on a real system).
 - **Separators from `sep.both`:** answered, the preview was right (see Current).
 - **Follow-ups (from reviews):**
@@ -568,10 +570,10 @@ Editor polish, 4 tasks, reviewed per task plus a final whole-branch review (2026
   (Shift+Alt+F) / Format all project files; settings for format on save (off) and indent.
 - **Decisions to check:**
   - Formatting collapses hand-aligned columns inside property lists to one space (rule 4 as
-    approved). Your `imports/develop.nss` aligns some columns: Format document would change
+    approved). `imports/develop.nss` of the test config aligns some columns: Format document would change
     those lines. Format is only run when you ask (format on save is off). Kept
-    as is (your call, 2026-12-21).
-  - Detect picks tabs for your files. A file with no indented lines falls back to 4 spaces.
+    as is (decided 2026-12-21).
+  - Detect picks tabs for the test config. A file with no indented lines falls back to 4 spaces.
   - The preview panel's size is remembered per position while the app runs, but resets on
     restart (the app doesn't keep egui's window state); the position itself is saved.
   - Format all also saves open files that had no unsaved changes, so the project ends
@@ -613,7 +615,7 @@ Editor polish, 4 tasks, reviewed per task plus a final whole-branch review (2026
 
 **Known gaps**
 - Never tried in the real Shell, the running app or a screen reader; the first real Apply is still
-  yours. Run the ignored symlink tests before it.
+  to come. Run the ignored symlink tests before it.
 - For new top-level entries without `pos`, the preview follows the Windows 11 screenshots (after the
   first separator); Shell's source takes the separator nearest the middle.
 - A preview drop is only checked in the current scenario.

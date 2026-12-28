@@ -20,8 +20,8 @@ use rowan::TextRange;
 use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::{PreviewState, same_file};
-use crate::ui::inspector::relative;
 use crate::ui::over::row_id;
+use nss_model::project::relative;
 
 use super::{App, Placement, Selection, Tab};
 

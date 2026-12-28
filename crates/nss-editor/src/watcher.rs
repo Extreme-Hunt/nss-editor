@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use nss_model::links::{Known, leads_to_share};
 use nss_model::project::key_of;
 
 use crate::workspace::FsChange;
@@ -36,6 +37,10 @@ impl WatchDirs {
             ..WatchDirs::default()
         };
         let mut checked = BTreeSet::new();
+        let mut known = Known::default();
+        // Any may have become a link to another machine since it was read.
+        let mut is_here = |f: &Path| !known.during(|| leads_to_share(Some(root), f));
+        let files: Vec<&PathBuf> = files.iter().filter(|f| is_here(f)).collect();
         for file in files {
             for dir in file.ancestors().skip(1).take_while(|d| *d != out.root) {
                 if checked.insert(dir.to_path_buf()) && link_target(dir).is_some() {
@@ -47,7 +52,7 @@ impl WatchDirs {
             }
         }
         for (real, files) in &before.links {
-            for file in files.iter().filter(|f| is_dangling(f)) {
+            for file in files.iter().filter(|f| is_here(f) && is_dangling(f)) {
                 out.add_link(Path::new(real), file);
             }
         }

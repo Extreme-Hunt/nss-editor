@@ -10,7 +10,7 @@ use eframe::egui;
 use nss_model::edit::{EditError, TextEdit, apply_edits, diff_edit, map_range};
 use nss_model::edit_entries::{FileMove, insert_entry};
 use nss_model::locate::{container_holding, entry_starting_at};
-use nss_model::project::Project;
+use nss_model::project::{Project, relative};
 use nss_model::templates::{NewEntry, entry_template};
 use nss_model::{Entry, Root};
 use nss_preview::columns::{Columns, Row, RowKey};
@@ -317,8 +317,7 @@ impl App {
         })?;
         let files: Vec<PathBuf> = planned.files.iter().map(|(f, _)| f.clone()).collect();
         if let Some(broken) = ws.stale_files().iter().find(|f| files.contains(f)) {
-            let name = broken.strip_prefix(ws.root()).unwrap_or(broken);
-            return Err(format!("{} has errors", name.display()));
+            return Err(format!("{} has errors", relative(ws.root(), broken)));
         }
         Ok(self.files_current(&files).then_some(planned))
     }

@@ -23,6 +23,11 @@ use crate::ui::{
 const ABOVE_AND_BELOW: f32 = 80.0;
 /// The width of a project's path in a menu.
 const PATH_WIDTH: f32 = 360.0;
+/// The width of the text on reports.
+const REPORT_WIDTH: f32 = 300.0;
+const VERSION: &str = concat!("NSS Editor ", env!("CARGO_PKG_VERSION"));
+/// Where problems are reported.
+const ISSUES: &str = "https://github.com/Extreme-Hunt/nss-editor/issues";
 
 /// A menu's entries; they scroll where the window is too low for them.
 pub(crate) fn entries(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
@@ -61,11 +66,32 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, moved: &[Part]) {
             }
         });
         ui.separator();
+        ui.menu_button("Report a problem", |ui| entries(ui, report_menu));
         if ui.button("Exit").clicked() {
             // Goes through the close request, so unsaved changes are prompted for.
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        ui.separator();
+        ui.weak(VERSION);
     });
+}
+
+/// What to put in a report, and the page for it. The app sends nothing.
+fn report_menu(ui: &mut egui::Ui) {
+    ui.set_max_width(REPORT_WIDTH);
+    // A menu's own layout stretches the lines to both edges.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.label(format!(
+        "Say what you did, what happened and that you have {VERSION}. After a crash, add crash.log \
+         from %LOCALAPPDATA%\\nss-editor."
+    ));
+        ui.label("A config or a log can hold private paths and names. Read it before you add it.");
+    });
+    let page = ui.button("Open the page for reports");
+    if page.on_hover_text(ISSUES).clicked() {
+        ui.close();
+        ui.ctx().open_url(egui::OpenUrl::new_tab(ISSUES));
+    }
 }
 
 /// A button per recent project; the one clicked.

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use common::{can_symlink, copy_dir, harness};
+use common::{copy_dir, harness};
 use eframe::egui::ViewportCommand;
 use egui_kittest::kittest::Queryable;
 use nss_editor::install::{FoundBy, Install};
@@ -124,12 +124,10 @@ fn copy_of_linked_project_is_real() {
 }
 
 #[test]
+#[ignore = "needs the symlink privilege (Developer Mode)"]
 fn copy_of_file_symlink_is_a_real_file() {
     let src = source();
-    if !can_symlink(src.path()) {
-        eprintln!("skipped: no symlink privilege");
-        return;
-    }
+    common::require_symlinks(src.path());
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("real.nss"), "// real\n").unwrap();
     common::make_link(

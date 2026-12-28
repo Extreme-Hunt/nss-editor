@@ -40,7 +40,7 @@ use crate::ask::{AskPath, RealAsk};
 use crate::config::{IndentSetting, Look, Settings, load_recent, open_settings};
 use crate::fonts::ShellFont;
 use crate::highlight::Highlighter;
-use crate::icons::IconCache;
+use crate::icons::{FRAME_PATIENCE, IconCache};
 use crate::install::{Elevate, Install, Live, RealElevate};
 use crate::preview_state::PreviewState;
 use crate::projects::window_title;
@@ -388,6 +388,7 @@ impl App {
         if let Some(why) = settings_error {
             app.add_error(why);
         }
+        app.icons.set_patience(FRAME_PATIENCE);
         if let Some(path) = project {
             app.open_argument(&path);
         }
@@ -441,6 +442,12 @@ impl App {
     /// How many icons were rasterised (icon cache misses) so far.
     pub fn icon_raster_attempts(&self) -> usize {
         self.icons.raster_attempts()
+    }
+
+    /// How long a frame waits for icons that aren't drawn yet (tests, so that what a frame shows
+    /// doesn't depend on the machine's speed).
+    pub fn set_icon_patience(&mut self, patience: Duration) {
+        self.icons.set_patience(patience);
     }
 
     /// How many pictures of the menu the icon picker laid out so far.

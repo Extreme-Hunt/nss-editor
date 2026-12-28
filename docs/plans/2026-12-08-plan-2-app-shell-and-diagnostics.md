@@ -1,5 +1,7 @@
 # Plan 2: App shell, text editor and diagnostics (implementation plan)
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A usable `.nss` editor. It opens a project folder and shows a file tree, a project outline,
@@ -72,7 +74,7 @@ test in the task named.
 
 1. **The editor's own save echoed by the file watcher.** Saving must not reload, prompt or add an
    undo step. Covered in Task 9 (`own_save_is_not_an_external_change`).
-2. **The dotfiles layout: project folders reached through a directory link (junction).** Changes
+2. **Linked projects: project folders reached through a directory link (junction).** Changes
    to a file inside one must still be detected, and saving writes through the link. Covered in
    Task 9 (`watcher_sees_change_through_junction`).
 3. **Stale diagnostics while typing.** Diagnostic ranges from the last refresh may point past the

@@ -26,13 +26,21 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: windows-${{ hashFiles('Cargo.lock') }}
+          key: windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: windows-
       # The one in rust-toolchain.toml. Without its name rustup refuses it, because of the "gnu".
-      - run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy,rustfmt
+      - run: |
+          $toolchain = (Select-String '^channel = "(.+)"' rust-toolchain.toml).Matches[0].Groups[1].Value
+          rustup toolchain install $toolchain --profile minimal --component clippy,rustfmt
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+      # The tests that make symlinks, which not every machine may; the runners may. Left out: the
+      # one that reads a real Shell install.
+      - run: >-
+          cargo test --locked --no-fail-fast -p nss-model -p nss-editor --test project --test workspace
+          --test projects --test links --test relink --test install_state --test ui_apply --
+          --ignored --skip real_install_detected
 
   # Lets the small updates of Dependabot merge by themselves. It only starts when
   # the tests have passed. Everything else waits for a person: big steps, egui,

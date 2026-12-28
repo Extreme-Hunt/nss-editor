@@ -3,6 +3,7 @@
 
 use super::history::LinkSet;
 use super::{EntryState, Install, entry_state, is_linkable, is_protected, managed_names};
+use nss_model::links::{is_elsewhere, leads_to_share, refused};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -18,6 +19,10 @@ pub struct RelinkPlan {
     pub install_dir: PathBuf,
     pub backup_dir: PathBuf,
     pub steps: Vec<Step>,
+    /// Whether it puts back links that the history recorded, whatever has become of a target on
+    /// another computer. The helper looks up in the history that they were there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restore: bool,
 }
 
 impl RelinkPlan {
@@ -213,6 +218,7 @@ pub fn build_plan(
         install_dir: install.dir.clone(),
         backup_dir: data_dir.join("backups").join(timestamp(now)),
         steps,
+        restore: false,
     };
     validate(&plan)?;
     Ok(plan)
@@ -293,10 +299,17 @@ pub fn build_restore_plan(
                 Action::Keep
             }
             Some(recorded) => {
-                // A relative target was stored relative to the install folder. Made absolute
-                // without its `..`, so one that leads out of the install isn't taken for inside.
-                let target = install.dir.join(recorded);
-                let target = std::path::absolute(&target).unwrap_or(target);
+                let target = absolute_target(&install.dir, recorded);
+                // Not looked at: it may be gone, and was live all the same.
+                if is_elsewhere(&target) {
+                    let dir = set.is_folder(name);
+                    steps.push(Step {
+                        name: name.to_string(),
+                        expect: Expect::of(&state),
+                        action: Action::Link { target, dir },
+                    });
+                    continue;
+                }
                 let dir = match entry_state(&target) {
                     EntryState::Missing => {
                         return Err(PlanError::Target(
@@ -332,13 +345,21 @@ pub fn build_restore_plan(
         install_dir: install.dir.clone(),
         backup_dir: data_dir.join("backups").join(timestamp(now)),
         steps,
+        restore: true,
     };
     validate(&plan)?;
     Ok(plan)
 }
 
+/// A relative target was stored relative to the install folder. Made absolute without its `..`, so
+/// one that leads out of the install isn't taken for inside.
+pub(super) fn absolute_target(install_dir: &Path, recorded: &Path) -> PathBuf {
+    let target = install_dir.join(recorded);
+    std::path::absolute(&target).unwrap_or(target)
+}
+
 /// Whether two paths name the same folder (resolved when both exist).
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(super) fn same_dir(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -428,8 +449,15 @@ pub fn validate(plan: &RelinkPlan) -> Result<(), PlanError> {
         let Action::Link { target, dir } = &step.action else {
             continue;
         };
+        // What was live before is put back, not judged; the helper checks that it was.
+        if plan.restore && is_elsewhere(target) {
+            continue;
+        }
         let kind = |d: bool| if d { "a folder" } else { "a file" };
-        let why = if !target.exists() {
+        // The way to its folder is one that the user chose, not the project.
+        let why = if leads_to_share(target.parent(), target) {
+            format!("{}: {}", target.display(), refused())
+        } else if !target.exists() {
             format!("{} does not exist", target.display())
         } else if target.is_dir() != *dir {
             format!(

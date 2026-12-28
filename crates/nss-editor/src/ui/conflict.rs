@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use eframe::egui;
+use nss_model::links::leads_to_share;
 use nss_model::project::SourceFile;
 
 use crate::app::{App, DiffView};
@@ -22,21 +23,25 @@ fn unified_diff(mine: &str, disk: &str) -> String {
 }
 
 /// What identifies the disk version: modification time and length.
-fn disk_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+fn disk_stamp(app: &App, path: &Path) -> Option<(SystemTime, u64)> {
+    let root = app.ws.as_ref().map(|ws| ws.root());
+    if leads_to_share(root, path) {
+        return None;
+    }
     let m = std::fs::metadata(path).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
 
 /// The diff of the document against the file on disk now.
 fn diff_view(app: &App, path: &Path) -> DiffView {
-    let mine = app
-        .ws
-        .as_ref()
+    let ws = app.ws.as_ref();
+    let mine = ws
         .and_then(|ws| ws.doc(path))
         .map(|d| d.text().to_string())
         .unwrap_or_default();
-    let stamp = disk_stamp(path);
-    let text = match SourceFile::load(path) {
+    let stamp = disk_stamp(app, path);
+    let root = ws.map_or(Path::new(""), |ws| ws.root());
+    let text = match SourceFile::load_in(root, path) {
         Ok(sf) => unified_diff(&mine, &sf.text),
         Err(e) => format!("Could not read {}: {e}", path.display()),
     };
@@ -104,7 +109,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         .dialogs
         .diff
         .as_ref()
-        .is_some_and(|d| d.path == path && d.stamp != disk_stamp(&path))
+        .is_some_and(|d| d.path == path && d.stamp != disk_stamp(app, &path))
     {
         app.dialogs.diff = Some(diff_view(app, &path));
     }

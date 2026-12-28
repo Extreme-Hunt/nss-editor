@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use nss_eval::{MemoSystem, Scenario, System, load_scenarios, remove_scenario, save_scenario};
 use nss_model::Entry;
 use nss_model::ast::PropValue;
+use nss_model::links::Known;
 use nss_model::outline::as_label;
+use nss_model::project::relative;
 use nss_preview::columns::{Columns, Nesting, Row, RowKey};
 use nss_preview::{
     BUILD_BUDGET, DrawList, Explain, FieldValue, IconSource, MenuTree, NodeKind, NodePath,
@@ -555,7 +557,8 @@ impl PreviewState {
         // One build asks the real system each distinct question once.
         let memo = MemoSystem::new(system);
         let system: &dyn System = &memo;
-        let built = catch_unwind(AssertUnwindSafe(|| {
+        let mut known = Known::default();
+        let build = || {
             // Without a limit for the build there is none for its theme.
             let theme_budget = budget.map(|_| THEME_BUDGET);
             let theme = resolve_theme_with_budget(&project, &scenario, system, theme_budget);
@@ -569,7 +572,8 @@ impl PreviewState {
             let keys = BuildKeys::of(&project, &tree, &env);
             let columns = Columns::of(&project, &tree);
             (theme, tree, keys, columns)
-        }));
+        };
+        let built = catch_unwind(AssertUnwindSafe(|| known.during(build)));
         self.attempted_for = ws.generation();
         self.dirty = false;
         let Ok((theme, tree, keys, columns)) = built else {
@@ -589,10 +593,9 @@ impl PreviewState {
             notes.push(format!("saved situations: {e}"));
         }
         for path in ws.stale_files() {
-            let shown = path.strip_prefix(ws.root()).unwrap_or(&path);
             notes.push(format!(
                 "showing last good version of {} (it has parse errors)",
-                shown.display()
+                relative(ws.root(), &path)
             ));
         }
         notes.extend(theme.notes.iter().cloned());

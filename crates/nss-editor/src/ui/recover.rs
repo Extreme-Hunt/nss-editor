@@ -11,6 +11,7 @@ use crate::app::busy::Then;
 use crate::recovery::{self, Kept};
 use crate::ui::dialog;
 use crate::ui::over::main_button;
+use nss_model::project::relative;
 
 /// How long ago `time` (seconds since 1970) was.
 fn ago(time: u64) -> String {
@@ -44,8 +45,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     ago(kept.time)
                 ));
                 for f in &kept.files {
-                    let rel = f.path.strip_prefix(&kept.root).unwrap_or(&f.path);
-                    ui.monospace(rel.display().to_string());
+                    ui.monospace(relative(&kept.root, &f.path));
                 }
                 ui.weak("Restore opens the project with them as unsaved changes; no file is written until you save. If a file has changed since, you are asked which version to keep. Discard can't be undone.");
             });

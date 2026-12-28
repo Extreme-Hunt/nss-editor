@@ -235,8 +235,9 @@ impl ApplyPage {
                 self.notes.push(Note {
                     title: "Files that are not linked".into(),
                     text: format!(
-                        "Not linked: {}. Apply links only .nss files and folders, so a config \
-                         that uses these through @app.dir won't find them in the install.",
+                        "Not linked: {}. Apply links only .nss files and folders, and none \
+                         that lead to another computer, so a config that uses these through \
+                         @app.dir won't find them in the install.",
                         unlinked.join(", ")
                     ),
                     warns: false,
@@ -1292,17 +1293,22 @@ impl ApplyPage {
         }
         let plan = confirmed?;
         // The way back is recorded before anything changes.
-        let kept_history = history::record(&data_dir, LinkSet::before(&plan, self.now))
+        let restoring = match &self.source {
+            Source::Restore(set) => Some(set),
+            Source::Project(_) => None,
+        };
+        let before = LinkSet::before(&plan, self.now);
+        let kept_history = history::record(&data_dir, before, restoring)
             .map_err(|e| format!("Could not record the link history: {e}{UNCHANGED}"))?;
-        let plan_path = write_plan(&data_dir, &plan, self.now)
+        let plan_file = write_plan(&data_dir, &plan, self.now)
             .map_err(|e| format!("Could not write the plan: {e}{UNCHANGED}"))?;
         let (tx, rx) = mpsc::channel();
         let elevator = Arc::clone(&app.elevator);
         let owner = app.owner_window;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = elevator.relink(&plan_path, owner);
-            remove_plan(&plan_path);
+            let result = elevator.relink(&plan_file, owner);
+            remove_plan(&plan_file.path);
             let _ = tx.send(result);
             ctx.request_repaint();
         });

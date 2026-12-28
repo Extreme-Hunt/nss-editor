@@ -34,7 +34,7 @@ use crate::app::{App, Selection, Tab};
 use crate::fonts::{
     FontIndex, ShellGlyphs, ensure_font, font_retry, glyph_family, shell_glyphs, take_gave_up,
 };
-use crate::icons::{IconCache, builtin_glyph};
+use crate::icons::{IconCache, Look, builtin_glyph};
 use crate::preview_cache::FontsPending;
 use crate::preview_cache::{chain_to, find_source, node_at, node_at_mut};
 use crate::preview_state::{LayoutKey, PreviewState};
@@ -1311,7 +1311,7 @@ pub(crate) fn paint_icon_on(
     paint_icon(ui.painter(), rect, &icon, &style, icons, text, Some(colors));
 }
 
-/// `icon` as [`paint_icon_on`] draws it, and what an SVG file's `@image.color1`..`3` are then.
+/// `icon` as [`paint_icon_on`] draws it, and what an SVG's `@image.color1`..`3` are then.
 pub(crate) fn recolored(
     app: &App,
     icon: &IconSource,
@@ -1325,21 +1325,13 @@ pub(crate) fn recolored(
     };
     let colors = theme.image_colors.map(shown);
     let mut icon = icon.clone();
-    match &mut icon {
-        IconSource::Glyph { color: Some(c), .. } => *c = shown(*c),
-        IconSource::Svg(svg) => {
-            for (old, new) in theme.image_colors.iter().zip(&colors) {
-                if old != new {
-                    *svg = svg.replace(&old.to_hex(), &new.to_hex());
-                }
-            }
-        }
-        _ => {}
+    if let IconSource::Glyph { color: Some(c), .. } = &mut icon {
+        *c = shown(*c);
     }
     Some((icon, colors))
 }
 
-/// `colors`: for an SVG file's `@image.color1`..`3`, when not the theme's.
+/// `colors`: for an SVG's `@image.color1`..`3`, when not the theme's.
 fn paint_icon(
     painter: &Painter,
     ir: Rect,
@@ -1386,17 +1378,24 @@ fn paint_icon(
     }
     let ppp = painter.ctx().pixels_per_point();
     let px = (ir.width() * ppp).round().clamp(1.0, 256.0) as u32;
-    let texture = match colors {
-        None => icons.get(painter.ctx(), icon, px),
-        _ => icons.get_in(painter.ctx(), icon, px, colors),
+    let look = match colors {
+        None => icons.look(painter.ctx(), icon, px),
+        _ => icons.look_in(painter.ctx(), icon, px, colors),
     };
-    if let Some(tex) = texture {
-        painter.image(
-            tex.id(),
-            ir,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+    match look {
+        Look::Ready(tex) => {
+            painter.image(
+                tex.id(),
+                ir,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        Look::Drawing => {
+            let faint = Stroke::new(1.0, symbol.gamma_multiply(0.3));
+            painter.rect_stroke(ir.shrink(2.0), 2.0, faint, StrokeKind::Inside);
+        }
+        Look::Failed(_) => {}
     }
 }
 

@@ -160,15 +160,13 @@ fn unresolved_and_path_normalisation() {
 
 #[cfg(windows)]
 #[test]
-fn save_writes_through_symlink_when_permitted() {
+#[ignore = "needs the symlink privilege (Developer Mode)"]
+fn save_writes_through_a_symlink() {
     let td = tempfile::tempdir().unwrap();
     let target = td.path().join("real.nss");
     std::fs::write(&target, "a=1").unwrap();
     let link = td.path().join("link.nss");
-    if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
-        eprintln!("skipping symlink test: cannot create symlink ({e})");
-        return;
-    }
+    std::os::windows::fs::symlink_file(&target, &link).unwrap();
     let mut sf = SourceFile::load(&link).unwrap();
     sf.text = "a=2".into();
     sf.save().unwrap();

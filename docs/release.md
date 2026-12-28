@@ -8,13 +8,15 @@ builds the app and writes to `dist\release` (nothing is installed):
 
 - `nss-editor-<version>-windows-x64.msi`: the installer
 - `nss-editor-<version>-windows-x64-portable.zip`: the same app, to unpack anywhere
+- `SHA256SUMS.txt`: the SHA-256 of both
 
-Windows x64 only: Nilesoft Shell exists only there, and the project builds with the GNU toolchain.
+Windows x64 only: the project builds with the GNU toolchain for it.
 
 ## What you need
 
-- Rust; `rust-toolchain.toml` pins the toolchain.
-- `windres`, `ar` and `objcopy` from MinGW-w64 on PATH.
+- Rust from [rustup](https://rustup.rs); `rust-toolchain.toml` names the exact version, and rustup installs it.
+- MinGW-w64 with its `bin` folder on PATH, for `dlltool` (every build needs it), `windres`, `ar` and `objcopy`. With
+  [MSYS2](https://www.msys2.org): `pacman -S mingw-w64-x86_64-gcc`, then add `C:\msys64\mingw64\bin` to PATH.
 - PowerShell 7, the .NET SDK 8 and WiX 5.0.2 with two extensions:
 
   ```powershell
@@ -27,12 +29,43 @@ Windows x64 only: Nilesoft Shell exists only there, and the project builds with 
 
 ## Steps for a release
 
-1. Set `version` under `[workspace.package]` in `Cargo.toml` (`X.Y.Z` or `X.Y.Z-pre`), and run `cargo check` to update
+1. Raise the Rust version: put the current stable one (`rustup check`) in `rust-toolchain.toml`, the only place that
+   names it. Dependabot doesn't do this. Do it before each release, and when Rust fixes a security problem.
+2. Set `version` under `[workspace.package]` in `Cargo.toml` (`X.Y.Z` or `X.Y.Z-pre`), and run `cargo check` to update
    `Cargo.lock`. The exe, `nss-editor --version`, the installer and the file names all take it from there.
-2. After a change in dependencies: `cargo xtask notices` (needs `cargo install cargo-about`), and read what changed.
+3. After a change in dependencies: `cargo xtask notices` (needs `cargo install cargo-about`), and read what changed.
    `package.ps1` stops when you forgot.
-3. `cargo test --workspace`, then `pwsh packaging/windows/package.ps1`.
-4. Run the checks below.
+4. In `CHANGELOG.md`, put the date after the version (`## 0.1.0 (2027-01-31)`), and bring `docs/status.md` up to date.
+5. `cargo test --workspace`, merge to `main`, and wait until the tests on GitHub pass.
+6. Build from that commit, not from the branch, with nothing changed in the folder:
+
+   ```powershell
+   git switch main
+   git pull
+   git status --short   # says nothing
+   pwsh packaging/windows/package.ps1
+   ```
+
+7. Run the checks below on those files, and look into the zip: `README.txt` is all that its users get to read. What
+   you fix now goes back to step 5.
+8. Tag the commit that you built from, which is still the open one:
+
+   ```powershell
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+9. Publish. `notes.md` holds the version's part of `CHANGELOG.md`:
+
+   ```powershell
+   gh release create vX.Y.Z --verify-tag --prerelease --title "NSS Editor X.Y.Z" --notes-file notes.md `
+     dist/release/nss-editor-X.Y.Z-windows-x64.msi `
+     dist/release/nss-editor-X.Y.Z-windows-x64-portable.zip `
+     dist/release/SHA256SUMS.txt
+   ```
+
+   Leave out `--prerelease` only when the checks in a VM below are done.
+10. Download the files from the release and compare them with `SHA256SUMS.txt`, as the README tells users to.
 
 ## Checks
 
@@ -47,7 +80,7 @@ System32, or contains the builder's user folder; and when the MSI breaks its ins
 | `install-msi-smoke.ps1 -Msi <msi> -Version <v> -AllowInstall` | Install, run and uninstall for the current user | **Yes**: use a test VM |
 
 Not covered by a script: an update over an older version, an install for everyone, and "Open with" in Explorer. Try
-those in a VM before the first public release.
+those in a VM. Until then a release is a pre-release.
 
 ## The installer
 

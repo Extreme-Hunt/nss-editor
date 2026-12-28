@@ -1,5 +1,7 @@
 # Lessons
 
+> This is a record of the work as it was done. What holds now is in the [status](status.md).
+
 ## 2026-12-09: the preview was never checked against the real menu
 
 **What happened:** Plans 3–5 built and tested the preview against the evaluator's own idea of Shell

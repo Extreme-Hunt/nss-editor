@@ -1,5 +1,7 @@
 # Editor gaps: implementation plan
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 **Goal:** build the [approved design](../superpowers/specs/2026-12-22-editor-gaps-design.md).
 **Approach:** split the two big files first, then build independent packages in parallel worktrees
 and merge them one at a time, with the full suite after each round.

@@ -235,7 +235,7 @@ fn project_icon_settings_is_declared_svg_with_theme_colors() {
         panic!("not svg: {got:?} from {v:?}")
     };
     assert!(svg.starts_with("<svg"));
-    assert!(!svg.contains("@image."), "{svg}");
+    assert!(!svg.contains("@image."), "{svg:?}");
     assert!(
         svg.to_lowercase()
             .contains(&th.image_colors[0].to_hex().to_lowercase()),

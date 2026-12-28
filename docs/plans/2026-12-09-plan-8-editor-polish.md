@@ -1,5 +1,7 @@
 # Plan 8: Code editor polish, preview layout and formatting (implementation plan)
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The code editor looks and behaves like a professional editor (line numbers always shown,
@@ -137,5 +139,5 @@ side-by-side preview, and whether `.nss` has a formatting standard worth enforci
 - **D1: there is no official `.nss` standard;** the house style above follows Nilesoft's examples
   and the user's own files (tabs, one entry per line, `=` spacing as written).
 - **D2: formatting is whitespace-only** and never reflows lines, so it can't break a config;
-  format-on-save is off by default (dotfiles diffs stay quiet until the user opts in).
+  format-on-save is off by default (diffs stay quiet until the user opts in).
 - **D3: the preview stays on top by default;** the chosen position is remembered.

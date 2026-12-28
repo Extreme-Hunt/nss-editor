@@ -602,7 +602,7 @@ fn stale_file_rows_do_not_select() {
     assert_eq!(harness.state().selection().cloned(), before);
     let status = status_text(&harness);
     assert!(
-        status.contains("develop.nss has errors; the menu shows its last good version"),
+        status.contains("imports/develop.nss has errors; the menu shows its last good version"),
         "{status}"
     );
 }

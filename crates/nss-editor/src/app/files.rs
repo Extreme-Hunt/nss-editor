@@ -12,6 +12,7 @@ use crate::recovery;
 use crate::ui;
 use crate::watcher::WatchDirs;
 use crate::workspace::Workspace;
+use nss_model::project::relative;
 
 use super::busy::Then;
 use super::columns::ColumnsState;
@@ -21,7 +22,11 @@ use super::{App, SaveError, Tab, TabState};
 fn project_root_of(file: &Path) -> Option<&Path> {
     file.ancestors()
         .skip(1)
-        .find(|dir| dir.join("shell.nss").is_file())
+        // Not where it leads: that is checked when it is opened.
+        .find(|dir| {
+            let shell = dir.join("shell.nss").symlink_metadata();
+            shell.is_ok_and(|m| !m.is_dir())
+        })
 }
 
 impl App {
@@ -185,7 +190,7 @@ impl App {
     /// Records that saving `path` failed; it shows until the file is saved.
     pub(crate) fn save_failed(&mut self, path: &Path, why: &io::Error) {
         let Some(ws) = &self.ws else { return };
-        let shown = ui::shown_path(path.strip_prefix(ws.root()).unwrap_or(path));
+        let shown = relative(ws.root(), path);
         let doc = ws.doc(path);
         let file = doc.map_or(path, |d| d.path()).to_path_buf();
         let version = doc.map(|d| d.version());

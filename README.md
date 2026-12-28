@@ -64,7 +64,21 @@ Find text in the open file (Ctrl+F) or in the whole project (Ctrl+Shift+F).
 
 ## Get started
 
-There is no download yet: [build it](#build) first. You need Windows x64, and Nilesoft Shell to use the result.
+You need Windows x64, and Nilesoft Shell to use the result. Download one of these from the
+[releases page](https://github.com/Extreme-Hunt/nss-editor/releases), or [build it](#build):
+
+- `nss-editor-<version>-windows-x64.msi` installs the app, for you alone or for everyone.
+- `nss-editor-<version>-windows-x64-portable.zip` is the same app to unpack anywhere, without installing.
+
+The files are not signed, so Windows SmartScreen warns when you start them: **More info > Run anyway**. Check first that
+the file is the published one. This prints its SHA-256, which must be in `SHA256SUMS.txt` on the releases page, where it
+is in small letters:
+
+```powershell
+Get-FileHash .\nss-editor-<version>-windows-x64.msi
+```
+
+Then:
 
 1. Start NSS Editor and open the **Active project**, the config Shell uses now, or choose **New project**.
    A project is a folder with a `shell.nss` in it.
@@ -87,9 +101,23 @@ There is no download yet: [build it](#build) first. You need Windows x64, and Ni
 - **The editor's own data stays apart.** Saved situations go in `.nss-editor` in the project.
 - **Paths in your config stay as written**, also those that point into Shell's install folder.
 
+## Problems
+
+**More > Report a problem** opens the [issues page](https://github.com/Extreme-Hunt/nss-editor/issues) in your browser;
+the app sends nothing by itself. Say what you did, what happened and the version, which is at the end of **More**. Your
+config and the logs can hold private paths and names: read them before you add them.
+
+`%LOCALAPPDATA%\nss-editor` holds the app's own data:
+
+- `crash.log`: the report of a crash; add it to yours. `recovery\` has the unsaved text.
+- `backups\`: the real files and folders that Apply moved out of Shell's install folder, such as the config you had
+  before. **Switch back** can put them back. Delete one only when you will never want that config again.
+
 ## Build
 
-You need Rust (`rust-toolchain.toml` picks the GNU toolchain) and `windres` and `ar` from MinGW-w64 on PATH.
+You need [Rust](https://rustup.rs) (`rust-toolchain.toml` picks the version, with the GNU toolchain) and MinGW-w64, with
+its `bin` folder on PATH: every build uses its `dlltool`, `windres` and `ar`. [MSYS2](https://www.msys2.org) has it:
+`pacman -S mingw-w64-x86_64-gcc`, then add `C:\msys64\mingw64\bin` to PATH.
 
 ```
 cargo run --release -p nss-editor -- <project folder or .nss file>
@@ -108,13 +136,13 @@ cargo clippy --workspace --all-targets
 cargo fmt --all --check
 ```
 
-Some install tests create symlinks, which needs Windows Developer Mode, so they are ignored by default. Run them with:
+Some tests create symlinks, which needs Windows Developer Mode, so they are ignored by default; GitHub runs them. Run
+them with:
 
 ```
-cargo test -p nss-editor --test relink --test install_state --test ui_apply -- --ignored
+cargo test -p nss-model -p nss-editor --test project --test workspace --test projects --test links --test relink --test install_state --test ui_apply -- --ignored --skip real_install_detected
 ```
 
-After a crash, look in `%LOCALAPPDATA%\nss-editor`: `crash.log` has the report, `recovery\` the unsaved text.
 
 | Crate | What it does |
 |---|---|
@@ -124,8 +152,8 @@ After a crash, look in `%LOCALAPPDATA%\nss-editor`: `crash.log` has the report, 
 | `nss-preview` | Builds and lays out the menu; plans drag and drop |
 | `nss-editor` | The app (egui), and Apply, which links the Shell install to a project |
 
-More: [status and known gaps](docs/todo.md), [design](docs/superpowers/specs/2026-12-07-nss-editor-design.md),
-[the `.nss` language](docs/reference/nss-language.md).
+More: [status and known gaps](docs/status.md), [what's new](CHANGELOG.md),
+[design](docs/superpowers/specs/2026-12-27-columns-design.md), [the `.nss` language](docs/reference/nss-language.md).
 
 ## Licence
 

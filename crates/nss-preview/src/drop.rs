@@ -15,7 +15,7 @@ use crate::pipeline::PreviewEnv;
 use crate::tree::{MenuNode, MenuTree, NodeKind, SourceRef, SysOrigin, is_entry, same_file};
 use nss_eval::{MemoSystem, Target};
 use nss_model::edit_entries::{Container, allowed_in};
-use nss_model::project::{Project, key_of};
+use nss_model::project::{Project, key_of, relative};
 use nss_model::{
     AstNode, Entry, Root, container_holding, entry_starting_at, string_value, walk_entries,
 };
@@ -732,7 +732,7 @@ pub(crate) fn plan_preview_system(
             let at = line_of(project, rule).map_or_else(String::new, |l| format!(" at line {l}"));
             format!(
                 "the modify rule{at} in {} moves it, and not only this item",
-                shown_path(project, &rule.file)
+                relative(&project.root, &rule.file)
             )
         }
         _ => why,
@@ -842,18 +842,6 @@ fn modify_home(project: &Project) -> PathBuf {
 }
 
 // ---- describe ----
-
-/// `path` relative to the project root, with `/` separators.
-pub(crate) fn shown_path(project: &Project, path: &Path) -> String {
-    match path.strip_prefix(&project.root) {
-        Ok(rel) => rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-        Err(_) => path.display().to_string(),
-    }
-}
 
 /// A name for the entry at `src`: its title in the preview, else its literal title, else its
 /// kind.
@@ -1011,11 +999,11 @@ pub fn describe(project: &Project, tree: &MenuTree, plan: &DropPlan) -> String {
         } => {
             let what = entry_name(project, tree, from);
             let slot = slot_name(project, tree, file, *menu_start, *index);
-            let to = shown_path(project, file);
+            let to = relative(&project.root, file);
             let mut text = if same_file(&from.file, file) {
                 format!("Move {what} {slot} in {to}")
             } else {
-                let src = shown_path(project, &from.file);
+                let src = relative(&project.root, &from.file);
                 format!("Move {what} from {src} to {slot} in {to}")
             };
             if (menu, pos) != (&Placement::Keep, &Placement::Keep) {
@@ -1034,7 +1022,7 @@ pub fn describe(project: &Project, tree: &MenuTree, plan: &DropPlan) -> String {
                 "{} on {} in {} (its position will come from menu=/pos=)",
                 placement_text(menu, pos),
                 entry_name(project, tree, entry),
-                shown_path(project, &entry.file)
+                relative(&project.root, &entry.file)
             )
         }
         DropPlan::EditRule { rule, change } => {
@@ -1042,13 +1030,13 @@ pub fn describe(project: &Project, tree: &MenuTree, plan: &DropPlan) -> String {
             format!(
                 "{} on the modify rule{at} in {}",
                 change_text(change),
-                shown_path(project, &rule.file)
+                relative(&project.root, &rule.file)
             )
         }
         DropPlan::NewModify { at, filter, change } => {
             let text = project.file(at.file()).map_or("", |f| f.text.as_str());
             let rule = new_modify_text(&Root::parse(text).0, filter, change);
-            let file = shown_path(project, at.file());
+            let file = relative(&project.root, at.file());
             let line = |r| line_of(project, r).unwrap_or_default();
             match at {
                 RuleAt::End(_) => format!("Add {rule} to {file}"),

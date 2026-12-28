@@ -44,16 +44,20 @@ fn detect_for_helper() -> Option<Install> {
     }
 }
 
-/// `--relink <plan.json>`: the elevated helper. Checks and runs the plan, writes
+/// `--relink <plan.json> <hash>`: the elevated helper. Checks and runs the plan, writes
 /// `<plan>.result.json`, and exits 0 (applied), 1 (failed) or 2 (refused). Opens no window.
 /// It finds the install by the HKLM registration or the default folder only: nothing the user
 /// can write (the settings, HKCU, HKCR's per-user classes) is read by the administrator.
 fn relink(args: &[std::ffi::OsString]) -> i32 {
-    let [plan] = args else {
+    let [plan, hash] = args else {
+        return 2;
+    };
+    let Some(hash) = hash.to_str() else {
         return 2;
     };
     nss_editor::install::relink_helper(
         std::path::Path::new(plan),
+        hash,
         detect_for_helper,
         &nss_editor::install::RealLinks,
     )
@@ -80,6 +84,13 @@ fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "--relink") {
         std::process::exit(relink(&args[1..]));
+    }
+    #[cfg(windows)]
+    if args
+        .first()
+        .is_some_and(|a| a == nss_editor::svg_process::ARG)
+    {
+        return nss_editor::svg_process::serve();
     }
     if args.first().is_some_and(|a| a == "--version") {
         // A release build has no console: this reaches a file or a pipe.

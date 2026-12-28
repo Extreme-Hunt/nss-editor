@@ -1,5 +1,7 @@
 # Packaging: design and plan
 
+> This is a record of the work as it was done. What holds now is in the [status](../status.md).
+
 Approved 2026-12-23. **Goal:** one command builds an installer (MSI) and a portable zip, the way ReasonCraft does.
 
 ## Approaches

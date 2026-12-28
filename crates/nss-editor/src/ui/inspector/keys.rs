@@ -21,6 +21,7 @@ use nss_model::form::{
 };
 use nss_model::keys::{KeyField, canonical_key, key_fields};
 use nss_model::locate::{entry_at, entry_starting_at};
+use nss_model::project::relative;
 use nss_model::schema::{KeyLookup, section_key};
 use nss_model::section_edit::{KeySite, key_sites};
 use nss_model::{Entry, Root};
@@ -767,15 +768,6 @@ pub(crate) fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static 
     if let Some(f) = picked {
         app.key_targets.insert(section, f);
     }
-}
-
-/// `file` relative to the project root, with `/` separators.
-pub(crate) fn relative(root: &Path, file: &Path) -> String {
-    let rel = file.strip_prefix(root).unwrap_or(file);
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 /// One key: its value and what that comes to, what it does and where it is set. `at`: the

@@ -408,7 +408,7 @@ fn escape_leads_back_from_menus() {
 struct Never;
 
 impl Elevate for Never {
-    fn relink(&self, _: &Path, _: Option<isize>) -> Elevation {
+    fn relink(&self, _: &nss_editor::install::PlanFile, _: Option<isize>) -> Elevation {
         panic!("applied")
     }
 
@@ -432,9 +432,10 @@ fn beside_an_install() -> (tempfile::TempDir, H) {
         time: "20261209-143000".into(),
         install_dir: at("shell"),
         links: [("shell.nss".into(), Some(at("project/shell.nss")))].into(),
+        folders: None,
         real: None,
     };
-    history::record(&at("data"), set).unwrap();
+    history::record(&at("data"), set, None).unwrap();
     let found = install.clone();
     let app = App::new(Some(at("project")), None)
         .with_helper_detector(move || Some(found.clone()))

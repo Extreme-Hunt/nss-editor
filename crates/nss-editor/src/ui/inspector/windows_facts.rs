@@ -11,11 +11,11 @@ use nss_preview::{
     line_of, plan_rule, rule_files, shown_title, why_it_stays_hidden,
 };
 
-use super::keys::relative;
 use crate::app::App;
 use crate::preview_cache::node_at;
 use crate::ui::columns::ROOT_NAME;
 use crate::ui::file_name;
+use nss_model::project::relative;
 
 #[derive(Clone)]
 pub(super) struct Facts {

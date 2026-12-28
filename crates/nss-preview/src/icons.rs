@@ -1,6 +1,10 @@
 //! What an item's icon is. Layout carries it on each row, [`icon_source`] maps an evaluated `image`
 //! value to an [`IconSource`], and painting is the panel's job.
 
+use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, OnceLock};
+
 use nss_eval::{Rgba, System, Value, expand_env, is_network_path};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,7 +17,7 @@ pub enum IconSource {
         font: Option<String>,
     },
     /// Inline SVG markup.
-    Svg(String),
+    Svg(SvgText),
     /// An image or icon resource file; `index` selects the icon within it.
     File { path: String, index: i32 },
     /// A flat colour square.
@@ -22,6 +26,54 @@ pub enum IconSource {
     Builtin(String),
     /// Drawn when the source cannot be resolved; holds the reason.
     Placeholder(String),
+}
+
+/// The markup of an SVG. It may be long and is looked up for every frame, so copies share it and it
+/// is hashed once.
+#[derive(Clone)]
+pub struct SvgText(Arc<(String, OnceLock<u64>)>);
+
+impl SvgText {
+    /// A number for this text, to look it up by.
+    pub fn key(&self) -> u64 {
+        *self.0.1.get_or_init(|| {
+            let mut hasher = DefaultHasher::new();
+            self.0.0.hash(&mut hasher);
+            hasher.finish()
+        })
+    }
+}
+
+impl From<String> for SvgText {
+    fn from(text: String) -> Self {
+        SvgText(Arc::new((text, OnceLock::new())))
+    }
+}
+
+impl From<&str> for SvgText {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
+impl std::ops::Deref for SvgText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0.0
+    }
+}
+
+impl PartialEq for SvgText {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.0 == other.0.0
+    }
+}
+
+impl fmt::Debug for SvgText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
 }
 
 /// How many declarations may point at each other before the mapping gives up.
@@ -116,7 +168,7 @@ fn array(items: &[Value]) -> IconSource {
 fn string(s: &str) -> IconSource {
     let t = s.trim_start();
     if t.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("<svg")) {
-        return IconSource::Svg(s.to_string());
+        return IconSource::Svg(s.into());
     }
     if let Some(path) = t.strip_prefix("svgf:") {
         return IconSource::File {

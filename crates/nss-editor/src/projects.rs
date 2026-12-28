@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use nss_model::files::is_temp;
+use nss_model::links::leads_to_share;
 use zip::write::SimpleFileOptions;
 
 use crate::work::Progress;
@@ -32,8 +33,12 @@ item(title='Example item' cmd='cmd.exe')
 pub struct CopyReport {
     /// The files written, relative to the project root.
     pub files: Vec<PathBuf>,
-    /// Entries left out (relative to the project root): link cycles and unreadable links.
+    /// Entries left out (relative to the project root): link cycles, unreadable links and those to
+    /// another machine.
     pub skipped: Vec<PathBuf>,
+    /// Links whose content comes from outside of the project (relative to its root). What they lead
+    /// to is in the copy like everything else.
+    pub linked: Vec<PathBuf>,
 }
 
 fn invalid(msg: impl Into<String>) -> io::Error {
@@ -275,6 +280,11 @@ fn walk(
         }
         let rel = rel.join(&name);
         let full = root.join(&rel);
+        let is_link = entry.file_type()?.is_symlink();
+        if is_link && leads_to_share(Some(root), &full) {
+            out.report.skipped.push(rel);
+            continue;
+        }
         // `metadata` follows links; a broken one cannot be read, so it is left out.
         let Ok(meta) = fs::metadata(&full) else {
             out.report.skipped.push(rel);
@@ -291,10 +301,16 @@ fn walk(
                 out.report.skipped.push(rel);
                 continue;
             }
+            if is_link && !real.starts_with(root) {
+                out.report.linked.push(rel.clone());
+            }
             out.dirs.push(rel.clone());
             walk(root, &rel, ancestors, out, progress)?;
             ancestors.remove(&real);
         } else if meta.is_file() {
+            if is_link && !full.canonicalize().is_ok_and(|real| real.starts_with(root)) {
+                out.report.linked.push(rel.clone());
+            }
             out.report.files.push(rel);
         } else {
             out.report.skipped.push(rel);

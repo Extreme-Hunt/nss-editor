@@ -1,9 +1,10 @@
 //! Running a relink plan as administrator. The editor writes the plan to its data folder and
-//! starts its own exe with `--relink <plan>` through UAC ([`RealElevate`]); that helper
-//! ([`relink_helper`]) trusts nothing in the file: it checks the plan again, finds the install
+//! starts its own exe with `--relink <plan> <hash>` through UAC ([`RealElevate`]); that helper
+//! ([`relink_helper`]) trusts nothing in the file, which any program of the user can change while the
+//! prompt is up: it runs only the text with that hash, checks the plan again, finds the install
 //! itself, and only then runs the plan and writes `<plan>.result.json`.
 
-use super::{ExecReport, Install, LinkOps, RelinkPlan, execute, timestamp, validate};
+use super::{ExecReport, Install, LinkOps, RelinkPlan, execute, history, timestamp, validate};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -11,6 +12,8 @@ use std::time::SystemTime;
 
 /// The largest plan or result file read, in bytes.
 pub const MAX_PLAN_BYTES: u64 = 1 << 20;
+/// The largest link history the helper reads: 50 sets, each with every entry of a project.
+const MAX_HISTORY_BYTES: u64 = 16 << 20;
 
 /// How an elevated relink ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,12 +28,20 @@ pub enum Elevation {
     Failed(String),
 }
 
+/// A plan file, as [`write_plan`] wrote it.
+#[derive(Debug, Clone)]
+pub struct PlanFile {
+    pub path: PathBuf,
+    /// [`plan_hash`] of what was written: whatever else is found there later is refused.
+    pub hash: String,
+}
+
 /// The processes the editor starts as administrator. The app's seam: tests pass a fake that
 /// never elevates or starts anything.
 pub trait Elevate: Send + Sync {
     /// Runs a plan file. `owner` is the raw handle (HWND) of the window the UAC prompt belongs
     /// to, when known.
-    fn relink(&self, plan: &Path, owner: Option<isize>) -> Elevation;
+    fn relink(&self, plan: &PlanFile, owner: Option<isize>) -> Elevation;
     /// Starts `shell_exe -restart` (Shell restarts Explorer). Returns once it has started; a
     /// declined UAC prompt is an error of kind `Interrupted`.
     fn restart_explorer(&self, shell_exe: &Path, owner: Option<isize>) -> io::Result<()>;
@@ -40,7 +51,7 @@ pub trait Elevate: Send + Sync {
 pub struct RealElevate;
 
 impl Elevate for RealElevate {
-    fn relink(&self, plan: &Path, owner: Option<isize>) -> Elevation {
+    fn relink(&self, plan: &PlanFile, owner: Option<isize>) -> Elevation {
         #[cfg(windows)]
         {
             run_elevated(plan, owner).unwrap_or_else(|e| Elevation::Failed(e.to_string()))
@@ -72,10 +83,11 @@ pub fn result_path(plan: &Path) -> PathBuf {
 
 /// Writes `plan` to `data_dir\plans\<timestamp>.json` (`-1`, `-2`, ... when taken), never
 /// over an existing file or through a link.
-pub fn write_plan(data_dir: &Path, plan: &RelinkPlan, now: SystemTime) -> io::Result<PathBuf> {
+pub fn write_plan(data_dir: &Path, plan: &RelinkPlan, now: SystemTime) -> io::Result<PlanFile> {
     let dir = data_dir.join("plans");
     std::fs::create_dir_all(&dir)?;
     let json = serde_json::to_string_pretty(plan).map_err(io::Error::other)?;
+    let hash = plan_hash(json.as_bytes())?;
     let stamp = timestamp(now);
     for n in 0..100 {
         let name = match n {
@@ -86,7 +98,7 @@ pub fn write_plan(data_dir: &Path, plan: &RelinkPlan, now: SystemTime) -> io::Re
         match create_new(&path) {
             Ok(mut f) => {
                 f.write_all(json.as_bytes())?;
-                return Ok(path);
+                return Ok(PlanFile { path, hash });
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -99,6 +111,38 @@ pub fn write_plan(data_dir: &Path, plan: &RelinkPlan, now: SystemTime) -> io::Re
 pub fn remove_plan(plan: &Path) {
     let _ = std::fs::remove_file(plan);
     let _ = std::fs::remove_file(result_path(plan));
+}
+
+/// The SHA-256 of a plan's text, in hex.
+pub fn plan_hash(text: &[u8]) -> io::Result<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+        let len = u32::try_from(text.len()).map_err(io::Error::other)?;
+        let mut hash = [0u8; 32];
+        // SAFETY: both buffers are valid for the lengths passed, there is no secret, and the
+        // handle is a constant of Windows that needs no closing.
+        let status = unsafe {
+            BCryptHash(
+                BCRYPT_SHA256_ALG_HANDLE,
+                std::ptr::null(),
+                0,
+                text.as_ptr(),
+                len,
+                hash.as_mut_ptr(),
+                hash.len() as u32,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::other(format!("no SHA-256: {status:#x}")));
+        }
+        Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err(io::Error::other("the plan's hash needs Windows"))
+    }
 }
 
 /// A new file at `path`: fails when anything is there, and never follows a link planted there.
@@ -119,8 +163,8 @@ fn no_follow(opts: &mut OpenOptions) {
     let _ = opts;
 }
 
-/// Reads a plain file (not a link) of at most [`MAX_PLAN_BYTES`].
-fn read_capped(path: &Path) -> io::Result<String> {
+/// Reads a plain file (not a link) of at most `max` bytes.
+fn read_capped(path: &Path, max: u64) -> io::Result<String> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     no_follow(&mut opts);
@@ -133,10 +177,10 @@ fn read_capped(path: &Path) -> io::Result<String> {
         )));
     }
     let mut text = String::new();
-    file.take(MAX_PLAN_BYTES + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_PLAN_BYTES {
+    file.take(max + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > max {
         return Err(io::Error::other(format!(
-            "{} is larger than {MAX_PLAN_BYTES} bytes",
+            "{} is larger than {max} bytes",
             path.display()
         )));
     }
@@ -181,18 +225,25 @@ fn no_reparse_points(path: &Path) -> Result<(), String> {
 }
 
 /// The plan at `plan_path`, if every check passes: its folder is not reached through a link,
-/// it is a plain file within the size cap, it parses, it passes the full [`validate`], its
+/// it is a plain file within the size cap, its text has the hash `expected`, it parses, it passes the full [`validate`], its
 /// install is the one `detect` finds (compared after resolving both), and neither the install
 /// nor the backup folder (nor an entry to move back from an earlier one) is or is reached
-/// through a link, and the backup folder is in the data folder that holds the plan (see
-/// `backup_in_data_folder`). `detect` runs only once the plan
+/// through a link, the backup folder is in the data folder that holds the plan (see
+/// `backup_in_data_folder`), and what a restore links is in the history (see `in_history`).
+/// `detect` runs only once the plan
 /// itself is valid.
 fn checked_plan(
     plan_path: &Path,
+    expected: &str,
     detect: impl FnOnce() -> Option<Install>,
 ) -> Result<RelinkPlan, String> {
     no_reparse_points(parent_of(plan_path)).map_err(|e| format!("plan folder: {e}"))?;
-    let text = read_capped(plan_path).map_err(|e| format!("could not read the plan: {e}"))?;
+    let text = read_capped(plan_path, MAX_PLAN_BYTES)
+        .map_err(|e| format!("could not read the plan: {e}"))?;
+    // What is parsed below is this text, not the file again.
+    if plan_hash(text.as_bytes()).map_err(|e| e.to_string())? != expected {
+        return Err("the plan is not the one that was confirmed".into());
+    }
     let plan: RelinkPlan =
         serde_json::from_str(&text).map_err(|e| format!("the plan is malformed: {e}"))?;
     validate(&plan).map_err(|e| e.to_string())?;
@@ -218,11 +269,28 @@ fn checked_plan(
     no_reparse_points(&plan.backup_dir).map_err(|e| format!("backup folder: {e}"))?;
     backup_in_data_folder(plan_path, &plan.backup_dir)
         .map_err(|e| format!("backup folder: {e}"))?;
+    if plan.restore {
+        in_history(plan_path, &plan)?;
+    }
     // These are in the same `backups` folder, by the shape of the plan.
     for from in plan.steps.iter().filter_map(|s| plan.put_back_from(s)) {
         no_reparse_points(&from).map_err(|e| format!("backup folder: {e}"))?;
     }
     Ok(plan)
+}
+
+/// Requires that the link history, in the data folder that holds the plan's folder, has a set with
+/// every link that the restore `plan` makes. That keeps the mark of a restore, which lets a link to
+/// another computer through, from making new ones. The history is the user's own file: a program that
+/// can write both it and the plan before the prompt is not stopped by this, but by the prompt alone.
+fn in_history(plan_path: &Path, plan: &RelinkPlan) -> Result<(), String> {
+    let refused = |why: &str| format!("the links to put back are not in the link history{why}");
+    let data = parent_of(plan_path).parent().ok_or(refused(""))?;
+    let text = read_capped(&history::path(data), MAX_HISTORY_BYTES);
+    let sets = text.and_then(|text| history::parse(&text));
+    let sets = sets.map_err(|e| refused(&format!(": {e}")))?;
+    let known = sets.iter().any(|set| set.has_links_of(plan));
+    known.then_some(()).ok_or(refused(""))
 }
 
 /// Requires `backup` to be `<data>\backups\<one plain name>`, where `<data>` is the folder that
@@ -262,16 +330,18 @@ fn backup_in_data_folder(plan_path: &Path, backup: &Path) -> Result<(), String> 
     }
 }
 
-/// The `--relink` helper: checks the plan at `plan_path` (see `checked_plan`), runs it with
+/// The `--relink` helper: checks the plan at `plan_path`, whose text must have the hash `expected`
+/// (see `checked_plan`), runs it with
 /// `ops`, and writes the report to [`result_path`] (never over a file or through a link).
 /// Returns the exit code: 0 applied, 1 failed (rolled back as the report says), 2 refused.
 /// The code says how it went even when the report could not be written.
 pub fn relink_helper(
     plan_path: &Path,
+    expected: &str,
     detect: impl FnOnce() -> Option<Install>,
     ops: &dyn LinkOps,
 ) -> i32 {
-    let (report, code) = match checked_plan(plan_path, detect) {
+    let (report, code) = match checked_plan(plan_path, expected, detect) {
         Ok(plan) => {
             let report = execute(&plan, ops);
             let code = if report.ok { 0 } else { 1 };
@@ -304,10 +374,10 @@ fn write_result(path: &Path, report: &ExecReport) -> io::Result<()> {
     create_new(path)?.write_all(json.as_bytes())
 }
 
-/// Starts this exe as administrator with `--relink "<plan_path>"` (UAC asks; no window), waits
+/// Starts this exe as administrator with `--relink "<path>" <hash>` (UAC asks; no window), waits
 /// for it, and reads its report. Blocks: call it off the UI thread.
 #[cfg(windows)]
-pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevation> {
+pub fn run_elevated(plan: &PlanFile, owner: Option<isize>) -> io::Result<Elevation> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, INFINITE, WaitForSingleObject,
@@ -315,13 +385,13 @@ pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevat
 
     let exe = std::env::current_exe()?;
     // A stale result would be read as this run's.
-    let result = result_path(plan_path);
+    let result = result_path(&plan.path);
     match std::fs::remove_file(&result) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let params = format!("--relink \"{}\"", plan_path.display());
-    let process = match launch_runas(&exe, &params, owner, true) {
+    let params = format!("--relink \"{}\" {}", plan.path.display(), plan.hash);
+    let process = match launch("runas", &exe, &params, owner, true) {
         Ok(p) => p,
         Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(Elevation::Cancelled),
         Err(e) => return Err(e),
@@ -331,7 +401,7 @@ pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevat
             "the helper started without a process handle",
         ));
     }
-    // SAFETY: `process` is the live handle `launch_runas` returned; it is closed once.
+    // SAFETY: `process` is the live handle `launch` returned; it is closed once.
     let code = unsafe {
         WaitForSingleObject(process, INFINITE);
         let mut code = 0u32;
@@ -343,7 +413,7 @@ pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevat
         }
         code
     };
-    let report = read_capped(&result)
+    let report = read_capped(&result, MAX_PLAN_BYTES)
         .ok()
         .and_then(|text| serde_json::from_str::<ExecReport>(&text).ok());
     Ok(outcome(code, report))
@@ -353,14 +423,17 @@ pub fn run_elevated(plan_path: &Path, owner: Option<isize>) -> io::Result<Elevat
 /// started, without waiting for it. A declined prompt is an `Interrupted` error.
 #[cfg(windows)]
 pub fn start_elevated(program: &Path, args: &str, owner: Option<isize>) -> io::Result<()> {
-    launch_runas(program, args, owner, false).map(|_| ())
+    launch("runas", program, args, owner, false).map(|_| ())
 }
 
-/// `ShellExecuteExW` with the `runas` verb, hidden, without error UI, owned by `owner`. With
+/// `ShellExecuteExW` with `verb` (`runas` asks for administrator rights), hidden, without error UI,
+/// owned by `owner`. The program starts in its own folder: the editor's current one can be a
+/// project, whose files must not be found first by a program that runs as administrator. With
 /// `keep_process` it returns the process handle (which the caller must close); otherwise null.
 /// A declined UAC prompt is an `Interrupted` error.
 #[cfg(windows)]
-fn launch_runas(
+fn launch(
+    verb: &str,
     program: &Path,
     params: &str,
     owner: Option<isize>,
@@ -381,9 +454,10 @@ fn launch_runas(
         s.encode_wide().chain(Some(0)).collect()
     }
 
-    let verb = wide("runas".as_ref());
+    let verb = wide(verb.as_ref());
     let file = wide(program.as_os_str());
     let params = wide(params.as_ref());
+    let folder = wide(parent_of(program).as_os_str());
     // SAFETY: SHELLEXECUTEINFOW is plain data; every pointer in it outlives the call.
     unsafe {
         let com = CoInitializeEx(
@@ -400,6 +474,7 @@ fn launch_runas(
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
         info.lpParameters = params.as_ptr();
+        info.lpDirectory = folder.as_ptr();
         info.nShow = SW_HIDE;
         let started = ShellExecuteExW(&mut info) != 0;
         let err = io::Error::last_os_error();
@@ -459,6 +534,34 @@ mod tests {
             Elevation::Failed(why) => why,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_hash_is_sha256() {
+        let of_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(plan_hash(b"abc").unwrap(), of_abc);
+    }
+
+    /// The same call as for an administrator's program, with a verb that asks for nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_starts_in_its_own_folder() {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let td = tempfile::tempdir().unwrap();
+        let program = td.path().join("program.exe");
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        let cmd = Path::new(&windows).join("System32").join("cmd.exe");
+        std::fs::copy(cmd, &program).unwrap();
+        let process = launch("open", &program, "/c echo x> here.txt", None, true).unwrap();
+        assert!(!process.is_null());
+        // SAFETY: the live handle that `launch` returned, closed once.
+        unsafe {
+            WaitForSingleObject(process, 30_000);
+            CloseHandle(process);
+        }
+        assert!(td.path().join("here.txt").exists());
     }
 
     #[test]

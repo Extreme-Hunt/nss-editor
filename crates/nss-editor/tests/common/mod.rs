@@ -31,6 +31,11 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Lets the app draw SVGs, which it does with its own exe.
+pub fn draw_svgs() {
+    nss_editor::svg_process::use_exe(env!("CARGO_BIN_EXE_nss-editor"));
+}
+
 /// A harness running `App::show` for a project folder. The preview evaluates against an
 /// empty `FakeSystem`, never the real machine.
 pub fn harness(root: &Path) -> H {
@@ -219,6 +224,8 @@ fn build_harness(
     app.set_system(Box::new(FakeSystem::new()));
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);
+    app.set_icon_patience(std::time::Duration::MAX);
+    draw_svgs();
     let textures = raster::Textures::default();
     let shared = textures.clone();
     let builder = Harness::builder()
@@ -476,8 +483,8 @@ pub fn change_on_disk(harness: &mut H, path: &Path, text: &str) {
 }
 
 /// Fails with the reason when this process may not create symlinks. Tests that need a real
-/// symlink are `#[ignore]`d, so a run says it left them out; with Developer Mode on, run them
-/// with `cargo test -p nss-editor --test relink --test install_state --test ui_apply -- --ignored`.
+/// symlink are `#[ignore]`d, so a run says it left them out. CI runs them; the README has the
+/// command, for a machine with Developer Mode on.
 pub fn require_symlinks(dir: &Path) {
     assert!(
         can_symlink(dir),
@@ -487,7 +494,7 @@ pub fn require_symlinks(dir: &Path) {
 
 /// Whether this process may create symlinks inside `dir` (Windows needs developer mode or
 /// elevation). Creates and removes a probe link inside `dir`.
-pub fn can_symlink(dir: &Path) -> bool {
+fn can_symlink(dir: &Path) -> bool {
     let target = dir.join("symlink-probe-target");
     let link = dir.join("symlink-probe-link");
     if std::fs::create_dir_all(&target).is_err() {
@@ -514,6 +521,101 @@ pub fn make_junction(target: &Path, link: &Path) -> bool {
         .arg(target)
         .output()
         .is_ok_and(|o| o.status.success())
+}
+
+/// No such computer exists.
+pub const SHARE: &str = r"\\nss-editor-test.invalid\share";
+
+/// Makes `dir` a link to the folder `target`, also one that `mklink` refuses: on a share, or by way
+/// of a link to one.
+#[cfg(windows)]
+pub fn link_to(dir: &Path, target: &str) {
+    let real = match target.strip_prefix(r"\\") {
+        Some(share) => format!(r"\??\UNC\{share}"),
+        None => format!(r"\??\{target}"),
+    };
+    link_by(dir, &real, target);
+    assert_eq!(std::fs::read_link(dir).unwrap(), Path::new(target));
+}
+
+/// Turns `dir` into a link to the folder `target` by the name of its device. The app takes any
+/// device for another machine; this one can be read, so following the link shows.
+#[cfg(windows)]
+pub fn link_by_device(dir: &Path, target: &Path) {
+    let target = target.to_str().unwrap();
+    let (drive, rest) = target.split_at(2);
+    let drive: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+    let mut device = [0; 260];
+    // SAFETY: a NUL-terminated name, and a buffer of the length passed.
+    let length = unsafe {
+        windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(
+            drive.as_ptr(),
+            device.as_mut_ptr(),
+            device.len() as u32,
+        )
+    };
+    assert_ne!(length, 0);
+    let end = device.iter().position(|c| *c == 0).unwrap();
+    let device = String::from_utf16(&device[..end]).unwrap();
+    let real = format!(r"\??\GLOBALROOT{device}{rest}");
+    link_by(dir, &real, "");
+}
+
+#[cfg(windows)]
+fn link_by(dir: &Path, target: &str, shown: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DeviceIoControl(
+            device: *mut std::ffi::c_void,
+            code: u32,
+            input: *const u8,
+            input_len: u32,
+            output: *mut u8,
+            output_len: u32,
+            returned: *mut u32,
+            overlapped: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    const SET_REPARSE_POINT: u32 = 0x000900A4;
+    const MOUNT_POINT: u32 = 0xA000_0003;
+    const BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT: u32 = 0x0220_0000;
+    std::fs::create_dir(dir).unwrap();
+    let wide = |s: &str| -> Vec<u8> {
+        let units = std::ffi::OsStr::new(s).encode_wide();
+        units.flat_map(u16::to_le_bytes).collect()
+    };
+    let (real, shown) = (wide(target), wide(shown));
+    let mut names = Vec::new();
+    for n in [0, real.len(), real.len() + 2, shown.len()] {
+        names.extend((n as u16).to_le_bytes());
+    }
+    names.extend(real.iter().chain(&[0, 0]).chain(&shown).chain(&[0, 0]));
+    let mut data = MOUNT_POINT.to_le_bytes().to_vec();
+    data.extend((names.len() as u32).to_le_bytes());
+    data.extend(names);
+    let folder = std::fs::File::options()
+        .write(true)
+        .custom_flags(BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT)
+        .open(dir)
+        .unwrap();
+    let mut returned = 0;
+    // SAFETY: `data` is a whole reparse point of the length passed, and the handle is open.
+    let ok = unsafe {
+        DeviceIoControl(
+            folder.as_raw_handle(),
+            SET_REPARSE_POINT,
+            data.as_ptr(),
+            data.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// Creates a symlink at `link` to `target` (a directory link when `dir`). Only for tempdirs.
