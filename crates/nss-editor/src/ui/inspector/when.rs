@@ -22,6 +22,7 @@ use super::places::InMenus;
 use super::{FormCx, collapse, edit, settle_draft};
 use crate::app::App;
 use crate::document::EditKind;
+use crate::ui::direction::shown;
 
 const PICK_HEIGHT: f32 = 32.0;
 
@@ -30,18 +31,21 @@ pub(super) fn only_when(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, menus: &I
         return;
     };
     field_row(app, ui, cx, spec);
-    let small = |text: String| Label::new(RichText::new(text).small().weak()).wrap();
+    let small = |ui: &mut egui::Ui, text: String| {
+        let text = shown(ui, RichText::new(text).small().weak());
+        ui.add(Label::new(text).wrap());
+    };
     let written = cx.entry.prop("where").and_then(|p| p.value_text());
     for sentence in its_own(&menus.chain, written.as_deref()) {
-        ui.add(small(sentence));
+        small(ui, sentence);
     }
     if written.is_some()
         && let Some(now) = evaluated(app, cx, "where")
     {
-        ui.add(small(situation(now)));
+        small(ui, situation(now));
     }
     for sentence in the_submenus(&menus.chain) {
-        ui.add(small(sentence));
+        small(ui, sentence);
     }
     ui.add_space(4.0);
     let active = written.as_deref().and_then(QuickPick::of);
@@ -247,7 +251,7 @@ const LOST: &str = "Sets the submenu's `mode` to multiple. With nothing selected
 fn offer_several(app: &mut App, ui: &mut egui::Ui, menus: &InMenus) {
     for menu in menus.chain.around().iter().filter(|m| m.one_only) {
         ui.add_space(4.0);
-        let button = Button::new(format!("Show {} for several too", menu.name)).wrap();
+        let button = Button::new(shown(ui, format!("Show {} for several too", menu.name))).wrap();
         let r = ui.add(button).on_hover_text(LOST);
         ui.ctx()
             .accesskit_node_builder(r.id, |n| n.set_description(LOST));

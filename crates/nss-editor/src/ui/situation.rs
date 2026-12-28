@@ -14,7 +14,7 @@ use nss_eval::{Named, Scenario, builtin_scenarios, scenario_named};
 
 use crate::app::App;
 use crate::preview_state::{PreviewState, set_path};
-use crate::ui::direction::in_field;
+use crate::ui::direction::{cut, in_field, shown};
 use crate::ui::inspector::finish_title;
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Next, Over, TALL_ROW};
@@ -262,7 +262,7 @@ impl SituationPage {
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(MARGIN);
-            ui.add(Label::new(subheading(title)).truncate());
+            cut(ui, subheading(title));
         });
     }
 
@@ -287,7 +287,7 @@ impl SituationPage {
             }
             if p.is_unsaved() {
                 let name = &p.scenarios[p.current].name;
-                let back = Button::new(format!("Return to '{name}'")).truncate();
+                let back = Button::new(shown(ui, format!("Return to '{name}'"))).truncate();
                 if ui.add(back).clicked() {
                     self.typed_count = None;
                     app.preview.select_scenario(app.preview.current);
@@ -334,7 +334,7 @@ impl SituationPage {
                     Named::Builtin(name) => format!("'{name}' is one of the app's own."),
                 };
                 let text = format!("{what} Replace it with these settings?");
-                ui.add(Label::new(text).wrap());
+                ui.add(Label::new(shown(ui, text)).wrap());
             }
             enter
         });

@@ -24,6 +24,7 @@ use super::{
 };
 use crate::app::App;
 use crate::document::EditKind;
+use crate::ui::direction::{self, cut};
 use crate::ui::style::palette;
 
 /// What the field of an expression is called, and what it says while it is empty.
@@ -400,9 +401,9 @@ const SHOWN_CHARS: usize = 40;
 pub(super) fn value_label(ui: &mut egui::Ui, shown: Option<Shown>) {
     let Some(shown) = shown else { return };
     let (text, hover) = shown_text(ui.visuals(), shown);
-    let r = ui.add(egui::Label::new(text).truncate());
+    let r = cut(ui, text);
     if let Some(hover) = hover {
-        r.on_hover_text(hover);
+        r.on_hover_text(direction::shown(ui, hover));
     }
 }
 

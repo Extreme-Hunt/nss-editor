@@ -40,6 +40,7 @@ use crate::document::EditKind;
 use crate::drop::FILE_CHANGED;
 use crate::preview_state::same_file;
 use crate::ui::columns::named;
+use crate::ui::direction::shown;
 use crate::ui::link;
 use crate::ui::over::field_label;
 use crate::ui::property_search::Choice;
@@ -643,10 +644,11 @@ fn is_source(source: &KeySource, at: &Selection) -> bool {
 fn unread_note(app: &App, ui: &mut egui::Ui, file: &Path) {
     let root = app.ws.as_ref().map_or(Path::new(""), |ws| ws.root());
     let name = relative(root, file);
-    ui.label(match is_reachable(app, file) {
+    let note = match is_reachable(app, file) {
         true => format!("Shell doesn't read this in {name}, so it sets nothing."),
         false => format!("{name} isn't read through shell.nss, so this sets nothing."),
-    });
+    };
+    ui.label(shown(ui, note));
 }
 
 /// The form of a statement of `file` in the text: what each of the keys `names` that it sets has.
@@ -690,7 +692,7 @@ fn unbuilt(app: &mut App, ui: &mut egui::Ui, section: &str, name: &str, at: &Sel
     let entry = doc.and_then(|d| entry_starting_at(&d.parsed().root, at.range.start()));
     if let Some(Entry::Assign(a)) = entry {
         let value = RichText::new(super::value_text(a.value())).monospace();
-        ui.add(Label::new(value).wrap());
+        ui.add(Label::new(shown(ui, value)).wrap());
     }
     let path: Vec<String> = name.split('.').map(str::to_string).collect();
     if matches!(section_key(section, &path), KeyLookup::Unknown { .. }) {
@@ -752,11 +754,11 @@ pub(crate) fn target_picker(app: &mut App, ui: &mut egui::Ui, section: &'static 
     ComboBox::from_id_salt(("key_target", section))
         .width(ui.available_width())
         .truncate()
-        .selected_text(relative(&root, &target))
+        .selected_text(shown(ui, relative(&root, &target)))
         .show_ui(ui, |ui| {
             for f in &files {
                 if ui
-                    .selectable_label(same_file(f, &target), relative(&root, f))
+                    .selectable_label(same_file(f, &target), shown(ui, relative(&root, f)))
                     .clicked()
                 {
                     picked = Some(f.clone());
@@ -805,9 +807,12 @@ fn key_form(
                 None => winner.and_then(|w| written(app, w)),
             };
             if let Some(value) = value {
-                ui.add(Label::new(RichText::new(value).monospace()).wrap());
+                ui.add(Label::new(shown(ui, RichText::new(value).monospace())).wrap());
             }
-            ui.label(RichText::new(why).color(palette(ui.visuals()).danger));
+            ui.label(shown(
+                ui,
+                RichText::new(why).color(palette(ui.visuals()).danger),
+            ));
         } else {
             // What the key comes to is not of this one.
             let kv = kv.filter(|_| unread.is_none());
@@ -835,7 +840,7 @@ fn key_form(
             let clear = named(ui.button("Clear"), format!("Clear {}", field.label));
             let root = app.ws.as_ref().map_or(Path::new(""), |ws| ws.root());
             let from = format!("Take it out of {}", relative(root, &row.file));
-            if clear.on_hover_text(from).clicked()
+            if clear.on_hover_text(shown(ui, from)).clicked()
                 && let Some(state) = row.state(field)
             {
                 let to = Switch {
@@ -1168,20 +1173,20 @@ pub(super) fn commit(
 }
 
 /// "Set in imports/theme.nss:7, instead of themes/…:5": each a link that selects its assignment.
-/// `shown`: the one that the form is of, when it is overridden; that is said first.
+/// `of_form`: the one that the form is of, when it is overridden; that is said first.
 fn sources_line(
     app: &mut App,
     ui: &mut egui::Ui,
     sources: &[KeySource],
-    shown: Option<&Selection>,
+    of_form: Option<&Selection>,
 ) {
     let Some((winner, overridden)) = sources.split_last() else {
         return;
     };
-    let shown = shown.and_then(|at| overridden.iter().find(|s| is_source(s, at)));
-    if let Some(shown) = shown {
-        let [shown, winner] = [shown, winner].map(|s| place(app, s).unwrap_or_default());
-        ui.label(format!("{shown} sets nothing: {winner} wins"));
+    let of_form = of_form.and_then(|at| overridden.iter().find(|s| is_source(s, at)));
+    if let Some(of_form) = of_form {
+        let [this, winner] = [of_form, winner].map(|s| place(app, s).unwrap_or_default());
+        ui.label(shown(ui, format!("{this} sets nothing: {winner} wins")));
     }
     text_line(ui, |ui| {
         ui.weak("Set in");

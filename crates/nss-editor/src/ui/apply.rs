@@ -19,13 +19,14 @@ use nss_model::diagnostics::{Diagnostic, Severity};
 use crate::app::App;
 use crate::app::busy::Ask;
 use crate::install::history::{self, LinkSet};
-use crate::install::state::shown;
+use crate::install::state;
 use crate::install::{
     Action, Elevation, EntryState, Expect, FoundBy, Install, PlanError, RelinkPlan, Step,
     build_plan, build_restore_plan, can_be_made_again, entry_state, is_linkable, remove_plan,
     unlinkable_entries, write_plan,
 };
 use crate::projects::{CopyReport, copy_project};
+use crate::ui::direction::shown;
 use crate::ui::find::swallow_press;
 use crate::ui::over::{self, INSET, Item, MARGIN, Next, Over};
 use crate::ui::style::palette;
@@ -900,7 +901,7 @@ impl ApplyPage {
         let content = |ui: &mut egui::Ui, page: &mut Self| {
             // The scroll bar has room of its own.
             ui.set_max_width(ui.available_width() - 8.0);
-            ui.heading(&heading);
+            ui.label(shown(ui, RichText::new(&heading).heading()));
             let mut act = None;
             if let Err(e) = &page.plan {
                 page_error(ui, "apply_plan_error", e);
@@ -968,22 +969,18 @@ impl ApplyPage {
             }
             Check::OtherConfig => {
                 let file = app.install.as_ref()?.config_override.as_ref()?;
-                ui.colored_label(
-                    look.sometimes,
-                    format!(
-                        "The registry config value points at {}; Shell reads that file, so these links won't take effect",
-                        file.display()
-                    ),
+                let text = format!(
+                    "The registry config value points at {}; Shell reads that file, so these links won't take effect",
+                    file.display()
                 );
+                ui.label(shown(ui, RichText::new(text).color(look.sometimes)));
             }
             Check::Unconfirmed => {
-                ui.colored_label(
-                    look.sometimes,
-                    format!(
-                        "Install folder: {} (not confirmed by the registry)",
-                        app.install.as_ref()?.dir.display()
-                    ),
+                let text = format!(
+                    "Install folder: {} (not confirmed by the registry)",
+                    app.install.as_ref()?.dir.display()
                 );
+                ui.label(shown(ui, RichText::new(text).color(look.sometimes)));
             }
             Check::Note(i) => {
                 let note = &self.notes[i];
@@ -992,7 +989,7 @@ impl ApplyPage {
                 } else {
                     look.text
                 };
-                ui.colored_label(color, &note.text);
+                ui.label(shown(ui, RichText::new(&note.text).color(color)));
             }
             Check::Problems => {
                 let (errors, warnings) = counts(self.problems(app));
@@ -1012,7 +1009,7 @@ impl ApplyPage {
             Check::Problem(i) => {
                 let d = &self.problems(app)[i];
                 let (title, about) = problems::said(app, d);
-                ui.label(title);
+                ui.label(shown(ui, title));
                 muted(ui, about);
                 if ui.button("Show it in Text").clicked() {
                     return Some(Act::Text(Box::new(d.clone())));
@@ -1035,7 +1032,7 @@ impl ApplyPage {
         }
         if let Some(step) = step {
             let removable = self.removable.contains(&step.name);
-            ui.label(self.in_full(step, removable));
+            ui.label(shown(ui, self.in_full(step, removable)));
             let line = |ui: &mut egui::Ui, what: &str, text: String| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -1044,7 +1041,7 @@ impl ApplyPage {
                     });
                     // The arrow stays with its path.
                     let text = text.replacen("→ ", "→\u{a0}", 1);
-                    ui.add(Label::new(text).wrap());
+                    ui.add(Label::new(shown(ui, text)).wrap());
                 });
             };
             line(ui, "Now", step.expect.to_string());
@@ -1217,8 +1214,8 @@ impl ApplyPage {
             }
             for (i, (line, bad)) in outcome.lines.iter().enumerate() {
                 let label = |ui: &mut egui::Ui| match bad {
-                    true => ui.colored_label(danger, line),
-                    false => ui.label(line),
+                    true => ui.label(shown(ui, RichText::new(line).color(danger))),
+                    false => ui.label(shown(ui, line)),
                 };
                 // The first one says how it went; the others are there to be read.
                 match i {
@@ -1363,7 +1360,7 @@ fn alone(ui: &mut egui::Ui) -> egui::Ui {
 
 fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
     let color = palette(ui.visuals()).muted;
-    ui.add(Label::new(RichText::new(text).color(color)).wrap());
+    ui.add(Label::new(shown(ui, RichText::new(text).color(color))).wrap());
 }
 
 /// "3 entries will change"
@@ -1407,7 +1404,7 @@ pub(crate) fn copy_backup(
 /// What the entry becomes, as the page says it.
 fn after_text(plan: &RelinkPlan, step: &Step) -> String {
     match &step.action {
-        Action::Link { target, .. } => format!("→ {}", shown(target).display()),
+        Action::Link { target, .. } => format!("→ {}", state::shown(target).display()),
         Action::Unlink => "link removed".into(),
         Action::PutBack { dir, .. } => format!(
             "real {}, moved back from {}",

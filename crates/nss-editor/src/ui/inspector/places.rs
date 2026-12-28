@@ -22,6 +22,7 @@ use super::{FormCx, rows};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::columns::half_circle;
+use crate::ui::direction::shown;
 use crate::ui::style::palette;
 
 const HEIGHT: f32 = 50.0;
@@ -169,7 +170,7 @@ pub(super) fn shows_on(app: &mut App, ui: &mut egui::Ui, cx: &FormCx, menus: &In
         }
     });
     if let Some(line) = &shows.elsewhere {
-        ui.add(Label::new(RichText::new(line).small().weak()).wrap());
+        ui.add(Label::new(shown(ui, RichText::new(line).small().weak())).wrap());
     }
     if let Some(why) = ignored {
         ui.add(Label::new(RichText::new(why).small().color(ui.visuals().warn_fg_color)).wrap());
@@ -232,7 +233,9 @@ fn place_button(
         Shows::Sometimes { why } => format!("Sometimes: {why}.\n{about}"),
         _ => about,
     };
-    let r = r.on_hover_text(&tip).on_disabled_hover_text(&tip);
+    let r = r
+        .on_hover_text(shown(ui, &tip))
+        .on_disabled_hover_text(shown(ui, &tip));
     if !r.clicked() {
         return;
     }

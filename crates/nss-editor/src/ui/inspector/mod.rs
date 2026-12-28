@@ -37,6 +37,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::lists::RuleKind;
 use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
+use crate::ui::direction::shown;
 use crate::ui::over::Over;
 use crate::ui::shown_name;
 use crate::ui::style::subheading;
@@ -503,7 +504,10 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
                     None if app.tab() == Tab::Text => NOTHING_AT_CARET,
                     None => NOTHING,
                 };
-                ui.weak(why.unwrap_or_else(|| nothing.into()));
+                ui.label(shown(
+                    ui,
+                    egui::RichText::new(why.unwrap_or_else(|| nothing.into())).weak(),
+                ));
                 return;
             };
             let refreshed = refreshed_entry(app, &file, entry.syntax().text_range().start());
@@ -521,7 +525,8 @@ pub(crate) fn details(app: &mut App, ui: &mut egui::Ui) {
             };
             if !own_heading {
                 let name = entry_name(app, &cx);
-                ui.heading(format!("{}  \"{name}\"", cx.entry.kind_name()));
+                let heading = egui::RichText::new(format!("{}  \"{name}\"", cx.entry.kind_name()));
+                ui.label(shown(ui, heading.heading()));
             }
             scrolled(ui, |ui| {
                 let explain = explain.as_ref().map(Option::as_ref);
@@ -566,10 +571,10 @@ fn plain_form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
                 .num_columns(2)
                 .show(ui, |ui| {
                     ui.label("Path");
-                    match import.path_literal() {
-                        Some(p) => ui.monospace(p),
-                        None => ui.monospace(collapse(&import.syntax().text().to_string())),
-                    };
+                    let path = import.path_literal();
+                    let path =
+                        path.unwrap_or_else(|| collapse(&import.syntax().text().to_string()));
+                    ui.label(shown(ui, egui::RichText::new(path).monospace()));
                     ui.end_row();
                 });
             // The entry is in the live parse, so it is an enabled import there: its place among
@@ -645,7 +650,7 @@ fn section_name(section: Section) -> &'static str {
 /// A value the form cannot edit: its text, and a button that selects it in the text.
 fn read_only_value(app: &mut App, ui: &mut egui::Ui, file: &Path, text: &str, range: TextRange) {
     ui.horizontal_wrapped(|ui| {
-        ui.monospace(collapse(text));
+        ui.label(shown(ui, egui::RichText::new(collapse(text)).monospace()));
         if ui.button("Edit in text").clicked() {
             app.select_text(Selection {
                 file: file.to_path_buf(),
@@ -679,7 +684,7 @@ fn read_only_grid(ui: &mut egui::Ui, entry: &Entry) {
         .show(ui, |ui| {
             for (key, value) in rows {
                 ui.monospace(key);
-                ui.monospace(value);
+                ui.label(shown(ui, egui::RichText::new(value).monospace()));
                 ui.end_row();
             }
         });
@@ -718,13 +723,17 @@ fn preview_section(ui: &mut egui::Ui, explain: Option<Option<&Explain>>) {
     if e.shown {
         ui.label("Shown");
         for r in &e.reasons {
-            ui.weak(format!("Can't tell: {r}"));
+            ui.label(shown(
+                ui,
+                egui::RichText::new(format!("Can't tell: {r}")).weak(),
+            ));
         }
     } else {
-        ui.label(format!("Hidden: {}", e.reasons.join("; ")));
+        ui.label(shown(ui, format!("Hidden: {}", e.reasons.join("; "))));
     }
     for (name, value) in &e.evaluated {
-        ui.weak(format!("{}: {value}", label_of(name)));
+        let text = format!("{}: {value}", label_of(name));
+        ui.label(shown(ui, egui::RichText::new(text).weak()));
     }
     if e.side_effect {
         ui.weak(capitalised(ONLY_REAL));

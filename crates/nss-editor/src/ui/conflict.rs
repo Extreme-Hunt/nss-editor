@@ -10,6 +10,7 @@ use nss_model::links::leads_to_share;
 use nss_model::project::SourceFile;
 
 use crate::app::{App, DiffView};
+use crate::ui::direction::shown;
 use crate::ui::over::main_button;
 use crate::ui::{dialog, shown_path};
 use crate::workspace::{ConflictKind, Resolution};
@@ -82,7 +83,10 @@ fn show_diff(ui: &mut egui::Ui, diff: &str) {
                         Some('-') => mine,
                         _ => text,
                     };
-                    ui.label(egui::RichText::new(line).monospace().color(color));
+                    ui.label(shown(
+                        ui,
+                        egui::RichText::new(line).monospace().color(color),
+                    ));
                 }
             });
     });
@@ -101,7 +105,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let shown = shown_path(&path);
+    let whole = shown_path(&path);
     let mut choice = None;
     let mut view_diff = false;
     // A shown diff follows the file if it changes on disk again.
@@ -127,8 +131,11 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     dialog::show(ctx, "conflict_prompt", &heading, 600.0, |ui| {
         dialog::scroll(ui, |ui| match kind {
             ConflictKind::Modified => {
-                ui.label(format!(
-                    "{shown} was changed by another program, and has unsaved changes here."
+                ui.label(shown(
+                    ui,
+                    format!(
+                        "{whole} was changed by another program, and has unsaved changes here."
+                    ),
                 ));
                 if let Some(diff) = diff {
                     show_diff(ui, diff);
@@ -136,8 +143,11 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                 ui.weak("Reload takes the disk version (Undo brings yours back). Keep mine keeps your text; saving then overwrites the disk version.");
             }
             ConflictKind::Deleted => {
-                ui.label(format!(
-                    "{shown} was deleted by another program, and has unsaved changes here."
+                ui.label(shown(
+                    ui,
+                    format!(
+                        "{whole} was deleted by another program, and has unsaved changes here."
+                    ),
                 ));
                 ui.weak("Reload closes the file and discards your changes; this can't be undone. Keep mine keeps your text; saving writes the file again.");
             }

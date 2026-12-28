@@ -9,6 +9,7 @@ use nss_eval::{BackOf, DriveKind, Scenario, Target, builtin_scenarios};
 use crate::app::App;
 use crate::app::busy::Ask;
 use crate::config::Backdrop;
+use crate::ui::direction::shown;
 use crate::ui::inspector::finish_title;
 use crate::ui::style::palette;
 use crate::ui::top_bar::button_width;
@@ -366,7 +367,10 @@ pub(crate) fn backdrop_setting(app: &mut App, ui: &mut egui::Ui, label: egui::Id
         None => {}
     }
     if let Some(why) = app.backdrop.note().filter(|n| !n.is_empty()) {
-        ui.label(RichText::new(why).color(ui.visuals().warn_fg_color));
+        ui.label(shown(
+            ui,
+            RichText::new(why).color(ui.visuals().warn_fg_color),
+        ));
     }
 }
 
@@ -389,15 +393,18 @@ fn backdrop_picker(
     egui::ComboBox::from_id_salt("nss_backdrop")
         .width(width - taken)
         .truncate()
-        .selected_text(current.title())
+        .selected_text(shown(ui, current.title()))
         .show_ui(ui, |ui| {
             for b in Backdrop::FIXED {
-                if ui.selectable_label(*current == b, b.title()).clicked() {
+                if ui
+                    .selectable_label(*current == b, shown(ui, b.title()))
+                    .clicked()
+                {
                     picked = Some(Picked::This(b));
                 }
             }
             if let Backdrop::Image(_) = current {
-                let _ = ui.selectable_label(true, current.title());
+                let _ = ui.selectable_label(true, shown(ui, current.title()));
             }
         })
         .response

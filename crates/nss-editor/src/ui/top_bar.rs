@@ -11,6 +11,7 @@ use crate::app::{App, Tab};
 use crate::config::Look;
 use crate::install::Live;
 use crate::preview_state::NOT_SAVED;
+use crate::ui::direction::shown;
 use crate::ui::style::{self, subheading};
 use crate::ui::{apply, file_name, more_menu, problems, shown_path};
 
@@ -274,9 +275,9 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
         .collect();
     let plan = plan(
         ui.available_width(),
-        button_width(ui, subheading(&name)),
+        button_width(ui, shown(ui, subheading(&name))),
         (
-            button_width(ui, format!("{RIGHT_CLICK}{situation}{suffix}")),
+            button_width(ui, shown(ui, format!("{RIGHT_CLICK}{situation}{suffix}"))),
             least,
         ),
         (fixed, live_width),
@@ -325,7 +326,7 @@ fn at_most(ui: &mut egui::Ui, width: f32, part: impl FnOnce(&mut egui::Ui)) {
 /// The project's name, which opens the page to open another one from, or closes it. Without a
 /// project that is what the window shows.
 fn project_button(app: &mut App, ui: &mut egui::Ui, name: &str) {
-    let mut button = flat(subheading(name)).truncate();
+    let mut button = flat(shown(ui, subheading(name))).truncate();
     if app.ws.is_some() {
         button = button.selected(app.shows_start());
     }
@@ -334,7 +335,7 @@ fn project_button(app: &mut App, ui: &mut egui::Ui, name: &str) {
         let label = format!("Project {name}");
         ui.ctx()
             .accesskit_node_builder(button.id, |n| n.set_label(label));
-        button = button.on_hover_text(shown_path(ws.root()));
+        button = button.on_hover_text(shown(ui, shown_path(ws.root())));
     }
     if button.clicked() {
         app.toggle_start(button.id);
@@ -345,7 +346,7 @@ fn project_button(app: &mut App, ui: &mut egui::Ui, name: &str) {
 /// that, what the name is of goes instead.
 fn shortened(ui: &egui::Ui, name: &str, suffix: &str) -> String {
     let room = ui.available_width();
-    let fits = |text: &String| button_width(ui, text) <= room;
+    let fits = |text: &String| button_width(ui, shown(ui, text)) <= room;
     let whole = format!("{RIGHT_CLICK}{name}{suffix}");
     if fits(&whole) {
         return whole;
@@ -368,12 +369,12 @@ fn shortened(ui: &egui::Ui, name: &str, suffix: &str) -> String {
 /// Opens the page with the settings of the simulated right-click, or closes it.
 fn situation_button(app: &mut App, ui: &mut egui::Ui, name: &str, suffix: &str) {
     let text = format!("{RIGHT_CLICK}{name}{suffix}");
-    let button = Button::new(shortened(ui, name, suffix)).truncate();
+    let button = Button::new(shown(ui, shortened(ui, name, suffix))).truncate();
     let button = button.selected(app.shows_situation());
     let button = ui.add_enabled(app.ws.is_some(), button);
     ui.ctx()
         .accesskit_node_builder(button.id, |n| n.set_label(text.as_str()));
-    let button = button.on_hover_text(format!("{text}\nWhat the menu is shown for"));
+    let button = button.on_hover_text(shown(ui, format!("{text}\nWhat the menu is shown for")));
     if button.clicked() {
         app.toggle_situation(button.id);
     }
@@ -387,7 +388,7 @@ fn live_label(ui: &mut egui::Ui, short: &str, sentence: &str) {
     // The text of a label is its value.
     ui.ctx()
         .accesskit_node_builder(label.id, |n| n.set_value(sentence));
-    label.on_hover_text(format!("{sentence}\n{RELOADS}"));
+    label.on_hover_text(shown(ui, format!("{sentence}\n{RELOADS}")));
     ui.add_space(pad);
     ui.spacing_mut().item_spacing.x = GAP;
     ui.add_space(GAP);
@@ -425,7 +426,7 @@ fn apply_button(app: &mut App, ui: &mut egui::Ui, live: Option<String>) {
         Some(live) => {
             let node = |n: &mut egui::accesskit::Node| n.set_description(live.as_str());
             ui.ctx().accesskit_node_builder(apply.id, node);
-            apply.on_hover_text(live)
+            apply.on_hover_text(shown(ui, live))
         }
         None => apply,
     };

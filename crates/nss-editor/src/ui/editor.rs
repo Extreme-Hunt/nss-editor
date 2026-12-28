@@ -14,7 +14,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection};
 use crate::document::{EditKind, keep_crlf};
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
-use crate::ui::direction::lay_out;
+use crate::ui::direction::{lay_out, shown};
 use crate::ui::gutter::{self, Behind};
 use crate::ui::problems::describe;
 use crate::ui::{complete, find};
@@ -190,7 +190,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
                 .response
                 .response
                 .clone()
-                .on_hover_text(messages.join("\n"));
+                .on_hover_text(shown(ui, messages.join("\n")));
         }
     }
 

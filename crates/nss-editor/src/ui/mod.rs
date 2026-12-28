@@ -427,9 +427,10 @@ pub(crate) fn drop_feedback(
     )
     .show(|ui| {
         if hint.refused {
-            ui.colored_label(color, &hint.text);
+            let text = egui::RichText::new(&hint.text).color(color);
+            ui.label(direction::shown(ui, text));
         } else {
-            ui.label(&hint.text);
+            ui.label(direction::shown(ui, &hint.text));
         }
     });
     if ctx.input(|i| i.pointer.any_released())
@@ -518,10 +519,13 @@ pub(crate) fn announced(
 }
 
 /// Why something could not be done, on the page it was asked on.
-pub(crate) fn page_error(ui: &mut egui::Ui, name: &str, why: &str) {
+pub(crate) fn page_error(ui: &mut egui::Ui, name: &str, why: &str) -> egui::Response {
     announced(ui, name, egui::accesskit::Live::Assertive, |ui| {
-        ui.colored_label(ui.visuals().error_fg_color, why)
-    });
+        ui.label(direction::shown(
+            ui,
+            egui::RichText::new(why).color(ui.visuals().error_fg_color),
+        ))
+    })
 }
 
 /// A whole path as the user reads it: one kind of separator (`root.join("imports/x.nss")` has two).

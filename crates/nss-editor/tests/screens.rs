@@ -1752,25 +1752,41 @@ fn starting_from_shell() {
     }
 }
 
-/// Titles in two directions, in the columns, the form and the picture of the menu.
+/// Names in two directions: titles, files, a folder and the project.
 #[test]
 #[ignore = "writes pictures to look at"]
 fn two_directions() {
     let text = "menu(title='פתח VS Code') { item(title='עמוד 12 כאן') }\n\
-item(title='افتح Paint هنا' cmd='a.exe')\nitem(title='Open פתח with' cmd='a.exe')\n";
-    let text = text.to_string();
+item(title='افتح Paint هنا' cmd='a.exe')\nitem(title='Open פתח with' cmd='a.exe')\n\
+modify(where=this.id==id.cut title='גזור Paint')\nimport 'תיקיה Paint/כלים Paint.nss'\n";
     for (look, name) in LOOKS {
-        let (_td, mut h) = open_with(look, |app| {
-            let root = app.workspace().unwrap().root().to_path_buf();
-            std::fs::write(root.join("shell.nss"), &text).unwrap();
-            App::new(Some(root), None)
-        });
-        column_row(&h, "פתח VS Code").click();
-        for tab in [Tab::Menu, Tab::Text] {
-            open_tab(&mut h, tab);
+        for size in [SIZES[0], ZOOMED, SMALLEST] {
+            let td = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+            let root = td.path().join("פרויקט Paint");
+            std::fs::create_dir_all(root.join("תיקיה Paint")).unwrap();
+            std::fs::write(root.join("shell.nss"), text).unwrap();
+            std::fs::write(root.join("תיקיה Paint/כלים Paint.nss"), "item(titel='a')\n").unwrap();
+            let mut h = harness_as_started(App::new(Some(root), None));
+            h.state_mut().set_look(look);
+            // High enough for all of the rows.
+            resize(&mut h, vec2(size.x, 1600.0));
             settle(&mut h);
-            let tab = tab.name().to_lowercase();
-            shot(&mut h, &format!("directions-{tab}-{name}"));
+            column_row(&h, "גזור Paint, Windows").click();
+            h.run();
+            resize(&mut h, size);
+            h.run();
+            settle(&mut h);
+            shot(&mut h, &format!("directions-windows-{}-{name}", size.x));
+            for tab in [Tab::Menu, Tab::Files, Tab::Text] {
+                open_tab(&mut h, tab);
+                settle(&mut h);
+                let tab = tab.name().to_lowercase();
+                shot(&mut h, &format!("directions-{tab}-{}-{name}", size.x));
+            }
+            h.get_by_label("Project פרויקט Paint").click();
+            h.run();
+            settle(&mut h);
+            shot(&mut h, &format!("directions-start-{}-{name}", size.x));
         }
     }
 }

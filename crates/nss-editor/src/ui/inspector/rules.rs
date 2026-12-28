@@ -114,9 +114,9 @@ fn changes(app: &App, ui: &mut egui::Ui, cx: &FormCx) {
     let found = found.join("\n");
     let r = match &log.idle {
         Some(idle) => {
-            let r = ui.label(&idle.short);
+            let r = ui.label(shown(ui, &idle.short));
             if let Some(why) = &idle.why {
-                ui.weak(why);
+                ui.label(shown(ui, RichText::new(why).weak()));
             }
             r
         }
@@ -137,7 +137,7 @@ fn changes(app: &App, ui: &mut egui::Ui, cx: &FormCx) {
     if !found.is_empty() {
         ui.ctx()
             .accesskit_node_builder(r.id, |n| n.set_description(found.as_str()));
-        r.on_hover_text(found);
+        r.on_hover_text(shown(ui, found));
     }
 }
 
@@ -276,7 +276,10 @@ pub(super) fn new_rule(app: &mut App, ui: &mut egui::Ui) {
         ui.label(missing);
     }
     if let Some(why) = &rule.refused {
-        ui.label(RichText::new(why).color(ui.visuals().error_fg_color));
+        ui.label(shown(
+            ui,
+            RichText::new(why).color(ui.visuals().error_fg_color),
+        ));
     }
     ui.add_space(GAP);
     if ui.add(flat("Cancel")).clicked() {

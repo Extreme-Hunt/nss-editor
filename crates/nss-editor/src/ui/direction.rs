@@ -9,7 +9,8 @@ use std::sync::Arc;
 use eframe::egui::epaint::text::{ByteIndex, Row};
 use eframe::egui::text::{LayoutJob, LayoutSection};
 use eframe::egui::{
-    self, Align, Color32, FontId, FontSelection, Galley, RichText, TextBuffer, Ui, WidgetText,
+    self, Align, Color32, FontId, FontSelection, Galley, Label, Response, RichText, TextBuffer,
+    TextStyle, TextWrapMode, Ui, WidgetText,
 };
 
 /// `job` with a section for each change of direction.
@@ -151,6 +152,25 @@ pub(crate) fn shown(ui: &Ui, text: impl Into<RichText>) -> WidgetText {
     let mut job = LayoutJob::default();
     text.append_to(&mut job, ui.style(), FontSelection::Default, Align::Center);
     by_direction(job).into()
+}
+
+/// A label on one line, cut off where there is no more room; the whole of it is in the tooltip,
+/// which egui would give as it does any text.
+pub(crate) fn cut(ui: &mut Ui, text: impl Into<RichText>) -> Response {
+    let text = text.into();
+    if right_to_left(text.text()).is_empty() {
+        return ui.add(Label::new(text).truncate());
+    }
+    let whole = text.text().to_string();
+    let (wrap, room) = (Some(TextWrapMode::Truncate), ui.available_width());
+    let galley = shown(ui, text).into_galley(ui, wrap, room, TextStyle::Body);
+    let is_cut = galley.elided;
+    let label = ui.add(Label::new(galley).show_tooltip_when_elided(false));
+    if is_cut {
+        let whole = shown(ui, whole);
+        return label.on_hover_text(whole);
+    }
+    label
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ use super::fields::{Mode, Shown, shown_text, value_id};
 use super::widgets::{Numbers, choice_words};
 use super::{FieldKey, InspectorState};
 use crate::app::App;
+use crate::ui::direction::{self, cut};
 use crate::ui::style;
 
 /// The widths of the controls at the right end; both pairs are equally wide.
@@ -174,16 +175,13 @@ impl Row<'_> {
                 .x;
             // Beside a small editor, which says the same, it is left out rather than cut.
             if small.is_none() || width <= value_to - value_from {
-                let r = ui
-                    .new_child(
-                        UiBuilder::new()
-                            .id_salt("shown")
-                            .max_rect(slot(value_from, value_to))
-                            .layout(Layout::right_to_left(Align::Center)),
-                    )
-                    .add(Label::new(text).truncate());
+                let place = UiBuilder::new()
+                    .id_salt("shown")
+                    .max_rect(slot(value_from, value_to))
+                    .layout(Layout::right_to_left(Align::Center));
+                let r = cut(&mut ui.new_child(place), text);
                 if let Some(hover) = hover {
-                    r.on_hover_text(hover);
+                    r.on_hover_text(direction::shown(ui, hover));
                 }
             }
         }

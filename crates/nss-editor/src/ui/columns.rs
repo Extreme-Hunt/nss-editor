@@ -23,7 +23,7 @@ use crate::app::{App, Selection, Tab};
 use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot, system_item};
 use crate::preview_cache::node_at;
 use crate::preview_state::ShownTitle;
-use crate::ui::direction::{by_direction, shown};
+use crate::ui::direction::{by_direction, cut, shown};
 use crate::ui::inspector::WindowsAction;
 use crate::ui::preview::paint_icon_on;
 use crate::ui::style::{self, Palette, palette, subheading};
@@ -222,7 +222,7 @@ pub(crate) fn named(button: egui::Response, name: String) -> egui::Response {
 }
 
 pub(crate) fn back_button(ui: &mut egui::Ui, menu: &str) -> egui::Response {
-    let button = flat(format!("← {menu}")).truncate();
+    let button = flat(shown(ui, format!("← {menu}"))).truncate();
     named(ui.add(button), format!("Back to {menu}"))
 }
 
@@ -311,9 +311,7 @@ impl<'a> Column<'a> {
         let title_place = UiBuilder::new()
             .max_rect(title)
             .layout(Layout::left_to_right(Align::Center));
-        let name = shown(ui, subheading(&self.name));
-        ui.new_child(title_place)
-            .add(egui::Label::new(name).truncate());
+        cut(&mut ui.new_child(title_place), subheading(&self.name));
         let place = Rect::from_x_y_ranges(end..=inner.right(), inner.y_range());
         let mut right = ui.new_child(
             UiBuilder::new()
@@ -550,7 +548,7 @@ impl<'a> Column<'a> {
         }
         response.on_hover_ui(|ui| {
             for line in lines {
-                ui.label(line);
+                ui.label(shown(ui, line));
             }
         })
     }

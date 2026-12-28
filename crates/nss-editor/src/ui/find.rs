@@ -30,7 +30,7 @@ use rowan::TextSize;
 use crate::app::{App, Selection, Tab};
 use crate::highlight::{HighlightTheme, char_to_byte};
 use crate::search::{Match, find_all};
-use crate::ui::direction::{by_direction, in_field};
+use crate::ui::direction::{by_direction, cut, in_field, shown};
 use crate::ui::editor;
 use crate::ui::gutter::Behind;
 use crate::ui::inspector;
@@ -948,9 +948,7 @@ fn matches(app: &mut App, ui: &mut egui::Ui) -> bool {
     let middle = UiBuilder::new()
         .max_rect(heading)
         .layout(egui::Layout::left_to_right(egui::Align::Center));
-    let count = ui
-        .new_child(middle)
-        .add(egui::Label::new(subheading(summary(&app.search))).truncate());
+    let count = cut(&mut ui.new_child(middle), subheading(summary(&app.search)));
     ui.ctx()
         .accesskit_node_builder(count.id, |n| n.set_live(Live::Polite));
     if app.search.capped {
@@ -1071,9 +1069,9 @@ fn entry(app: &mut App, ui: &mut egui::Ui) -> Option<Go> {
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let tab = found(app).map(|f| {
-                ui.add(egui::Label::new(RichText::new(&f.name).heading()).truncate());
+                cut(ui, RichText::new(&f.name).heading());
                 if let Some(path) = &f.path {
-                    ui.label(RichText::new(path).color(muted));
+                    ui.label(shown(ui, RichText::new(path).color(muted)));
                 }
                 f.tab
             });
@@ -1099,7 +1097,7 @@ fn entry(app: &mut App, ui: &mut egui::Ui) -> Option<Go> {
                     for (label, value) in &f.fields {
                         ui.add_space(4.0);
                         ui.label(RichText::new(label).small().color(muted));
-                        ui.add(egui::Label::new(value).wrap());
+                        ui.add(egui::Label::new(shown(ui, value)).wrap());
                     }
                     if let Some(text) = &f.written {
                         over::source_text(ui, text);

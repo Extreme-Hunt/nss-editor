@@ -9,6 +9,7 @@ use eframe::egui::{
 use nss_preview::{Dragged, SourceRef};
 
 use super::columns::{back_button, named};
+use super::direction::cut;
 use super::image_picker::{NEW_IMAGES_PER_FRAME, Painted, paint_budgeted};
 use super::over::{self, HEADING, INSET, Item, MARGIN, Rows};
 use super::style::{palette, subheading};
@@ -107,7 +108,7 @@ pub(super) fn heading(
     let start = ui.cursor().left();
     ui.scope(|ui| {
         ui.set_max_width(room);
-        ui.add(Label::new(subheading(text)).truncate());
+        cut(ui, subheading(text));
     });
     ui.add_space((start + room - ui.cursor().left()).max(0.0));
     after(&mut ui);

@@ -7,6 +7,7 @@ use eframe::egui::{self, Color32, Frame, Key, Modal};
 
 use crate::app::App;
 use crate::app::busy::What;
+use crate::ui::direction::shown;
 use crate::ui::{dialog, shown_path};
 
 /// How long it can take before it is worth a word: a dialog for a moment only flickers.
@@ -44,10 +45,10 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
                     );
                 }
                 What::Opening(path) => {
-                    ui.monospace(shown_path(path));
+                    ui.label(shown(ui, egui::RichText::new(shown_path(path)).monospace()));
                 }
                 What::Copying(to, files) => {
-                    ui.monospace(shown_path(to));
+                    ui.label(shown(ui, egui::RichText::new(shown_path(to)).monospace()));
                     ui.label(match files {
                         Some((done, all)) => format!("{done} of {all} files"),
                         None => "Counting the files…".into(),

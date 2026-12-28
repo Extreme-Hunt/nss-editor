@@ -30,7 +30,7 @@ use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
 use crate::ui::color_button;
 use crate::ui::complete;
-use crate::ui::direction::in_field;
+use crate::ui::direction::{in_field, lay_out};
 use crate::ui::number::NumberField;
 use crate::ui::preview;
 use crate::ui::style::add_slider;
@@ -396,7 +396,7 @@ pub(super) fn expr_edit(
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut layouter = |ui: &egui::Ui, text: &dyn TextBuffer, _wrap: f32| {
         let job = expr_job(text.as_str(), &theme, font.clone());
-        ui.ctx().fonts_mut(|f| f.layout_job(job))
+        lay_out(ui.ctx(), job)
     };
     let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)

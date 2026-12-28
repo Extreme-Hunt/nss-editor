@@ -19,6 +19,7 @@ use super::widgets::{self, Numbers};
 use super::{FieldKey, FormCx, InMenu, collapse, keys, live_root, section_name, unapplied_text};
 use crate::app::App;
 use crate::document::EditKind;
+use crate::ui::direction::{cut, shown};
 use crate::ui::image_picker::IconPage;
 use crate::ui::keys_tab;
 use crate::ui::over::{self, Item, Listed, Next, Over};
@@ -613,7 +614,7 @@ impl AddPage {
                 } else {
                     look.danger
                 };
-                ui.label(RichText::new(why).color(color));
+                ui.label(shown(ui, RichText::new(why).color(color)));
             }
             (None, Err(_)) => {}
         }
@@ -690,7 +691,7 @@ impl AddPage {
         };
         if text.contains('\n') {
             // Only a picture that was picked has several lines.
-            ui.add(egui::Label::new(RichText::new(collapse(text)).monospace()).truncate());
+            cut(ui, RichText::new(collapse(text)).monospace());
             return None;
         }
         expr_field(app, ui, key, widget, text.clone(), None, key.name.into())

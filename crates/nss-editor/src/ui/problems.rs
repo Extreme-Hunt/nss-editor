@@ -12,6 +12,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection, Tab};
 use crate::document::EditKind;
 use crate::highlight::{byte_to_char, char_to_byte};
+use crate::ui::direction::shown;
 use crate::ui::link_ring;
 use crate::ui::over::{self, COLUMN_HEADING, INSET, Item, MARGIN, Place, Rows, TALL_ROW};
 use crate::ui::top_bar::{button_width, flat};
@@ -226,7 +227,10 @@ pub(crate) fn link(app: &mut App, ui: &mut egui::Ui, file: &Path) {
     let first = of_file.next().map(|d| d.range);
     let color = ui.visuals().warn_fg_color;
     let text = RichText::new(format!("{} in {rel}", number(count)));
-    let link = ui.add_enabled(first.is_some(), Link::new(text.color(color).underline()));
+    let link = ui.add_enabled(
+        first.is_some(),
+        Link::new(shown(ui, text.color(color).underline())),
+    );
     link_ring(ui, &link);
     if let Some(range) = first.filter(|_| link.clicked()) {
         app.open_text();
@@ -392,7 +396,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                         Fix::Change(_, right) => format!("Change to “{right}”"),
                         Fix::Create(_) => "Create the file".to_string(),
                     };
-                    let width = button_width(ui, text.as_str());
+                    let width = button_width(ui, shown(ui, &text));
                     let at = place.rect.right() - INSET - width;
                     let y = place.rect.center().y;
                     let size = vec2(width, ui.spacing().interact_size.y);
@@ -402,7 +406,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
                 let r = row.show(ui, &place, chosen == Some(place.index));
                 if let Some((what, text, at)) = button
-                    && ui.put(at, egui::Button::new(text)).clicked()
+                    && ui.put(at, egui::Button::new(shown(ui, text))).clicked()
                 {
                     fix = Some(what);
                 }

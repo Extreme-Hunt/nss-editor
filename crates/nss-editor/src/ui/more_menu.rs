@@ -13,6 +13,7 @@ use crate::app::{App, Tab};
 use crate::config::{IndentSetting, Look};
 use crate::document::History;
 use crate::install::active_project;
+use crate::ui::direction::shown;
 use crate::ui::status::shorten_path;
 use crate::ui::top_bar::{Part, other_look};
 use crate::ui::{
@@ -105,8 +106,9 @@ fn recent_items(app: &App, ui: &mut egui::Ui) -> Option<PathBuf> {
     let mut pick = None;
     for path in &app.recent {
         let whole = path.display().to_string();
-        let shown = shorten_path(ui, &whole, PATH_WIDTH);
-        if ui.button(shown).on_hover_text(whole).clicked() {
+        let short = shorten_path(ui, &whole, PATH_WIDTH);
+        let button = ui.button(shown(ui, short));
+        if button.on_hover_text(shown(ui, whole)).clicked() {
             ui.close();
             pick = Some(path.clone());
         }
@@ -208,7 +210,7 @@ fn file_menu(app: &mut App, ui: &mut egui::Ui) {
     ui.separator();
     let files = app.acts_on();
     let save = format!("Save {}", names(&files));
-    let save = egui::Button::new(save.trim_end()).shortcut_text("Ctrl+S");
+    let save = egui::Button::new(shown(ui, save.trim_end())).shortcut_text("Ctrl+S");
     if ui.add_enabled(!files.is_empty(), save).clicked() {
         ui.close();
         app.user_save(false);
@@ -255,7 +257,7 @@ fn edit_menu(app: &mut App, ui: &mut egui::Ui) {
         true => "Format document".into(),
         false => format!("Format {}", names(&files)),
     };
-    let format = egui::Button::new(format).shortcut_text("Shift+Alt+F");
+    let format = egui::Button::new(shown(ui, format)).shortcut_text("Shift+Alt+F");
     if ui.add_enabled(!files.is_empty(), format).clicked() {
         ui.close();
         app.format_document();

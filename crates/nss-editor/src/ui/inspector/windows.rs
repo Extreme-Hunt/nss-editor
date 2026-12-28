@@ -358,7 +358,7 @@ pub(crate) fn row_menu_entries(
         if can && std::mem::take(&mut to_focus) {
             r.request_focus();
         }
-        if r.on_disabled_hover_text(why).clicked() {
+        if r.on_disabled_hover_text(shown(ui, why)).clicked() {
             ui.close();
             chosen = Some(action);
         }
@@ -370,7 +370,7 @@ const NOT_SHOWN: &str = "It has to show for that";
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
     if let Some(note) = app.absent_windows() {
-        ui.weak(note);
+        ui.label(shown(ui, RichText::new(note).weak()));
         return;
     }
     let Some(facts) = facts(app, key, false) else {
@@ -387,15 +387,15 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
         ui.label(shown(ui, text));
     }
     ui.add_space(GAP / 2.0);
-    ui.label(RichText::new(about(&facts)).color(muted));
+    ui.label(shown(ui, RichText::new(about(&facts)).color(muted)));
     if facts.is_line {
         return;
     }
     if let Some(why) = &facts.hidden {
         ui.add_space(GAP / 2.0);
-        ui.label(format!("Not shown here: {why}"));
+        ui.label(shown(ui, format!("Not shown here: {why}")));
         if let Some(Err(why)) = &facts.show_again {
-            ui.label(why);
+            ui.label(shown(ui, why));
         }
     }
     ui.add_space(GAP);
@@ -567,7 +567,10 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
     let mut to = None;
     let list = choice(ui, "Submenu", &menu.label, |ui| {
         for m in &facts.menus {
-            if ui.selectable_label(m.key == menu.key, &m.label).clicked() {
+            if ui
+                .selectable_label(m.key == menu.key, shown(ui, &m.label))
+                .clicked()
+            {
                 to = Some(m.key.clone());
             }
         }
@@ -601,7 +604,7 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
         choice(ui, "Entry", beside.map_or("", |e| &e.title), |ui| {
             for e in &menu.entries {
                 let is_it = beside.is_some_and(|b| b.key == e.key);
-                if ui.selectable_label(is_it, &e.title).clicked() {
+                if ui.selectable_label(is_it, shown(ui, &e.title)).clicked() {
                     next_to = Some(e.key.clone());
                 }
             }
@@ -655,14 +658,14 @@ fn reveal(ui: &Ui, rect: Rect) {
     ui.scroll_to_rect(rect, (!fits).then_some(Align::TOP));
 }
 
-/// A list named `name` that has `shown` chosen.
-fn choice(ui: &mut Ui, name: &str, shown: &str, list: impl FnOnce(&mut Ui)) -> Response {
+/// A list named `name` that has `chosen` chosen.
+fn choice(ui: &mut Ui, name: &str, chosen: &str, list: impl FnOnce(&mut Ui)) -> Response {
     let width = ui.available_width();
     ui.name_inputs(name, |ui| {
         ComboBox::from_id_salt(("windows", name))
             .width(width)
             .truncate()
-            .selected_text(shown)
+            .selected_text(shown(ui, chosen))
             .show_ui(ui, list)
             .response
     })
@@ -739,7 +742,7 @@ fn rule_link(app: &mut App, ui: &mut Ui, rule: &RuleLine) {
     ui.add_space(2.0);
     let text = RichText::new(&rule.does);
     let link = link(ui, text).on_hover_text("Open the rule");
-    ui.label(RichText::new(&rule.place).small().weak());
+    ui.label(shown(ui, RichText::new(&rule.place).small().weak()));
     if link.clicked() {
         app.click_shown(&rule.source);
     }

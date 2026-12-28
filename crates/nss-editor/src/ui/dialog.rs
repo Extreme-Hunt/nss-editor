@@ -8,6 +8,7 @@
 use eframe::egui::accesskit::{self, Role};
 use eframe::egui::{self, Frame, Modal, UiBuilder, Vec2};
 
+use crate::ui::direction::shown;
 use crate::ui::style::palette;
 use crate::ui::top_bar::flat;
 
@@ -50,7 +51,9 @@ pub(crate) fn show<R>(
         // Else only the room below its last position counts, and it grows over several frames.
         ui.set_max_height(room.y);
         ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-        let name = ui.heading(heading).id;
+        let name = ui
+            .label(shown(ui, egui::RichText::new(heading).heading()))
+            .id;
         ui.add_space(4.0);
         let inner = content(ui);
         let (id, r) = (ui.unique_id(), ui.min_rect());
