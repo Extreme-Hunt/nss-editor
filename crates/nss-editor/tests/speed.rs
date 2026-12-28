@@ -144,6 +144,7 @@ fn frames_of_the_largest_project() {
         app.set_system(Box::new(FakeSystem::new()));
         app.set_build_budget(None);
         app.set_icon_patience(std::time::Duration::MAX);
+        common::draw_svgs();
         let time = 0.0;
         let ctx = egui::Context::default();
         let mut w = Window {

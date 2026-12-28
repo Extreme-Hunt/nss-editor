@@ -22,7 +22,7 @@ pub use drop::{
     capitalised, describe, line_of, plan_drop,
 };
 pub use drop_edits::{DropEdits, drop_edits, inserted_entry_start};
-pub use icons::{IconSource, icon_source, substitute_svg_colors};
+pub use icons::{IconSource, SvgText, icon_source, substitute_svg_colors};
 pub use key_values::{KeySource, KeyValue, key_values, target_file};
 pub use layout::{
     CHEVRON_W, DrawList, FontSpec, MIN_PANEL_WIDTH, NodePath, PRect, Panel, Row, SUBMENU_OVERLAP,

@@ -85,6 +85,13 @@ fn main() -> std::process::ExitCode {
     if args.first().is_some_and(|a| a == "--relink") {
         std::process::exit(relink(&args[1..]));
     }
+    #[cfg(windows)]
+    if args
+        .first()
+        .is_some_and(|a| a == nss_editor::svg_process::ARG)
+    {
+        return nss_editor::svg_process::serve();
+    }
     if args.first().is_some_and(|a| a == "--version") {
         // A release build has no console: this reaches a file or a pipe.
         let _ = writeln!(

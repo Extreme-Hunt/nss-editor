@@ -31,6 +31,11 @@ pub fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Lets the app draw SVGs, which it does with its own exe.
+pub fn draw_svgs() {
+    nss_editor::svg_process::use_exe(env!("CARGO_BIN_EXE_nss-editor"));
+}
+
 /// A harness running `App::show` for a project folder. The preview evaluates against an
 /// empty `FakeSystem`, never the real machine.
 pub fn harness(root: &Path) -> H {
@@ -217,6 +222,7 @@ fn build_harness(
     // No wall-clock budget: what a build decides must not depend on the machine's speed.
     app.set_build_budget(None);
     app.set_icon_patience(std::time::Duration::MAX);
+    draw_svgs();
     let textures = raster::Textures::default();
     let shared = textures.clone();
     let builder = Harness::builder()

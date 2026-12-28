@@ -323,7 +323,7 @@ impl IconPage {
                 path: path.clone(),
                 index: *index,
             },
-            ImageChoice::Svg(svg) => IconSource::Svg(themed_svg(app, svg)),
+            ImageChoice::Svg(svg) => IconSource::Svg(themed_svg(app, svg).into()),
             ImageChoice::Swatch { .. } => IconSource::Swatch(rgba(self.swatch.shown)),
         })
     }
@@ -1124,7 +1124,7 @@ fn svg(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Liste
         });
     let svg = themed_svg(app, &p.svg);
     if !p.svg.trim().is_empty()
-        && let Some(why) = live_preview(app, ui, p, IconSource::Svg(svg))
+        && let Some(why) = live_preview(app, ui, p, IconSource::Svg(svg.into()))
     {
         ui.label(RichText::new(format!("Can't be drawn: {why}")).color(ui.visuals().warn_fg_color));
     }

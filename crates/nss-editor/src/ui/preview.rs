@@ -1316,7 +1316,7 @@ pub(crate) fn paint_icon_on(
     paint_icon(ui.painter(), rect, &icon, &style, icons, text, Some(colors));
 }
 
-/// `icon` as [`paint_icon_on`] draws it, and what an SVG file's `@image.color1`..`3` are then.
+/// `icon` as [`paint_icon_on`] draws it, and what an SVG's `@image.color1`..`3` are then.
 pub(crate) fn recolored(
     app: &App,
     icon: &IconSource,
@@ -1330,21 +1330,13 @@ pub(crate) fn recolored(
     };
     let colors = theme.image_colors.map(shown);
     let mut icon = icon.clone();
-    match &mut icon {
-        IconSource::Glyph { color: Some(c), .. } => *c = shown(*c),
-        IconSource::Svg(svg) => {
-            for (old, new) in theme.image_colors.iter().zip(&colors) {
-                if old != new {
-                    *svg = svg.replace(&old.to_hex(), &new.to_hex());
-                }
-            }
-        }
-        _ => {}
+    if let IconSource::Glyph { color: Some(c), .. } = &mut icon {
+        *c = shown(*c);
     }
     Some((icon, colors))
 }
 
-/// `colors`: for an SVG file's `@image.color1`..`3`, when not the theme's.
+/// `colors`: for an SVG's `@image.color1`..`3`, when not the theme's.
 fn paint_icon(
     painter: &Painter,
     ir: Rect,

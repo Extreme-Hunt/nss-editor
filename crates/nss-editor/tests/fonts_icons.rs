@@ -109,9 +109,15 @@ fn declared_svg(name: &str) -> String {
         args: vec![],
     });
     match icon_source(&icon, &mut |n| tree.image_decl(n, &env)) {
-        IconSource::Svg(s) => s,
+        IconSource::Svg(s) => s.to_string(),
         other => panic!("{other:?}"),
     }
+}
+
+fn icons() -> IconCache {
+    #[cfg(windows)]
+    nss_editor::svg_process::use_exe(env!("CARGO_BIN_EXE_nss-editor"));
+    IconCache::default()
 }
 
 fn opaque(img: &egui::ColorImage) -> usize {
@@ -121,16 +127,18 @@ fn opaque(img: &egui::ColorImage) -> usize {
 #[test]
 fn svg_rasterises() {
     let svg = declared_svg("copy");
-    let cache = IconCache::default();
+    let cache = icons();
     let img = cache
-        .rasterise(&IconSource::Svg(svg.clone()), 16)
+        .rasterise(&IconSource::Svg(svg.as_str().into()), 16)
         .expect("copy svg rasterises");
     assert_eq!(img.resolution(), [16, 16]);
     assert!(opaque(&img) > 10, "{}", opaque(&img));
 
-    let mut cache = IconCache::default();
+    let mut cache = icons();
     let ctx = egui::Context::default();
-    let tex = cache.get(&ctx, &IconSource::Svg(svg), 16).expect("texture");
+    let tex = cache
+        .get(&ctx, &IconSource::Svg(svg.into()), 16)
+        .expect("texture");
     assert_eq!(tex.resolution(), [16, 16]);
 }
 
@@ -143,7 +151,7 @@ fn exe_icon_extracts() {
         path: r"C:\Windows\explorer.exe".into(),
         index: 0,
     };
-    let cache = IconCache::default();
+    let cache = icons();
     let img = cache.rasterise(&src, 16).expect("explorer icon");
     assert_eq!(img.resolution(), [16, 16]);
     assert!(opaque(&img) > 10);
@@ -153,7 +161,7 @@ fn exe_icon_extracts() {
 
 #[test]
 fn swatch_and_placeholder_textures() {
-    let mut cache = IconCache::default();
+    let mut cache = icons();
     let ctx = egui::Context::default();
     let red = Rgba::parse("#f00").unwrap();
     let tex = cache.get(&ctx, &IconSource::Swatch(red), 12).unwrap();
@@ -189,7 +197,7 @@ fn swatch_and_placeholder_textures() {
 
 #[test]
 fn bad_icon_is_none_and_cached() {
-    let mut cache = IconCache::default();
+    let mut cache = icons();
     let ctx = egui::Context::default();
     let bad = [
         IconSource::Svg("<svg this is not xml".into()),
@@ -234,7 +242,7 @@ fn icon_files_on_network_or_device_paths_are_never_read() {
         .save(&png)
         .unwrap();
     let local = png.display().to_string();
-    let cache = IconCache::default();
+    let cache = icons();
     let file = |path: String| IconSource::File { path, index: 0 };
     assert!(cache.rasterise(&file(local.clone()), 16).is_some());
     // The same local file through the device namespace: readable if the guard were missing.
@@ -252,7 +260,7 @@ fn icon_files_on_network_or_device_paths_are_never_read() {
         let exe = file(r"\\.\C:\Windows\explorer.exe".into());
         assert!(cache.rasterise(&exe, 16).is_none(), "exe icons too");
     }
-    let mut cache = IconCache::default();
+    let mut cache = icons();
     let ctx = egui::Context::default();
     let started = std::time::Instant::now();
     for p in [
@@ -279,7 +287,7 @@ fn svg_never_reads_files_named_inside_it() {
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='red'/></svg>",
     )
     .unwrap();
-    let cache = IconCache::default();
+    let cache = icons();
     // Control: the same file drawn on purpose does fill the canvas.
     let direct = IconSource::File {
         path: inner.display().to_string(),
@@ -294,14 +302,14 @@ fn svg_never_reads_files_named_inside_it() {
         let svg = format!(
             "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 16 16'><image width='16' height='16' href='{href}' xlink:href='{href}'/></svg>"
         );
-        let img = cache.rasterise(&IconSource::Svg(svg), 16);
+        let img = cache.rasterise(&IconSource::Svg(svg.into()), 16);
         assert_eq!(img.map_or(0, |i| opaque_count(&i)), 0, "{href}");
     }
 }
 
 #[test]
 fn svg_namespace_is_added_only_to_the_root() {
-    let cache = IconCache::default();
+    let cache = icons();
     // The only xmlns here is on a child, so the root still needs its own: the old "xmlns= anywhere"
     // check skipped the injection and the parse failed.
     let svg = "<svg viewBox='0 0 16 16'><g xmlns='http://www.w3.org/2000/svg'><rect width='16' height='16' fill='red'/></g></svg>";
@@ -323,7 +331,7 @@ fn svg_namespace_is_added_only_to_the_root() {
 #[test]
 fn image_files_have_size_limits_and_unknown_extensions_are_none() {
     let td = tempfile::tempdir().unwrap();
-    let cache = IconCache::default();
+    let cache = icons();
     let png = |name: &str, w: u32, h: u32| {
         let p = td.path().join(name);
         image::RgbaImage::from_pixel(w, h, image::Rgba([255, 0, 0, 255]))
@@ -468,7 +476,7 @@ fn icons_outlive_a_build_until_their_file_changes_or_they_are_unused() {
     };
     save(4);
     let ctx = egui::Context::default();
-    let mut cache = IconCache::default();
+    let mut cache = icons();
     let src = IconSource::File {
         path: file.to_string_lossy().into_owned(),
         index: 0,

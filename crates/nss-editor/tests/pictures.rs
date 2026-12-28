@@ -1,14 +1,44 @@
 //! Pictures from a project of someone else: none may end the app, hold the window or fill the memory.
 #![cfg(windows)]
 
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use nss_editor::icons::{IconCache, Look};
 use nss_preview::IconSource;
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+    WaitForSingleObject,
+};
 
-/// The longest that a hostile picture may take, refused or drawn; in a debug build.
-const SOON: Duration = Duration::from_secs(5);
+/// The longest that a hostile picture may take: its time, and that of starting the process.
+const SOON: Duration = Duration::from_secs(15);
+/// The most memory this test binary may take, which is the app here. Hostile pictures want more.
+const MEMORY: usize = 400 << 20;
+
+fn cache() -> IconCache {
+    nss_editor::svg_process::use_exe(env!("CARGO_BIN_EXE_nss-editor"));
+    IconCache::default()
+}
+
+/// The most memory this process ever took.
+fn peak_memory() -> usize {
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    // SAFETY: the pseudo handle of this process, and a struct of the size named.
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters,
+            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+    };
+    assert_ne!(ok, 0);
+    counters.PeakPagefileUsage
+}
 
 fn svg(body: &str) -> String {
     format!(
@@ -17,13 +47,19 @@ fn svg(body: &str) -> String {
     )
 }
 
-/// Why `text` can't be drawn; `None` when it is.
+/// Why `text` can't be drawn; `None` when it is. The app comes to no harm, and the pictures after
+/// it are drawn.
 fn why_not(text: &str, size: u32) -> Option<String> {
+    let ctx = egui::Context::default();
+    let mut icons = cache();
     let started = Instant::now();
-    let src = IconSource::Svg(text.to_string());
-    let look = IconCache::default().look(&egui::Context::default(), &src, size);
+    let look = icons.look(&ctx, &IconSource::Svg(text.into()), size);
     let took = started.elapsed();
+    let good = icons.look(&ctx, &IconSource::Svg(svg(RECT).into()), 32);
+    assert!(matches!(good, Look::Ready(_)), "{good:?}");
     assert!(took < SOON, "{took:?}");
+    let peak = peak_memory() >> 20;
+    assert!(peak < MEMORY >> 20, "{peak} MB");
     match look {
         Look::Ready(_) => None,
         Look::Failed(why) => Some(why),
@@ -31,10 +67,11 @@ fn why_not(text: &str, size: u32) -> Option<String> {
     }
 }
 
-fn refused(what: &str, body: &str) {
+/// Drawn or not, in this debug build or in another: [`why_not`] checks what matters.
+fn harmless(what: &str, body: &str) {
+    let started = Instant::now();
     let why = why_not(&svg(body), 32);
-    let why = why.unwrap_or_else(|| panic!("{what} was drawn"));
-    assert!(!why.contains("too long"), "{what} is only stopped by time");
+    println!("{what}: {why:?}, {:?}", started.elapsed());
 }
 
 const RECT: &str = "<rect width='16' height='16' fill='red'/>";
@@ -50,7 +87,7 @@ fn doubling(levels: usize, link: impl Fn(&str) -> String) -> String {
 }
 
 #[test]
-fn deep_nesting_is_refused() {
+fn deep_nesting_is_harmless() {
     for (open, close) in [
         ("<g>", "</g>"),
         ("<svg>", "</svg>"),
@@ -58,7 +95,7 @@ fn deep_nesting_is_refused() {
     ] {
         for levels in [1_000, 100_000] {
             let body = format!("{}{RECT}{}", open.repeat(levels), close.repeat(levels));
-            refused(open, &body);
+            harmless(open, &body);
         }
     }
     // Through links instead of elements.
@@ -75,13 +112,13 @@ fn deep_nesting_is_refused() {
             );
         }
         body += &format!("<rect width='16' height='16' {link}='url(#l299)'/>");
-        refused(tag, &body);
+        harmless(tag, &body);
     }
 }
 
-/// What the limits let through fits on the stack, in a debug build too.
+/// Deeper than any drawing program writes, in a debug build too.
 #[test]
-fn nesting_at_the_limit_is_drawn() {
+fn ordinary_nesting_is_drawn() {
     for (open, close) in [
         ("<g>", "</g>"),
         ("<svg>", "</svg>"),
@@ -98,10 +135,10 @@ fn nesting_at_the_limit_is_drawn() {
 }
 
 #[test]
-fn a_few_lines_that_draw_millions_of_shapes_are_refused() {
+fn a_few_lines_that_draw_millions_of_shapes_are_harmless() {
     let uses = |id: &str| format!("<use xlink:href='#{id}'/>");
-    refused("use", &doubling(5, uses));
-    refused(
+    harmless("use", &doubling(5, uses));
+    harmless(
         "use without xlink",
         &doubling(9, |id| format!("<use href='#{id}'/>")),
     );
@@ -119,13 +156,13 @@ fn a_few_lines_that_draw_millions_of_shapes_are_refused() {
                 one.repeat(10)
             );
         }
-        refused(
+        harmless(
             tag,
             &format!("{body}<rect width='9' height='9' {link}='url(#l6)'/>"),
         );
         // Named by a style sheet or a style attribute.
         let styled = body.replace(&format!(" {link}='url("), &format!(" style='{link}:url("));
-        refused(
+        harmless(
             tag,
             &format!("{styled}<rect width='9' height='9' style='{link}: url( \"#l6\" )'/>"),
         );
@@ -136,25 +173,64 @@ fn a_few_lines_that_draw_millions_of_shapes_are_refused() {
             plain = plain.replace(&format!("{link}='url(#l{i})'"), &format!("class='a k{i}'"));
         }
         let body = format!("<style>{sheet}</style>{plain}<rect width='9' height='9' class='k6'/>");
-        refused(tag, &body);
+        harmless(tag, &body);
     }
     // A marker is drawn at every point of a path.
     let shapes = RECT.repeat(500);
     let points = "L1 1".repeat(5_000);
-    refused(
+    harmless(
         "marker",
         &format!("<marker id='m'>{shapes}</marker><path d='M0 0{points}' marker-mid='url(#m)'/>"),
     );
 }
 
+/// The ways around a count of what a picture asks for: the reader and the drawer don't agree with
+/// it on what an id, a style sheet or a link means. Their memory grew to gigabytes.
 #[test]
-fn a_picture_that_needs_a_huge_canvas_is_refused() {
-    refused(
+fn what_a_count_would_miss_does_not_fill_the_memory() {
+    for (tag, link) in [("mask", "mask"), ("pattern", "fill")] {
+        let empty: String = (0..8).map(|i| format!("<g id='l{i}'/>")).collect();
+        let mut body = format!("{empty}<{tag} id='l0' width='9' height='9'>{RECT}</{tag}>");
+        for i in 1..=8 {
+            let one = format!("<rect width='9' height='9' {link}='url(#l{})'/>", i - 1);
+            let ten = one.repeat(10);
+            body += &format!("<{tag} id='l{i}' width='9' height='9'>{ten}</{tag}>");
+        }
+        body += &format!("<rect width='9' height='9' {link}='url(#l8)'/>");
+        harmless(tag, &body);
+        let spaced = body
+            .replace("='url(#l", "='url(\"#l ")
+            .replace(")'", "\")'")
+            .replace("id='l", "id='l ");
+        harmless("ids with a space", &spaced);
+    }
+    let fill = "a".repeat(1 << 20);
+    let groups = "<g/>".repeat(19_000);
+    harmless("style", &format!("<style>g{{fill:{fill}}}</style>{groups}"));
+    let shapes = RECT.repeat(500);
+    let points = "L1 1".repeat(5_000);
+    let marker = format!("<marker id='m'>{shapes}</marker>");
+    let path = |with: &str| format!("<path d='M0 0{points}' {with}/>");
+    let used = path("marker-mid='url(#m)'");
+    harmless("second id", &format!("<g id='m'/>{marker}{used}"));
+    let sheet = "<style>a{content:'}'} path{marker-mid:url(#m)}</style>";
+    harmless(
+        "string in a style sheet",
+        &format!("{sheet}{marker}{}", path("")),
+    );
+    let through = "<use href='#path' marker-mid='url(#m)'/>";
+    let body = format!("{marker}<defs>{}</defs>{through}", path("id='path'"));
+    harmless("use", &body);
+}
+
+#[test]
+fn a_picture_that_needs_a_huge_canvas_is_harmless() {
+    harmless(
         "pattern",
         "<pattern id='p' width='900000' height='900000' patternUnits='userSpaceOnUse'><path d='M0 0h9v9'/></pattern>\
          <rect width='16' height='16' fill='url(#p)'/>",
     );
-    refused(
+    harmless(
         "filter",
         "<filter id='f' x='-90000' y='-90000' width='900000' height='900000'><feFlood/></filter>\
          <rect width='16' height='16' filter='url(#f)'/>",
@@ -162,23 +238,23 @@ fn a_picture_that_needs_a_huge_canvas_is_refused() {
 }
 
 #[test]
-fn a_filter_that_takes_forever_is_refused() {
-    refused(
+fn a_filter_that_takes_forever_is_harmless() {
+    harmless(
         "turbulence",
         "<filter id='f'><feTurbulence baseFrequency='.1' numOctaves='4000000000'/></filter>\
          <rect width='16' height='16' filter='url(#f)'/>",
     );
     let heavy = "<feMorphology operator='dilate' radius='16'/>".repeat(300);
-    refused(
+    harmless(
         "morphology",
         &format!("<filter id='f'>{heavy}</filter><rect width='16' height='16' filter='url(#f)'/>"),
     );
     let dashes = "<path d='M0 0H9999999' stroke='red' stroke-dasharray='.01'/>".repeat(1000);
-    refused("dashes", &dashes);
+    harmless("dashes", &dashes);
 }
 
 #[test]
-fn text_that_grows_when_read_is_refused() {
+fn text_that_grows_when_read_is_harmless() {
     let long = "x".repeat(200_000);
     let many = "&a;".repeat(200_000);
     let text = format!(
@@ -222,7 +298,7 @@ fn ordinary_pictures_are_drawn() {
 #[test]
 fn a_slow_picture_does_not_hold_the_window() {
     let ctx = egui::Context::default();
-    let mut icons = IconCache::default();
+    let mut icons = cache();
     icons.set_patience(Duration::ZERO);
     let td = tempfile::tempdir().unwrap();
     let file = td.path().join("large.png");
@@ -246,31 +322,153 @@ fn a_slow_picture_does_not_hold_the_window() {
     assert!(matches!(icons.look(&ctx, &src, 32), Look::Ready(_)));
 }
 
-/// What no limit foresees: one picture is given up, and those after it are drawn.
+/// Memory, stack and time each end only the process that draws, which a new one replaces.
 #[test]
-fn a_picture_that_never_ends_is_given_up() {
+fn a_picture_that_takes_too_much_is_given_up() {
+    let ctx = egui::Context::default();
+    let mut icons = cache();
     // The parser compares each attribute with all before it.
     let attributes: String = (0..100_000).map(|i| format!(" a{i}=''")).collect();
-    let endless = |n: u32| {
-        let body = format!("<g id='{n}'{attributes}/>");
-        IconSource::Svg(svg(&body))
-    };
-    let ctx = egui::Context::default();
-    let mut icons = IconCache::default();
-    let good = IconSource::Svg(svg(RECT));
-    let failed = |icons: &mut IconCache, src: &IconSource| match icons.look(&ctx, src, 16) {
-        Look::Failed(why) => why,
-        other => panic!("{other:?}"),
-    };
-    let started = Instant::now();
-    assert!(failed(&mut icons, &endless(0)).contains("too long"));
-    assert!(started.elapsed() < Duration::from_secs(20));
-    assert!(icons.get(&ctx, &good, 16).is_some());
-    // Not one more thread for each.
-    for n in 1..3 {
-        failed(&mut icons, &endless(n));
+    let mut memory = format!("<mask id='l0'>{RECT}</mask>");
+    for i in 1..=8 {
+        let ten = format!("<rect width='9' height='9' mask='url(#l{})'/>", i - 1).repeat(10);
+        memory += &format!("<mask id='l{i}'>{ten}</mask>");
     }
-    let started = Instant::now();
-    assert!(failed(&mut icons, &endless(3)).contains("others"));
-    assert!(started.elapsed() < Duration::from_secs(1));
+    memory += "<rect width='9' height='9' mask='url(#l8)'/>";
+    let deep = 100_000;
+    let stack = format!("{}{RECT}{}", "<g>".repeat(deep), "</g>".repeat(deep));
+    let mut ids = Vec::new();
+    for (what, body) in [
+        ("memory", memory),
+        ("stack", stack),
+        ("time", format!("<g{attributes}/>")),
+    ] {
+        let good = IconSource::Svg(svg(&format!("<g id='{what}'/>{RECT}")).into());
+        assert!(icons.get(&ctx, &good, 16).is_some(), "before {what}");
+        ids.push(icons.svg_process().expect("one is kept"));
+        let hostile = IconSource::Svg(svg(&body).into());
+        let attempts = icons.raster_attempts() + 1;
+        for _ in 0..2 {
+            let look = icons.look(&ctx, &hostile, 16);
+            let is_final = matches!(&look, Look::Failed(why) if why == "too complex to draw");
+            assert!(is_final, "{what}: {look:?}");
+        }
+        assert_eq!(icons.raster_attempts(), attempts, "{what} is tried once");
+        assert_eq!(icons.svg_process(), None, "{what} ends it");
+    }
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+}
+
+/// A few icons after one another don't each start a process, and it doesn't stay for good.
+#[test]
+fn the_process_is_kept_for_the_next_picture_and_ends_when_idle() {
+    let ctx = egui::Context::default();
+    let mut icons = cache();
+    icons.set_idle(Duration::from_millis(500));
+    let look = |icons: &mut IconCache, n: u32| {
+        let text = svg(&format!("<g id='{n}'/>{RECT}"));
+        assert!(icons.get(&ctx, &IconSource::Svg(text.into()), 16).is_some());
+        icons.svg_process().expect("a process")
+    };
+    let first = look(&mut icons, 0);
+    assert_eq!(look(&mut icons, 1), first);
+    assert!(is_running(first));
+    let done = Instant::now() + Duration::from_secs(10);
+    while icons.svg_process().is_some() || is_running(first) {
+        assert!(Instant::now() < done, "it stays");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let next = look(&mut icons, 2);
+    drop(icons);
+    while is_running(next) {
+        assert!(Instant::now() < done, "it outlives the app's pictures");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn is_running(id: u32) -> bool {
+    // SAFETY: the handle is checked, used and closed here.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, id);
+        if process.is_null() {
+            return false;
+        }
+        let running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        running
+    }
+}
+
+/// Something else ends the process, a virus scanner or the user: that says nothing about the
+/// picture, so it isn't given up.
+#[test]
+fn a_picture_whose_process_was_ended_from_outside_is_tried_again() {
+    let ctx = egui::Context::default();
+    let mut icons = cache();
+    let good = IconSource::Svg(svg(RECT).into());
+    assert!(icons.get(&ctx, &good, 16).is_some());
+    let id = icons.svg_process().unwrap();
+    icons.set_patience(Duration::ZERO);
+    let slow = IconSource::Svg(svg(&doubling(5, |id| format!("<use href='#{id}'/>"))).into());
+    icons.look(&ctx, &slow, 16);
+    std::thread::sleep(Duration::from_millis(300));
+    // SAFETY: the handle is checked, used and closed here.
+    unsafe {
+        let process = OpenProcess(PROCESS_TERMINATE, 0, id);
+        assert!(!process.is_null());
+        assert_ne!(TerminateProcess(process, 1), 0);
+        CloseHandle(process);
+    }
+    icons.set_patience(Duration::MAX);
+    let look = icons.look(&ctx, &slow, 16);
+    let is_kept = matches!(&look, Look::Failed(why) if why.contains("again"));
+    assert!(is_kept, "{look:?}");
+    // The others don't wait for it.
+    let other = IconSource::Svg(svg(&format!("<g/>{RECT}")).into());
+    assert!(icons.get(&ctx, &other, 16).is_some());
+}
+
+/// The app is ended while its process draws: that one goes too, though it isn't listening.
+#[test]
+fn the_process_ends_with_the_app() {
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "stand_in_for_the_app",
+            "--ignored",
+            "--nocapture",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(app.stdout.take().unwrap()).lines();
+    let id = lines.find_map(|l| l.unwrap().split("draws in ").nth(1)?.parse().ok());
+    let id = id.expect("the id of the process");
+    assert!(is_running(id));
+    app.kill().unwrap();
+    app.wait().unwrap();
+    let done = Instant::now() + Duration::from_secs(3);
+    while is_running(id) {
+        assert!(Instant::now() < done, "it outlives the app");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "started by the test above, which ends it"]
+fn stand_in_for_the_app() {
+    let ctx = egui::Context::default();
+    let mut icons = cache();
+    let good = IconSource::Svg(svg(RECT).into());
+    assert!(icons.get(&ctx, &good, 16).is_some());
+    let id = icons.svg_process().unwrap();
+    icons.set_patience(Duration::ZERO);
+    let attributes: String = (0..100_000).map(|i| format!(" a{i}=''")).collect();
+    let endless = IconSource::Svg(svg(&format!("<g{attributes}/>")).into());
+    icons.look(&ctx, &endless, 16);
+    std::thread::sleep(Duration::from_millis(500));
+    println!("draws in {id}");
+    std::thread::sleep(Duration::from_secs(4));
 }

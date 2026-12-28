@@ -20,6 +20,8 @@ pub mod recovery;
 mod search;
 pub mod shell_font;
 mod svg;
+#[cfg(windows)]
+pub mod svg_process;
 mod ui;
 pub mod watcher;
 #[cfg(windows)]
