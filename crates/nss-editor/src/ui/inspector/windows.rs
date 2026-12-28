@@ -19,9 +19,9 @@ use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of,
 use crate::app::App;
 use crate::drop::FILE_CHANGED;
 use crate::ui::direction::{in_box, in_field, shown};
-use crate::ui::drop_down;
 use crate::ui::style::{self, palette};
 use crate::ui::top_bar::flat;
+use crate::ui::{drop_down, option};
 use crate::ui::{link, page_error};
 use crate::workspace::{REFRESH_DELAY, Workspace};
 
@@ -604,10 +604,7 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
     let mut to = None;
     let list = choice(ui, "Submenu", &menu.label, |ui| {
         for m in &facts.menus {
-            if ui
-                .selectable_label(m.key == menu.key, shown(ui, &m.label))
-                .clicked()
-            {
+            if option(ui, m.key == menu.key, &m.label).clicked() {
                 to = Some(m.key.clone());
             }
         }
@@ -641,7 +638,7 @@ fn move_to(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Move) {
         choice(ui, "Entry", beside.map_or("", |e| &e.title), |ui| {
             for e in &menu.entries {
                 let is_it = beside.is_some_and(|b| b.key == e.key);
-                if ui.selectable_label(is_it, shown(ui, &e.title)).clicked() {
+                if option(ui, is_it, &e.title).clicked() {
                     next_to = Some(e.key.clone());
                 }
             }

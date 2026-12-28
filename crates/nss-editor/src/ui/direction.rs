@@ -284,6 +284,26 @@ pub(crate) fn in_box(ui: &Ui, text: impl Into<RichText>, width: f32) -> WidgetTe
     short(ui, text, room)
 }
 
+/// `text` cut off at `room` for `add`, a widget that has its whole text as its name. The tooltip
+/// has it, too, when it is cut off.
+pub(crate) fn cut_at(
+    ui: &mut Ui,
+    text: impl Into<RichText>,
+    room: f32,
+    add: impl FnOnce(&mut Ui, Arc<Galley>) -> Response,
+) -> Response {
+    let text = text.into();
+    let whole = text.text().to_string();
+    let galley = fit(ui.ctx(), job_of(ui, text), room);
+    let is_cut = galley.elided;
+    let widget = add(ui, galley);
+    if is_cut {
+        let whole = shown(ui, whole);
+        return widget.on_hover_text(whole);
+    }
+    widget
+}
+
 /// A label on one line, cut off where there is no more room; the whole of it is in the tooltip,
 /// which egui would give as it does any text.
 pub(crate) fn cut(ui: &mut Ui, text: impl Into<RichText>) -> Response {
@@ -291,15 +311,9 @@ pub(crate) fn cut(ui: &mut Ui, text: impl Into<RichText>) -> Response {
     if right_to_left(text.text()).is_empty() {
         return ui.add(Label::new(text).truncate());
     }
-    let whole = text.text().to_string();
-    let galley = fit(ui.ctx(), job_of(ui, text), ui.available_width());
-    let is_cut = galley.elided;
-    let label = ui.add(Label::new(galley).show_tooltip_when_elided(false));
-    if is_cut {
-        let whole = shown(ui, whole);
-        return label.on_hover_text(whole);
-    }
-    label
+    cut_at(ui, text, ui.available_width(), |ui, text| {
+        ui.add(Label::new(text).show_tooltip_when_elided(false))
+    })
 }
 
 #[cfg(test)]

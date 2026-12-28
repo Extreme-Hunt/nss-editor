@@ -452,9 +452,11 @@ pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
     }
 }
 
-/// A link, underlined, with the ring the other widgets have when it is focused.
+/// A link, underlined, with the ring the other widgets have when it is focused. One that is longer
+/// than a line is cut off.
 pub(crate) fn link(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
-    let link = ui.link(direction::shown(ui, text.underline()));
+    let line = ui.max_rect().width();
+    let link = direction::cut_at(ui, text.underline(), line, |ui, text| ui.link(text));
     link_ring(ui, &link);
     link
 }
@@ -536,6 +538,17 @@ pub(crate) fn drop_down(
         shown.response.request_focus();
     }
     shown.response
+}
+
+/// A choice in a [`drop_down`]. The list is as wide as its longest, so one that is wider than the
+/// window is cut off.
+pub(crate) fn option(ui: &mut egui::Ui, is_chosen: bool, name: &str) -> egui::Response {
+    let s = ui.spacing();
+    let around = s.menu_margin.sum().x + 2.0 * s.button_padding.x + s.scroll.allocated_width();
+    let room = ui.ctx().content_rect().width() - around;
+    direction::cut_at(ui, name, room, |ui, name| {
+        ui.selectable_label(is_chosen, name)
+    })
 }
 
 /// Whether something on the layer of `ui` is pressed with a key, or by assistive technology.

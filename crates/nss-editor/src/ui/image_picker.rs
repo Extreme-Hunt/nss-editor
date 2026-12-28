@@ -29,7 +29,6 @@ use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{Look, is_text};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::direction::{cut, in_box, in_field, shown};
-use crate::ui::drop_down;
 use crate::ui::inspector::{IconFor, InMenu};
 use crate::ui::number::NumberField;
 use crate::ui::over::{self, Item, Listed, Next, Over};
@@ -38,6 +37,7 @@ use crate::ui::preview::{
 };
 use crate::ui::style::palette;
 use crate::ui::{color_button, focus_ring};
+use crate::ui::{drop_down, option};
 
 /// The most images a picker grid rasterises in one frame.
 pub(crate) const NEW_IMAGES_PER_FRAME: usize = 16;
@@ -944,7 +944,7 @@ fn glyphs(ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> Listed {
                     .width(width);
                 drop_down(ui, combo, |ui| {
                     for f in p.fonts.iter().flatten() {
-                        if ui.selectable_label(f == &p.font, shown(ui, f)).clicked() {
+                        if option(ui, f == &p.font, f).clicked() {
                             picked = Some(f.clone());
                         }
                     }
