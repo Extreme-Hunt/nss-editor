@@ -618,7 +618,11 @@ fn paint_menu(
                 selected,
                 ..RowStyle::plain(theme, fonts)
             };
-            paint_row(&painter, r, row, &style, icons, origin);
+            // One out of sight still has its place for the keyboard and for screen readers.
+            let seen = ui.is_rect_visible(r);
+            if seen {
+                paint_row(&painter, r, row, &style, icons, origin);
+            }
             if selected && p.reveal {
                 ui.scroll_to_rect(r.expand(REVEAL_MARGIN), None);
             }
@@ -645,6 +649,11 @@ fn paint_menu(
             if row.kind == NodeKind::Menu {
                 let open = p.open.contains(&row.path);
                 ctx.accesskit_node_builder(resp.id, |n| n.set_expanded(open));
+            }
+            // What has the focus or a menu may be scrolled away with it, and a screen reader can
+            // click any row.
+            if !seen && !resp.has_focus() && !resp.context_menu_opened() && !resp.clicked() {
+                continue;
             }
             focus_ring(ui, &resp);
             let tip = node
@@ -843,6 +852,9 @@ fn paint_still(
     paint_panel(&painter, rect(panel.rect, origin), theme, &app.backdrop);
     for (i, row) in panel.rows.iter().enumerate() {
         let r = rect(row.rect, origin);
+        if !r.intersects(area) {
+            continue;
+        }
         if row.kind == NodeKind::Separator {
             painter.rect_filled(r, 0.0, color(theme.separator.color));
             continue;
@@ -873,22 +885,38 @@ pub(crate) fn paint_project(
     root: &Path,
 ) {
     let (fonts, _) = fonts_of(ui.ctx(), Some(&menu.theme));
-    let measure = EguiMeasure {
-        ctx: ui.ctx().clone(),
-        family: fonts.text.clone(),
+    let mut drawn = menu.drawn.borrow_mut();
+    if drawn.as_ref().is_none_or(|(font, _)| *font != fonts.text) {
+        let measure = EguiMeasure {
+            ctx: ui.ctx().clone(),
+            family: fonts.text.clone(),
+        };
+        *drawn = Some((fonts.text.clone(), project_panel(menu, root, &measure)));
+        app.preview.pictures_made += 1;
+    }
+    let Some((_, Some(panel))) = drawn.as_ref() else {
+        return;
     };
+    let style = RowStyle {
+        // An SVG file has the colours of this menu, not of the one in the Preview.
+        image_colors: Some(menu.theme.image_colors),
+        ..RowStyle::plain(&menu.theme, &fonts)
+    };
+    paint_still(app, ui, area, panel, &style, None);
+}
+
+/// The panel of the right-click menu of the project in the folder `root`, at the origin.
+fn project_panel(menu: &ProjectMenu, root: &Path, measure: &EguiMeasure) -> Option<Panel> {
     let mut images = |name: &str| menu.images.get(name).cloned();
-    let mut list = layout_with_icons(
+    let list = layout_with_icons(
         &menu.tree,
         &menu.theme,
         &[],
         (0.0, 0.0),
-        &measure,
+        measure,
         &mut images,
     );
-    let Some(panel) = list.panels.first_mut() else {
-        return;
-    };
+    let mut panel = list.panels.into_iter().next()?;
     let is_ours = |path: &str| {
         let path = Path::new(path);
         path.starts_with(root) && !path.components().any(|c| c == Component::ParentDir)
@@ -897,12 +925,7 @@ pub(crate) fn paint_project(
         row.icon
             .take_if(|icon| matches!(icon, IconSource::File { path, .. } if !is_ours(path)));
     }
-    let style = RowStyle {
-        // An SVG file has the colours of this menu, not of the one in the Preview.
-        image_colors: Some(menu.theme.image_colors),
-        ..RowStyle::plain(&menu.theme, &fonts)
-    };
-    paint_still(app, ui, area, panel, &style, None);
+    Some(panel)
 }
 
 /// The panel `entry` is in, at the origin, with `icon` on its row.
