@@ -3,7 +3,7 @@
 //! - `cargo xtask icons`: renders `crates/nss-editor/assets/icon.svg` to `icon.png` (the window
 //!   icon) and `icon.ico` (the exe and the installer). Both are committed.
 //! - `cargo xtask notices`: writes the Rust crates' licence texts (see [`notices`]).
-//! - `cargo xtask check-notices`: fails when those are for other versions than `Cargo.lock` has.
+//! - `cargo xtask check-notices`: fails when those are not for exactly the crates that ship.
 //! - `cargo xtask licence-rtf <out.rtf>`: writes the installer's licence page (see [`licence`]).
 
 use std::path::{Path, PathBuf};
