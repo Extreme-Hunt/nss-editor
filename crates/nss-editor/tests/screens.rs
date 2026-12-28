@@ -733,7 +733,8 @@ fn dialogs() {
             h.run();
             shot(&mut h, &format!("dialog-copying-{}-{name}", size.x));
             h.get_by_label("Cancel").click();
-            h.run();
+            // Until what was copied is taken away again, no other copy starts.
+            common::wait(&mut h);
         }
     }
 }
