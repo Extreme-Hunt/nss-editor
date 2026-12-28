@@ -413,3 +413,101 @@ fn a_backslash_before_an_umlaut_is_shown() {
     assert_eq!(value_of(&harness, "title value"), "D:\\Über");
     assert_eq!(text_of(&harness, &shell(&td)), text);
 }
+
+/// A comma is the decimal sign in half of Europe.
+#[test]
+fn a_number_takes_a_comma() {
+    for typed in ["2,5", "2.5", " 2,5 "] {
+        let theme = "theme.border.padding = [1, 2]\n";
+        let (td, mut harness) = opened(theme, "theme");
+        focus(&mut harness, "border.padding value 1");
+        type_all(&mut harness, "border.padding value 1", typed);
+        harness.key_press(Key::Enter);
+        harness.run();
+        let now = text_of(&harness, &shell(&td));
+        assert_eq!(now, "theme.border.padding = [2.5, 2]\n", "{typed:?}");
+    }
+}
+
+/// What can't be read is not cut off at the part that can: the number is the one before, and it is
+/// said.
+#[test]
+fn what_is_no_number_is_refused_in_sight() {
+    let cases = [
+        (
+            "theme.border.padding = [7, 2]\n",
+            "border.padding value 1",
+            "2x5",
+            "not a number; it stays 7",
+        ),
+        (
+            "theme.border.padding = [7, 2]\n",
+            "border.padding value 1",
+            "1.234,5",
+            "not a number; it stays 7",
+        ),
+        (
+            "theme.border.padding = [7, 2]\n",
+            "border.padding value 1",
+            "inf",
+            "not a number; it stays 7",
+        ),
+        (
+            "settings.showdelay=200\n",
+            "showdelay value number",
+            "12,5",
+            "not a whole number; it stays 200",
+        ),
+        (
+            "item(title='a' pos=3)\n",
+            "pos value number",
+            "12.5",
+            "not a whole number; it stays 3",
+        ),
+    ];
+    for (text, field, typed, why) in cases {
+        let (td, mut harness) = opened(text, &text[..4]);
+        focus(&mut harness, field);
+        type_all(&mut harness, field, typed);
+        let why = format!("'{typed}' is {why}");
+        for left in [false, true] {
+            if left {
+                harness.key_press(Key::Tab);
+                harness.run();
+            }
+            assert_eq!(
+                text_of(&harness, &shell(&td)),
+                text,
+                "{typed}, left: {left}"
+            );
+            let status = status_text(&harness);
+            assert!(status.contains(&why), "{typed}, left: {left}: {status}");
+        }
+        // Once it can be read there is nothing to say any more.
+        focus(&mut harness, field);
+        type_all(&mut harness, field, "9");
+        assert_ne!(text_of(&harness, &shell(&td)), text);
+        assert!(!status_text(&harness).contains("it stays"));
+    }
+}
+
+/// A number that is only begun, or a field that is emptied, is no mistake yet.
+#[test]
+fn a_number_that_is_begun_is_no_mistake() {
+    let text = "theme.border.padding = [7, 2]\n";
+    let field = "border.padding value 1";
+    for typed in ["-", "2,", "", ","] {
+        let (td, mut harness) = opened(text, "theme");
+        focus(&mut harness, field);
+        type_all(&mut harness, field, "8");
+        harness.key_press(Key::Backspace);
+        harness.run();
+        type_all(&mut harness, field, typed);
+        assert!(!status_text(&harness).contains("it stays"), "{typed:?}");
+        if typed.is_empty() {
+            harness.key_press(Key::Tab);
+            harness.run();
+            assert_eq!(text_of(&harness, &shell(&td)), text);
+        }
+    }
+}

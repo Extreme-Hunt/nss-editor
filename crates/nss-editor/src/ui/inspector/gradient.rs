@@ -22,6 +22,7 @@ use super::widgets::{Change, color_field};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::ui::focus_ring;
+use crate::ui::number::NumberField;
 use crate::ui::preview::gradient_mesh;
 use crate::ui::style::{add_slider, palette};
 
@@ -281,13 +282,19 @@ fn selected_stop(
             // Drawing leaves the value as written (50.5, 150): only a user's edit is clamped
             // to 0..=100 and rounded.
             let mut v = o;
-            let response = ui.name_inputs("gradient stop opacity", |ui| {
+            let name = "gradient stop opacity";
+            let slid = ui.name_inputs(name, |ui| {
                 let slider = Slider::new(&mut v, 0.0..=100.0)
                     .integer()
                     .clamping(SliderClamping::Edits)
-                    .show_value(true);
+                    .show_value(false);
                 add_slider(ui, slider)
             });
+            let typed = ui.name_inputs(format!("{name} number"), |ui| {
+                let field = NumberField::new(&mut v, 0.1).whole(true).range(0.0..=100.0);
+                ui.add(field.with(|f| f.clamp_existing_to_range(false)))
+            });
+            let response = slid | typed;
             if response.drag_started() || response.clicked() || response.gained_focus() {
                 app.end_typing();
             }

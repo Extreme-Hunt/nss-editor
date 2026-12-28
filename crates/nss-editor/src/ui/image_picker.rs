@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::color_picker::Alpha;
 use eframe::egui::{
-    self, Color32, ComboBox, DragValue, EventFilter, FontId, Id, Key, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo, accesskit::Role, vec2,
+    self, Color32, ComboBox, EventFilter, FontId, Id, Key, Rect, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, UiBuilder, Vec2, WidgetInfo, accesskit::Role, vec2,
 };
 use nss_eval::Rgba;
 use nss_model::Root;
@@ -29,12 +29,13 @@ use crate::fonts::{FontIndex, ShellGlyphs, glyph_codes, shell_glyphs};
 use crate::icons::{Look, is_text};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::inspector::{IconFor, InMenu};
+use crate::ui::number::NumberField;
 use crate::ui::over::{self, Item, Listed, Next, Over};
 use crate::ui::preview::{
     Picture, PictureIcon, glyph_font_named, paint_icon_on, recolored, usable,
 };
 use crate::ui::style::palette;
-use crate::ui::{WholeNumber, color_button, focus_ring};
+use crate::ui::{color_button, focus_ring};
 
 /// The most images a picker grid rasterises in one frame.
 pub(crate) const NEW_IMAGES_PER_FRAME: usize = 16;
@@ -1046,7 +1047,7 @@ fn font_list(default_font: &str, shell: bool, index: Option<&FontIndex>) -> Vec<
         .collect()
 }
 
-/// A checkbox "Size" (named `label`) and, when on, a `DragValue` (named `label value`).
+/// A checkbox "Size" (named `label`) and, when on, a number (named `label value`).
 fn optional_size(ui: &mut egui::Ui, label: &str, size: &mut Option<f64>) {
     let mut on = size.is_some();
     let r = ui.checkbox(&mut on, "Size");
@@ -1057,14 +1058,9 @@ fn optional_size(ui: &mut egui::Ui, label: &str, size: &mut Option<f64>) {
     }
     if let Some(n) = size {
         ui.name_inputs(format!("{label} value"), |ui| {
-            ui.add(
-                DragValue::new(n)
-                    .range(1.0..=256.0)
-                    // A size written out of range stays as written: only an edit is clamped.
-                    .clamp_existing_to_range(false)
-                    .speed(0.2)
-                    .max_decimals(1),
-            )
+            let field = NumberField::new(n, 0.2).decimals(1).range(1.0..=256.0);
+            // A size written out of range stays as written: only an edit is clamped.
+            ui.add(field.with(|f| f.clamp_existing_to_range(false)))
         });
     }
 }
@@ -1089,10 +1085,7 @@ fn file(app: &mut App, ui: &mut egui::Ui, p: &mut IconPage, focus: bool) -> List
     });
     over::field_label(ui, "Icon index");
     ui.name_inputs("file index", |ui| {
-        ui.add(WholeNumber {
-            field: DragValue::new(&mut p.index),
-            drag: 0.1,
-        })
+        ui.add(NumberField::new(&mut p.index, 0.1))
     });
     let src = IconSource::File {
         path: p.path.trim().to_string(),

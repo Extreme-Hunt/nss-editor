@@ -4,7 +4,7 @@
 use eframe::egui::{self, Color32, Label, RichText, TextStyle};
 
 use crate::app::App;
-use crate::ui::shown_path;
+use crate::ui::{number, shown_path};
 
 /// The project path keeps this share of the line when there are notes.
 const PATH_SHARE: f32 = 0.4;
@@ -13,6 +13,7 @@ const PATH_SHARE: f32 = 0.4;
 const LINE_HEIGHT: f32 = 20.0;
 
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    number::pass_on_note(app, ui.ctx());
     egui::Panel::bottom("status_bar").show(ui, |ui| {
         ui.scope_builder(
             egui::UiBuilder::new().accessibility_label("Status bar"),

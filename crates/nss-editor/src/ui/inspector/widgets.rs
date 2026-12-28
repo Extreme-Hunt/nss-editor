@@ -7,9 +7,7 @@
 use eframe::egui::color_picker::Alpha;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{
-    self, Atom, Button, Checkbox, Color32, ComboBox, DragValue, RichText, Slider, vec2,
-};
+use eframe::egui::{self, Atom, Button, Checkbox, Color32, ComboBox, RichText, Slider, vec2};
 use eframe::egui::{Response, TextBuffer};
 use nss_model::complete::Owner;
 use nss_model::edit::EditError;
@@ -28,10 +26,11 @@ use super::{FieldKey, FormCx, set_draft, settle_draft, unapplied};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
+use crate::ui::color_button;
 use crate::ui::complete;
+use crate::ui::number::NumberField;
 use crate::ui::preview;
 use crate::ui::style::add_slider;
-use crate::ui::{WholeNumber, color_button};
 
 /// The size of the mark of a type in the grid.
 const MARK: f32 = 12.0;
@@ -63,9 +62,9 @@ impl Change {
 /// How a number is edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Numbers {
-    /// A `DragValue`: a drag commits once, on release (item properties).
+    /// A field: a drag commits once, on release (item properties).
     OnRelease,
-    /// A slider over the range (a `DragValue` when unbounded) committed while dragged, one undo
+    /// A slider over the range (a field when unbounded) committed while dragged, one undo
     /// step per drag (theme and settings keys).
     Live,
 }
@@ -209,7 +208,7 @@ pub(super) fn color_field(
 }
 
 /// A number over the field's range: a slider (with a box to type the value) when bounded, a
-/// `DragValue` otherwise. The new value on every change; a new drag starts a new undo step.
+/// field otherwise. The new value on every change; a new drag starts a new undo step.
 #[expect(clippy::too_many_arguments)]
 fn live_number(
     app: &mut App,
@@ -225,12 +224,8 @@ fn live_number(
     let hi = max.unwrap_or(f64::MAX).max(lo);
     let mut v = current;
     let typed = |ui: &mut egui::Ui, v: &mut f64| {
-        let field = DragValue::new(v).range(lo..=hi);
-        if int {
-            ui.add(WholeNumber { field, drag: 0.1 })
-        } else {
-            ui.add(field.speed(0.1).max_decimals(2))
-        }
+        let field = NumberField::new(v, 0.1).whole(int).decimals(2);
+        ui.add(field.range(lo..=hi))
     };
     // A new drag, a click on the slider or typing into a box starts a new undo step.
     let starts = |r: &Response| r.drag_started() || r.clicked() || r.gained_focus();
@@ -269,7 +264,7 @@ fn live_number(
     (v != current).then_some(v)
 }
 
-/// `n`, `[x, y]` or `[l, r, t, b]`: an arity selector and one `DragValue` per number.
+/// `n`, `[x, y]` or `[l, r, t, b]`: an arity selector and one field per number.
 fn sides(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -287,7 +282,7 @@ fn sides(
     for (i, x) in v.iter().enumerate() {
         let mut x2 = *x;
         let response = ui.name_inputs(format!("{label} {}", i + 1), |ui| {
-            ui.add(DragValue::new(&mut x2).speed(0.1).max_decimals(2))
+            ui.add(NumberField::new(&mut x2, 0.1).decimals(2))
         });
         focus_editor(app, ui, key, &response);
         if response.drag_started() || response.clicked() || response.gained_focus() {
@@ -457,7 +452,7 @@ fn expr_job(text: &str, theme: &HighlightTheme, font: egui::FontId) -> egui::tex
     layout_job(text, &classes, &[], theme, font)
 }
 
-/// A `DragValue` within the field's range; the new value and how to commit it. A drag commits
+/// A field within the property's range; the new value and how to commit it. A drag commits
 /// once, on release; what is typed, as it is typed.
 #[expect(clippy::too_many_arguments)]
 fn number(
@@ -475,12 +470,8 @@ fn number(
     let lo = min.unwrap_or(f64::MIN);
     let hi = max.unwrap_or(f64::MAX).max(lo);
     let r = ui.name_inputs(label, |ui| {
-        let field = DragValue::new(&mut v).range(lo..=hi);
-        if int {
-            ui.add(WholeNumber { field, drag: 0.1 })
-        } else {
-            ui.add(field.speed(0.05).max_decimals(6))
-        }
+        let drag = if int { 0.1 } else { 0.05 };
+        ui.add(NumberField::new(&mut v, drag).whole(int).range(lo..=hi))
     });
     focus_editor(app, ui, key, &r);
     if int {
