@@ -14,6 +14,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::{App, Selection};
 use crate::document::{EditKind, keep_crlf};
 use crate::highlight::{HighlightTheme, byte_to_char, char_to_byte};
+use crate::ui::direction::lay_out;
 use crate::ui::gutter::{self, Behind};
 use crate::ui::problems::describe;
 use crate::ui::{complete, find};
@@ -127,7 +128,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, now: Instant) {
         let mut job = highlighter.job(text.as_str(), &diags, &theme, font.clone());
         // Code doesn't wrap; the scroll area scrolls horizontally instead.
         job.wrap.max_width = f32::INFINITY;
-        ui.ctx().fonts_mut(|f| f.layout_job(job))
+        lay_out(ui.ctx(), job)
     };
     let text_ui = egui::UiBuilder::new().max_rect(text_rect);
     let (output, behind, went) = ui

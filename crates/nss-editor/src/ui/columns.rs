@@ -23,6 +23,7 @@ use crate::app::{App, Selection, Tab};
 use crate::drop::{DragFrom, DragPayload, SlotPlace, preview_slot, system_item};
 use crate::preview_cache::node_at;
 use crate::preview_state::ShownTitle;
+use crate::ui::direction::{by_direction, shown};
 use crate::ui::inspector::WindowsAction;
 use crate::ui::preview::paint_icon_on;
 use crate::ui::style::{self, Palette, palette, subheading};
@@ -310,8 +311,9 @@ impl<'a> Column<'a> {
         let title_place = UiBuilder::new()
             .max_rect(title)
             .layout(Layout::left_to_right(Align::Center));
+        let name = shown(ui, subheading(&self.name));
         ui.new_child(title_place)
-            .add(egui::Label::new(subheading(&self.name)).truncate());
+            .add(egui::Label::new(name).truncate());
         let place = Rect::from_x_y_ranges(end..=inner.right(), inner.y_range());
         let mut right = ui.new_child(
             UiBuilder::new()
@@ -866,7 +868,7 @@ impl Paint {
     fn line(&self, ui: &egui::Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> {
         let mut job = LayoutJob::simple_singleline(text.to_string(), font, self.text);
         job.wrap = TextWrapping::truncate_at_width(width);
-        ui.painter().layout_job(job)
+        ui.painter().layout_job(by_direction(job))
     }
 
     fn chevron(&self, ui: &egui::Ui, at: Pos2) {

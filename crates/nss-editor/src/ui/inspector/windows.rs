@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{
-    Align, Align2, Button, ComboBox, Id, Key, Modifiers, Popup, Rect, Response, RichText, TextEdit,
-    Ui, UiBuilder, vec2,
+    Align, Align2, Button, ComboBox, FontSelection, Id, Key, Modifiers, Popup, Rect, Response,
+    RichText, TextEdit, Ui, UiBuilder, vec2,
 };
 use nss_preview::columns::RowKey;
 use nss_preview::places::Reach;
@@ -16,6 +16,7 @@ use super::widgets::select_all;
 use super::windows_facts::{Facts, MenuChoice, RuleLine, current_menus, facts_of, try_rules};
 use crate::app::App;
 use crate::drop::FILE_CHANGED;
+use crate::ui::direction::{in_field, shown};
 use crate::ui::style::{self, palette};
 use crate::ui::top_bar::flat;
 use crate::ui::{link, page_error};
@@ -379,10 +380,11 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, key: &RowKey) {
     if !facts.tried {
         ui.ctx().request_repaint_after(REFRESH_DELAY);
     }
-    ui.heading(&facts.title);
+    ui.label(shown(ui, RichText::new(&facts.title).heading()));
     let muted = palette(ui.visuals()).muted;
     if let Some(name) = &facts.original {
-        ui.label(RichText::new(format!("Windows calls it '{name}'")).color(muted));
+        let text = RichText::new(format!("Windows calls it '{name}'")).color(muted);
+        ui.label(shown(ui, text));
     }
     ui.add_space(GAP / 2.0);
     ui.label(RichText::new(about(&facts)).color(muted));
@@ -498,7 +500,9 @@ fn rename(app: &mut App, ui: &mut Ui, facts: &Facts, mut open: Rename) {
     caption(ui, "Title");
     let id = Id::unique("windows_title");
     open.drawn = true;
+    let mut layouter = in_field(FontSelection::Default);
     let field = TextEdit::singleline(&mut open.text)
+        .layouter(&mut layouter)
         .id(id)
         .align(Align2::LEFT_CENTER)
         .desired_width(ui.available_width());

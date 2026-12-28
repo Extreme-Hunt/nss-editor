@@ -1,0 +1,250 @@
+//! Text with both directions, such as "VS Code" in an Arabic title. egui shapes a stretch of text in
+//! one direction, that of its first letter, so the letters of the other come out mirrored. Split
+//! where the direction changes, each word reads right. The order of the words in such a line stays
+//! that of the text: that is egui's to lay out.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use eframe::egui::epaint::text::{ByteIndex, Row};
+use eframe::egui::text::{LayoutJob, LayoutSection};
+use eframe::egui::{
+    self, Align, Color32, FontId, FontSelection, Galley, RichText, TextBuffer, Ui, WidgetText,
+};
+
+/// `job` with a section for each change of direction.
+pub(crate) fn by_direction(mut job: LayoutJob) -> LayoutJob {
+    let runs = right_to_left(&job.text);
+    if runs.is_empty() {
+        return job;
+    }
+    let cuts: Vec<usize> = runs.iter().flat_map(|r| [r.start, r.end]).collect();
+    let mut sections = Vec::new();
+    for section in std::mem::take(&mut job.sections) {
+        let (start, end) = (section.byte_range.start.0, section.byte_range.end.0);
+        let mut from = start;
+        let inside = cuts.iter().copied().filter(|c| *c > start && *c < end);
+        for (i, to) in inside.chain([end]).enumerate() {
+            sections.push(LayoutSection {
+                // Before the first part only.
+                leading_space: if i == 0 { section.leading_space } else { 0.0 },
+                byte_range: ByteIndex(from)..ByteIndex(to),
+                ..section.clone()
+            });
+            from = to;
+        }
+    }
+    job.sections = sections;
+    job
+}
+
+/// Where `text` runs from right to left: from the first to the last letter of such words, without
+/// the numbers in them, which don't.
+fn right_to_left(text: &str) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    // Quick, as this looks at the whole text in every frame.
+    if text.is_ascii() {
+        return runs;
+    }
+    let mut goes_on = false;
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        if is_right_to_left(c) {
+            match runs.last_mut().filter(|_| goes_on) {
+                Some(run) => run.end = end,
+                None => runs.push(at..end),
+            }
+            goes_on = true;
+        } else if c.is_alphanumeric() || c == '\n' {
+            goes_on = false;
+        }
+    }
+    runs
+}
+
+fn is_right_to_left(c: char) -> bool {
+    // Digits run from left to right, those of Arabic too.
+    !c.is_numeric()
+        && matches!(u32::from(c),
+            0x0590..=0x08FF
+            | 0xFB1D..=0xFDFF
+            | 0xFE70..=0xFEFE
+            | 0x10800..=0x10FFF
+            | 0x1E800..=0x1EFFF)
+}
+
+/// Lays out a text whose letters are counted, for a caret or a mark: see [`letter_by_letter`].
+pub(crate) fn lay_out(ctx: &egui::Context, job: LayoutJob) -> Arc<Galley> {
+    letter_by_letter(ctx.fonts_mut(|f| f.layout_job(by_direction(job))))
+}
+
+/// `galley`, whose lines aren't wrapped, with one glyph for each letter. After text that runs from
+/// right to left egui has more, without a width: the caret would be too far on from there on, in
+/// the lines below, too.
+fn letter_by_letter(galley: Arc<Galley>) -> Arc<Galley> {
+    if right_to_left(galley.text()).is_empty() {
+        return galley;
+    }
+    let mut out = Galley::clone(&galley);
+    for (line, placed) in galley.text().split('\n').zip(&mut out.rows) {
+        let wanted = right_to_left(line);
+        if wanted.is_empty() {
+            continue;
+        }
+        let mut row = Row::clone(&placed.row);
+        let drawn: String = row.glyphs.iter().map(|g| g.chr).collect();
+        let runs = right_to_left(&drawn);
+        // From the last on, so that those before stay where they are.
+        for (run, wanted) in runs.iter().zip(&wanted).rev() {
+            let start = drawn[..run.start].chars().count();
+            let mut end = start + drawn[run.clone()].chars().count();
+            let most = start + line[wanted.clone()].chars().count();
+            let mut at = end;
+            while at > start && end > most {
+                at -= 1;
+                let glyph = &row.glyphs[at];
+                if glyph.advance_width == 0.0 && glyph.uv_rect.is_nothing() {
+                    row.glyphs.remove(at);
+                    end -= 1;
+                }
+            }
+        }
+        placed.row = Arc::new(row);
+    }
+    Arc::new(out)
+}
+
+/// `text` on one line, however long.
+pub(crate) fn line(ctx: &egui::Context, text: &str, font: FontId, color: Color32) -> Arc<Galley> {
+    let job = LayoutJob::simple(text.to_string(), font, color, f32::INFINITY);
+    lay_out(ctx, job)
+}
+
+/// How a field of one line with this font lays out its text, for [`egui::TextEdit::layouter`].
+pub(crate) fn in_field(
+    font: impl Into<FontSelection>,
+) -> impl FnMut(&Ui, &dyn TextBuffer, f32) -> Arc<Galley> {
+    let font = font.into();
+    move |ui, text, _| {
+        let visuals = ui.visuals();
+        let color = visuals.override_text_color;
+        let color = color.unwrap_or(visuals.widgets.inactive.text_color());
+        let font = font.clone().resolve(ui.style());
+        let spacing = ui.spacing().extra_text_line_spacing;
+        // As egui's own fields have it.
+        let height = ui.fonts_mut(|f| f.row_height(&font)) + spacing;
+        let mut job = LayoutJob::simple_singleline(text.as_str().to_string(), font, color);
+        job.keep_trailing_whitespace = true;
+        for section in &mut job.sections {
+            section.format.line_height = Some(height);
+        }
+        lay_out(ui.ctx(), job)
+    }
+}
+
+/// `text` for a label or a button.
+pub(crate) fn shown(ui: &Ui, text: impl Into<RichText>) -> WidgetText {
+    let text = text.into();
+    if right_to_left(text.text()).is_empty() {
+        return text.into();
+    }
+    let mut job = LayoutJob::default();
+    text.append_to(&mut job, ui.style(), FontSelection::Default, Align::Center);
+    by_direction(job).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::FontDefinitions;
+    use eframe::egui::epaint::text::{Fonts, TextOptions};
+
+    use super::*;
+
+    fn parts(text: &str) -> Vec<String> {
+        let job = LayoutJob::simple_singleline(text.into(), FontId::default(), Color32::WHITE);
+        let job = by_direction(job);
+        let text_of =
+            |s: &LayoutSection| text[s.byte_range.start.0..s.byte_range.end.0].to_string();
+        job.sections.iter().map(text_of).collect()
+    }
+
+    #[test]
+    fn text_is_split_where_its_direction_changes() {
+        for (text, wanted) in [
+            ("Open with VS Code", &["Open with VS Code"][..]),
+            ("פתח", &["פתח"]),
+            // Words of one direction stay together, with what is between them.
+            ("פתח את זה", &["פתח את זה"]),
+            ("פתח VS Code", &["פתח", " VS Code"]),
+            ("VS Code (פתח) x", &["VS Code (", "פתח", ") x"]),
+            // Numbers run from left to right in it.
+            ("עמוד 12 כאן", &["עמוד", " 12 ", "כאן"]),
+            ("افتح باستخدام Paint", &["افتح باستخدام", " Paint"]),
+        ] {
+            assert_eq!(parts(text), wanted, "{text}");
+        }
+    }
+
+    /// The letters as they stand on the line.
+    #[test]
+    fn latin_beside_hebrew_is_not_mirrored() {
+        let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::default());
+        let mut fonts = fonts.with_pixels_per_point(1.0);
+        let text = "פתח VS Code".to_string();
+        let job = LayoutJob::simple_singleline(text, FontId::default(), Color32::WHITE);
+        let shown = [job.clone(), by_direction(job)].map(|job| {
+            let galley = fonts.layout_job(job);
+            galley.rows[0]
+                .glyphs
+                .iter()
+                .map(|g| g.chr)
+                .collect::<String>()
+        });
+        // What egui does alone: when this fails the splitting can go.
+        assert!(shown[0].contains("edoC"), "{shown:?}");
+        assert!(shown[1].contains("VS Code"), "{shown:?}");
+    }
+
+    /// The text editor counts on the rows and on the place of each letter in the text.
+    #[test]
+    fn lines_and_letters_stay_where_they_are() {
+        let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::default());
+        let mut fonts = fonts.with_pixels_per_point(1.0);
+        let text = "item(title='פתח VS Code')\n\n\titem(title='x')\nפתח\n";
+        let job = LayoutJob::simple(
+            text.into(),
+            FontId::default(),
+            Color32::WHITE,
+            f32::INFINITY,
+        );
+        let [alone, split] = [job.clone(), by_direction(job)].map(|job| fonts.layout_job(job));
+        let drawn = split.num_vertices;
+        let split = letter_by_letter(split);
+        assert_eq!((split.text(), split.num_vertices), (text, drawn));
+        assert_eq!(split.rows.len(), alone.rows.len());
+        // What egui does alone: when this fails `letter_by_letter` can go.
+        let hebrew = by_direction(LayoutJob::simple(
+            "פתח".into(),
+            FontId::default(),
+            Color32::WHITE,
+            f32::INFINITY,
+        ));
+        assert_eq!(fonts.layout_job(hebrew).rows[0].glyphs.len(), 5);
+        let rows = alone.rows.iter().zip(&split.rows);
+        for ((a, b), line) in rows.zip(text.split('\n')) {
+            assert_eq!((a.pos, a.size.y), (b.pos, b.size.y));
+            let letters: Vec<char> = line.chars().collect();
+            assert_eq!(b.glyphs.len(), letters.len(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_cut_keeps_what_the_section_had() {
+        let mut job = LayoutJob::simple_singleline("a פ".into(), FontId::default(), Color32::RED);
+        job.sections[0].leading_space = 7.0;
+        let job = by_direction(job);
+        let spaces: Vec<f32> = job.sections.iter().map(|s| s.leading_space).collect();
+        assert_eq!(spaces, [7.0, 0.0]);
+        assert!(job.sections.iter().all(|s| s.format.color == Color32::RED));
+    }
+}

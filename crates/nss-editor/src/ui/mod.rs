@@ -7,6 +7,7 @@ pub(crate) mod columns;
 pub(crate) mod complete;
 pub(crate) mod conflict;
 pub(crate) mod dialog;
+pub(crate) mod direction;
 pub(crate) mod editor;
 pub(crate) mod files_tab;
 pub(crate) mod find;
@@ -455,7 +456,7 @@ pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
 
 /// A link, underlined, with the ring the other widgets have when it is focused.
 pub(crate) fn link(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
-    let link = ui.link(text.underline());
+    let link = ui.link(direction::shown(ui, text.underline()));
     link_ring(ui, &link);
     link
 }

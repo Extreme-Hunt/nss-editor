@@ -7,9 +7,9 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use eframe::egui::{Key, Modifiers, ViewportCommand};
+use eframe::egui::{Event, Key, Modifiers, OutputCommand, ViewportCommand};
 use egui_kittest::kittest::{NodeT, Queryable};
-use nss_editor::app::Selection;
+use nss_editor::app::{Selection, Tab};
 use nss_model::locate::entry_at;
 use rowan::TextSize;
 
@@ -510,4 +510,64 @@ fn a_number_that_is_begun_is_no_mistake() {
             assert_eq!(text_of(&harness, &shell(&td)), text);
         }
     }
+}
+
+/// Text in two directions is laid out in parts; the caret, a selection and what is copied still go
+/// by the text.
+#[test]
+fn a_title_in_two_directions_is_edited_like_any_other() {
+    let title = "פתח VS Code (כאן) 12";
+    let text = format!("item(title='{title}' cmd='c')\n");
+    let (td, mut harness) = opened(&text, "item(");
+    let field = "title value";
+    focus(&mut harness, field);
+    harness.event(Event::Copy);
+    harness.run_steps(1);
+    let copied = |h: &H| {
+        let commands = &h.output().platform_output.commands;
+        commands.iter().find_map(|c| match c {
+            OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(copied(&harness).as_deref(), Some(title));
+    // Each step of the caret is one letter of the text, over the changes of direction too.
+    harness.key_press(Key::Home);
+    harness.run();
+    for (at, letter) in title.chars().enumerate() {
+        harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        harness.run();
+        harness.event(Event::Copy);
+        harness.run_steps(1);
+        assert_eq!(copied(&harness), Some(letter.to_string()), "{at}");
+        harness.key_press(Key::ArrowRight);
+        harness.run();
+    }
+    // Typing goes where the caret is.
+    harness.key_press(Key::Home);
+    for _ in 0..4 {
+        harness.key_press(Key::ArrowRight);
+    }
+    harness.run();
+    type_all(&mut harness, field, "MS ");
+    let now = text.replace("VS Code", "MS VS Code");
+    assert_eq!(text_of(&harness, &shell(&td)), now);
+}
+
+/// Text from right to left moves no caret in the lines below it.
+#[test]
+fn the_caret_below_a_right_to_left_title_is_at_its_letter() {
+    let caret = |title: &str| {
+        let text = format!("item(title='{title}' cmd='c')\nitem(title='b' cmd='d')\n");
+        let (_td, mut harness) = opened(&text, "item(");
+        open_tab(&mut harness, Tab::Text);
+        type_in_editor(&mut harness, "");
+        harness
+            .state_mut()
+            .set_cursor_byte(text.find("='b'").unwrap());
+        harness.run_steps(4);
+        let ime = harness.output().platform_output.ime;
+        ime.expect("the editor has the focus").cursor_rect
+    };
+    assert_eq!(caret("פתח את זה VS Code"), caret("Open"));
 }

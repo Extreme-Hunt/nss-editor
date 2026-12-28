@@ -25,6 +25,7 @@ use nss_model::edit::{EditError, TextEdit, apply_edits};
 use crate::app::{App, MIN_WIDTH_WITH_COLUMNS};
 use crate::document::EditKind;
 use crate::ui::apply::ApplyPage;
+use crate::ui::direction::by_direction;
 use crate::ui::image_picker::IconPage;
 use crate::ui::inspector::{AddPage, doc_version};
 use crate::ui::situation::{self, SituationPage};
@@ -755,7 +756,7 @@ pub(crate) fn row(
     };
     let fit = |mut job: LayoutJob| {
         job.wrap = TextWrapping::truncate_at_width((right - inner.left()).max(0.0));
-        ui.painter().layout_job(job)
+        ui.painter().layout_job(by_direction(job))
     };
     let title = item.job.clone();
     let title = fit(title.unwrap_or_else(|| line(item.title, font, look.text)));

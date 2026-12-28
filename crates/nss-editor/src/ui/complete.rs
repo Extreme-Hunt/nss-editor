@@ -24,6 +24,7 @@ use rowan::{TextRange, TextSize};
 use crate::app::App;
 use crate::document::EditKind;
 use crate::highlight::{byte_to_char, char_to_byte};
+use crate::ui::direction::by_direction;
 
 /// The list's width, and the most rows it shows at once.
 const WIDTH: f32 = 340.0;
@@ -653,7 +654,7 @@ fn candidate_row(
         };
         let mut job = LayoutJob::single_section(text.to_string(), format);
         job.wrap = TextWrapping::truncate_at_width(max_width);
-        ui.fonts_mut(|f| f.layout_job(job))
+        ui.fonts_mut(|f| f.layout_job(by_direction(job)))
     };
     let inner = rect.shrink2(vec2(6.0, 0.0));
     let label = layout(&c.label, font.clone(), text, inner.width());

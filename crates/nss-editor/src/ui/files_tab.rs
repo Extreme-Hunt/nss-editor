@@ -31,6 +31,7 @@ use super::{MenuOf, file_name, problems, row_menu};
 use crate::app::columns::is_in;
 use crate::app::{App, Selection, Tab};
 use crate::import_places::{ImportAt, NoRow};
+use crate::ui::direction::in_field;
 use crate::workspace::{Workspace, norm};
 use nss_model::project::relative;
 
@@ -1020,7 +1021,9 @@ fn new_file_form(app: &mut App, ui: &mut egui::Ui) {
     };
     ui.label(RichText::new("New file").heading());
     let label = over::field_label(ui, "Name of the file");
+    let mut layouter = in_field(egui::FontSelection::Default);
     let field = TextEdit::singleline(&mut new.name)
+        .layouter(&mut layouter)
         .hint_text("imports/tools.nss")
         .desired_width(f32::INFINITY);
     let field = ui.add(field).labelled_by(label);

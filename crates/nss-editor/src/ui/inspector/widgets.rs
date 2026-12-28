@@ -7,7 +7,9 @@
 use eframe::egui::color_picker::Alpha;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, Atom, Button, Checkbox, Color32, ComboBox, RichText, Slider, vec2};
+use eframe::egui::{
+    self, Atom, Button, Checkbox, Color32, ComboBox, FontSelection, RichText, Slider, vec2,
+};
 use eframe::egui::{Response, TextBuffer};
 use nss_model::complete::Owner;
 use nss_model::edit::EditError;
@@ -28,6 +30,7 @@ use crate::document::EditKind;
 use crate::highlight::{HighlightTheme, classify, layout_job};
 use crate::ui::color_button;
 use crate::ui::complete;
+use crate::ui::direction::in_field;
 use crate::ui::number::NumberField;
 use crate::ui::preview;
 use crate::ui::style::add_slider;
@@ -333,13 +336,17 @@ pub(super) fn text_edit(
         Some(d) if d.mode == Mode::Value => d.text.clone(),
         _ => current,
     };
-    let mut edit = egui::TextEdit::singleline(&mut buf)
+    let font = match monospace {
+        true => FontSelection::from(egui::TextStyle::Monospace),
+        false => FontSelection::Default,
+    };
+    let mut layouter = in_field(font.clone());
+    let edit = egui::TextEdit::singleline(&mut buf)
         .id(id)
+        .font(font)
         .align(egui::Align2::LEFT_CENTER)
-        .desired_width(field_width(ui, after));
-    if monospace {
-        edit = edit.font(egui::TextStyle::Monospace);
-    }
+        .desired_width(field_width(ui, after))
+        .layouter(&mut layouter);
     let response = ui.name_inputs(label, |ui| ui.add(edit));
     focus_editor(app, ui, key, &response);
     mark_unapplied(app, ui, key, &response);

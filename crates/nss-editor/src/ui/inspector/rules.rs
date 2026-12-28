@@ -22,6 +22,7 @@ use super::{
 };
 use crate::app::App;
 use crate::document::EditKind;
+use crate::ui::direction::{in_field, shown};
 use crate::ui::over::field_label;
 use crate::ui::shown_name;
 use crate::ui::top_bar::flat;
@@ -49,7 +50,8 @@ pub(super) fn is_always_shown(entry: &Entry, name: &str) -> bool {
 
 pub(super) fn form(app: &mut App, ui: &mut egui::Ui, cx: &FormCx) {
     let heading = shown_name(app, &cx.file, &cx.entry, cx.refreshed.as_ref());
-    ui.heading(heading);
+    let heading = shown(ui, RichText::new(heading).heading());
+    ui.label(heading);
     ui.add_space(GAP);
     match &cx.entry {
         Entry::VarDecl(_) | Entry::ImageDecl(_) => {
@@ -129,7 +131,7 @@ fn changes(app: &App, ui: &mut egui::Ui, cx: &FormCx) {
             if more > 0 {
                 text.push_str(&format!(" and {more} more"));
             }
-            ui.label(text)
+            ui.label(shown(ui, text))
         }
     };
     if !found.is_empty() {
@@ -257,7 +259,9 @@ pub(super) fn new_rule(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(GAP);
     field_label(ui, FINDS);
     let id = Id::unique("new_rule_find");
+    let mut layouter = in_field(egui::FontSelection::Default);
     let field = TextEdit::singleline(&mut rule.find)
+        .layouter(&mut layouter)
         .id(id)
         .align(Align2::LEFT_CENTER)
         .desired_width(ui.available_width());

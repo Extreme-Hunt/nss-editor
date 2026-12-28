@@ -30,6 +30,7 @@ use rowan::TextSize;
 use crate::app::{App, Selection, Tab};
 use crate::highlight::{HighlightTheme, char_to_byte};
 use crate::search::{Match, find_all};
+use crate::ui::direction::{by_direction, in_field};
 use crate::ui::editor;
 use crate::ui::gutter::Behind;
 use crate::ui::inspector;
@@ -445,7 +446,9 @@ pub(crate) fn swallow_press(ui: &egui::Ui) {
 /// The query field; true when its text changed. It leaves `after` for what follows it.
 fn query_field(ui: &mut egui::Ui, query: &mut Query, id: Id, name: &str, after: f32) -> bool {
     let width = (ui.available_width() - after).max(60.0);
+    let mut layouter = in_field(egui::FontSelection::Default);
     let edit = egui::TextEdit::singleline(&mut query.text)
+        .layouter(&mut layouter)
         .id(id)
         .hint_text(name)
         .desired_width(width);
@@ -774,7 +777,7 @@ fn hit_job(ui: &egui::Ui, hit: &Hit, digits: usize, theme: &HighlightTheme) -> L
     job.append(&hit.text[..hit.mark.start], 0.0, plain.clone());
     job.append(&hit.text[hit.mark.clone()], 0.0, marked);
     job.append(&hit.text[hit.mark.end..], 0.0, plain);
-    job
+    by_direction(job)
 }
 
 /// One step back: in a narrow window to the column before, else out of the page.

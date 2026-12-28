@@ -42,6 +42,7 @@ use crate::preview_state::{LayoutKey, PreviewState};
 use crate::shell_font::SHELL_FONT_FAMILY;
 use crate::ui::backdrop::BackdropView;
 use crate::ui::columns::evaluated_title;
+use crate::ui::direction::{line, shown};
 use crate::ui::project_picture::ProjectMenu;
 use crate::ui::scenario_bar;
 use crate::ui::style::{PREVIEW_RING, PREVIEW_RING_EDGE, PREVIEW_WARNING, legible_mark};
@@ -414,11 +415,8 @@ impl EguiMeasure {
 impl TextMeasure for EguiMeasure {
     fn width(&self, text: &str, font: &FontSpec) -> f32 {
         let id = self.id(font);
-        self.ctx.fonts_mut(|f| {
-            f.layout_no_wrap(text.to_owned(), id, Color32::WHITE)
-                .size()
-                .x
-        })
+        // As it is painted.
+        line(&self.ctx, text, id, Color32::WHITE).size().x
     }
 
     fn line_height(&self, font: &FontSpec) -> f32 {
@@ -678,7 +676,10 @@ fn paint_menu(
                         egui::Frame::new()
                             .fill(color(c.back))
                             .inner_margin(4.0)
-                            .show(ui, |ui| ui.colored_label(color(c.text), tip));
+                            .show(ui, |ui| {
+                                let tip = RichText::new(tip).color(color(c.text));
+                                ui.label(shown(ui, tip))
+                            });
                     }
                     for why in &reasons {
                         ui.weak(format!("undetermined: {why}"));
@@ -1231,7 +1232,7 @@ fn paint_row(
         0.0
     };
     let text_pos = Pos2::new(r.min.x + pad.left + slot, r.center().y);
-    let galley = painter.layout_no_wrap(row.text.clone(), font.clone(), text_color);
+    let galley = line(painter.ctx(), &row.text, font.clone(), text_color);
     let top_left = Pos2::new(text_pos.x, text_pos.y - galley.size().y / 2.0);
     if let Some(m) = row.mnemonic {
         let a = galley.pos_from_cursor(CCursor::new(m));
