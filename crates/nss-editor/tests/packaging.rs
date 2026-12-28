@@ -133,3 +133,12 @@ fn the_icons_are_drawn_from_the_svg() {
     assert_eq!(sizes, [16, 20, 24, 32, 48, 64, 0]);
     assert!(ico.ends_with(&png), "run `cargo xtask icons`");
 }
+
+/// All that the user of the zip gets to read: the way in that most need comes first.
+#[test]
+fn the_zips_readme_names_the_way_to_start() {
+    let text = read("packaging/windows/README.txt").replace("\r\n", "\n");
+    let text = text.replace('\n', " ");
+    let start = text.find("Start from Shell's current menu").unwrap();
+    assert!(start < text.find("Active project").unwrap());
+}
