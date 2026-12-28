@@ -15,8 +15,9 @@ a made-up Shell install where one is needed.
 
 ## Limits
 
-- **Windows x64 only**, and the interface is in **English** only.
-- **Not signed:** Windows SmartScreen warns about a downloaded copy.
+- **Windows 10 (1809 or later) or 11, x64 only**, and the interface is in **English** only.
+- **Not signed:** Windows SmartScreen warns about a downloaded copy, and Smart App Control, where it is on, blocks the app
+  without a way on.
 - **UTF-8 and UTF-16LE**, which Shell's own files use, are read and written back as they were. A UTF-16BE file is
   refused with a message.
 - **Right-to-left text**: each word reads right, but in a line that also has left-to-right text the words stand in the

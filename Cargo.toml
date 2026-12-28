@@ -8,3 +8,7 @@ default-members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+# The libraries: most of the time of the UI tests goes there. The app's own crates stay as they are.
+[profile.dev.package."*"]
+opt-level = 1

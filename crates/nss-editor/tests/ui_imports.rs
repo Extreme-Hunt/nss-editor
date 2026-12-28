@@ -4,7 +4,6 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use common::*;
 use eframe::egui::accesskit::{Role, Toggled};
@@ -27,12 +26,6 @@ fn text_of(harness: &H, path: &Path) -> String {
         .unwrap()
         .text()
         .to_string()
-}
-
-/// Waits out the workspace refresh (and the preview rebuild after it).
-fn settle(harness: &mut H) {
-    std::thread::sleep(Duration::from_millis(200));
-    harness.run();
 }
 
 /// The fixture, and its `shell.nss`.

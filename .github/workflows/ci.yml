@@ -26,7 +26,7 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: windows-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: windows-
       # The one in rust-toolchain.toml. Without its name rustup refuses it, because of the "gnu".
       - run: |
