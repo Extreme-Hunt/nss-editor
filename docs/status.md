@@ -29,6 +29,8 @@ a made-up Shell install where one is needed.
 ## Known gaps
 
 - Entries that other programs add to the menu can be missing.
+- On a slow network drive, reading a file, saving, and taking in up to 20 files changed by other programs can hold the
+  window for as long as the drive takes. Opening, copying and searching a project for changes run beside it.
 - Imports outside the project folder, or of files that are not `.nss`, are reported but not opened.
 - An entry dragged in the preview is only checked for the situation that shows.
 - Hiding one of Windows' entries is refused when that would shift another one; the message names it.
