@@ -703,7 +703,11 @@ fn dialogs() {
 fn menus() {
     for (look, name) in LOOKS {
         let (_td, mut h) = open(look);
-        for (what, path) in [("more", &[][..]), ("edit", &["Edit"][..])] {
+        for (what, path) in [
+            ("more", &[][..]),
+            ("edit", &["Edit"][..]),
+            ("report", &["Report a problem"][..]),
+        ] {
             open_more(&mut h, path);
             shot(&mut h, &format!("menu-{what}-{name}"));
             close_menus(&mut h);

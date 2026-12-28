@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use eframe::egui::accesskit::Role;
-use eframe::egui::{self, Key, Modifiers, Rect, vec2};
+use eframe::egui::{self, Key, Modifiers, OutputCommand, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::{App, Tab};
 use nss_editor::config::{Look, load_settings, save_settings};
@@ -964,4 +964,32 @@ fn only_parts_with_a_shortcut_have_a_tooltip() {
         h.remove_cursor();
         h.run();
     }
+}
+
+/// Nothing leaves the app by itself: a page opens, when it is asked for.
+#[test]
+fn more_says_the_version_and_where_to_report_a_problem() {
+    let (_td, mut h) = start(Tab::Menu);
+    let version = concat!("NSS Editor ", env!("CARGO_PKG_VERSION"));
+    let opened = |h: &H| {
+        let commands = &h.output().platform_output.commands;
+        let urls = commands.iter().filter_map(|c| match c {
+            OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        });
+        urls.collect::<Vec<_>>()
+    };
+    open_more(&mut h, &["Report a problem"]);
+    h.get_by_label(version);
+    h.get_by_label_contains("crash.log");
+    h.get_by_label_contains("private");
+    assert!(opened(&h).is_empty());
+    h.get_by_label("Open the page for reports").click();
+    let mut urls = Vec::new();
+    for _ in 0..4 {
+        h.step();
+        urls.extend(opened(&h));
+    }
+    assert_eq!(urls, ["https://github.com/Extreme-Hunt/nss-editor/issues"]);
+    assert!(h.query_by_label("Open the page for reports").is_none());
 }
