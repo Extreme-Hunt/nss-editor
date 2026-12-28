@@ -11,7 +11,7 @@ use nss_model::diagnostics::{DiagCode, Diagnostic, check_project};
 use nss_model::files::remove_stale_temps;
 use nss_model::links::{is_folder, leads_to_share};
 use nss_model::outline::{ProjectOutline, project_outline};
-use nss_model::project::{Encoding, Project, SourceFile};
+use nss_model::project::{Encoding, Project, SourceFile, not_there};
 use nss_model::{Root, SourceText};
 
 use crate::document::{
@@ -54,14 +54,6 @@ pub enum Resolution {
 /// [`key_of`](nss_model::project::key_of) as a string, for map keys.
 pub(crate) fn norm(p: &Path) -> String {
     nss_model::project::key_of(p).to_string_lossy().into_owned()
-}
-
-/// Says that the folder `dir` of open files is gone.
-fn not_there(dir: &Path) -> String {
-    format!(
-        "the folder {} is not there; it was renamed, moved or deleted",
-        dir.display()
-    )
 }
 
 /// A file or folder that could not be read.
@@ -142,6 +134,15 @@ pub struct Workspace {
     moved: BTreeMap<PathBuf, PathBuf>,
     /// The documents that went along since the last [`Self::take_moves`].
     moves: Vec<(PathBuf, PathBuf)>,
+}
+
+/// The folders of the open files, found out once for a look at many files.
+#[derive(Default)]
+struct Folders {
+    /// Each with the one its files are listed under.
+    listed: BTreeMap<PathBuf, PathBuf>,
+    /// By where they really are, once that is asked for.
+    real: Option<BTreeMap<PathBuf, PathBuf>>,
 }
 
 /// A project as it was read, to become a [`Workspace`].
@@ -869,24 +870,34 @@ impl Workspace {
     }
 
     /// The path the project lists `path` under: a folder reached both directly and through a
-    /// link is listed once, but changes in it are reported under either path.
-    fn listed(&self, path: &Path) -> PathBuf {
+    /// link is listed once, but changes in it are reported under either path. `folders` is what one
+    /// look at the disk has found out so far.
+    fn listed(&self, path: &Path, folders: &mut Folders) -> PathBuf {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             return path.to_path_buf();
         };
-        let dirs: BTreeSet<&Path> = self.docs.keys().filter_map(|k| k.parent()).collect();
-        if dirs.contains(dir) {
-            return path.to_path_buf();
+        if folders.listed.is_empty() {
+            let dirs = self.docs.keys().filter_map(|k| k.parent());
+            folders.listed = dirs.map(|d| (d.into(), d.into())).collect();
+        }
+        if let Some(dir) = folders.listed.get(dir) {
+            return dir.join(name);
         }
         let real = |d: &Path| {
             let is_here = !leads_to_share(Some(self.root()), d);
             is_here.then(|| std::fs::canonicalize(d).ok()).flatten()
         };
-        let same = real(dir).and_then(|here| {
-            let mut dirs = dirs.into_iter();
-            dirs.find(|d| real(d).as_ref() == Some(&here))
+        let known = folders.real.get_or_insert_with(|| {
+            // The first of two that are the same.
+            let dirs = folders.listed.keys().rev();
+            dirs.filter_map(|d| Some((real(d)?, d.clone()))).collect()
         });
-        same.unwrap_or(dir).join(name)
+        let same = match real(dir) {
+            Some(here) => known.entry(here).or_insert_with(|| dir.into()).clone(),
+            None => dir.to_path_buf(),
+        };
+        folders.listed.insert(dir.into(), same.clone());
+        same.join(name)
     }
 
     /// Every file of the folder is about to be read (on another thread), for
@@ -917,9 +928,9 @@ impl Workspace {
             self.note_unreadable(path, e);
         }
         let mut missing: BTreeSet<PathBuf> = self.docs.keys().cloned().collect();
-        let mut joined = Vec::new();
+        let (mut joined, mut folders) = (Vec::new(), Folders::default());
         for (path, sf) in files {
-            let listed = self.listed(&path);
+            let listed = self.listed(&path, &mut folders);
             let key = self.key(&listed);
             if let Some(key) = &key {
                 missing.remove(key);
@@ -966,7 +977,8 @@ impl Workspace {
 
     /// Takes in the file `path` as it is on disk now.
     fn look_at(&mut self, path: &Path) {
-        let key = self.key(path).or_else(|| self.key(&self.listed(path)));
+        let listed = |ws: &Self| ws.listed(path, &mut Folders::default());
+        let key = self.key(path).or_else(|| self.key(&listed(self)));
         if let Some(key) = key {
             return self.sync(&key);
         }

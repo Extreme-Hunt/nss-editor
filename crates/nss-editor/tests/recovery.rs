@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use eframe::egui::{Key, Modifiers};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::App;
 use nss_editor::document::EditKind;
 use nss_editor::recovery::{DELAY, Recovery};
@@ -211,6 +211,14 @@ fn a_project_that_is_gone_keeps_the_copy() {
         said.contains(&format!("back to {}", s.proj.display())),
         "{said}"
     );
+    // In the error, which wraps: a note is cut off at the end of its line.
+    let error = h
+        .get_all_by_label_contains("Could not open")
+        .next()
+        .unwrap();
+    let error = error.accesskit_node();
+    let error = error.label().or_else(|| error.value()).unwrap();
+    assert!(error.contains(&place), "{error}");
 }
 
 /// Each is offered, also when the newest one can't be put back or is to wait.

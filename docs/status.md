@@ -47,6 +47,8 @@ a made-up Shell install where one is needed.
 - When the project's folder, or one that a link in it leads to, is renamed or moved, its files stay open, the window
   says so, and Save is refused until the folder is back. Without another change this is noticed when the window gets
   the focus.
+- When only a file is a link and the folder of its target is renamed, the file is closed if it has no unsaved changes,
+  until the target is back.
 - When a folder in the project is renamed, its files go along. One with unsaved changes asks first.
 
 ## Known gaps
