@@ -11,14 +11,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use common::{H, click_in_list, harness_for, list_rows, make_junction};
+use common::{
+    H, SHARE, click_in_list, harness_for, link_by_device, link_to, list_rows, make_junction,
+};
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use nss_editor::app::App;
 use nss_editor::config::{Settings, load_settings, save_settings};
 use nss_editor::install::history::{self, LinkSet};
 use nss_editor::install::{
-    Elevate, Elevation, EntryState, FoundBy, Install, LinkOps, Live, PlanError, PlanFile,
+    Action, Elevate, Elevation, EntryState, FoundBy, Install, LinkOps, Live, PlanError, PlanFile,
     RealLinks, RelinkPlan, build_plan, build_restore_plan, entry_state, execute, relink_helper,
     result_path, write_plan,
 };
@@ -76,11 +78,11 @@ impl LinkOps for JunctionLinks {
         // `read_link` gives a junction's target as `\\?\C:\...`; mklink wants `C:\...`.
         let t = target.to_string_lossy();
         let plain = Path::new(t.strip_prefix(r"\\?\").unwrap_or(&t));
-        if make_junction(plain, link) {
-            Ok(())
-        } else {
-            Err(std::io::Error::other("mklink /J failed"))
+        if entry_state(link) != EntryState::Missing {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
         }
+        link_to(link, plain.to_str().unwrap());
+        Ok(())
     }
 
     fn unlink(&self, link: &Path, dir: bool) -> std::io::Result<()> {
@@ -180,7 +182,7 @@ fn apply(s: &Setup, project: &Path) {
         &s.data,
     )
     .unwrap();
-    history::record(&s.data, LinkSet::before(&plan, now)).unwrap();
+    history::record(&s.data, LinkSet::before(&plan, now), None).unwrap();
     let written = write_plan(&s.data, &plan, now).unwrap();
     match s.elevator.relink(&written, None) {
         Elevation::Done(r) => assert!(r.ok, "{r:?}"),
@@ -850,7 +852,7 @@ fn plain_install(s: &Setup) {
 
 /// Runs `plan` through the elevated helper's own code, as the app does: history first.
 fn run_helper(s: &Setup, plan: &RelinkPlan, now: SystemTime) -> (i32, String) {
-    history::record(&s.data, LinkSet::before(plan, now)).unwrap();
+    history::record(&s.data, LinkSet::before(plan, now), None).unwrap();
     let written = write_plan(&s.data, plan, now).unwrap();
     let code = relink_helper(
         &written.path,
@@ -862,6 +864,118 @@ fn run_helper(s: &Setup, plan: &RelinkPlan, now: SystemTime) -> (i32, String) {
         code,
         std::fs::read_to_string(result_path(&written.path)).unwrap(),
     )
+}
+
+/// Folders of the project that was live lead to other computers: one that is there and one that
+/// isn't. Shell could use them, so switching back makes the same links, and looks at neither.
+#[test]
+fn links_to_other_computers_are_put_back() {
+    let mut s = setup();
+    let there = s.root.join("there");
+    std::fs::create_dir(&there).unwrap();
+    for name in ["imports", "themes"] {
+        std::fs::remove_dir_all(s.a.join(name)).unwrap();
+    }
+    link_to(&s.a.join("imports"), SHARE);
+    link_by_device(&s.a.join("themes"), &there);
+    std::fs::remove_dir(s.inst.join("imports")).unwrap();
+    for name in ["imports", "themes"] {
+        link_to(&s.inst.join(name), s.a.join(name).to_str().unwrap());
+    }
+    apply(&s, &s.b);
+    assert!(links_into(&s.inst, "imports", &s.b) && links_into(&s.inst, "themes", &s.b));
+
+    // Not with `links_into`, which follows them.
+    let is_back = |s: &Setup, name| link_target(&s.inst.join(name)) == s.a.join(name);
+    let set = history::load(&s.data).unwrap().pop().unwrap();
+    let now = SystemTime::now();
+    let plan = build_restore_plan(&install_at(&s.inst), &set, now, &s.data).unwrap();
+    let (code, report) = run_helper(&s, &plan, now);
+    assert_eq!(code, 0, "{report}");
+    assert!(is_back(&s, "imports") && is_back(&s, "themes"));
+
+    // And by the list.
+    apply(&s, &s.b);
+    menu_item(&mut s.h, "Switch back…");
+    restore_chosen(&mut s.h);
+    s.h.get_by_label("Restore (administrator)").click();
+    wait_for(&mut s.h, "Applied:");
+    assert!(is_back(&s, "imports"));
+}
+
+/// The install linked to another computer itself, also in a history of before kinds were recorded.
+#[test]
+fn an_entry_that_links_to_a_share_is_put_back() {
+    let s = setup();
+    std::fs::remove_dir(s.inst.join("imports")).unwrap();
+    let share = format!(r"{SHARE}\imports");
+    link_to(&s.inst.join("imports"), &share);
+    apply(&s, &s.b);
+    let mut set = history::load(&s.data).unwrap().pop().unwrap();
+    assert!(set.folders.as_ref().unwrap().contains("imports"));
+    for folders in [set.folders.take(), None] {
+        set.folders = folders;
+        let now = SystemTime::now();
+        let plan = build_restore_plan(&install_at(&s.inst), &set, now, &s.data).unwrap();
+        let (code, report) = run_helper(&s, &plan, now);
+        assert_eq!(code, 0, "{report}");
+        assert_eq!(link_target(&s.inst.join("imports")), Path::new(&share));
+        apply(&s, &s.b);
+    }
+}
+
+/// The mark of a restore doesn't open a way to link something new.
+#[test]
+fn a_plan_that_only_says_it_is_a_restore_is_refused() {
+    let s = setup();
+    apply(&s, &s.a);
+    apply(&s, &s.b);
+    let set = history::load(&s.data).unwrap().pop().unwrap();
+    let now = SystemTime::now();
+    let real = build_restore_plan(&install_at(&s.inst), &set, now, &s.data).unwrap();
+    let before = files(&s.inst);
+    for (target, restore, why) in [
+        (format!(r"{SHARE}\imports"), true, "not in the link history"),
+        (format!(r"{SHARE}\imports"), false, "does not exist"),
+        // Nor something new on this one.
+        (
+            s.b.join("themes").display().to_string(),
+            true,
+            "not in the link history",
+        ),
+    ] {
+        let mut plan = real.clone();
+        plan.restore = restore;
+        let step = plan.steps.iter_mut().find(|s| s.name == "imports");
+        step.unwrap().action = Action::Link {
+            target: target.into(),
+            dir: true,
+        };
+        let (code, report) = run_helper(&s, &plan, now);
+        assert_eq!(code, 2, "{report}");
+        assert!(report.contains(why), "{report}");
+        assert_eq!(files(&s.inst), before);
+        assert!(links_into(&s.inst, "imports", &s.b));
+    }
+    // Each link of it was recorded, but never together.
+    let mut mixed = real.clone();
+    mixed
+        .steps
+        .iter_mut()
+        .find(|s| s.name == "imports")
+        .unwrap()
+        .action = Action::Link {
+        target: s.root.join("old").join("imports"),
+        dir: true,
+    };
+    let (code, report) = run_helper(&s, &mixed, now);
+    assert_eq!(code, 2, "{report}");
+    // Without a history nothing is known.
+    let written = write_plan(&s.data, &real, now).unwrap();
+    std::fs::remove_file(history::path(&s.data)).unwrap();
+    let install = || Some(install_at(&s.inst));
+    let code = relink_helper(&written.path, &written.hash, install, &JunctionLinks);
+    assert_eq!(code, 2);
 }
 
 /// Apply moves the real folders to the backup and links the project; restoring the entry

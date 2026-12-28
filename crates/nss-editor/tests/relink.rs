@@ -61,6 +61,7 @@ fn fake_plan(base: &Path, steps: Vec<Step>) -> RelinkPlan {
         install_dir: base.join("inst"),
         backup_dir: base.join("data").join("backups").join("20261209-143005"),
         steps,
+        restore: false,
     }
 }
 
@@ -744,6 +745,7 @@ fn set(n: usize) -> LinkSet {
             ),
             ("themes".to_string(), None),
         ]),
+        folders: None,
         real: None,
     }
 }
@@ -754,12 +756,19 @@ fn history_keeps_50_and_survives_garbage() {
     let dir = td.path().join("data");
     assert!(history::load(&dir).unwrap().is_empty());
     for n in 0..60 {
-        history::record(&dir, set(n)).unwrap();
+        history::record(&dir, set(n), None).unwrap();
     }
     let all = history::load(&dir).unwrap();
     assert_eq!(all.len(), 50);
     assert_eq!(all.first().unwrap(), &set(10));
     assert_eq!(all.last().unwrap(), &set(59));
+    // The one that is being put back stays: the helper looks for it.
+    history::record(&dir, set(60), Some(&set(10))).unwrap();
+    let kept = history::load(&dir).unwrap();
+    assert_eq!(kept.len(), 50);
+    assert_eq!(kept[..2], [set(10), set(12)]);
+    history::record(&dir, set(61), None).unwrap();
+    assert_eq!(history::load(&dir).unwrap()[0], set(12));
 
     // Garbage is an error, never an empty history, and the next record keeps it as `.bad` instead of overwriting.
     let file = dir.join("link-history.json");
@@ -769,7 +778,7 @@ fn history_keeps_50_and_survives_garbage() {
         std::io::ErrorKind::InvalidData
     );
     assert_eq!(
-        history::record(&dir, set(1)).unwrap(),
+        history::record(&dir, set(1), None).unwrap(),
         Some(dir.join("link-history.json.bad"))
     );
     assert_eq!(history::load(&dir).unwrap(), [set(1)]);
@@ -779,7 +788,7 @@ fn history_keeps_50_and_survives_garbage() {
     );
     // A second bad file never replaces the first.
     std::fs::write(&file, "also bad").unwrap();
-    history::record(&dir, set(2)).unwrap();
+    history::record(&dir, set(2), None).unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.join("link-history.json.bad")).unwrap(),
         "{ not json"
@@ -835,6 +844,7 @@ fn plan_json_shape_is_pinned() {
             step("old", Expect::Link(PathBuf::from(r"C:\o")), Action::Unlink),
             step("themes", Expect::Missing, Action::Keep),
         ],
+        restore: false,
     };
     let expected = serde_json::json!({
         "version": 1,
@@ -875,7 +885,7 @@ fn unreadable_history_is_left_alone() {
     let dir = td.path().join("data");
     std::fs::create_dir_all(dir.join("link-history.json")).unwrap();
     assert!(history::load(&dir).is_err());
-    assert!(history::record(&dir, set(1)).is_err());
+    assert!(history::record(&dir, set(1), None).is_err());
     assert!(dir.join("link-history.json").is_dir());
     assert!(!dir.join("link-history.json.bad").exists());
 }
@@ -1222,6 +1232,7 @@ fn a_retry_replaces_the_set_of_a_cancelled_run() {
         time: time.into(),
         install_dir: "inst".into(),
         links: BTreeMap::from([("shell.nss".to_string(), None)]),
+        folders: None,
         real: Some(BTreeMap::from([(
             "shell.nss".to_string(),
             Some(time.to_string()),
@@ -1234,14 +1245,14 @@ fn a_retry_replaces_the_set_of_a_cancelled_run() {
             .map(|s| s.time)
             .collect()
     };
-    history::record(&data, set(1)).unwrap();
-    history::record(&data, real_set("20261201-000000")).unwrap();
-    history::record(&data, real_set("20261202-000000")).unwrap();
+    history::record(&data, set(1), None).unwrap();
+    history::record(&data, real_set("20261201-000000"), None).unwrap();
+    history::record(&data, real_set("20261202-000000"), None).unwrap();
     assert_eq!(times(), ["t1", "20261202-000000"]);
     let backup = data.join("backups").join("20261202-000000");
     std::fs::create_dir_all(&backup).unwrap();
     std::fs::write(backup.join("shell.nss"), "x").unwrap();
-    history::record(&data, real_set("20261203-000000")).unwrap();
+    history::record(&data, real_set("20261203-000000"), None).unwrap();
     assert_eq!(times(), ["t1", "20261202-000000", "20261203-000000"]);
 }
 
@@ -1259,6 +1270,7 @@ fn relative_targets_restore() {
             time: "t".into(),
             install_dir: install.dir.clone(),
             links: BTreeMap::from([("imports".to_string(), Some(PathBuf::from(target)))]),
+            folders: None,
             real: None,
         };
         build_restore_plan(&install, &set, now(), &data)

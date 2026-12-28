@@ -761,9 +761,10 @@ fn every_dialog() -> Vec<Asked> {
                 time: format!("20261209-1430{i:02}"),
                 install_dir: inst.clone(),
                 links: [(format!("name{i}.nss"), None)].into(),
+                folders: None,
                 real: None,
             };
-            history::record(&data, set).unwrap();
+            history::record(&data, set, None).unwrap();
         }
         let mut h = open(&root, &inst, &data);
         open_more(&mut h, &["Shell", item]);

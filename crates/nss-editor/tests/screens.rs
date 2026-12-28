@@ -485,9 +485,10 @@ impl Stage {
                 time: time.into(),
                 install_dir: self.inst.clone(),
                 links: [link("imports"), link("shell.nss")].into(),
+                folders: None,
                 real: None,
             };
-            nss_editor::install::history::record(&self.data, set).unwrap();
+            nss_editor::install::history::record(&self.data, set, None).unwrap();
         }
     }
 }

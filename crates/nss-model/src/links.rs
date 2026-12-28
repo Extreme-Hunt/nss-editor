@@ -80,6 +80,12 @@ pub fn leads_to_share(root: Option<&Path>, path: &Path) -> bool {
     follow(root, path, &THIS_MACHINE)
 }
 
+/// Whether `path` is on another computer (or a device), by its name or through a link on the way.
+pub fn is_elsewhere(path: &Path) -> bool {
+    let is_named = |p: PathBuf| place(&p, &THIS_MACHINE) != Place::Local;
+    std::path::absolute(path).is_ok_and(is_named) || leads_to_share(None, path)
+}
+
 /// Whether `path` is a folder, or a link to a share that says it is one.
 pub fn is_folder(root: &Path, path: &Path) -> bool {
     if !leads_to_share(Some(root), path) {

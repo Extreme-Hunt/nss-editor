@@ -4,7 +4,7 @@
 //! prompt is up: it runs only the text with that hash, checks the plan again, finds the install
 //! itself, and only then runs the plan and writes `<plan>.result.json`.
 
-use super::{ExecReport, Install, LinkOps, RelinkPlan, execute, timestamp, validate};
+use super::{ExecReport, Install, LinkOps, RelinkPlan, execute, history, timestamp, validate};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -12,6 +12,8 @@ use std::time::SystemTime;
 
 /// The largest plan or result file read, in bytes.
 pub const MAX_PLAN_BYTES: u64 = 1 << 20;
+/// The largest link history the helper reads: 50 sets, each with every entry of a project.
+const MAX_HISTORY_BYTES: u64 = 16 << 20;
 
 /// How an elevated relink ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,8 +157,8 @@ fn no_follow(opts: &mut OpenOptions) {
     let _ = opts;
 }
 
-/// Reads a plain file (not a link) of at most [`MAX_PLAN_BYTES`].
-fn read_capped(path: &Path) -> io::Result<String> {
+/// Reads a plain file (not a link) of at most `max` bytes.
+fn read_capped(path: &Path, max: u64) -> io::Result<String> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     no_follow(&mut opts);
@@ -169,10 +171,10 @@ fn read_capped(path: &Path) -> io::Result<String> {
         )));
     }
     let mut text = String::new();
-    file.take(MAX_PLAN_BYTES + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > MAX_PLAN_BYTES {
+    file.take(max + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > max {
         return Err(io::Error::other(format!(
-            "{} is larger than {MAX_PLAN_BYTES} bytes",
+            "{} is larger than {max} bytes",
             path.display()
         )));
     }
@@ -220,8 +222,9 @@ fn no_reparse_points(path: &Path) -> Result<(), String> {
 /// it is a plain file within the size cap, its text has the hash `expected`, it parses, it passes the full [`validate`], its
 /// install is the one `detect` finds (compared after resolving both), and neither the install
 /// nor the backup folder (nor an entry to move back from an earlier one) is or is reached
-/// through a link, and the backup folder is in the data folder that holds the plan (see
-/// `backup_in_data_folder`). `detect` runs only once the plan
+/// through a link, the backup folder is in the data folder that holds the plan (see
+/// `backup_in_data_folder`), and what a restore links is in the history (see `in_history`).
+/// `detect` runs only once the plan
 /// itself is valid.
 fn checked_plan(
     plan_path: &Path,
@@ -229,7 +232,8 @@ fn checked_plan(
     detect: impl FnOnce() -> Option<Install>,
 ) -> Result<RelinkPlan, String> {
     no_reparse_points(parent_of(plan_path)).map_err(|e| format!("plan folder: {e}"))?;
-    let text = read_capped(plan_path).map_err(|e| format!("could not read the plan: {e}"))?;
+    let text = read_capped(plan_path, MAX_PLAN_BYTES)
+        .map_err(|e| format!("could not read the plan: {e}"))?;
     // What is parsed below is this text, not the file again.
     if plan_hash(text.as_bytes()).map_err(|e| e.to_string())? != expected {
         return Err("the plan is not the one that was confirmed".into());
@@ -259,11 +263,28 @@ fn checked_plan(
     no_reparse_points(&plan.backup_dir).map_err(|e| format!("backup folder: {e}"))?;
     backup_in_data_folder(plan_path, &plan.backup_dir)
         .map_err(|e| format!("backup folder: {e}"))?;
+    if plan.restore {
+        in_history(plan_path, &plan)?;
+    }
     // These are in the same `backups` folder, by the shape of the plan.
     for from in plan.steps.iter().filter_map(|s| plan.put_back_from(s)) {
         no_reparse_points(&from).map_err(|e| format!("backup folder: {e}"))?;
     }
     Ok(plan)
+}
+
+/// Requires that the link history, in the data folder that holds the plan's folder, has a set with
+/// every link that the restore `plan` makes. That keeps the mark of a restore, which lets a link to
+/// another computer through, from making new ones. The history is the user's own file: a program that
+/// can write both it and the plan before the prompt is not stopped by this, but by the prompt alone.
+fn in_history(plan_path: &Path, plan: &RelinkPlan) -> Result<(), String> {
+    let refused = |why: &str| format!("the links to put back are not in the link history{why}");
+    let data = parent_of(plan_path).parent().ok_or(refused(""))?;
+    let text = read_capped(&history::path(data), MAX_HISTORY_BYTES);
+    let sets = text.and_then(|text| history::parse(&text));
+    let sets = sets.map_err(|e| refused(&format!(": {e}")))?;
+    let known = sets.iter().any(|set| set.has_links_of(plan));
+    known.then_some(()).ok_or(refused(""))
 }
 
 /// Requires `backup` to be `<data>\backups\<one plain name>`, where `<data>` is the folder that
@@ -386,7 +407,7 @@ pub fn run_elevated(plan: &PlanFile, owner: Option<isize>) -> io::Result<Elevati
         }
         code
     };
-    let report = read_capped(&result)
+    let report = read_capped(&result, MAX_PLAN_BYTES)
         .ok()
         .and_then(|text| serde_json::from_str::<ExecReport>(&text).ok());
     Ok(outcome(code, report))

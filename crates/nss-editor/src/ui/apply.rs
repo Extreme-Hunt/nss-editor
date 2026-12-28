@@ -1289,7 +1289,12 @@ impl ApplyPage {
         }
         let plan = confirmed?;
         // The way back is recorded before anything changes.
-        let kept_history = history::record(&data_dir, LinkSet::before(&plan, self.now))
+        let restoring = match &self.source {
+            Source::Restore(set) => Some(set),
+            Source::Project(_) => None,
+        };
+        let before = LinkSet::before(&plan, self.now);
+        let kept_history = history::record(&data_dir, before, restoring)
             .map_err(|e| format!("Could not record the link history: {e}{UNCHANGED}"))?;
         let plan_file = write_plan(&data_dir, &plan, self.now)
             .map_err(|e| format!("Could not write the plan: {e}{UNCHANGED}"))?;

@@ -1625,7 +1625,7 @@ fn symlink_round_trip_on_disk() {
     let now = SystemTime::now();
     let run = |plan: &RelinkPlan| {
         let set = history::LinkSet::before(plan, now);
-        history::record(&data, set).unwrap();
+        history::record(&data, set, None).unwrap();
         let path = write_plan_file(&data, plan, now).unwrap().path;
         let code = run_helper(&path, || Some(install.clone()), &RealLinks);
         assert_eq!(code, 0, "{:?}", read_result(&path));

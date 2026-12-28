@@ -2,9 +2,11 @@
 //! where real entries were moved), newest last, in `link-history.json`, so Switch back can
 //! restore any of them.
 
-use super::{Action, EntryState, Expect, RelinkPlan, entry_state, plan::is_timestamp, timestamp};
+use super::plan::{absolute_target, is_timestamp, same_dir};
+use super::{Action, EntryState, Expect, RelinkPlan, Step, entry_state, is_linkable, timestamp};
+use nss_model::links::is_elsewhere;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -18,6 +20,9 @@ pub struct LinkSet {
     pub install_dir: PathBuf,
     /// Each entry's link target, or None when it was not a link.
     pub links: BTreeMap<String, Option<PathBuf>>,
+    /// Those of them that were links to a folder. None in sets recorded before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folders: Option<BTreeSet<String>>,
     /// The entries that were real files or folders, each with the name of the folder in
     /// `backups` this run moves it to (None when it stays). None in sets recorded before this
     /// was kept.
@@ -42,6 +47,16 @@ impl LinkSet {
                     (s.name.clone(), target)
                 })
                 .collect(),
+            folders: Some(
+                plan.steps
+                    .iter()
+                    .filter(|s| {
+                        let now = entry_state(&plan.install_dir.join(&s.name));
+                        matches!(now, EntryState::Link { dir: true, .. })
+                    })
+                    .map(|s| s.name.clone())
+                    .collect(),
+            ),
             real: Some(
                 plan.steps
                     .iter()
@@ -57,6 +72,31 @@ impl LinkSet {
                     .collect(),
             ),
         }
+    }
+
+    /// Whether the link `name` was one to a folder. Where the set doesn't say, by its name: a link
+    /// to a file is always to a `.nss`.
+    pub(super) fn is_folder(&self, name: &str) -> bool {
+        match &self.folders {
+            Some(folders) => folders.contains(name),
+            None => is_linkable(name, true) && !is_linkable(name, false),
+        }
+    }
+
+    /// Whether this set recorded every link that `plan` makes, in the same install.
+    pub(super) fn has_links_of(&self, plan: &RelinkPlan) -> bool {
+        let inst = &plan.install_dir;
+        let recorded = |s: &Step| match &s.action {
+            Action::Link { target, .. } => {
+                let was = self.links.get(&s.name).and_then(Option::as_ref);
+                was.is_some_and(|was| absolute_target(inst, was) == *target)
+            }
+            _ => true,
+        };
+        plan.steps.iter().all(recorded)
+            // The file is the user's: an install folder it names is only looked at when it is here.
+            && !is_elsewhere(&self.install_dir)
+            && same_dir(&self.install_dir, inst)
     }
 
     /// The backup of `name`, an entry this set recorded as real: the name of the folder in
@@ -115,19 +155,28 @@ pub fn path(dir: &Path) -> PathBuf {
 /// an error of kind `InvalidData`, and one that cannot be opened (in use, say) of another kind.
 pub fn load(dir: &Path) -> io::Result<Vec<LinkSet>> {
     match std::fs::read_to_string(path(dir)) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("it is damaged: {e}"))),
+        Ok(text) => parse(&text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
 }
 
-/// Appends `set`, keeping the newest 50. When the install's newest set recorded the same state
+pub(super) fn parse(text: &str) -> io::Result<Vec<LinkSet>> {
+    serde_json::from_str(text)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("it is damaged: {e}")))
+}
+
+/// Appends `set`, keeping the newest 50, and `restoring`, the set that is about to be put back: the
+/// helper looks it up. When the install's newest set recorded the same state
 /// and its run moved nothing (it was cancelled or refused), `set` replaces it, so retries don't
 /// push older sets out. A damaged history file is first moved to `link-history.json.bad` (or
 /// `.bad.1`, ... : never onto an earlier one), so it is never overwritten; its new path is
 /// returned. A file that cannot be read is left alone, and nothing is recorded.
-pub fn record(dir: &Path, set: LinkSet) -> io::Result<Option<PathBuf>> {
+pub fn record(
+    dir: &Path,
+    set: LinkSet,
+    restoring: Option<&LinkSet>,
+) -> io::Result<Option<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let (mut sets, moved) = match load(dir) {
         Ok(sets) => (sets, None),
@@ -141,8 +190,10 @@ pub fn record(dir: &Path, set: LinkSet) -> io::Result<Option<PathBuf>> {
         sets.remove(i);
     }
     sets.push(set);
-    let excess = sets.len().saturating_sub(KEEP);
-    sets.drain(..excess);
+    while sets.len() > KEEP {
+        let oldest = sets.iter().position(|s| Some(s) != restoring);
+        sets.remove(oldest.unwrap_or(0));
+    }
     let json = serde_json::to_string_pretty(&sets).map_err(io::Error::other)?;
     // Written next to the file and flushed to disk, then renamed over it, so neither a crash nor
     // a power loss leaves half a file.
