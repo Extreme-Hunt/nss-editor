@@ -3,7 +3,7 @@
 
 use eframe::egui::containers::menu::MenuButton;
 use eframe::egui::{
-    self, Button, Label, Margin, Response, RichText, Sense, TextStyle, TextWrapMode, UiBuilder,
+    self, Button, Id, Label, Margin, Response, RichText, Sense, TextStyle, TextWrapMode, UiBuilder,
     WidgetText, accesskit::Role,
 };
 
@@ -284,7 +284,9 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
         &movable,
     );
 
-    at_most(ui, plan.name, |ui| project_button(app, ui, &name));
+    at_most(ui, "project", plan.name, |ui| {
+        project_button(app, ui, &name)
+    });
     for tab in Tab::ALL {
         let part = Part::Tab(tab);
         if !plan.moved.contains(&part) {
@@ -292,7 +294,7 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     ui.add_space(plan.space);
-    at_most(ui, plan.situation, |ui| {
+    at_most(ui, "situation", plan.situation, |ui| {
         situation_button(app, ui, &situation, suffix)
     });
     for part in [Part::Find, Part::Look] {
@@ -315,9 +317,11 @@ fn parts(app: &mut App, ui: &mut egui::Ui) {
     more_button(app, ui, &moved);
 }
 
-/// A part that is cut off at `width`.
-fn at_most(ui: &mut egui::Ui, width: f32, part: impl FnOnce(&mut egui::Ui)) {
-    ui.scope(|ui| {
+/// A part that is cut off at `width`. It keeps its id, by which it gets the focus back from its
+/// page, when what is before it goes to More.
+fn at_most(ui: &mut egui::Ui, name: &str, width: f32, part: impl FnOnce(&mut egui::Ui)) {
+    let place = UiBuilder::new().scope_id(Id::unique(("top_bar", name)));
+    ui.scope_builder(place, |ui| {
         ui.set_max_width(width);
         part(ui);
     });

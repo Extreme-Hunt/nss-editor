@@ -43,7 +43,6 @@ pub(super) fn button(
     // A cleared field's row is gone: the focus comes here.
     if app.here.inspector.take_gone(ui, offers) {
         button.request_focus();
-        button.scroll_to_me(None);
     }
     button.clicked().then_some(button.id)
 }

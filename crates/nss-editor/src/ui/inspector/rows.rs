@@ -286,7 +286,6 @@ impl Row<'_> {
             .take_focus(ui, self.key, Some(Part::Head))
         {
             r.request_focus();
-            r.scroll_to_me(None);
         }
         if r.clicked() {
             switch = Some(Switch {
@@ -450,7 +449,6 @@ pub(super) fn focus_editor(app: &mut App, ui: &egui::Ui, key: &FieldKey, editor:
     }
     if app.here.inspector.take_focus(ui, key, Some(Part::Editor)) {
         editor.request_focus();
-        editor.scroll_to_me(None);
     }
 }
 

@@ -440,12 +440,9 @@ pub(crate) fn drop_feedback(
     }
 }
 
-/// Marks a widget that draws itself as focused, and scrolls it into view when it becomes so.
+/// Marks a widget that draws itself as focused.
 /// Two colours, so it shows on any background (the preview's is the user's own theme).
 pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
     if response.has_focus() {
         let (v, r, inside) = (ui.visuals(), response.rect, egui::StrokeKind::Inside);
         let ring = egui::Stroke::new(2.0, v.selection.stroke.color);

@@ -756,9 +756,6 @@ fn grid(
                     }
                     let r = ui.interact(rect, id(i), sense);
                     r.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &name));
-                    if r.gained_focus() {
-                        ui.scroll_to_rect(rect, None);
-                    }
                     let colors = paint_cell(ui, rect, &r, selected);
                     if ui.is_rect_visible(rect) {
                         paint(ui, i, rect, colors);

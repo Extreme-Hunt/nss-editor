@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Button, Key, Label, Layout, Margin, Modifiers, Response, RichText, ScrollArea,
-    TextStyle, UiBuilder, vec2,
+    self, Align, Button, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, TextStyle,
+    UiBuilder, vec2,
 };
 
 use crate::app::App;
@@ -251,7 +251,6 @@ fn welcome_text(app: &mut App, ui: &mut egui::Ui) {
             if i == 0 && takes_focus(&mut app.start, ui, step, false) {
                 button.inner.request_focus();
             }
-            in_sight(&button.inner);
             if button.inner.clicked() {
                 app.ask(ask);
             }
@@ -334,21 +333,15 @@ fn every_way(state: &mut StartState, app: &mut App, ui: &mut egui::Ui) {
         });
 }
 
-/// Scrolls to `button` when the keyboard gets to it.
-fn in_sight(button: &Response) {
-    if button.gained_focus() {
-        button.scroll_to_me(None);
-    }
-}
-
 /// Whether the keyboard focus goes to the list of `step` now. In a wide window (`wide_skips`) the
-/// first list leaves it to the projects. Not in the frame of a click, which takes it away again.
+/// first list leaves it to the projects. Not in the frame of a click, which takes it away again, nor
+/// in that of the key that opened the page, which would go to the list.
 fn takes_focus(state: &mut StartState, ui: &egui::Ui, step: Step, wide_skips: bool) -> bool {
     let narrow = over::is_narrow(ui.ctx());
     if !state.focus || wide_skips || (narrow && state.step != step) {
         return false;
     }
-    if ui.input(|i| i.pointer.any_click()) {
+    if ui.input(|i| i.pointer.any_click() || i.key_pressed(Key::Enter)) {
         ui.ctx().request_repaint();
         return false;
     }
@@ -381,7 +374,6 @@ fn way(ui: &mut egui::Ui, title: &str, about: &str) -> bool {
         n.set_label(title);
         n.set_description(about);
     });
-    in_sight(&button);
     button.clicked()
 }
 

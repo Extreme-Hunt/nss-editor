@@ -139,12 +139,13 @@ impl SituationPage {
     }
 
     /// Whether `focus` is next to get the keyboard focus. Not in the frame of a click on something
-    /// else, which would take it away again.
+    /// else, which would take it away again, nor in that of the key that opened the page, which
+    /// would go to what gets it.
     fn takes_focus(&mut self, ui: &egui::Ui, focus: Focus) -> bool {
         if self.focus != Some(focus) {
             return false;
         }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click() || i.key_pressed(egui::Key::Enter)) {
             ui.ctx().request_repaint();
             return false;
         }
