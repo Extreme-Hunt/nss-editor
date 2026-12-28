@@ -51,7 +51,7 @@ impl AskPath for RealAsk {
         owner: Option<isize>,
         progress: &Arc<Progress>,
     ) -> io::Result<Option<PathBuf>> {
-        Ok(dialog::ask(question, owner, progress)?)
+        dialog::ask(question, owner, progress)
     }
 
     #[cfg(not(windows))]
@@ -78,6 +78,7 @@ pub(crate) fn let_go(owner: Option<isize>) {
 mod dialog {
     use std::cell::RefCell;
     use std::ffi::OsString;
+    use std::io;
     use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -111,14 +112,24 @@ mod dialog {
         question: Question,
         owner: Option<isize>,
         progress: &Arc<Progress>,
-    ) -> Result<Option<PathBuf>> {
+    ) -> io::Result<Option<PathBuf>> {
         let _com = Com::start()?;
+        // An error can hold a COM object: it is turned into one of ours while COM still runs.
+        Ok(choose(question, owner, progress)?)
+    }
+
+    /// COM has to run on this thread.
+    fn choose(
+        question: Question,
+        owner: Option<isize>,
+        progress: &Arc<Progress>,
+    ) -> Result<Option<PathBuf>> {
         let class = match question {
             Question::Save { .. } => FileSaveDialog,
             Question::Folder | Question::File { .. } => FileOpenDialog,
         };
-        // SAFETY: COM runs on this thread until `_com` is dropped, after everything made here. The
-        // strings outlive the calls they are passed to, which copy them.
+        // SAFETY: the caller has COM run on this thread until everything made here is dropped, a
+        // returned error included. The strings outlive the calls they are passed to, which copy them.
         unsafe {
             let dialog: IFileDialog = CoCreateInstance(&class, None, CLSCTX_INPROC_SERVER)?;
             let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
