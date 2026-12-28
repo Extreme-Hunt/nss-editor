@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use eframe::egui::{self, ComboBox, Label, RichText, UiBuilder, vec2};
+use nss_eval::Rgba;
 use nss_model::ast::{Assign, AstNode, Section};
 use nss_model::edit::{EditError, TextEdit, map_range};
 use nss_model::form::{
-    BoolStyle, ChoiceStyle, FieldState, Literal, Widget, key_edits, value_state,
+    BoolStyle, ChoiceStyle, FieldState, Literal, Stop, Widget, key_edits, value_state,
 };
 use nss_model::keys::{KeyField, canonical_key, key_fields};
 use nss_model::locate::{entry_at, entry_starting_at};
@@ -910,8 +911,40 @@ fn key_value(
     }
 }
 
+/// What setting a key to a value writes. Colours start as those the menu has now, so that nothing
+/// jumps before one is chosen.
+pub(super) fn first_literal(app: &App, field: &KeyField) -> Option<Literal> {
+    let Some(theme) = &app.preview.theme else {
+        return default_literal(field.widget, || ChoiceStyle::Ident);
+    };
+    let background = theme.colors_of("background.color");
+    let hex = |c: &Rgba| {
+        // What shows through nothing is the menu itself; no colour could be chosen there.
+        let shown = background.first().filter(|_| c.a == 0).unwrap_or(c);
+        shown.to_hex()
+    };
+    let stop = |(offset, c): (f32, Rgba)| Stop {
+        offset: (f64::from(offset) * 100.0).round() / 100.0,
+        color: c.to_hex(),
+        opacity: None,
+    };
+    let colors = theme.colors_of(field.key);
+    match (field.widget, colors) {
+        (Widget::Color, [c, ..]) => Some(Literal::Color(hex(c))),
+        (Widget::ColorList(_), [_, ..]) => Some(Literal::Colors(colors.iter().map(hex).collect())),
+        (Widget::Gradient, _) => {
+            let stops = match &theme.gradient {
+                Some(g) => g.stops.clone(),
+                None => vec![(0.0, *background.first()?), (1.0, *background.first()?)],
+            };
+            Some(Literal::Stops(stops.into_iter().map(stop).collect()))
+        }
+        (widget, _) => default_literal(widget, || ChoiceStyle::Ident),
+    }
+}
+
 /// Shows the key as `to` asks, and writes it when that is more than another view of it: a value
-/// starts as the widget's default.
+/// starts as [`first_literal`].
 fn switch(
     app: &mut App,
     ui: &egui::Ui,
@@ -930,9 +963,7 @@ fn switch(
     let new = match to.to {
         Mode::Unset => Some(FieldState::Unset),
         Mode::Default => Some(FieldState::Literal(Literal::Default("default".into()))),
-        Mode::Value => {
-            default_literal(field.widget, || ChoiceStyle::Ident).map(FieldState::Literal)
-        }
+        Mode::Value => first_literal(app, field).map(FieldState::Literal),
         _ => None,
     };
     commit(app, ui, section, field, row, EditKind::Other, |_| new);
@@ -940,10 +971,10 @@ fn switch(
 
 /// What the editor of a key that is not set starts with. A box to tick starts empty: ticking it is
 /// what sets it.
-fn start_literal(field: &KeyField) -> Option<Literal> {
+fn start_literal(app: &App, field: &KeyField) -> Option<Literal> {
     match field.widget {
         Widget::Bool => Some(Literal::Bool(false, BoolStyle::Word)),
-        widget => default_literal(widget, || ChoiceStyle::Ident),
+        _ => first_literal(app, field),
     }
 }
 
@@ -964,7 +995,7 @@ fn editor_row(
         mode => mode,
     };
     let start = (*state == FieldState::Unset && mode == Mode::Value)
-        .then(|| start_literal(field))
+        .then(|| start_literal(app, field))
         .flatten();
     // What is typed needs no button.
     let settable = start

@@ -335,11 +335,15 @@ impl AddPage {
                 t.state.clone()
             }
             _ => {
-                let style = || match (&self.to, live_root(app, self.file())) {
-                    (AddTo::Entry(..), Some(root)) => preferred_choice_style(&root, name),
-                    _ => ChoiceStyle::Ident,
+                let style = || match live_root(app, self.file()) {
+                    Some(root) => preferred_choice_style(&root, name),
+                    None => ChoiceStyle::Ident,
                 };
-                default_literal(widget, style).map_or(FieldState::Unset, FieldState::Literal)
+                let first = match &self.to {
+                    AddTo::Entry(..) => default_literal(widget, style),
+                    AddTo::Section(_, unset) => keys::first_literal(app, unset[i].0),
+                };
+                first.map_or(FieldState::Unset, FieldState::Literal)
             }
         };
         app.here.inspector.drop_draft(&self.key(i));

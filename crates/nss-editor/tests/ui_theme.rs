@@ -981,6 +981,65 @@ fn look() -> (tempfile::TempDir, H) {
     (td, h)
 }
 
+/// A colour starts as the one the menu has: with "Set" and as "Value" after "auto", nothing jumps.
+#[test]
+fn a_colour_starts_as_the_menus_own() {
+    // The menu's look is that of Windows' light mode here.
+    for (key, label, first) in [
+        // The opacity of 80 stays a key of its own.
+        ("background.color", "Color", "#f9f9f9"),
+        ("background.tintcolor", "Tint color", "#f9f9f9"),
+        ("item.text", "Text", "#000000"),
+        (
+            "item.text.normal.disabled",
+            "Text, normal, disabled",
+            "#8a8a8a",
+        ),
+        // As it is with none.
+        ("item.back.normal", "Background, normal", "#f9f9f9"),
+        ("item.back.select", "Background, selected", "#00000017"),
+        ("border.color", "Color", "#d9d9d9"),
+        ("shadow.color", "Color", "#00000040"),
+        ("separator.color", "Color", "#e5e5e5"),
+        ("image.color", "Colors", "[#000000, #0067c0, #f9f9f9]"),
+        ("image.color2", "Color 2", "#0067c0"),
+        ("tip.primary", "Primary", "[#0067c0, #ffffff]"),
+        (
+            "background.gradient.stop",
+            "Gradient stops",
+            "[[0, #f9f9f9], [1, #f9f9f9]]",
+        ),
+    ] {
+        let (td, mut h) = look();
+        let file = td.path().join("look.nss");
+        show_key(&mut h, key);
+        h.get_by_label(&format!("Set {label}")).click();
+        h.run();
+        let text = text_of(&h, &file);
+        let line = text.lines().find(|l| l.contains(&format!("{key} =")));
+        let written = line.and_then(|l| l.split_once(" = ")).map(|(_, v)| v);
+        assert_eq!(written, Some(first), "{key}: {text}");
+    }
+    // From the word, by the menu of the ways to write it.
+    let text = "theme\n{\n\tbackground.color = auto\n\tseparator.color = default\n}\n";
+    let (td, mut h) = project(&[("shell.nss", text.as_bytes())]);
+    file_scenario(&mut h);
+    open_form(&mut h, "Theme");
+    for key in ["background.color", "separator.color"] {
+        show_key(&mut h, key);
+        h.get_by_label(&format!("{key} value")).click();
+        h.run();
+        // The last is the menu's.
+        let value = h.query_all_by_label("Value").last();
+        value.expect("a way to write it").click();
+        h.run();
+        settle(&mut h);
+    }
+    let text = text_of(&h, &td.path().join("shell.nss"));
+    let as_now = "\tbackground.color = #f9f9f9\n\tseparator.color = #e5e5e5\n";
+    assert!(text.contains(as_now), "{text}");
+}
+
 #[test]
 fn groups_properties_and_value() {
     let (td, mut h) = look();

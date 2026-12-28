@@ -193,6 +193,16 @@ pub struct ResolvedTheme {
     pub sources: HashMap<String, SourceRef>,
     /// Theme keys that could not be evaluated, for the user.
     pub notes: Vec<String>,
+    /// Dotted key to the colours the menu has for it, in the order they are written in.
+    colors: HashMap<String, Vec<Rgba>>,
+}
+
+impl ResolvedTheme {
+    /// The colours that set `key` to what the menu has now, without the opacity that has a key of
+    /// its own. The key of a whole family gives its normal state. Empty for what is no colour.
+    pub fn colors_of(&self, key: &str) -> &[Rgba] {
+        self.colors.get(key).map_or(&[], Vec::as_slice)
+    }
 }
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
@@ -320,6 +330,7 @@ fn defaults(dark: bool) -> ResolvedTheme {
         },
         sources: HashMap::new(),
         notes: Vec::new(),
+        colors: HashMap::new(),
     }
 }
 
@@ -639,11 +650,21 @@ pub fn resolve_theme_with_budget(
     t.image_gap = met.image_gap;
 
     let opacity = |key: &str| num(&m, key).unwrap_or(100.0);
+    let mut colors: HashMap<String, Vec<Rgba>> = HashMap::new();
+    // The colour `key` with the opacity beside it.
+    let mut faded = |key: &str, default: Rgba, percent: &str| {
+        let c = color(&m, key).unwrap_or(default);
+        colors.insert(key.to_string(), vec![c]);
+        with_opacity(c, opacity(percent))
+    };
 
-    t.background = with_opacity(
-        color(&m, "background.color").unwrap_or(t.background),
-        opacity("background.opacity"),
-    );
+    let border_default = t.border.map_or(CLEAR, |b| b.color);
+    let shadow_default = t.shadow.map_or(CLEAR, |s| s.color);
+    t.background = faded("background.color", t.background, "background.opacity");
+    let border_color = faded("border.color", border_default, "border.opacity");
+    let shadow_color = faded("shadow.color", shadow_default, "shadow.opacity");
+    let separator_color = faded("separator.color", t.separator.color, "separator.opacity");
+    t.tip.border = faded("tip.border", t.tip.border, "tip.opacity");
     if let Some(e) = m.get("background.effect") {
         let (first, tint) = match e {
             Value::Array(a) => {
@@ -696,10 +717,7 @@ pub fn resolve_theme_with_budget(
     t.border = match (t.border, flag(&m, "border.enabled").unwrap_or(true)) {
         (Some(b), true) => Some(Border {
             size: num(&m, "border.size").map_or(b.size, |n| n.clamp(0.0, 10.0) as f32),
-            color: with_opacity(
-                color(&m, "border.color").unwrap_or(b.color),
-                opacity("border.opacity"),
-            ),
+            color: border_color,
             radius: num(&m, "border.radius").map_or(b.radius, radius_px),
         }),
         _ => None,
@@ -707,10 +725,7 @@ pub fn resolve_theme_with_budget(
     t.shadow = match (t.shadow, flag(&m, "shadow.enabled").unwrap_or(true)) {
         (Some(s), true) => Some(Shadow {
             size: num(&m, "shadow.size").map_or(s.size, |n| n.clamp(0.0, 30.0) as f32),
-            color: with_opacity(
-                color(&m, "shadow.color").unwrap_or(s.color),
-                opacity("shadow.opacity"),
-            ),
+            color: shadow_color,
             offset: num(&m, "shadow.offset").map_or(s.offset, |n| n.clamp(0.0, 30.0) as f32),
         }),
         _ => None,
@@ -730,10 +745,7 @@ pub fn resolve_theme_with_budget(
     let sep = t.separator;
     t.separator = SeparatorStyle {
         size: num(&m, "separator.size").map_or(sep.size, |n| n.clamp(0.0, 40.0) as f32),
-        color: with_opacity(
-            color(&m, "separator.color").unwrap_or(sep.color),
-            opacity("separator.opacity"),
-        ),
+        color: separator_color,
         margin: sides(&m, "separator.margin").unwrap_or(sep.margin),
     };
 
@@ -768,7 +780,6 @@ pub fn resolve_theme_with_budget(
     tip.radius = num(&m, "tip.radius").map_or(tip.radius, radius_px);
     tip.time = num(&m, "tip.time").map_or(tip.time, |n| n.clamp(0.0, 3600.0) as f32);
     tip.padding = sides(&m, "tip.padding").unwrap_or(tip.padding);
-    tip.border = with_opacity(color(&m, "tip.border").unwrap_or(tip.border), tip_opacity);
     for (slot, kind) in [
         (&mut tip.default, "default"),
         (&mut tip.primary, "primary"),
@@ -778,10 +789,34 @@ pub fn resolve_theme_with_budget(
         (&mut tip.danger, "danger"),
     ] {
         let c = tip_colors(&m, kind, *slot);
+        colors.insert(format!("tip.{kind}"), vec![c.back, c.text]);
         *slot = TipColors {
             back: with_opacity(c.back, tip_opacity),
             ..c
         };
     }
+
+    let tint = t.effect_tint.unwrap_or(colors["background.color"][0]);
+    colors.insert("background.tintcolor".into(), vec![tint]);
+    for (i, c) in t.image_colors.iter().enumerate() {
+        colors.insert(format!("image.color{}", i + 1), vec![*c]);
+    }
+    colors.insert("image.color".into(), t.image_colors.to_vec());
+    for (family, of) in [
+        ("item.text", t.item_text),
+        ("item.back", back),
+        ("item.border", t.item_border),
+        ("symbol", t.symbol),
+        ("chevron", t.chevron),
+        ("checkmark", t.checkmark),
+        ("bullet", t.bullet),
+    ] {
+        let of = [of.normal, of.normal_disabled, of.select, of.select_disabled];
+        colors.insert(family.into(), vec![of[0]]);
+        for (state, c) in STATES.iter().zip(of) {
+            colors.insert(format!("{family}.{state}"), vec![c]);
+        }
+    }
+    t.colors = colors;
     t
 }
